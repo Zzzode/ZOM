@@ -82,8 +82,24 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
   for (const auto& statement : hir.returns()) {
     append(output, "return h"_zc);
     append(output, zc::str(statement.node.ordinal()));
-    append(output, " value=h"_zc);
-    append(output, zc::str(statement.value.ordinal()));
+    if (statement.value.isValid()) {
+      append(output, " value=h"_zc);
+      append(output, zc::str(statement.value.ordinal()));
+    } else {
+      append(output, " value=unit"_zc);
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& aggregate : hir.aggregates()) {
+    if (aggregate.evaluatedElements.empty()) continue;
+    append(output, zc::str("aggregate h", aggregate.node.ordinal()));
+    for (const auto& element : aggregate.evaluatedElements) {
+      const auto field = identities.definition(element.field);
+      if (field == zc::none) return zc::none;
+      append(output, " field="_zc);
+      append(output, zc::encodeHex(ZC_ASSERT_NONNULL(field).key().encode().asPtr()));
+      append(output, zc::str(" value=h", element.expression.ordinal()));
+    }
     append(output, "\n"_zc);
   }
   for (const auto& expression : hir.expressions()) {
@@ -361,8 +377,12 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
     append(output, "loop h"_zc);
     append(output, zc::str(loop.node.ordinal()));
-    append(output, " condition=h"_zc);
-    append(output, zc::str(loop.condition.ordinal()));
+    if (loop.condition.isValid()) {
+      append(output, " condition=h"_zc);
+      append(output, zc::str(loop.condition.ordinal()));
+    } else {
+      append(output, " condition=always"_zc);
+    }
     if (loop.update.isValid()) {
       append(output, " update=h"_zc);
       append(output, zc::str(loop.update.ordinal()));
@@ -370,6 +390,20 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     append(output, " type="_zc);
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, "\n"_zc);
+  }
+  for (const auto& statement : hir.ifStatements()) {
+    append(output,
+           zc::str("if-statement h", statement.node.ordinal(), " condition=h",
+                   statement.condition.ordinal(), " then=h", statement.thenBlock.ordinal()));
+    if (statement.elseBlock.isValid()) {
+      append(output, zc::str(" else=h", statement.elseBlock.ordinal()));
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& statement : hir.loopJumps()) {
+    const auto kind = statement.kind == HirLoopJumpKind::Break ? "break" : "continue";
+    append(output, zc::str("loop-jump h", statement.node.ordinal(), " kind=", kind,
+                           " target-depth=", statement.targetDepth, "\n"));
   }
   for (const auto& conditionalWrite : hir.conditionalLocalWrites()) {
     auto resultType = types.get(conditionalWrite.type);

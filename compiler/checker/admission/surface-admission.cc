@@ -16,6 +16,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/checker/operator-kind.h"
 
 namespace zomlang::compiler::ownership {
 namespace {
@@ -43,33 +44,6 @@ void insertFailure(zc::Vector<SurfaceFailure>& failures, SurfaceFailure&& failur
   }
 }
 
-bool isAdmittedPrimitiveBinary(const ast::Tree& tree, ast::NodeId value);
-bool isAdmittedFieldComparisonBinary(const ast::Tree& tree, ast::NodeId value,
-                                     ast::NodeId receiver);
-bool isAdmittedReceiverCall(const ast::Tree& tree, ast::NodeId expression);
-
-// A compound assignment operator that desugars to a primitive binary write
-// (`x += 1` -> `x = x + 1`). The ten arithmetic, remainder, bitwise, and
-// shift compound operators are admitted; power, unsigned-shift, logical, and
-// null-coalescing compound operators stay unsupported in this slice.
-bool isAdmittedCompoundAssignment(ast::AssignmentOperatorKind op) noexcept {
-  switch (op) {
-    case ast::AssignmentOperatorKind::AddAssign:
-    case ast::AssignmentOperatorKind::SubAssign:
-    case ast::AssignmentOperatorKind::MulAssign:
-    case ast::AssignmentOperatorKind::DivAssign:
-    case ast::AssignmentOperatorKind::ModAssign:
-    case ast::AssignmentOperatorKind::BitAndAssign:
-    case ast::AssignmentOperatorKind::BitOrAssign:
-    case ast::AssignmentOperatorKind::BitXorAssign:
-    case ast::AssignmentOperatorKind::ShlAssign:
-    case ast::AssignmentOperatorKind::ShrAssign:
-      return true;
-    default:
-      return false;
-  }
-}
-
 bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
   switch (kind) {
     case ast::SyntaxKind::NullLiteral:
@@ -89,13 +63,23 @@ bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement);
 
-bool isLiteralIndexTarget(const ast::Tree& tree, ast::NodeId target) {
+bool isArrayIndexTarget(const ast::Tree& tree, ast::NodeId target) {
   const auto& index = tree.node(target);
   if (index.kind != ast::SyntaxKind::IndexExpression) return false;
   const ast::NodeId base(index.payload.words[ast::kIndexExpressionObjectWord]);
   const ast::NodeId subscript(index.payload.words[ast::kIndexExpressionIndexWord]);
   return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
-         tree.contains(subscript) && tree.node(subscript).kind == ast::SyntaxKind::IntLiteral;
+         tree.contains(subscript);
+}
+
+bool isAdmittedWriteTarget(const ast::Tree& tree, ast::NodeId target) {
+  if (!tree.contains(target)) return false;
+  const auto& syntax = tree.node(target);
+  if (syntax.kind == ast::SyntaxKind::IdentExpr || isArrayIndexTarget(tree, target)) return true;
+  if (syntax.kind != ast::SyntaxKind::MemberExpression) return false;
+  const ast::NodeId object(syntax.payload.words[ast::kMemberExpressionObjectWord]);
+  return tree.contains(object) && (tree.node(object).kind == ast::SyntaxKind::IdentExpr ||
+                                   tree.node(object).kind == ast::SyntaxKind::ThisExpr);
 }
 
 // RFC 0060 R2: the only spawn surface admitted into lowering is a
@@ -124,26 +108,107 @@ bool isAdmittedCallFormSpawn(const ast::Tree& tree, const ast::Node& spawn) {
   return tree.contains(innerArgs) && tree.list(innerArgs).size() == 1;
 }
 
-bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& statement) {
-  const ast::NodeId expression(statement.payload.words[ast::kExpressionStatementExpressionWord]);
-  if (!tree.contains(expression)) { return false; }
-  // RFC 0062: a `scope` expression statement is admitted structurally. Its
-  // body block is validated by the checker (which types it as a nested
-  // statement scope) and lowered by a later slice, so the surface gate must not
-  // reject the whole module and hide every other diagnostic for it.
-  if (tree.node(expression).kind == ast::SyntaxKind::ScopeExpression) return true;
-  if (tree.node(expression).kind == ast::SyntaxKind::SpawnExpression) return true;
-  // A standalone receiver method call statement whose result is discarded (a
-  // unit-returning effect call). Callee shape and argument type matching are
-  // checker/HIR decisions kept out of surface admission. A direct free-function
-  // call statement stays unadmitted in this slice.
-  if (tree.node(expression).kind == ast::SyntaxKind::CallExpression) {
-    return isAdmittedReceiverCall(tree, expression);
+bool isBarePlaceOperation(const ast::Node& expression) {
+  return expression.kind == ast::SyntaxKind::UnaryExpression &&
+         checker::isPlaceUnary(static_cast<ast::UnaryOperatorKind>(
+             expression.payload.words[ast::kUnaryExpressionOpWord]));
+}
+
+bool hasBarePlaceOperation(const ast::Tree& tree, ast::NodeId expression) {
+  const auto& syntax = tree.node(expression);
+  if (isBarePlaceOperation(syntax)) return true;
+  if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) return false;
+  bool found = false;
+  ast::visitChildNodeIds(tree, syntax, [&](ast::NodeId child) {
+    if (!found) found = hasBarePlaceOperation(tree, child);
+  });
+  return found;
+}
+
+bool hasBlockAncestor(const ast::Tree& tree, ast::NodeId node) {
+  for (auto parent = tree.parentOf(node); tree.contains(parent); parent = tree.parentOf(parent)) {
+    if (tree.node(parent).kind == ast::SyntaxKind::BlockStmt) return true;
   }
-  // A postfix increment/decrement (`x++` / `x--`) on an identifier operand
-  // desugars to a binary write (`x = x + 1` / `x = x - 1`). The operand
-  // mutability and integer type are checker decisions kept out of surface
-  // admission.
+  return false;
+}
+
+bool insideCallableBody(const ast::Tree& tree, ast::NodeId node) {
+  for (auto parent = tree.parentOf(node); tree.contains(parent); parent = tree.parentOf(parent)) {
+    switch (tree.node(parent).kind) {
+      case ast::SyntaxKind::FunctionDecl:
+      case ast::SyntaxKind::MethodDecl:
+        return !hasBlockAncestor(tree, parent);
+      case ast::SyntaxKind::FunctionExpression:
+      case ast::SyntaxKind::LambdaExpression:
+        return false;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
+                             ast::NodeId callId) {
+  const auto& tree = boundModule.tree();
+  const auto& call = tree.node(callId);
+  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
+  if (!tree.contains(callee) || call.payload.words[ast::kCallExpressionTypeArgsSizeWord] != 0) {
+    return false;
+  }
+  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
+  if (!tree.contains(arguments)) return false;
+  for (const auto argument : tree.list(arguments)) {
+    if (hasBarePlaceOperation(tree, argument)) return false;
+  }
+  const auto& syntax = tree.node(callee);
+  if (syntax.kind == ast::SyntaxKind::MemberExpression) {
+    const ast::NodeId receiver(syntax.payload.words[ast::kMemberExpressionObjectWord]);
+    return static_cast<ast::MemberAccessKind>(
+               syntax.payload.words[ast::kMemberExpressionAccessWord]) ==
+               ast::MemberAccessKind::Dot &&
+           tree.contains(receiver) &&
+           (tree.node(receiver).kind == ast::SyntaxKind::IdentExpr ||
+            tree.node(receiver).kind == ast::SyntaxKind::ThisExpr);
+  }
+  if (syntax.kind != ast::SyntaxKind::IdentExpr || !insideCallableBody(tree, callId)) return false;
+  for (const auto& resolution : boundModule.bindings().nodeBindings()) {
+    if (resolution.node != callee || !resolution.value.is<binder::BoundNameResolution>()) {
+      continue;
+    }
+    const auto& target =
+        resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
+    if (!target.is<binder::DefinitionBindingTarget>()) continue;
+    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
+    for (const auto& candidate : boundModule.definitions().definitions()) {
+      if (candidate.definition != definition) continue;
+      const auto& declaration = tree.node(candidate.node);
+      return declaration.kind == ast::SyntaxKind::FunctionDecl &&
+             !hasBlockAncestor(tree, candidate.node) &&
+             !tree.contains(
+                 ast::NodeId(declaration.payload.words[ast::kFunctionDeclTypeParamsIdWord]));
+    }
+  }
+  return false;
+}
+
+bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundModule,
+                                   ast::NodeId statement) {
+  const auto& tree = boundModule.tree();
+  const ast::NodeId expression(
+      tree.node(statement).payload.words[ast::kExpressionStatementExpressionWord]);
+  if (!tree.contains(expression)) return false;
+  if (tree.node(expression).kind == ast::SyntaxKind::ScopeExpression ||
+      tree.node(expression).kind == ast::SyntaxKind::SpawnExpression) {
+    return true;
+  }
+  if (tree.node(expression).kind == ast::SyntaxKind::CallExpression) {
+    const auto parent = tree.parentOf(statement);
+    // Spawn expressions own the syntax of their contained call statement.
+    return !(tree.contains(parent) && tree.node(parent).kind == ast::SyntaxKind::SpawnExpression) &&
+           isAdmittedDiscardedCall(boundModule, expression);
+  }
   if (tree.node(expression).kind == ast::SyntaxKind::PostfixExpression) {
     const auto postfixOp = static_cast<ast::PostfixOperatorKind>(
         tree.node(expression).payload.words[ast::kPostfixExpressionOpWord]);
@@ -153,12 +218,8 @@ bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& state
     }
     const ast::NodeId operand(
         tree.node(expression).payload.words[ast::kPostfixExpressionOperandWord]);
-    return tree.contains(operand) && tree.node(operand).kind == ast::SyntaxKind::IdentExpr;
+    return isAdmittedWriteTarget(tree, operand);
   }
-  // A prefix increment/decrement (`++x` / `--x`) on an identifier operand
-  // desugars to a binary write (`x = x + 1` / `x = x - 1`), the same as the
-  // postfix form. The operand mutability and integer type are checker
-  // decisions kept out of surface admission.
   if (tree.node(expression).kind == ast::SyntaxKind::UnaryExpression) {
     const auto unaryOp = static_cast<ast::UnaryOperatorKind>(
         tree.node(expression).payload.words[ast::kUnaryExpressionOpWord]);
@@ -168,7 +229,7 @@ bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& state
     }
     const ast::NodeId operand(
         tree.node(expression).payload.words[ast::kUnaryExpressionOperandWord]);
-    return tree.contains(operand) && tree.node(operand).kind == ast::SyntaxKind::IdentExpr;
+    return isAdmittedWriteTarget(tree, operand);
   }
   if (tree.node(expression).kind != ast::SyntaxKind::AssignmentExpr) {
     // An unsafe block expression statement (`unsafe { *ptr = <literal>; }`) is
@@ -221,53 +282,17 @@ bool isAdmittedExpressionStatement(const ast::Tree& tree, const ast::Node& state
   // A compound assignment (`x += 1`) desugars to a binary write (`x = x + 1`);
   // the target and value structural checks below are the same as a plain write.
   if (assignmentOp != ast::AssignmentOperatorKind::Assign &&
-      !isAdmittedCompoundAssignment(assignmentOp)) {
+      checker::primitiveCompoundOperation(assignmentOp) == zc::none) {
     return false;
   }
   const ast::NodeId target(assignment.payload.words[ast::kAssignmentExprLhsWord]);
   const ast::NodeId value(assignment.payload.words[ast::kAssignmentExprRhsWord]);
   if (!tree.contains(target) || !tree.contains(value)) return false;
-  switch (tree.node(value).kind) {
-    case ast::SyntaxKind::NullLiteral:
-    case ast::SyntaxKind::BoolLiteral:
-    case ast::SyntaxKind::IntLiteral:
-    case ast::SyntaxKind::FloatLiteralExpr:
-    case ast::SyntaxKind::BigIntLiteral:
-    case ast::SyntaxKind::StringLiteralExpr:
-    case ast::SyntaxKind::UnitLiteral:
-    case ast::SyntaxKind::CharacterLiteralExpr:
-    case ast::SyntaxKind::NoSubstitutionTemplateLiteralExpr:
-    // An identifier write value is a parameter or local reference resolved
-    // downstream; admit it structurally here. Which references are actually
-    // supported is a checker/HIR decision, kept out of surface admission.
-    case ast::SyntaxKind::IdentExpr:
-      break;
-    // The body checker resolves the local and its existential erasure.
-    case ast::SyntaxKind::StructLiteralExpr:
-      return assignmentOp == ast::AssignmentOperatorKind::Assign &&
-             tree.node(target).kind == ast::SyntaxKind::IdentExpr;
-    // A primitive binary write value (`x = a + b`) is admitted structurally for a
-    // scalar-local target only; operator and operand support is a checker/HIR
-    // decision. A field write value stays literal-only in this slice. A compound
-    // assignment's RHS is the binary's second operand, not a nested binary, so
-    // binary values stay plain-assignment-only.
-    case ast::SyntaxKind::BinaryExpr:
-      return assignmentOp == ast::AssignmentOperatorKind::Assign &&
-             tree.node(target).kind == ast::SyntaxKind::IdentExpr &&
-             isAdmittedPrimitiveBinary(tree, value);
-    default:
-      return false;
+  if (assignmentOp != ast::AssignmentOperatorKind::Assign &&
+      tree.node(value).kind == ast::SyntaxKind::StructLiteralExpr) {
+    return false;
   }
-  if (tree.node(target).kind == ast::SyntaxKind::IdentExpr) return true;
-  // The checker validates base mutability, index bounds, and element type.
-  if (isLiteralIndexTarget(tree, target)) return true;
-  if (tree.node(target).kind != ast::SyntaxKind::MemberExpression) return false;
-  const ast::NodeId object(tree.node(target).payload.words[ast::kMemberExpressionObjectWord]);
-  // A receiver field write (`this.field = <literal>`) is admitted structurally;
-  // whether the enclosing method's receiver is mutable is a checker decision,
-  // kept out of surface admission.
-  return tree.contains(object) && (tree.node(object).kind == ast::SyntaxKind::IdentExpr ||
-                                   tree.node(object).kind == ast::SyntaxKind::ThisExpr);
+  return isAdmittedWriteTarget(tree, target) && !hasBarePlaceOperation(tree, value);
 }
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement) {
@@ -278,112 +303,6 @@ zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statemen
   return item;
 }
 
-bool hasAdmittedArguments(const ast::Tree& tree, const ast::Node& call,
-                          ast::NodeId receiver = ast::NodeId()) {
-  const ast::NodeList typeArguments{call.payload.words[ast::kCallExpressionTypeArgsFirstWord],
-                                    call.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
-  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
-                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
-  if (!tree.contains(typeArguments) || !tree.contains(arguments) || !typeArguments.empty()) {
-    return false;
-  }
-  const bool hasReceiver = tree.contains(receiver);
-  for (const auto argument : tree.list(arguments)) {
-    // Admit a scalar-literal or an identifier argument (a parameter or local
-    // reference resolved downstream). Type and callee-argument matching is a
-    // checker/HIR decision and stays out of surface admission.
-    if (!tree.contains(argument) || (!isScalarLiteral(tree.node(argument).kind) &&
-                                     tree.node(argument).kind != ast::SyntaxKind::IdentExpr)) {
-      // A primitive binary argument (`cell.compare(cell.value > 0)`) is
-      // admitted structurally: the binary operands follow the same
-      // literal-or-identifier shape as a primitive binary return. Operator and
-      // operand support is a checker decision kept out of surface admission.
-      if (tree.contains(argument) && tree.node(argument).kind == ast::SyntaxKind::BinaryExpr &&
-          isAdmittedPrimitiveBinary(tree, argument)) {
-        continue;
-      }
-      // A field-comparison argument (`cell.compare(cell.value > 0)`) is
-      // admitted structurally: one operand is a dot member expression on the
-      // receiver local and the other is a scalar literal. The operator, field
-      // type, and comparison result type are checker decisions.
-      if (hasReceiver && tree.contains(argument) &&
-          tree.node(argument).kind == ast::SyntaxKind::BinaryExpr &&
-          isAdmittedFieldComparisonBinary(tree, argument, receiver)) {
-        continue;
-      }
-      // A field-projection argument on the receiver local
-      // (`cell.echo(cell.value)`) is admitted structurally: the argument is a
-      // dot member expression whose object names the same local as the call
-      // receiver. The binding match and field type are checker decisions.
-      // A qualified enum variant argument (`matchEnum(Color::Red)`) is
-      // admitted structurally: the argument is a qualified member expression
-      // whose object is an identifier naming the enum. The variant resolution
-      // and type matching are checker decisions.
-      if (tree.contains(argument) &&
-          tree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
-          static_cast<ast::MemberAccessKind>(
-              tree.node(argument).payload.words[ast::kMemberExpressionAccessWord]) ==
-              ast::MemberAccessKind::Qualified) {
-        const ast::NodeId qualifiedObject(
-            tree.node(argument).payload.words[ast::kMemberExpressionObjectWord]);
-        if (tree.contains(qualifiedObject) &&
-            tree.node(qualifiedObject).kind == ast::SyntaxKind::IdentExpr) {
-          continue;
-        }
-      }
-      if (!hasReceiver || !tree.contains(argument) ||
-          tree.node(argument).kind != ast::SyntaxKind::MemberExpression ||
-          static_cast<ast::MemberAccessKind>(
-              tree.node(argument).payload.words[ast::kMemberExpressionAccessWord]) !=
-              ast::MemberAccessKind::Dot) {
-        return false;
-      }
-      const ast::NodeId fieldObject(
-          tree.node(argument).payload.words[ast::kMemberExpressionObjectWord]);
-      if (!tree.contains(fieldObject) ||
-          tree.node(fieldObject).kind != ast::SyntaxKind::IdentExpr ||
-          tree.node(fieldObject).payload.words[ast::kIdentExprNameWord] !=
-              tree.node(receiver).payload.words[ast::kIdentExprNameWord]) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-bool isAdmittedReceiverCall(const ast::Tree& tree, ast::NodeId expression) {
-  if (!tree.contains(expression) || tree.node(expression).kind != ast::SyntaxKind::CallExpression) {
-    return false;
-  }
-  const auto& call = tree.node(expression);
-  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
-  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression ||
-      static_cast<ast::MemberAccessKind>(
-          tree.node(callee).payload.words[ast::kMemberExpressionAccessWord]) !=
-          ast::MemberAccessKind::Dot) {
-    return false;
-  }
-  const ast::NodeId receiver(tree.node(callee).payload.words[ast::kMemberExpressionObjectWord]);
-  // A receiver call on the implicit `this` receiver (`this.method()`) is
-  // admitted structurally; whether the enclosing method or destructor's
-  // receiver mode is compatible is a checker decision, kept out of surface
-  // admission.
-  return tree.contains(receiver) &&
-         (tree.node(receiver).kind == ast::SyntaxKind::IdentExpr ||
-          tree.node(receiver).kind == ast::SyntaxKind::ThisExpr) &&
-         hasAdmittedArguments(tree, call, receiver);
-}
-
-// Structurally admits a primitive binary operation whose operands are each an
-// identifier (a parameter reference resolved downstream), a scalar literal, or
-// (for at most one operand) a nested one-level primitive binary of the same
-// shape, with at least one identifier or nested operand. This is
-// operator-agnostic: it admits every relational, arithmetic, and bitwise
-// BinaryExpr of this shape and the checker decides which operators are actually
-// supported and in which position, keeping the operator-support contract in a
-// single place. A literal-vs-literal operation has no parameter to lower and
-// fails closed here. Two-level nesting (an operand of a nested operand being a
-// binary) and both operands nested stay unsupported.
 bool isAdmittedPrimitiveBinary(const ast::Tree& tree, ast::NodeId value) {
   if (!tree.contains(value) || tree.node(value).kind != ast::SyntaxKind::BinaryExpr) return false;
   const ast::NodeId left(tree.node(value).payload.words[ast::kBinaryExprLhsWord]);
@@ -416,41 +335,7 @@ bool isAdmittedPrimitiveBinary(const ast::Tree& tree, ast::NodeId value) {
   return result;
 }
 
-// A field-comparison binary is a binary expression whose one operand is a dot
-// member expression on the receiver local and whose other operand is a scalar
-// literal (`cell.value > 0`). The operator, field type, and comparison result
-// type are checker decisions kept out of surface admission.
-bool isAdmittedFieldComparisonBinary(const ast::Tree& tree, ast::NodeId value,
-                                     ast::NodeId receiver) {
-  if (!tree.contains(value) || tree.node(value).kind != ast::SyntaxKind::BinaryExpr) return false;
-  const ast::NodeId left(tree.node(value).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId right(tree.node(value).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(left) || !tree.contains(right)) return false;
-  auto isReceiverField = [&](ast::NodeId operand) {
-    if (!tree.contains(operand) || tree.node(operand).kind != ast::SyntaxKind::MemberExpression) {
-      return false;
-    }
-    if (static_cast<ast::MemberAccessKind>(
-            tree.node(operand).payload.words[ast::kMemberExpressionAccessWord]) !=
-        ast::MemberAccessKind::Dot) {
-      return false;
-    }
-    const ast::NodeId fieldObject(
-        tree.node(operand).payload.words[ast::kMemberExpressionObjectWord]);
-    return tree.contains(fieldObject) &&
-           tree.node(fieldObject).kind == ast::SyntaxKind::IdentExpr &&
-           tree.node(fieldObject).payload.words[ast::kIdentExprNameWord] ==
-               tree.node(receiver).payload.words[ast::kIdentExprNameWord];
-  };
-  const bool leftField = isReceiverField(left);
-  const bool rightField = isReceiverField(right);
-  if (leftField == rightField) return false;
-  const ast::NodeId literalOperand = leftField ? right : left;
-  return isScalarLiteral(tree.node(literalOperand).kind);
-}
-
-bool isAdmittedLoopBodyWrite(const ast::Tree& tree, ast::NodeId statement,
-                             bool allowIndexedWrite = false) {
+bool isAdmittedForInBodyWrite(const ast::Tree& tree, ast::NodeId statement) {
   auto item = statementItem(tree, statement);
   if (item == zc::none) return false;
   ast::NodeId writeStmt;
@@ -469,296 +354,204 @@ bool isAdmittedLoopBodyWrite(const ast::Tree& tree, ast::NodeId statement,
   if (!tree.contains(target) || !tree.contains(value)) return false;
   const auto valueKind = tree.node(value).kind;
   const bool scalarValue = isScalarLiteral(valueKind) || valueKind == ast::SyntaxKind::IdentExpr;
-  if (tree.node(target).kind != ast::SyntaxKind::IdentExpr) {
-    return allowIndexedWrite && scalarValue && isLiteralIndexTarget(tree, target);
-  }
+  if (tree.node(target).kind != ast::SyntaxKind::IdentExpr) return false;
   return scalarValue ||
          (valueKind == ast::SyntaxKind::BinaryExpr && isAdmittedPrimitiveBinary(tree, value));
 }
 
-/// \brief Structurally admits one `while`-body trailing control-flow statement.
-///
-/// The statement is a `break;` or `continue;`, labeled or unlabeled. Label
-/// resolution is the binder's contract; the ownership surface only checks the
-/// statement kind. Structure only; the checker/HIR decide the loop exit and
-/// back-edge lowering.
-bool isAdmittedLoopBodyControlFlow(const ast::Tree& tree, ast::NodeId statement) {
-  auto item = statementItem(tree, statement);
-  if (item == zc::none) return false;
-  ast::NodeId stmt;
-  ZC_IF_SOME(value, item) { stmt = value; }
-  const auto kind = tree.node(stmt).kind;
-  return kind == ast::SyntaxKind::BreakStmt || kind == ast::SyntaxKind::ContinueStatement;
+bool isStructuredLoop(ast::SyntaxKind kind) {
+  return kind == ast::SyntaxKind::WhileStmt || kind == ast::SyntaxKind::DoWhileStatement ||
+         kind == ast::SyntaxKind::ForStmt;
 }
 
-/// \brief Structurally admits one if-guarded `break;` loop-body statement.
-///
-/// The statement is `if (<ident|lit> <cmp> <ident|lit>) { break; }`: an `if`
-/// with no `else` whose condition is a binary comparison over an identifier and
-/// a scalar literal and whose body is a block holding exactly one
-/// `break;` (labeled or unlabeled). The guard evaluates before the accumulator
-/// writes in source order, so the loop body splits into a guard block and a
-/// continuation block downstream. Structure only; the checker/HIR decide the
-/// comparison operator and the loop-exit lowering.
-bool isAdmittedLoopBodyGuardedBreak(const ast::Tree& tree, ast::NodeId statement) {
-  auto item = statementItem(tree, statement);
-  if (item == zc::none) return false;
-  ast::NodeId stmt;
-  ZC_IF_SOME(value, item) { stmt = value; }
-  if (tree.node(stmt).kind != ast::SyntaxKind::IfStmt) return false;
-  const auto& ifNode = tree.node(stmt);
-  // No else branch in this slice.
-  if (ifNode.payload.words[ast::kIfStmtElseStmtWord] != 0) return false;
-  const ast::NodeId cond(ifNode.payload.words[ast::kIfStmtCondWord]);
-  const ast::NodeId thenStmt(ifNode.payload.words[ast::kIfStmtThenStmtWord]);
-  if (!tree.contains(cond) || tree.node(cond).kind != ast::SyntaxKind::BinaryExpr ||
-      !tree.contains(thenStmt) || tree.node(thenStmt).kind != ast::SyntaxKind::BlockStmt) {
+bool isUnitType(const ast::Tree& tree, ast::NodeId type) {
+  if (!tree.contains(type)) return true;
+  constexpr uint32_t unitTypeCode = 14;  // PredefinedTypeExpr schema.
+  const auto& syntax = tree.node(type);
+  return syntax.kind == ast::SyntaxKind::PredefinedTypeExpr &&
+         syntax.payload.words[ast::kPredefinedTypeExprKindWord] == unitTypeCode;
+}
+
+ast::NodeId enclosingCallable(const ast::Tree& tree, ast::NodeId node) {
+  for (auto parent = tree.parentOf(node); tree.contains(parent); parent = tree.parentOf(parent)) {
+    switch (tree.node(parent).kind) {
+      case ast::SyntaxKind::FunctionDecl:
+      case ast::SyntaxKind::MethodDecl:
+        return parent;
+      case ast::SyntaxKind::FunctionExpression:
+      case ast::SyntaxKind::LambdaExpression:
+      case ast::SyntaxKind::DestructorDecl:
+      case ast::SyntaxKind::ConstructorDecl:
+        return {};
+      default:
+        break;
+    }
+  }
+  return {};
+}
+
+ast::NodeId callableResult(const ast::Node& callable) {
+  const auto word = callable.kind == ast::SyntaxKind::MethodDecl ? ast::kMethodDeclRetTyWord
+                                                                 : ast::kFunctionDeclRetTyWord;
+  return ast::NodeId(callable.payload.words[word]);
+}
+
+bool isCallableBodyReturn(const ast::Tree& tree, ast::NodeId node) {
+  const auto callable = enclosingCallable(tree, node);
+  if (!tree.contains(callable) || hasBlockAncestor(tree, callable)) return false;
+
+  for (auto parent = tree.parentOf(node); parent != callable; parent = tree.parentOf(parent)) {
+    if (tree.node(parent).kind == ast::SyntaxKind::MatchStmt) return false;
+  }
+  for (auto parent = tree.parentOf(callable); tree.contains(parent);
+       parent = tree.parentOf(parent)) {
+    if (tree.node(parent).kind == ast::SyntaxKind::ClassDecl) return false;
+  }
+  const auto& declaration = tree.node(callable);
+  const auto result = callableResult(declaration);
+  if (!isUnitType(tree, result) && tree.node(result).kind != ast::SyntaxKind::NamedTypeExpr) {
     return false;
   }
-  const ast::NodeId condLeft(tree.node(cond).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId condRight(tree.node(cond).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(condLeft) || !tree.contains(condRight)) return false;
-  const bool condLeftIdent = tree.node(condLeft).kind == ast::SyntaxKind::IdentExpr;
-  const bool condRightIdent = tree.node(condRight).kind == ast::SyntaxKind::IdentExpr;
-  const bool condLeftOk = condLeftIdent || isScalarLiteral(tree.node(condLeft).kind);
-  const bool condRightOk = condRightIdent || isScalarLiteral(tree.node(condRight).kind);
-  if (!condLeftOk || !condRightOk || (!condLeftIdent && !condRightIdent)) return false;
-  const auto& thenBlock = tree.node(thenStmt);
-  const ast::NodeList thenStmts{thenBlock.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                thenBlock.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(thenStmts) || thenStmts.size != 1) return false;
-  return isAdmittedLoopBodyControlFlow(tree, tree.list(thenStmts)[0]);
-}
-
-bool isAdmittedWhileCondition(const ast::Tree& tree, ast::NodeId condition) {
-  if (!tree.contains(condition)) return false;
-  const auto& node = tree.node(condition);
-  if (node.kind == ast::SyntaxKind::IdentExpr) return true;
-  if (!isAdmittedPrimitiveBinary(tree, condition)) return false;
-  const ast::NodeId left(node.payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId right(node.payload.words[ast::kBinaryExprRhsWord]);
-  if (tree.node(left).kind != ast::SyntaxKind::BinaryExpr &&
-      tree.node(right).kind != ast::SyntaxKind::BinaryExpr) {
-    return true;
-  }
-  switch (static_cast<ast::BinaryOperatorKind>(node.payload.words[ast::kBinaryExprOpWord])) {
-    case ast::BinaryOperatorKind::Eq:
-    case ast::BinaryOperatorKind::Ne:
-    case ast::BinaryOperatorKind::Lt:
-    case ast::BinaryOperatorKind::Le:
-    case ast::BinaryOperatorKind::Gt:
-    case ast::BinaryOperatorKind::Ge:
-      return true;
-    default:
+  const bool method = declaration.kind == ast::SyntaxKind::MethodDecl;
+  const auto genericsWord =
+      method ? ast::kMethodDeclTypeParamsIdWord : ast::kFunctionDeclTypeParamsIdWord;
+  const auto parametersWord =
+      method ? ast::kMethodDeclParamsIdWord : ast::kFunctionDeclParamsIdWord;
+  if (tree.contains(ast::NodeId(declaration.payload.words[genericsWord]))) return false;
+  const ast::NodeId params(declaration.payload.words[parametersWord]);
+  if (!tree.contains(params)) return true;
+  const auto& list = tree.node(params);
+  const ast::NodeList parameters{list.payload.words[ast::kFunctionParameterListParamsFirstWord],
+                                 list.payload.words[ast::kFunctionParameterListParamsSizeWord]};
+  if (!tree.contains(parameters)) return false;
+  for (const auto parameter : tree.list(parameters)) {
+    const auto& param = tree.node(parameter);
+    if (param.kind != ast::SyntaxKind::FunctionParameterDecl) continue;
+    const ast::NodeId type(param.payload.words[ast::kFunctionParameterDeclTyWord]);
+    if (tree.contains(type) && (tree.node(type).kind == ast::SyntaxKind::ReferenceTypeExpr ||
+                                tree.node(type).kind == ast::SyntaxKind::UnionTypeExpr)) {
       return false;
+    }
   }
+  return true;
 }
 
-/// \brief Shape-matches a `while` loop that has an admitted semantic contract.
-///
-/// The condition is an identifier or an admitted primitive binary expression.
-/// A nested operand requires a comparison at the root of the condition.
-/// The body contains scalar-local or constant-index array writes and can end
-/// with `break;` or `continue;`.
-/// The checker and HIR validate the referenced local, operand types, and
-/// operator support.
-bool isAdmittedLoopStatement(const ast::Tree& tree, ast::NodeId whileStmt) {
-  if (!tree.contains(whileStmt) || tree.node(whileStmt).kind != ast::SyntaxKind::WhileStmt) {
-    return false;
-  }
-  const auto& loop = tree.node(whileStmt);
-  const ast::NodeId condition(loop.payload.words[ast::kWhileStmtCondWord]);
-  const ast::NodeId body(loop.payload.words[ast::kWhileStmtBodyWord]);
-  if (!isAdmittedWhileCondition(tree, condition)) return false;
-  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
-  const auto& block = tree.node(body);
-  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements)) return false;
-  const auto statementNodes = tree.list(statements);
-  bool hasWrite = false;
-  for (size_t index = 0; index < statementNodes.size(); ++index) {
-    if (isAdmittedLoopBodyWrite(tree, statementNodes[index], /*allowIndexedWrite=*/true)) {
-      hasWrite = true;
+bool isInitializedImmutableTarget(const checker::CheckerBoundModuleView& boundModule,
+                                  ast::NodeId target) {
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(target) || tree.node(target).kind != ast::SyntaxKind::IdentExpr) return false;
+  for (const auto& resolution : boundModule.bindings().nodeBindings()) {
+    if (resolution.node != target || !resolution.value.is<binder::BoundNameResolution>()) {
       continue;
     }
-    // A break/continue is admitted only as the trailing body statement.
-    if (index + 1 == statementNodes.size() &&
-        isAdmittedLoopBodyControlFlow(tree, statementNodes[index])) {
-      continue;
+    const auto& binding =
+        resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
+    if (binding.is<binder::CallableParameterBindingTarget>()) return true;
+    if (!binding.is<binder::OwnerLocalBindingTarget>()) continue;
+    const auto local = binding.get<binder::OwnerLocalBindingTarget>().binding;
+    for (const auto& entry : boundModule.definitions().ownerLocalBindings()) {
+      if (entry.binding != local || !entry.site.value().is<binder::PatternBindingSite>()) continue;
+      const auto introducer = entry.site.value().get<binder::PatternBindingSite>().introducer;
+      if (!tree.contains(introducer) ||
+          tree.node(introducer).kind != ast::SyntaxKind::VariableDeclarator ||
+          !tree.contains(
+              ast::NodeId(tree.node(introducer).payload.words[ast::kVariableDeclaratorInitWord]))) {
+        return false;
+      }
+      for (auto parent = tree.parentOf(introducer); tree.contains(parent);
+           parent = tree.parentOf(parent)) {
+        const auto& declaration = tree.node(parent);
+        if (declaration.kind != ast::SyntaxKind::LetStmt) continue;
+        const auto owner = tree.parentOf(parent);
+        if (tree.contains(owner) && tree.node(owner).kind == ast::SyntaxKind::ForStmt &&
+            ast::NodeId(tree.node(owner).payload.words[ast::kForStmtInitWord]) == parent) {
+          return false;
+        }
+        return static_cast<ast::BindingDeclarationKind>(
+                   declaration.payload.words[ast::kLetStmtKindWord]) !=
+               ast::BindingDeclarationKind::Mut;
+      }
+      return false;
     }
-    return false;
   }
-  return hasWrite;
+  return false;
 }
 
-/// \brief Shape-matches a `do { <body> } while (<cond>);` loop that has an
-/// admitted semantic contract.
-///
-/// The body and condition use the while-loop surface contract. The do-while
-/// loop evaluates its body before the condition.
-bool isAdmittedDoWhileStatement(const ast::Tree& tree, ast::NodeId doWhileStmt) {
-  if (!tree.contains(doWhileStmt) ||
-      tree.node(doWhileStmt).kind != ast::SyntaxKind::DoWhileStatement) {
-    return false;
-  }
-  const auto& loop = tree.node(doWhileStmt);
-  const ast::NodeId body(loop.payload.words[ast::kDoWhileStatementBodyWord]);
-  const ast::NodeId condition(loop.payload.words[ast::kDoWhileStatementCondWord]);
-  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
-  if (!isAdmittedWhileCondition(tree, condition)) return false;
-  const auto& block = tree.node(body);
-  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements)) return false;
-  const auto statementNodes = tree.list(statements);
-  bool hasWrite = false;
-  for (size_t index = 0; index < statementNodes.size(); ++index) {
-    if (isAdmittedLoopBodyWrite(tree, statementNodes[index], /*allowIndexedWrite=*/true)) {
-      hasWrite = true;
-      continue;
+bool isAdmittedLoopStatement(const checker::CheckerBoundModuleView& boundModule, ast::NodeId loop) {
+  const auto& tree = boundModule.tree();
+  const auto& syntax = tree.node(loop);
+  const bool forLoop = syntax.kind == ast::SyntaxKind::ForStmt;
+  const auto& words = syntax.payload.words;
+  const auto bodyWord = forLoop ? ast::kForStmtBodyWord
+                        : syntax.kind == ast::SyntaxKind::DoWhileStatement
+                            ? ast::kDoWhileStatementBodyWord
+                            : ast::kWhileStmtBodyWord;
+  const ast::NodeId body(words[bodyWord]);
+  if (!tree.contains(body)) return false;
+  if (forLoop) {
+    const ast::NodeId init(words[ast::kForStmtInitWord]);
+    if (tree.contains(init) && tree.node(init).kind != ast::SyntaxKind::LetStmt &&
+        (tree.node(init).kind != ast::SyntaxKind::ExpressionStatement ||
+         !isAdmittedExpressionStatement(boundModule, init))) {
+      return false;
     }
-    // A break/continue is admitted only as the trailing body statement.
-    if (index + 1 == statementNodes.size() &&
-        isAdmittedLoopBodyControlFlow(tree, statementNodes[index])) {
-      continue;
-    }
-    return false;
   }
-  return hasWrite;
-}
-
-/// \brief Shape-matches a C-style `for` loop that has an admitted semantic
-/// contract.
-///
-/// The admitted for-loop shape is a bounded slice:
-///   `for (let id = <literal>; <ident> <cmp> <literal>; <ident> = <binary>)
-///    { <body> }`
-///
-/// - `init` is a `let` declaration with exactly one declarator whose pattern is
-///   a bare identifier and whose initializer is a scalar literal.
-/// - `cond` is a binary comparison whose operands are each an identifier or a
-///   scalar literal, with at least one identifier operand. Which comparison
-///   operators are supported is a checker decision.
-/// - `update` is an assignment expression whose target is a bare identifier
-///   and whose value is an admitted primitive binary (arithmetic).
-/// - `body` is either an empty block or exactly one admitted loop-body write
-///   (an `<ident> = <ident | literal | admitted primitive binary>;` assignment
-///   that accumulates into a local declared outside the loop) optionally
-///   followed by one trailing unlabeled `break;` or `continue;`.
-///
-/// Structure only; the checker/HIR decide which local each write targets and
-/// which operators are supported. The loop desugars to `let id = <literal>;
-/// while (<ident> <cmp> <literal>) { <body> <ident> = <binary>; }` downstream.
-bool isAdmittedForStatement(const ast::Tree& tree, ast::NodeId forStmt) {
-  if (!tree.contains(forStmt) || tree.node(forStmt).kind != ast::SyntaxKind::ForStmt) {
-    return false;
-  }
-  const auto& loop = tree.node(forStmt);
-  const ast::NodeId init(loop.payload.words[ast::kForStmtInitWord]);
-  const ast::NodeId cond(loop.payload.words[ast::kForStmtCondWord]);
-  const ast::NodeId update(loop.payload.words[ast::kForStmtUpdateWord]);
-  const ast::NodeId body(loop.payload.words[ast::kForStmtBodyWord]);
-  // Init: let declaration with one declarator, identifier pattern, scalar
-  // literal initializer.
-  if (!tree.contains(init) || tree.node(init).kind != ast::SyntaxKind::LetStmt) return false;
-  const auto& letNode = tree.node(init);
-  if (static_cast<ast::BindingDeclarationKind>(letNode.payload.words[ast::kLetStmtKindWord]) !=
-      ast::BindingDeclarationKind::Let) {
-    return false;
-  }
-  const ast::NodeId declarations(letNode.payload.words[ast::kLetStmtDeclarationsWord]);
-  if (!tree.contains(declarations) ||
-      tree.node(declarations).kind != ast::SyntaxKind::VariableDeclaratorList) {
-    return false;
-  }
-  const ast::NodeList declarators{
-      tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsFirstWord],
-      tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsSizeWord]};
-  if (!tree.contains(declarators) || declarators.size != 1) return false;
-  const auto declarator = tree.list(declarators)[0];
-  if (!tree.contains(declarator) ||
-      tree.node(declarator).kind != ast::SyntaxKind::VariableDeclarator) {
-    return false;
-  }
-  const ast::NodeId pattern(
-      tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
-  const ast::NodeId initializer(
-      tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
-  if (!tree.contains(pattern) || tree.node(pattern).kind != ast::SyntaxKind::IdentifierPattern ||
-      !tree.contains(initializer) || !isScalarLiteral(tree.node(initializer).kind)) {
-    return false;
-  }
-  // Cond: binary comparison with identifier/literal operands, at least one
-  // identifier.
-  if (!tree.contains(cond) || tree.node(cond).kind != ast::SyntaxKind::BinaryExpr) return false;
-  const ast::NodeId condLeft(tree.node(cond).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId condRight(tree.node(cond).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(condLeft) || !tree.contains(condRight)) return false;
-  const bool condLeftIdent = tree.node(condLeft).kind == ast::SyntaxKind::IdentExpr;
-  const bool condRightIdent = tree.node(condRight).kind == ast::SyntaxKind::IdentExpr;
-  const bool condLeftOk = condLeftIdent || isScalarLiteral(tree.node(condLeft).kind);
-  const bool condRightOk = condRightIdent || isScalarLiteral(tree.node(condRight).kind);
-  if (!condLeftOk || !condRightOk || (!condLeftIdent && !condRightIdent)) return false;
-  // Update: assignment with identifier target and admitted primitive binary
-  // value.
-  if (!tree.contains(update) || tree.node(update).kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(
-          tree.node(update).payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId updateTarget(tree.node(update).payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId updateValue(tree.node(update).payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(updateTarget) || tree.node(updateTarget).kind != ast::SyntaxKind::IdentExpr ||
-      !tree.contains(updateValue) || !isAdmittedPrimitiveBinary(tree, updateValue)) {
-    return false;
-  }
-  // Body: an empty block, N admitted loop-body writes optionally followed by
-  // one trailing break/continue (labeled or unlabeled), or one if-guarded
-  // break followed by N admitted loop-body writes. The guarded break
-  // evaluates before the writes in source order, so it must lead the body.
-  // A break/continue is admitted only as the trailing body statement,
-  // matching the while-loop body slice.
-  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
-  const auto& block = tree.node(body);
-  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements)) return false;
-  if (statements.empty()) return true;
-  const auto statementNodes = tree.list(statements);
-  // Nested for-loop: the sole body statement is itself an admitted for-loop.
-  // This admits the outer loop of a nested accumulator shape; the inner loop
-  // is validated recursively by isAdmittedForStatement.
-  if (statements.size == 1) {
-    auto innerItem = statementItem(tree, statementNodes[0]);
-    if (innerItem != zc::none) {
-      ast::NodeId innerStmt;
-      ZC_IF_SOME(item, innerItem) { innerStmt = item; }
-      if (tree.node(innerStmt).kind == ast::SyntaxKind::ForStmt) {
-        return isAdmittedForStatement(tree, innerStmt);
+  const auto owner = enclosingCallable(tree, loop);
+  const bool returnsUnit =
+      tree.contains(owner) && isUnitType(tree, callableResult(tree.node(owner)));
+  const ast::NodeId update = forLoop ? ast::NodeId(words[ast::kForStmtUpdateWord]) : ast::NodeId{};
+  const bool updateEffect =
+      tree.contains(update) && tree.node(update).kind != ast::SyntaxKind::AssignmentExpr;
+  const bool checkWriteTargets = updateEffect || tree.node(body).kind != ast::SyntaxKind::BlockStmt;
+  const auto unsupported = [&](ast::NodeId node, auto&& self) -> bool {
+    const auto& item = tree.node(node);
+    if (item.kind == ast::SyntaxKind::UnsafeBlockExpr) return false;
+    if (isBarePlaceOperation(item)) return true;
+    if (returnsUnit && item.kind == ast::SyntaxKind::ReturnStmt) {
+      const ast::NodeId value(item.payload.words[ast::kReturnStmtValueWord]);
+      if (tree.contains(value) && isScalarLiteral(tree.node(value).kind) &&
+          tree.node(value).kind != ast::SyntaxKind::UnitLiteral) {
+        return true;
       }
     }
-  }
-  // If-guarded break leading the body: the remaining statements must all be
-  // admitted loop-body writes, and at least one write must follow the break.
-  // A body with only a guarded break has no accumulator to lower and fails
-  // closed here.
-  if (isAdmittedLoopBodyGuardedBreak(tree, statementNodes[0])) {
-    if (statements.size < 2) return false;
-    for (size_t i = 1; i < statements.size; ++i) {
-      if (!isAdmittedLoopBodyWrite(tree, statementNodes[i])) return false;
+    if (checkWriteTargets && item.kind == ast::SyntaxKind::AssignmentExpr &&
+        isInitializedImmutableTarget(
+            boundModule, ast::NodeId(item.payload.words[ast::kAssignmentExprLhsWord]))) {
+      return true;
     }
-    return true;
+    bool found = false;
+    ast::visitChildNodeIds(tree, item, [&](ast::NodeId child) {
+      if (!found) found = self(child, self);
+    });
+    return found;
+  };
+  return !unsupported(body, unsupported);
+}
+
+bool isStructuredLoopJump(const checker::CheckerBoundModuleView& boundModule, ast::NodeId node) {
+  const auto& tree = boundModule.tree();
+  for (const auto& transfer : boundModule.bindings().controlTransfers()) {
+    if (transfer.node != node) continue;
+    if (transfer.target.is<binder::LoopControlTarget>()) {
+      for (auto parent = tree.parentOf(node); tree.contains(parent);
+           parent = tree.parentOf(parent)) {
+        const auto kind = tree.node(parent).kind;
+        if (isStructuredLoop(kind)) return true;
+        if (kind == ast::SyntaxKind::ForInStatement) return false;
+      }
+    } else if (transfer.target.is<binder::ExplicitLabelControlTarget>()) {
+      const auto& target = transfer.target.get<binder::ExplicitLabelControlTarget>().label;
+      for (const auto& label : boundModule.bindings().labels()) {
+        if (label.identity == target) {
+          return label.target.value().is<binder::LoopLabelTarget>() &&
+                 tree.contains(label.statement) &&
+                 isStructuredLoop(tree.node(label.statement).kind);
+        }
+      }
+    }
+    return false;
   }
-  // Every statement except the last must be an admitted loop-body write.
-  for (size_t i = 0; i + 1 < statements.size; ++i) {
-    if (!isAdmittedLoopBodyWrite(tree, statementNodes[i])) return false;
-  }
-  // The last statement is either an admitted loop-body write or a trailing
-  // break/continue.
-  const auto lastStmt = statementNodes[statements.size - 1];
-  return isAdmittedLoopBodyWrite(tree, lastStmt) || isAdmittedLoopBodyControlFlow(tree, lastStmt);
+  return false;
 }
 
 /// \brief Structurally admits one `for (let id in [lit, ...]) { ... }` loop.
@@ -797,7 +590,7 @@ bool isAdmittedForInStatement(const ast::Tree& tree, ast::NodeId forInStmt) {
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
   if (!tree.contains(statements) || statements.size == 0) return false;
   for (const auto& stmt : tree.list(statements)) {
-    if (!isAdmittedLoopBodyWrite(tree, stmt)) return false;
+    if (!isAdmittedForInBodyWrite(tree, stmt)) return false;
   }
   return true;
 }
@@ -1086,16 +879,20 @@ const binder::VerifiedExportSurface& AdmittedBoundModule::bindingSurface() const
 SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     checker::CheckerBoundModuleView&& boundModule) {
   zc::Vector<SurfaceFailure> failures;
+  zc::Vector<SurfaceFailure> functionVoidReturns;
+  bool hasUnadmittedModuleExpression = false;
   uint32_t traversalOrdinal = 0;
   // Custom traversal that skips the interior of unsafe blocks: their tail
   // expression is admitted as the block's value, not as a standalone
   // expression statement.
+  const auto& tree = boundModule.tree();
   auto walk = [&](ast::NodeId nodeId, auto&& self) -> void {
-    const auto& syntax = boundModule.tree().node(nodeId);
+    const auto& syntax = tree.node(nodeId);
     ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership surface traversal overflow");
     const uint32_t ordinal = traversalOrdinal++;
     SurfaceSyntaxKind kind;
     bool rejected = false;
+    bool deferredVoidReturn = false;
     if (syntax.kind == ast::SyntaxKind::SpawnExpression) {
       kind = SurfaceSyntaxKind::Spawn;
       // Admit only the zero-modifier call form; every other spawn surface
@@ -1108,47 +905,46 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
                !isAdmittedMatchStatement(boundModule.tree(), nodeId)) {
       kind = SurfaceSyntaxKind::Match;
       rejected = true;
-    } else if ((syntax.kind == ast::SyntaxKind::WhileStmt &&
-                !isAdmittedLoopStatement(boundModule.tree(), nodeId)) ||
-               (syntax.kind == ast::SyntaxKind::ForStmt &&
-                !isAdmittedForStatement(boundModule.tree(), nodeId)) ||
-               (syntax.kind == ast::SyntaxKind::ForInStatement &&
-                !isAdmittedForInStatement(boundModule.tree(), nodeId)) ||
-               (syntax.kind == ast::SyntaxKind::DoWhileStatement &&
-                !isAdmittedDoWhileStatement(boundModule.tree(), nodeId))) {
+    } else if ((syntax.kind == ast::SyntaxKind::ForInStatement &&
+                !isAdmittedForInStatement(tree, nodeId)) ||
+               (isStructuredLoop(syntax.kind) && !isAdmittedLoopStatement(boundModule, nodeId))) {
       kind = SurfaceSyntaxKind::Loop;
       rejected = true;
-    } else if (syntax.kind == ast::SyntaxKind::BreakStmt ||
-               syntax.kind == ast::SyntaxKind::ContinueStatement) {
+    } else if ((syntax.kind == ast::SyntaxKind::BreakStmt ||
+                syntax.kind == ast::SyntaxKind::ContinueStatement) &&
+               !isStructuredLoopJump(boundModule, nodeId)) {
       kind = SurfaceSyntaxKind::LoopControl;
       rejected = true;
     } else if (syntax.kind == ast::SyntaxKind::LabeledStatement) {
-      const ast::NodeId labeledStmt(syntax.payload.words[ast::kLabeledStatementStatementWord]);
-      const bool wrapsAdmittedLoop =
-          boundModule.tree().contains(labeledStmt) &&
-          ((boundModule.tree().node(labeledStmt).kind == ast::SyntaxKind::WhileStmt &&
-            isAdmittedLoopStatement(boundModule.tree(), labeledStmt)) ||
-           (boundModule.tree().node(labeledStmt).kind == ast::SyntaxKind::ForStmt &&
-            isAdmittedForStatement(boundModule.tree(), labeledStmt)));
-      if (!wrapsAdmittedLoop) {
+      auto target = nodeId;
+      while (tree.contains(target) && tree.node(target).kind == ast::SyntaxKind::LabeledStatement) {
+        target = ast::NodeId(tree.node(target).payload.words[ast::kLabeledStatementStatementWord]);
+      }
+      if (!tree.contains(target) || !isStructuredLoop(tree.node(target).kind)) {
         kind = SurfaceSyntaxKind::Label;
         rejected = true;
       }
     } else if (syntax.kind == ast::SyntaxKind::ReturnStmt &&
-               !boundModule.tree().contains(
-                   ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]))) {
+               !tree.contains(ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]))) {
       kind = SurfaceSyntaxKind::VoidReturn;
-      rejected = true;
+      deferredVoidReturn = isCallableBodyReturn(tree, nodeId);
+      rejected = !deferredVoidReturn;
     } else if (syntax.kind == ast::SyntaxKind::ExpressionStatement &&
-               !isAdmittedExpressionStatement(boundModule.tree(), syntax)) {
+               !isAdmittedExpressionStatement(boundModule, nodeId)) {
       kind = SurfaceSyntaxKind::ExpressionStatement;
       rejected = true;
+      hasUnadmittedModuleExpression |= !hasBlockAncestor(tree, nodeId);
     }
-    if (rejected) {
+    if (rejected || deferredVoidReturn) {
       auto span = boundModule.parsedModule().spanFor(syntax.range);
       ZC_IREQUIRE(span != zc::none, "ownership surface syntax must retain a source span");
       ZC_IF_SOME(value, span) {
-        insertFailure(failures, SurfaceFailure{kind, value.clone(), ordinal});
+        auto failure = SurfaceFailure{kind, value.clone(), ordinal};
+        if (deferredVoidReturn) {
+          functionVoidReturns.add(zc::mv(failure));
+        } else {
+          insertFailure(failures, zc::mv(failure));
+        }
       }
     }
     // An admitted call-form spawn owns its inner call statement; skip the
@@ -1166,77 +962,13 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     // checked by the checker and lowered by a later slice. Matches the unsafe
     // block skip above.
     if (syntax.kind == ast::SyntaxKind::ScopeExpression) return;
-    // A labeled statement wrapping an admitted loop: traverse into the loop
-    // (which has its own body-skip suppression) and skip the label node.
-    if (syntax.kind == ast::SyntaxKind::LabeledStatement) {
-      const ast::NodeId labeledStmt(syntax.payload.words[ast::kLabeledStatementStatementWord]);
-      if (boundModule.tree().contains(labeledStmt)) {
-        const auto& labeled = boundModule.tree().node(labeledStmt);
-        if ((labeled.kind == ast::SyntaxKind::WhileStmt &&
-             isAdmittedLoopStatement(boundModule.tree(), labeledStmt)) ||
-            (labeled.kind == ast::SyntaxKind::ForStmt &&
-             isAdmittedForStatement(boundModule.tree(), labeledStmt))) {
-          self(labeledStmt, self);
-          return;
-        }
-      }
-    }
-    // An admitted while-loop body is validated by isAdmittedLoopStatement; skip
-    // the body block so its trailing break/continue is not rejected as
-    // LoopControl. The condition is still traversed.
-    if (syntax.kind == ast::SyntaxKind::WhileStmt &&
-        isAdmittedLoopStatement(boundModule.tree(), nodeId)) {
-      const ast::NodeId condition(syntax.payload.words[ast::kWhileStmtCondWord]);
-      if (boundModule.tree().contains(condition)) { self(condition, self); }
-      return;
-    }
-    // An admitted do-while loop body is validated by
-    // isAdmittedDoWhileStatement; skip the body block so its trailing
-    // break/continue is not rejected as LoopControl. The condition is still
-    // traversed.
-    if (syntax.kind == ast::SyntaxKind::DoWhileStatement &&
-        isAdmittedDoWhileStatement(boundModule.tree(), nodeId)) {
-      const ast::NodeId condition(syntax.payload.words[ast::kDoWhileStatementCondWord]);
-      if (boundModule.tree().contains(condition)) { self(condition, self); }
-      return;
-    }
-    // An admitted for-loop's init, cond, and update are traversed so their
-    // inner expressions are checked; the body (empty, one admitted loop-body
-    // write, or one nested admitted for-loop) is skipped, matching the
-    // while-loop traversal. A nested for-loop body has its own init/cond/
-    // update traversed recursively.
-    if (syntax.kind == ast::SyntaxKind::ForStmt &&
-        isAdmittedForStatement(boundModule.tree(), nodeId)) {
-      const ast::NodeId init(syntax.payload.words[ast::kForStmtInitWord]);
-      const ast::NodeId cond(syntax.payload.words[ast::kForStmtCondWord]);
-      const ast::NodeId update(syntax.payload.words[ast::kForStmtUpdateWord]);
-      if (boundModule.tree().contains(init)) { self(init, self); }
-      if (boundModule.tree().contains(cond)) { self(cond, self); }
-      if (boundModule.tree().contains(update)) { self(update, self); }
-      const ast::NodeId body(syntax.payload.words[ast::kForStmtBodyWord]);
-      if (boundModule.tree().contains(body) &&
-          boundModule.tree().node(body).kind == ast::SyntaxKind::BlockStmt) {
-        const auto& bodyBlock = boundModule.tree().node(body);
-        const ast::NodeList bodyStmts{bodyBlock.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                      bodyBlock.payload.words[ast::kBlockStmtStmtsSizeWord]};
-        if (boundModule.tree().contains(bodyStmts) && bodyStmts.size == 1) {
-          auto innerItem = statementItem(boundModule.tree(), boundModule.tree().list(bodyStmts)[0]);
-          if (innerItem != zc::none) {
-            ast::NodeId innerStmt;
-            ZC_IF_SOME(item, innerItem) { innerStmt = item; }
-            if (boundModule.tree().contains(innerStmt) &&
-                boundModule.tree().node(innerStmt).kind == ast::SyntaxKind::ForStmt) {
-              self(innerStmt, self);
-            }
-          }
-        }
-      }
-      return;
-    }
-    ast::visitChildNodeIds(boundModule.tree(), syntax,
-                           [&](ast::NodeId child) { self(child, self); });
+    ast::visitChildNodeIds(tree, syntax, [&](ast::NodeId child) { self(child, self); });
   };
-  walk(boundModule.tree().root(), walk);
+  walk(tree.root(), walk);
+  // Function-body admission applies to modules with an admitted initialization surface.
+  if (hasUnadmittedModuleExpression) {
+    for (auto& failure : functionVoidReturns) insertFailure(failures, zc::mv(failure));
+  }
   if (failures.size() != 0) {
     return SurfaceSourceRejected(zc::heap<SurfaceSourceRejected::Impl>(zc::mv(failures)));
   }

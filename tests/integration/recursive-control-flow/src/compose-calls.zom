@@ -1,0 +1,30 @@
+fn gcd(left: i32, right: i32) -> i32 {
+  mut a: i32 = left;
+  mut b: i32 = right;
+  while (b != 0) {
+    let remainder: i32 = a % b;
+    a = b;
+    b = remainder;
+  }
+  return a;
+}
+
+fn guarded(value: i32) -> i32 {
+  if (value == 0 || (10 / value > 1 && !(value < 0))) {
+    return 11;
+  }
+  return 2;
+}
+
+fn large(value: f64) -> bool {
+  return value > 1.0;
+}
+
+fn entry() -> i32 {
+  let scale: f64 = 2.5;
+  if (!large(scale)) {
+    return 0;
+  }
+  gcd(40, 15);
+  return gcd((5 + 3) * 6, 18) + guarded(0) + guarded(9);
+}

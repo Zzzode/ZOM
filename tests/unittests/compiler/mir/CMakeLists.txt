@@ -1,4 +1,2 @@
-add_ztest_unit_tests_from_directory(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  LIBRARIES driver
-)
+add_ztest_unit_test(built-mir-test built-mir-test.cc LIBRARIES driver)
+add_ztest_unit_test(recursive-mir-control-flow-test recursive-mir-control-flow-test.cc LIBRARIES driver)

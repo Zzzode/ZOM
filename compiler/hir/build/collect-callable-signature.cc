@@ -25,17 +25,19 @@ bool isUnitSemanticType(const type::SemanticTypeStore& store, identity::Semantic
                  .kind == type::semantic::PrimitiveKind::Unit;
 }
 
-zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignature(bool dynBody) {
+zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignature(
+    bool dynBody, bool recursiveBody) {
   const auto& signaturePtr = site.signature;
   const auto rootSlot = site.rootSlot;
   const bool isMethod = site.isMethod;
+  const bool hasReturnValue = !shape.isVoidBody && !recursiveBody;
   auto nodeTypeIndex = context.facts.nodeTypes().indexOf(shape.value);
   auto bodySpan = context.compactRange(tree.node(shape.body).range);
-  auto returnSpan = shape.isVoidBody ? zc::Maybe<ir::CompactSpan>(zc::none)
-                                     : context.compactRange(tree.node(shape.returnStatement).range);
-  auto valueSpan = shape.isVoidBody ? zc::Maybe<ir::CompactSpan>(zc::none)
-                                    : context.compactRange(tree.node(shape.value).range);
-  if ((!shape.isVoidBody &&
+  auto returnSpan = !hasReturnValue ? zc::Maybe<ir::CompactSpan>(zc::none)
+                                    : context.compactRange(tree.node(shape.returnStatement).range);
+  auto valueSpan = !hasReturnValue ? zc::Maybe<ir::CompactSpan>(zc::none)
+                                   : context.compactRange(tree.node(shape.value).range);
+  if ((hasReturnValue &&
        (nodeTypeIndex == zc::none || returnSpan == zc::none || valueSpan == zc::none)) ||
       bodySpan == zc::none) {
     return missingFact();
@@ -51,7 +53,7 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
   // A void body consumes no return-value node-type fact and continues on
   // its own branch before any read of this entry; non-void paths index the
   // verified return-value fact below.
-  if (!shape.isVoidBody) valueType = context.facts.nodeTypes().entries()[nodeTypeSlot].value;
+  if (hasReturnValue) valueType = context.facts.nodeTypes().entries()[nodeTypeSlot].value;
   if (!signature.payload.variant().is<checker::signature::CallableSignature>()) {
     return invalidFact();
   }
@@ -134,7 +136,7 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
                          coercion.value.destination == callable.success;
     }
   }
-  const bool successTypeValid = shape.isVoidBody || callable.success == valueType ||
+  const bool successTypeValid = !hasReturnValue || callable.success == valueType ||
                                 hasReturnErasure || shape.returnsErrorPropagateCall ||
                                 shape.returnsErrorUnwrapCall || shape.returnsAggregateConstruction;
   if (resolvedVisibility == zc::none || functionLinkage == zc::none ||
@@ -215,6 +217,52 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
   ZC_IF_SOME(value, returnSpan) { returnSpanValue = value; }
   ZC_IF_SOME(value, valueSpan) { valueSpanValue = value; }
   return zc::none;
+}
+
+bool HirBuildContext::isRecursiveBodyEligible(
+    const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
+    zc::Maybe<const checker::signature::SemanticSignature&> signature) const {
+  const auto& tree = bound.tree();
+  // The parser gives a bodyless function an empty block for AST traversal.
+  // Only a source block introduces executable statements.
+  if (tree.node(definition.node).kind == ast::SyntaxKind::FunctionDecl &&
+      static_cast<ast::FunctionBodyForm>(
+          tree.node(definition.node).payload.words[ast::kFunctionDeclBodyFormWord]) !=
+          ast::FunctionBodyForm::Block) {
+    return false;
+  }
+  if (signature == zc::none) return false;
+  const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+  if (!payload.is<checker::signature::CallableSignature>()) return false;
+  const auto& callable = payload.get<checker::signature::CallableSignature>();
+  if (callable.raises != zc::none || callable.abi != zc::none ||
+      !callable.genericParameters.empty() || !tree.contains(body) ||
+      tree.node(body).kind != ast::SyntaxKind::BlockStmt) {
+    return false;
+  }
+  for (const auto& parameter : callable.parameters) {
+    if (parameter.hasDefault) return false;
+  }
+  // Recursive function bodies do not create anonymous callable storage. The
+  // owning body declines before any separate closure body is materialized.
+  for (const auto& closure : bound.definitions().anonymousEntities()) {
+    ZC_IF_SOME(owner, closure.key.owner().definitionKey()) {
+      if (owner == definition.key) return false;
+    }
+  }
+  return true;
+}
+
+HirFactCollection HirBuildContext::CallableBodyCollector::collectRecursive() {
+  if (!context.isRecursiveBodyEligible(definition, shape.body, site.signature)) {
+    return unsupportedBody();
+  }
+  ZC_IF_SOME(failure, collectSignature(false, true)) { return zc::mv(failure); }
+  return publish(PendingFunctionShape{}, true);
+}
+
+HirFactCollection HirBuildContext::collectRecursiveBody(const CallableSite& site) {
+  return CallableBodyCollector(*this, site).collectRecursive();
 }
 
 HirFactCollection HirBuildContext::CallableBodyCollector::collectVoidBody() {

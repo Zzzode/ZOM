@@ -1,0 +1,40 @@
+[package]
+name = "recursive_control_flow"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "classify"
+path = "src/classify.zom"
+
+[[bin]]
+name = "skip_and_stop"
+path = "src/skip-and-stop.zom"
+
+[[bin]]
+name = "labeled_loops"
+path = "src/labeled-loops.zom"
+
+[[bin]]
+name = "compose_calls"
+path = "src/compose-calls.zom"
+
+[[bin]]
+name = "unit_and_init"
+path = "src/unit-and-init.zom"
+
+[[bin]]
+name = "aggregate_updates"
+path = "src/aggregate-updates.zom"
+
+[[bin]]
+name = "indexed_updates"
+path = "src/indexed-updates.zom"
+
+[[bin]]
+name = "reject_for_in"
+path = "src/reject-for-in.zom"
+
+[[bin]]
+name = "reject_unsafe_statements"
+path = "src/reject-unsafe-statements.zom"

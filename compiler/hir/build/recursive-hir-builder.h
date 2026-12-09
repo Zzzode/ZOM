@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#pragma once
+
+#include "compiler/hir/build/hir-build-context.h"
+#include "compiler/hir/build/hir-fn-builder.h"
+
+namespace zomlang::compiler::checker::dispatch {
+struct DispatchFact;
+}
+
+namespace zomlang::compiler::hir::detail {
+
+class HirBuildContext::RecursiveBodyBuilder final {
+public:
+  RecursiveBodyBuilder(HirBuildContext& context, PendingFunctionDeclaration& function,
+                       HirFnCtx& output);
+  HirFactCollection build();
+
+private:
+  struct Local final {
+    HirLocalId id;
+    identity::SemanticTypeId type;
+    bool mutableBinding;
+  };
+
+  // The checked projections this HIR can name directly are a field on a local
+  // or parameter, and an element of a fixed array local.
+  struct Place final {
+    zc::Maybe<Local> local;
+    zc::Maybe<const HirParameter&> parameter;
+    zc::Maybe<identity::DefId> field;
+    ast::NodeId index;
+    identity::SemanticTypeId type;
+    identity::SemanticTypeId baseType;
+  };
+
+  using StatementList = zc::Vector<HirNodeId>;
+
+  ir::CompactSpan span(ast::NodeId source) const;
+  identity::SemanticTypeId nodeType(ast::NodeId source) const;
+  identity::SemanticTypeId primitive(type::semantic::PrimitiveKind kind);
+  bool supportsValueType(identity::SemanticTypeId type) const;
+  bool isStruct(identity::DefId definition) const;
+  ast::NodeId child(ast::NodeId source, uint32_t word) const;
+  ast::NodeId unwrapStatement(ast::NodeId source) const;
+  zc::ArrayPtr<const ast::NodeId> blockItems(ast::NodeId block) const;
+  zc::Maybe<const checker::dispatch::DispatchFact&> dispatch(ast::NodeId source) const;
+
+  bool appendStatement(ast::NodeId source, StatementList& statements);
+  bool bindings(ast::NodeId source, StatementList& statements);
+  HirNodeId block(ast::NodeId source);
+  HirNodeId scopeStatement(ast::NodeId source, ast::NodeId body);
+  HirNodeId ifStatement(ast::NodeId source);
+  HirNodeId loop(ast::NodeId source);
+  HirNodeId loopJump(ast::NodeId source);
+  HirNodeId returnStatement(ast::NodeId source);
+  HirNodeId effect(ast::NodeId source);
+  HirNodeId write(ast::NodeId source);
+
+  HirNodeId expression(ast::NodeId source);
+  HirNodeId literal(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId constant(ast::NodeId source, identity::SemanticTypeId type,
+                     checker::checked::CanonicalConstValue value, ir::CompactSpan span);
+  HirNodeId binary(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId unary(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId conditional(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId aggregate(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId call(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId scopeExpression(ast::NodeId source, identity::SemanticTypeId type, bool isUnsafe);
+  zc::Maybe<Local> local(binder::OwnerLocalBindingId binding) const;
+  zc::Maybe<const HirParameter&> parameter(identity::CallableParameterId id) const;
+  zc::Maybe<Place> place(ast::NodeId source) const;
+  HirNodeId readPlace(ast::NodeId source, const Place& place, HirNodeId loweredIndex = {});
+  HirNodeId cachedIndex(const Local& cache, ir::CompactSpan sourceSpan);
+  bool appendArguments(const checker::checked::CheckedCallEnvelope& invocation,
+                       const checker::dispatch::DispatchFact& plan,
+                       zc::Vector<HirDirectCallArgument>& arguments);
+
+  HirBuildContext& context;
+  PendingFunctionDeclaration& function;
+  HirFnCtx& output;
+  const ast::Tree& tree;
+  const binder::ImmutableBindingMetadata& bindingsMetadata;
+  const checker::checked::VerifiedCheckedFacts& checked;
+  zc::HashMap<uint32_t, Local> locals;
+  zc::Vector<ast::NodeId> activeLoops;
+  uint32_t nextLocal = 1;
+};
+
+}  // namespace zomlang::compiler::hir::detail

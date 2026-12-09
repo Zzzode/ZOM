@@ -479,8 +479,10 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFac
                       }
                     }
                   }
-                  if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind) ||
-                      argumentTypeIndex == zc::none || literalIndex == zc::none ||
+                  if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind)) {
+                    return unsupportedBody();
+                  }
+                  if (argumentTypeIndex == zc::none || literalIndex == zc::none ||
                       argumentSpan == zc::none) {
                     return missingFact();
                   }
@@ -950,8 +952,10 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFac
           auto argumentTypeIndex = context.facts.nodeTypes().indexOf(argument);
           auto literalIndex = context.facts.literals().indexOf(argument);
           auto argumentSpan = context.compactRange(tree.node(argument).range);
-          if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind) ||
-              argumentTypeIndex == zc::none || literalIndex == zc::none ||
+          if (!tree.contains(argument) || !isScalarLiteral(tree.node(argument).kind)) {
+            return unsupportedBody();
+          }
+          if (argumentTypeIndex == zc::none || literalIndex == zc::none ||
               argumentSpan == zc::none) {
             return missingFact();
           }
@@ -1152,9 +1156,11 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectCallFac
             tree.node(ast::NodeId(
                           tree.node(argument).payload.words[ast::kMemberExpressionObjectWord]))
                     .kind == ast::SyntaxKind::ThisExpr;
-        if ((!isLiteralArgument && !isParameterArgument && !isEnumVariantArgument &&
-             !isReceiverFieldArgument) ||
-            argumentTypeIndex == zc::none || argumentKey == zc::none || argumentSpan == zc::none) {
+        if (!isLiteralArgument && !isParameterArgument && !isEnumVariantArgument &&
+            !isReceiverFieldArgument) {
+          return unsupportedBody();
+        }
+        if (argumentTypeIndex == zc::none || argumentKey == zc::none || argumentSpan == zc::none) {
           return missingFact();
         }
         if (isReceiverFieldArgument) {

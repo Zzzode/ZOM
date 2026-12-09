@@ -759,6 +759,27 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
   return zc::none;
 }
 
+bool isUpdateOperand(const ast::Tree& tree, ast::NodeId node) {
+  const auto parent = tree.parentOf(node);
+  if (!tree.contains(parent)) return false;
+  const auto& syntax = tree.node(parent);
+  if (syntax.kind == ast::SyntaxKind::UnaryExpression) {
+    const auto op =
+        static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
+    return (op == ast::UnaryOperatorKind::PreIncrement ||
+            op == ast::UnaryOperatorKind::PreDecrement) &&
+           ast::NodeId(syntax.payload.words[ast::kUnaryExpressionOperandWord]) == node;
+  }
+  if (syntax.kind == ast::SyntaxKind::PostfixExpression) {
+    const auto op =
+        static_cast<ast::PostfixOperatorKind>(syntax.payload.words[ast::kPostfixExpressionOpWord]);
+    return (op == ast::PostfixOperatorKind::Increment ||
+            op == ast::PostfixOperatorKind::Decrement) &&
+           ast::NodeId(syntax.payload.words[ast::kPostfixExpressionOperandWord]) == node;
+  }
+  return false;
+}
+
 bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference) {
   const auto binding = resolvedOwnerLocal(boundModule.bindings(), reference);
   if (binding == zc::none) return false;
@@ -772,141 +793,62 @@ bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId 
         tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
       return false;
     }
-    // A for-loop init local is implicitly mutable because the update clause
-    // writes to it. Check whether the binding's introducer is inside a
-    // ForStmt init slot before falling back to the LetStmt mutability.
-    bool forLoopInit = false;
-    ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
-      if (syntax.kind != ast::SyntaxKind::ForStmt) return;
-      const ast::NodeId init(syntax.payload.words[ast::kForStmtInitWord]);
-      if (!tree.contains(init) || tree.node(init).kind != ast::SyntaxKind::LetStmt) return;
-      const ast::NodeId declarations(tree.node(init).payload.words[ast::kLetStmtDeclarationsWord]);
-      if (tree.contains(declarations) && subtreeContains(tree, declarations, site.introducer)) {
-        forLoopInit = true;
+    for (auto parent = tree.parentOf(site.introducer); tree.contains(parent);
+         parent = tree.parentOf(parent)) {
+      const auto& declaration = tree.node(parent);
+      if (declaration.kind != ast::SyntaxKind::LetStmt) continue;
+      const auto enclosing = tree.parentOf(parent);
+      if (tree.contains(enclosing) && tree.node(enclosing).kind == ast::SyntaxKind::ForStmt &&
+          ast::NodeId(tree.node(enclosing).payload.words[ast::kForStmtInitWord]) == parent) {
+        // A for-loop init local is writable from its update clause.
+        return true;
       }
-    });
-    if (forLoopInit) return true;
-    bool mutableDeclaration = false;
-    ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
-      if (syntax.kind != ast::SyntaxKind::LetStmt) return;
-      const ast::NodeId declarations(syntax.payload.words[ast::kLetStmtDeclarationsWord]);
-      if (!tree.contains(declarations) || !subtreeContains(tree, declarations, site.introducer)) {
-        return;
-      }
-      mutableDeclaration =
-          static_cast<ast::BindingDeclarationKind>(syntax.payload.words[ast::kLetStmtKindWord]) ==
-          ast::BindingDeclarationKind::Mut;
-    });
-    return mutableDeclaration;
+      return static_cast<ast::BindingDeclarationKind>(
+                 declaration.payload.words[ast::kLetStmtKindWord]) ==
+             ast::BindingDeclarationKind::Mut;
+    }
+    return false;
   }
   return false;
 }
 
-// A compound assignment operator that desugars to a primitive binary write
-// (`x += 1` -> `x = x + 1`). The ten arithmetic, remainder, bitwise, and
-// shift compound operators are admitted; power, unsigned-shift, logical, and
-// null-coalescing compound operators stay unsupported in this slice.
-bool isAdmittedCompoundAssignment(ast::AssignmentOperatorKind op) noexcept {
-  switch (op) {
-    case ast::AssignmentOperatorKind::AddAssign:
-    case ast::AssignmentOperatorKind::SubAssign:
-    case ast::AssignmentOperatorKind::MulAssign:
-    case ast::AssignmentOperatorKind::DivAssign:
-    case ast::AssignmentOperatorKind::ModAssign:
-    case ast::AssignmentOperatorKind::BitAndAssign:
-    case ast::AssignmentOperatorKind::BitOrAssign:
-    case ast::AssignmentOperatorKind::BitXorAssign:
-    case ast::AssignmentOperatorKind::ShlAssign:
-    case ast::AssignmentOperatorKind::ShrAssign:
-      return true;
-    default:
-      return false;
-  }
-}
+namespace {
 
-// Structural predicate for a plain local write without the mutability conjunct:
-// the operator, identifier LHS, and scalar/reference/binary RHS shape. An
-// initializer-less immutable (let) binding shares this shape; whether such a
-// write is a first initialization or a rejected re-write is decided by the
-// LocalWriteRegistry, not by this predicate.
-bool isSimpleLocalWriteShape(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(assignment)) return false;
+ast::NodeId supportedWriteTarget(const ast::Tree& tree, ast::NodeId assignment) {
+  if (!tree.contains(assignment)) return {};
   const auto& syntax = tree.node(assignment);
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr) return false;
-  const auto writeOp =
+  if (syntax.kind != ast::SyntaxKind::AssignmentExpr) return {};
+  const auto operation =
       static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]);
-  // A compound assignment (`x += 1`) desugars to a binary write
-  // (`x = x + 1`); the target and value structural checks below are the
-  // same as a plain write.
-  const bool compoundWrite = isAdmittedCompoundAssignment(writeOp);
-  if (writeOp != ast::AssignmentOperatorKind::Assign && !compoundWrite) { return false; }
+  if (operation != ast::AssignmentOperatorKind::Assign &&
+      primitiveCompoundOperation(operation) == zc::none) {
+    return {};
+  }
   const ast::NodeId target(syntax.payload.words[ast::kAssignmentExprLhsWord]);
   const ast::NodeId value(syntax.payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
-  const auto valueKind = tree.node(value).kind;
-  const bool scalar =
-      valueKind == ast::SyntaxKind::NullLiteral || valueKind == ast::SyntaxKind::BoolLiteral ||
-      valueKind == ast::SyntaxKind::IntLiteral || valueKind == ast::SyntaxKind::FloatLiteralExpr ||
-      valueKind == ast::SyntaxKind::BigIntLiteral ||
-      valueKind == ast::SyntaxKind::StringLiteralExpr ||
-      valueKind == ast::SyntaxKind::UnitLiteral ||
-      valueKind == ast::SyntaxKind::CharacterLiteralExpr ||
-      valueKind == ast::SyntaxKind::NoSubstitutionTemplateLiteralExpr;
-  // A write value is a scalar literal, an identifier reference (a parameter or
-  // an earlier local, resolved downstream and lowered to a copy/move place-use),
-  // or a primitive binary operation whose operands each follow the same rule
-  // (each a scalar literal, an identifier reference, or a one-level nested
-  // binary with leaf operands and at least one identifier, with at least one
-  // reference). Every form keeps the write's target-type fact intact. Operator
-  // support is decided at the RHS binary's own production site; this structural
-  // check only admits the write shape.
-  const bool reference = valueKind == ast::SyntaxKind::IdentExpr;
-  bool binary = false;
-  // A compound assignment's RHS is the binary's second operand, not a nested
-  // binary, so binary values stay plain-assignment-only.
-  if (!compoundWrite && valueKind == ast::SyntaxKind::BinaryExpr) {
-    const auto operation = static_cast<ast::BinaryOperatorKind>(
-        tree.node(value).payload.words[ast::kBinaryExprOpWord]);
-    if (scalarComparisonOperation(operation) != zc::none ||
-        scalarArithmeticOperation(operation) != zc::none) {
-      const ast::NodeId binaryLeft(tree.node(value).payload.words[ast::kBinaryExprLhsWord]);
-      const ast::NodeId binaryRight(tree.node(value).payload.words[ast::kBinaryExprRhsWord]);
-      if (tree.contains(binaryLeft) && tree.contains(binaryRight)) {
-        auto isLeaf = [&](ast::NodeId operand) {
-          return tree.node(operand).kind == ast::SyntaxKind::IdentExpr ||
-                 isScalarLiteral(tree.node(operand).kind);
-        };
-        auto isNested = [&](ast::NodeId operand) {
-          if (tree.node(operand).kind != ast::SyntaxKind::BinaryExpr) return false;
-          const ast::NodeId innerLeft(tree.node(operand).payload.words[ast::kBinaryExprLhsWord]);
-          const ast::NodeId innerRight(tree.node(operand).payload.words[ast::kBinaryExprRhsWord]);
-          if (!tree.contains(innerLeft) || !tree.contains(innerRight)) return false;
-          const bool innerLeftIdent = tree.node(innerLeft).kind == ast::SyntaxKind::IdentExpr;
-          const bool innerRightIdent = tree.node(innerRight).kind == ast::SyntaxKind::IdentExpr;
-          return isLeaf(innerLeft) && isLeaf(innerRight) && (innerLeftIdent || innerRightIdent);
-        };
-        const bool leftIdent = tree.node(binaryLeft).kind == ast::SyntaxKind::IdentExpr;
-        const bool rightIdent = tree.node(binaryRight).kind == ast::SyntaxKind::IdentExpr;
-        const bool leftNested = isNested(binaryLeft);
-        const bool rightNested = isNested(binaryRight);
-        if (leftNested && rightNested) {
-          binary = false;
-        } else {
-          const bool leftOk =
-              leftIdent || isScalarLiteral(tree.node(binaryLeft).kind) || leftNested;
-          const bool rightOk =
-              rightIdent || isScalarLiteral(tree.node(binaryRight).kind) || rightNested;
-          binary = leftOk && rightOk && (leftIdent || rightIdent || leftNested || rightNested);
-        }
-      }
-    }
-  }
-  return scalar || reference || binary;
+  return tree.contains(target) && tree.contains(value) ? target : ast::NodeId();
 }
+
+bool isSimpleLocalWriteShape(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
+  const auto& tree = boundModule.tree();
+  const auto target = supportedWriteTarget(tree, assignment);
+  return tree.contains(target) && tree.node(target).kind == ast::SyntaxKind::IdentExpr;
+}
+
+ast::NodeId dotWriteObject(const ast::Tree& tree, ast::NodeId assignment) {
+  const auto target = supportedWriteTarget(tree, assignment);
+  if (!tree.contains(target) || tree.node(target).kind != ast::SyntaxKind::MemberExpression) {
+    return {};
+  }
+  const auto& member = tree.node(target);
+  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return {};
+  }
+  return ast::NodeId(member.payload.words[ast::kMemberExpressionObjectWord]);
+}
+
+}  // namespace
 
 // A plain local write to a mutable owner local: the structural shape plus the
 // existing mutability requirement. All current scalar-write call sites keep
@@ -1238,102 +1180,28 @@ LocalWriteRegistry buildLocalWriteRegistry(const CheckerBoundModuleView& boundMo
 bool isSimpleOwnerLocalFieldWrite(const CheckerBoundModuleView& boundModule,
                                   ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
-  if (!tree.contains(assignment)) return false;
-  const auto& syntax = tree.node(assignment);
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId target(syntax.payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId value(syntax.payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::MemberExpression) {
-    return false;
-  }
-  const auto& member = tree.node(target);
-  const ast::NodeId object(member.payload.words[ast::kMemberExpressionObjectWord]);
-  if (!tree.contains(object) || tree.node(object).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
-  const auto valueKind = tree.node(value).kind;
-  const bool scalar =
-      valueKind == ast::SyntaxKind::NullLiteral || valueKind == ast::SyntaxKind::BoolLiteral ||
-      valueKind == ast::SyntaxKind::IntLiteral || valueKind == ast::SyntaxKind::FloatLiteralExpr ||
-      valueKind == ast::SyntaxKind::BigIntLiteral ||
-      valueKind == ast::SyntaxKind::StringLiteralExpr ||
-      valueKind == ast::SyntaxKind::UnitLiteral ||
-      valueKind == ast::SyntaxKind::CharacterLiteralExpr ||
-      valueKind == ast::SyntaxKind::NoSubstitutionTemplateLiteralExpr;
-  return scalar && isMutableOwnerLocal(boundModule, object);
+  const auto base = dotWriteObject(tree, assignment);
+  return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
+         isMutableOwnerLocal(boundModule, base);
 }
 
-/// \brief Classifies `a[<const>] = <scalar literal>` on a mutable fixed-size
-/// array local inside a function body.
-///
-/// Structural only: the base must name a mutable owner local whose initializer
-/// is an array literal, the index must be an integer literal, and the written
-/// value must be a scalar literal. The body checker validates the element type
-/// and records the indexed place for the write.
 bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
-  if (!tree.contains(assignment)) return false;
-  const auto& syntax = tree.node(assignment);
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId target(syntax.payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId value(syntax.payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::IndexExpression) {
+  const auto target = supportedWriteTarget(tree, assignment);
+  if (!tree.contains(target) || tree.node(target).kind != ast::SyntaxKind::IndexExpression) {
     return false;
   }
   const auto& indexSyntax = tree.node(target);
   const ast::NodeId base(indexSyntax.payload.words[ast::kIndexExpressionObjectWord]);
   const ast::NodeId index(indexSyntax.payload.words[ast::kIndexExpressionIndexWord]);
-  if (!tree.contains(base) || tree.node(base).kind != ast::SyntaxKind::IdentExpr ||
-      !tree.contains(index) || tree.node(index).kind != ast::SyntaxKind::IntLiteral) {
-    return false;
-  }
-  return isScalarLiteral(tree.node(value).kind) && isMutableOwnerLocal(boundModule, base);
+  return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
+         tree.contains(index) && isMutableOwnerLocal(boundModule, base);
 }
 
-/// \brief Classifies `this.<field> = <scalar literal>` inside a method body.
-/// Structural only: whether the enclosing method's receiver is mutable is
-/// authorized against the callable signature at fact production, so a write
-/// through a shared receiver drains there instead of being admitted here.
 bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
-  if (!tree.contains(assignment)) return false;
-  const auto& syntax = tree.node(assignment);
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId target(syntax.payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId value(syntax.payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::MemberExpression) {
-    return false;
-  }
-  const auto& member = tree.node(target);
-  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
-      ast::MemberAccessKind::Dot) {
-    return false;
-  }
-  const ast::NodeId object(member.payload.words[ast::kMemberExpressionObjectWord]);
-  if (!tree.contains(object) || tree.node(object).kind != ast::SyntaxKind::ThisExpr) {
-    return false;
-  }
-  // The written value is a scalar literal or an identifier reference (an
-  // ordinary parameter or owner local, resolved and type-checked downstream at
-  // the production site). Structure only; the checker decides whether the
-  // reference is in scope and matches the field type.
-  return isScalarLiteral(tree.node(value).kind) ||
-         tree.node(value).kind == ast::SyntaxKind::IdentExpr;
+  const auto receiver = dotWriteObject(tree, assignment);
+  return tree.contains(receiver) && tree.node(receiver).kind == ast::SyntaxKind::ThisExpr;
 }
 
 bool isSimpleRawPointerWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {

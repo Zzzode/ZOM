@@ -1,10 +1,1 @@
-// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/impl_trait_method_body_capability_neg_49.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// HIR rejects the impl method body that binds a receiver field to a local
-// before returning it. The capability diagnostic covers the owning method
-// declaration.
-
-// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
-// CHECK-LITERAL:   --> conformance/09-interfaces/impl_trait_method_body_capability_neg_49.zom:8:5
-// CHECK-LITERAL: 1 error generated.
+// RUN: cd %corpus && %zomc compile --check 09-interfaces/impl_trait_method_body_capability_neg_49.zom

@@ -1,0 +1,19 @@
+fn entry() -> i32 {
+  mut sum: i32 = 0;
+  outer: scan: for (let row: i32 = 0; row < 5; row = row + 1) {
+    mut column: i32 = 0;
+    while (column < 4) {
+      column += 1;
+      if (row == 2) {
+        continue outer;
+      }
+      if (row == 4) {
+        do {
+          break scan;
+        } while (column < 4);
+      }
+      sum += row + column;
+    }
+  }
+  return sum;
+}

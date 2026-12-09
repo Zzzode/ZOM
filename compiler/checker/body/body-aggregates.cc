@@ -26,6 +26,15 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
   auto shape = readIndexShape(input, site.node, nodeTypes.asPtr());
   if (shape == zc::none) return rejectUnsupported(site);
   auto& value = ZC_ASSERT_NONNULL(shape);
+  if (isUpdateOperand(syntaxTree, site.node)) {
+    const auto collection = lookupTypeData(input, value.collectionType);
+    if (collection == zc::none ||
+        !ZC_ASSERT_NONNULL(collection).is<type::semantic::FixedArrayTypeData>() ||
+        !isMutableOwnerLocal(input.boundModule, value.baseNode)) {
+      return rejectUnsupported(site);
+    }
+    value.writing = true;
+  }
   auto evidence = value.writing ? zc::none : copyEvidence(input, value.elementType);
   if (!value.writing && evidence == zc::none) return rejectUnsupported(site);
   auto receiverType = value.collectionType;

@@ -14,7 +14,7 @@ void LoopContextStack::pop() noexcept {
   contexts.removeLast();
 }
 
-const LoopContext& LoopContextStack::atDepth(size_t depth) const {
+LoopContext& LoopContextStack::atDepth(size_t depth) {
   ZC_IREQUIRE(depth < contexts.size(), "loop exit target must be active");
   return contexts[contexts.size() - 1 - depth];
 }

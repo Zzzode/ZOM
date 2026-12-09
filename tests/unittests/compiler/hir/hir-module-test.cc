@@ -3657,22 +3657,17 @@ ZC_TEST("HIR pipeline lowers a shared-receiver method with a scalar local return
   }
 }
 
-ZC_TEST("HIR pipeline drains a mutating-receiver method with a scalar local as ZOM4099") {
-  // A scalar let in a mutating-receiver method without an admitted
-  // receiver-field write is well-formed source the lowering does not emit; the
-  // owning definition must surface the capability diagnostic rather than an
-  // invariant.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR lowers a scalar local in a mutating-receiver method") {
+  HirPipelineFixture fixture(
       "struct Cell { value: i32, mutating fn answer(this) -> i32 { let x = 42; return x; } }\n"
       "fn entry() -> i32 { mut cell = Cell { value: 0 }; return cell.answer(); }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 2);
+  const auto& method = module.functions()[0];
+  ZC_REQUIRE(method.receiver != zc::none);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(method.body));
+  ZC_REQUIRE(body.statements.size() == 2);
+  ZC_EXPECT(module.locals(body.statements[0]) != zc::none);
 }
 
 ZC_TEST("HIR reports an unclassified method body at its owning declaration") {
@@ -3684,7 +3679,8 @@ ZC_TEST("HIR reports an unclassified method body at its owning declaration") {
       "interface Read { fn read(this) -> i32; }\n"
       "struct Cell { value: i32, }\n"
       "impl Read for Cell {\n  "_zc;
-  constexpr auto declaration = "fn read(this) -> i32 { let local = this.value; return local; }"_zc;
+  constexpr auto declaration =
+      "fn read(this) -> i32 { let local = this.value; return local as i32; }"_zc;
   const auto source = zc::str(prefix, declaration, "\n}\n"_zc);
   ZC_EXPECT(!HirPipelineFixture::prepareCheckedSession(session, source));
   ZC_REQUIRE(session.finalizeDiagnostics());
@@ -3876,21 +3872,15 @@ ZC_TEST("HIR pipeline lowers a mutating-receiver method receiver-field arithmeti
   ZC_EXPECT(session.getVerifiedHirModules().size() > 0);
 }
 
-ZC_TEST("HIR pipeline drains a mutating-receiver method parameter arithmetic as ZOM4099") {
-  // Parameter arithmetic on a mutating receiver is well-formed source the
-  // current lowering does not emit; the owning method drains with the
-  // capability diagnostic rather than an invariant.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR lowers parameter arithmetic in a mutating-receiver method") {
+  HirPipelineFixture fixture(
       "struct Cell { value: i32, mutating fn increment(this, x: i32) -> i32 { return x + 1; } }\n"
       "fn entry() -> i32 { mut cell = Cell { value: 0 }; return cell.increment(41); }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  const auto& addition = module.primitiveBinaryOperations()[0];
+  ZC_EXPECT(addition.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(module.parameterReferences(addition.left) != zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers a shared-receiver method self-call return") {
@@ -3966,21 +3956,16 @@ ZC_TEST("HIR pipeline lowers a shared-receiver method self-call return") {
   }
 }
 
-ZC_TEST("HIR pipeline drains a mutating-receiver method conditional as ZOM4099") {
-  // An if/else conditional in a mutating-receiver method is well-formed source
-  // the lowering does not emit; the owning definition drains as ZOM4099.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR lowers a statement-level conditional in a mutating-receiver method") {
+  HirPipelineFixture fixture(
       "struct Cell { value: i32, mutating fn choose(this, flag: bool) -> i32 {"
       " if (flag) { return 42; } else { return 0; } } }\n"
       "fn entry() -> i32 { mut cell = Cell { value: 0 }; return cell.choose(true); }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& branch = module.ifStatements()[0];
+  ZC_EXPECT(module.blocks(branch.thenBlock) != zc::none);
+  ZC_EXPECT(module.blocks(branch.elseBlock) != zc::none);
 }
 
 ZC_TEST("HIR pipeline preserves an identity dyn-to-dyn return") {
@@ -6507,19 +6492,14 @@ ZC_TEST("HIR pipeline keeps the literal operand on the left when written there")
   ZC_EXPECT(!binary.isUnaryDesugar);
 }
 
-ZC_TEST("HIR pipeline drains a return-position comparison over a parameter") {
-  // The trailing-binary rail resolves its operands against the leading `let`
-  // bindings and scalar literals. A parameter operand has no carrier on that
-  // rail, so the definition stays on the per-definition capability drain.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn below(a: i32) -> bool { let x: i32 = 2; return a < x; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+ZC_TEST("HIR lowers a return-position comparison of a parameter and a local") {
+  HirPipelineFixture fixture("fn below(a: i32) -> bool { let x: i32 = 2; return a < x; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  const auto& comparison = module.primitiveBinaryOperations()[0];
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  ZC_EXPECT(module.parameterReferences(comparison.left) != zc::none);
+  ZC_EXPECT(module.localReferences(comparison.right) != zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers a two-local return-position binary") {
@@ -6563,21 +6543,13 @@ ZC_TEST("HIR pipeline lowers a two-local return-position comparison") {
   ZC_REQUIRE(module.localReferences().size() == 2);
 }
 
-ZC_TEST("HIR pipeline drains a literal-literal trailing binary") {
-  // A trailing binary over two literals has no operand-type anchor in return
-  // position: the body checker folds it to a constant instead of emitting the
-  // call fact the trailing-binary rail resolves. It must stay a capability
-  // drain, never become a construction invariant.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn fold() -> i32 { let a: i32 = 1; return 40 + 2; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+ZC_TEST("HIR lowers a trailing binary over two literals") {
+  HirPipelineFixture fixture("fn fold() -> i32 { let a: i32 = 1; return 40 + 2; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  const auto& addition = module.primitiveBinaryOperations()[0];
+  ZC_EXPECT(module.expressions(addition.left) != zc::none);
+  ZC_EXPECT(module.expressions(addition.right) != zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers an unannotated literal binary binding") {
@@ -6684,22 +6656,12 @@ ZC_TEST("HIR pipeline folds a logical-not over a bool literal binding") {
   ZC_REQUIRE(builtMir.size() == 1);
 }
 
-ZC_TEST("HIR pipeline drains a return of a parameter beside a local as ZOM4099") {
-  // `let x = 1; return a;` returns a parameter, not the declared local. The
-  // return-local shape anchors on `a` while the declarator declares `x`, and the
-  // builder resolves only owner-local bindings, so the definition must drain as
-  // the per-definition capability code instead of reaching a construction
-  // invariant that no local binding can satisfy.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn f(a: i32) -> i32 { let x = 1; return a; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+ZC_TEST("HIR resolves a returned parameter beside a local declaration") {
+  HirPipelineFixture fixture("fn f(a: i32) -> i32 { let x = 1; return a; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.locals().size() == 1);
+  ZC_REQUIRE(module.returns().size() == 1);
+  ZC_EXPECT(module.parameterReferences(module.returns()[0].value) != zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers a two-field struct-literal arithmetic return") {
@@ -7157,38 +7119,24 @@ ZC_TEST("HIR pipeline lowers a return inside a sole nested block") {
   ZC_IF_SOME(mirFunction, lowered) { ZC_EXPECT(mirFunction.blocks.size() == 1); }
 }
 
-ZC_TEST("HIR pipeline drains a nested block beside a sibling statement as ZOM4099") {
-  // `let a = 1; { return 41; }` mixes a nested block with a sibling leading
-  // statement. Only a body whose sole statement is a nested block is
-  // transparently unwrapped; this mixed shape stays unclaimed and drains at
-  // the capability boundary rather than guessing which scope owns the
-  // sibling binding.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn entry() -> i32 { let a = 1; { return 41; } }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
+ZC_TEST("HIR retains a nested block beside a local declaration") {
+  HirPipelineFixture fixture("fn entry() -> i32 { let a = 1; { return 41; } }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.scopeStatements().size() == 1);
+  const auto& scope = module.scopeStatements()[0];
+  ZC_REQUIRE(scope.statements.size() == 1);
+  ZC_EXPECT(module.returns(scope.statements[0]) != zc::none);
 }
 
-ZC_TEST("HIR pipeline drains a nested binary return over a written local as ZOM4099") {
-  // `mut s = 1; s = 2; return 1 + 2 + s;` combines a trailing write with a
-  // binary whose operand is itself a nested binary. The admitted write-plus-
-  // binary rail models flat leaf operands only, so the definition drains as
-  // the capability code rather than building a body the lowering cannot
-  // place.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn entry() -> i32 { mut s = 1; s = 2; return 1 + 2 + s; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
+ZC_TEST("HIR lowers a nested binary return after a local write") {
+  HirPipelineFixture fixture("fn entry() -> i32 { mut s = 1; s = 2; return 1 + 2 + s; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.localWrites().size() == 1);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& sum = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.returns()[0].value));
+  ZC_EXPECT(module.primitiveBinaryOperations(sum.left) != zc::none);
+  const auto& reference = ZC_REQUIRE_NONNULL(module.localReferences(sum.right));
+  ZC_EXPECT(reference.local == module.localWrites()[0].local);
 }
 
 ZC_TEST("HIR pipeline lowers a benign unsafe block wrapping a trailing literal return") {
@@ -8212,39 +8160,28 @@ ZC_TEST("HIR pipeline lowers a generic nominal aggregate field projection") {
   ZC_REQUIRE(fixture.compilerSession().getOwnershipCheckedMirModules().size() == 1);
 }
 
-// A non-integer aggregate field keeps its HIR capability drain after the i64
-// carrier widening; the checker accepts the f64 literal, so this proves the
-// rejection originates in the HIR field-return carrier gate, not the checker.
-ZC_TEST("HIR pipeline drains a generic nominal with an f64 field as unsupported") {
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR lowers a struct with an f64 field") {
+  HirPipelineFixture fixture(
       "struct BoxF { handle: f64, }\n"
       "fn entry() -> f64 { let box = BoxF { handle: 7.0 }; return box.handle; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.aggregates().size() == 1);
+  ZC_REQUIRE(module.aggregates()[0].evaluatedElements.size() == 1);
+  const auto& field = module.aggregates()[0].evaluatedElements[0];
+  const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(field.expression));
+  ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Float);
 }
 
-// A non-literal aggregate element keeps its checker pre-pass drain: identifier
-// node-type facts are main-loop productions, so the struct-literal pre-pass
-// rejects the shape before any HIR literal-fact contract is reached.
-ZC_TEST("HIR pipeline drains a non-literal aggregate element in the checker pre-pass") {
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR lowers a struct field initialized from a local") {
+  HirPipelineFixture fixture(
       "struct Box64 { handle: i64, }\n"
       "fn entry() -> i64 { let value: i64 = 7; let box = Box64 { handle: value }; "
       "return box.handle; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.aggregates().size() == 1);
+  ZC_REQUIRE(module.aggregates()[0].evaluatedElements.size() == 1);
+  const auto& field = module.aggregates()[0].evaluatedElements[0];
+  ZC_EXPECT(module.localReferences(field.expression) != zc::none);
 }
 
 // A generic method call on an instantiated nominal keeps its method-capability

@@ -27,6 +27,13 @@
 
 namespace zomlang::compiler::hir::detail {
 
+bool isUnsupportedBody(const HirBuildResult& result) {
+  if (!result.isCapabilityRejected()) return false;
+  const auto failures = result.capabilityFailures().facts();
+  return failures.size() == 1 &&
+         failures[0].kind() == ir::IrFailureKind::UnsupportedSourceConstruct;
+}
+
 namespace {
 
 template <typename Records, typename Key>
@@ -709,13 +716,8 @@ HirFactCollection HirBuildContext::collect() {
   }
 
   const auto definitionInventory = binder::DefinitionInventory::collect(bound.tree());
-  // A bodied inherent method is admitted through semantic HIR only when it is a
-  // shared/mutable-receiver method whose body is the single flat scalar-literal
-  // return; that body never observes `this`. Every other method body shape
-  // (`this` reads, parameters, calls, locals, control flow, move/static
-  // receivers) stays a per-definition capability rejection (ZOM4099). Receiver
-  // calls from a caller keep their more specific drains, so only bodies the
-  // checker accepts reach this rail.
+  // Admit method headers with supported receiver passing modes. Body lowering
+  // uses the verified signature and the checked facts for each statement.
   const auto methodReceiverIsBorrowed = [&](identity::DefId method) -> bool {
     const auto signature = lookupSignature(method);
     if (signature == zc::none) return false;
@@ -730,10 +732,8 @@ HirFactCollection HirBuildContext::collect() {
     return mode == checker::signature::ReceiverMode::Shared ||
            mode == checker::signature::ReceiverMode::Mutable;
   };
-  // A Move-receiver method is consumed by value rather than borrowed, so it is
-  // admitted through a separate predicate; its body must still match one of the
-  // recognized return shapes. Sharing the raises/ABI gates keeps the admission
-  // surface identical apart from the receiver passing mode.
+  // A Move receiver is consumed by value and uses the same raises and ABI
+  // restrictions as borrowed receivers.
   const auto methodReceiverIsMove = [&](identity::DefId method) -> bool {
     const auto signature = lookupSignature(method);
     if (signature == zc::none) return false;
@@ -763,14 +763,7 @@ HirFactCollection HirBuildContext::collect() {
     if (!isMethod && !isDestructor) { continue; }
     if (!hasExecutableBody(definition, bound.definitions())) { continue; }
     const auto& tree = bound.tree();
-    // A bodied method (inherent or impl-supplied) is admitted through semantic
-    // HIR only when it is a shared/mutable-receiver method whose body is a
-    // recognized return shape. The signature is published upstream so
-    // coherence observes the complete impl; only the body is capability-gated
-    // here. Every other method body shape stays a per-definition capability
-    // rejection (ZOM4099). A destructor is admitted when its body is the
-    // canonical empty shape (`deinit() { }`); it has no receiver and no
-    // ordinary parameters, so the receiver-borrowed gate does not apply.
+    // Executable methods use the receiver modes admitted by the checker.
     const auto expectedNodeKind =
         isDestructor ? ast::SyntaxKind::DestructorDecl : ast::SyntaxKind::MethodDecl;
     auto methodShape = tree.contains(definition.node)
@@ -782,13 +775,12 @@ HirFactCollection HirBuildContext::collect() {
     // it before that branch runs.
     bool isCombinedTaskBody = false;
     ZC_IF_SOME(shape, methodShape) { isCombinedTaskBody = shape.isCombinedTaskSpawnJoin; }
-    const bool admitted =
-        tree.contains(definition.node) && tree.node(definition.node).kind == expectedNodeKind &&
-        definition.site.value().is<binder::DeclarationDefinitionSite>() &&
-        (methodShape != zc::none || dynCarrierOwners.contains(definition.definition)) &&
-        (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
-         methodReceiverIsMove(definition.definition) || isImplMethod(definition) ||
-         isCombinedTaskBody);
+    const bool admitted = tree.contains(definition.node) &&
+                          tree.node(definition.node).kind == expectedNodeKind &&
+                          definition.site.value().is<binder::DeclarationDefinitionSite>() &&
+                          (isDestructor || methodReceiverIsBorrowed(definition.definition) ||
+                           methodReceiverIsMove(definition.definition) ||
+                           isImplMethod(definition) || isCombinedTaskBody);
     if (!admitted) {
       return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
                                                      ir::IrFailureKind::UnsupportedSourceConstruct,
@@ -1007,18 +999,26 @@ HirFactCollection HirBuildContext::collect() {
         continue;
       }
       auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
+      const auto collectRecursive = [&] {
+        FunctionReturnShape sourceBody;
+        sourceBody.body = ast::NodeId(
+            tree.node(definition.node)
+                .payload.words[isMethod ? ast::kMethodDeclBodyWord : ast::kFunctionDeclBodyWord]);
+        return collectRecursiveBody(
+            {definition, sourceBody, signaturePtr, ordinal, rootSlot, isMethod});
+      };
       // An inherent member has no module-scope signature root (its root
       // authorization belongs to the enclosing nominal), so only an ordinary
       // function requires one.
-      // A body the checker accepted but no lowering shape recognizes is an
-      // admission/lowering drift: drain it as a user capability rejection
-      // (ZOM4099) instead of an internal missing-fact incident. A missing
-      // signature or root remains an internal invariant.
       if (bodyShape == zc::none) {
-        // No expression has been established as the unsupported construct.
-        return rejectHirCapability<HirModuleCandidate>(
-            definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-            definition.source.clone());
+        if (!isMethod && rootPosition == zc::none) {
+          return rejectHirCapability<HirModuleCandidate>(
+              definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+              definition.source.clone());
+        }
+        auto collected = collectRecursive();
+        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+        continue;
       }
       if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -1041,8 +1041,23 @@ HirFactCollection HirBuildContext::collect() {
         }
       }
       const CallableSite callableSite{definition, shape, signaturePtr, ordinal, rootSlot, isMethod};
+      const auto taskCount = loweredTaskCalls.size();
+      const auto functionCount = pendingFunctions.size();
+      const auto sequentialCount = sequentialCallDefinitions.size();
       auto collected = collectCallable(callableSite);
-      if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+      if (collected.is<HirBuildResult>()) {
+        auto rejection = zc::mv(collected).get<HirBuildResult>();
+        // A syntactic match can still decline a body with unsupported operand
+        // placement. Preserve its diagnostic if recursive lowering also fails.
+        if (!isUnsupportedBody(rejection) || taskCount != loweredTaskCalls.size() ||
+            functionCount != pendingFunctions.size() ||
+            sequentialCount != sequentialCallDefinitions.size()) {
+          return rejection;
+        }
+        auto recursive = collectRecursive();
+        if (recursive.is<HirBuildResult>()) return rejection;
+        pendingFunctions.back().priorBodyRejection = zc::mv(rejection).takeCapabilityFailures();
+      }
       continue;
     }
     if (definition.record.kind() != identity::DefinitionKind::Static &&

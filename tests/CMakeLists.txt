@@ -563,10 +563,14 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-number-dot-consumer/Zom.toml::reject_number_dot_consumer::reject_number_dot_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-struct-update-consumer/Zom.toml::reject_struct_update_consumer::reject_struct_update_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-for-break-only-consumer/Zom.toml::reject_for_break_only_consumer::reject_for_break_only_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-unsafe-block-consumer/Zom.toml::reject_unsafe_block_consumer::reject_unsafe_block_consumer"
+      --reject-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in"
+      --reject-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_unsafe_statements"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-closure-consumer/Zom.toml::reject_closure_consumer::reject_closure_consumer"
       --reject-case
@@ -1121,6 +1125,20 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/scope-mixed-position-consumer/Zom.toml::scope_mixed_position_consumer::scope_mixed_position_consumer::3"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/imported-type-import-consumer/Zom.toml::imported_type_import_consumer::imported_type_import_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::classify::22"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::skip_and_stop::24"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::labeled_loops::46"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::compose_calls::19"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::unit_and_init::23"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::aggregate_updates::26"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::indexed_updates::63"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

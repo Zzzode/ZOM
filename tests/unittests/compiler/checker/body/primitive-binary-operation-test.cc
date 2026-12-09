@@ -5,7 +5,6 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
-#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/operator-kind.h"
 #include "tests/unittests/compiler/checker/body/primitive-binary-test-fixture.h"
 
@@ -783,40 +782,28 @@ ZC_TEST("LocalWrite.EmitsBinaryWriteValueCallFact") {
   for (const auto& entry : facts.literals().entries()) { ZC_EXPECT(entry.key != writeValueNode); }
 }
 
-ZC_TEST("LocalWrite.RejectsCallValueWriteAtSurfaceAdmission") {
-  // A write whose RHS is a call (`x = g()`) is not a scalar literal or an
-  // identifier reference, so it is not an admitted mutable-local write shape and
-  // the whole function body fails ownership surface admission. Only literal and
-  // identifier write values are admitted in this slice.
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  constexpr zc::StringPtr source =
-      "fn g() -> i32 { return 0; }\n"
-      "fn f() -> i32 { mut x: i32 = 0; x = g(); return x; }\n"_zc;
-  auto registry = packageFixture::targetRegistry();
-  auto input = driver::VerifiedPackageSessionInput::from(
-      packageFixture::compilationRequest(registry),
-      packageFixture::verifiedTargetSelection(registry),
-      packageFixture::verifiedTargetSelection(registry),
-      packageFixture::resolution(session.getPackageResolutionMemoryResource(), source),
-      packageFixture::resolvedSnapshots(source));
-  ZC_REQUIRE(input != zc::none);
-  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-  driver::core_library_test::installCoreSources(session);
-  const auto roots = session.getFinalizedCompilationRoots();
-  ZC_REQUIRE(roots.size() == 1);
-  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-  ZC_REQUIRE(session.parseSources());
-  ZC_REQUIRE(session.bindSources());
-  ZC_REQUIRE(!session.hasDiagnosticErrors());
-  auto identityAuthority = session.materializeCheckerIdentityAuthority();
-  ZC_REQUIRE(identityAuthority != zc::none);
-  const auto& identities = ZC_REQUIRE_NONNULL(identityAuthority);
-  const auto& userBound = driver::core_library_test::soleUserBoundModule(identities);
-  auto admission = ownership::SurfaceAdmissionBuilder::admit(userBound.retain());
-  ZC_EXPECT(admission.is<ownership::SurfaceSourceRejected>());
+ZC_TEST("LocalWrite.EmitsDirectCallWriteValueFact") {
+  PrimitiveBinaryFixture fixture(
+      "fn g() -> i32 { return 7; }\n"
+      "fn f() -> i32 { mut x: i32 = 0; x = g(); return x; }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+
+  const auto& tree = fixture.tree();
+  ast::NodeId assignmentNode;
+  ast::NodeId writeValueNode;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind != ast::SyntaxKind::AssignmentExpr) return;
+    assignmentNode = node;
+    writeValueNode = ast::NodeId(syntax.payload.words[ast::kAssignmentExprRhsWord]);
+  });
+  ZC_REQUIRE(tree.contains(writeValueNode));
+  ZC_EXPECT(tree.node(writeValueNode).kind == ast::SyntaxKind::CallExpression);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(facts.nodeTypes().entryFor(assignmentNode)).value == i32);
+  const auto& call = ZC_REQUIRE_NONNULL(facts.calls().entryFor(writeValueNode)).value.invocation;
+  ZC_EXPECT(call.selected.variant().is<checked::DirectCallable>());
+  ZC_EXPECT(call.resultType == i32);
+  ZC_EXPECT(call.arguments.size() == 0);
 }
 
 ZC_TEST("PrimitiveBinaryOperation.InfersOperandTypeForUnannotatedArithmeticLocal") {

@@ -117,6 +117,27 @@ fn entry() -> i32 {
   ZC_EXPECT(call.callArguments()[0].localOrdinal() == init.destinationOrdinal());
 }
 
+ZC_TEST("MIR to LIR resolves the field layout of a nominal used only by reference") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Counter {
+  enabled: bool,
+  count: i32,
+  fn value(this, extra: i32) -> i32 { return this.count; }
+}
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& value = sourceFunction(fixture, module, "value"_zc);
+  ZC_REQUIRE(value.blocks().size() == 1);
+  const auto& referent = operation(value, StatementKind::LoadField);
+  const auto& count = value.blocks()[0].statements().back();
+  ZC_REQUIRE(count.kind() == StatementKind::LoadField);
+  ZC_EXPECT(count.basePointerOrdinal() == referent.destinationOrdinal());
+  ZC_EXPECT(count.fieldOffsetBytes() == 4);
+  ZC_EXPECT(ending(value, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
+            count.destinationOrdinal());
+}
+
 ZC_TEST("MIR to LIR preserves written enum discriminants in calls and match conditions") {
   const mir::MirPipelineFixture fixture(R"zom(
 enum Color { Red = 10, Green = 20, Blue = 30 }

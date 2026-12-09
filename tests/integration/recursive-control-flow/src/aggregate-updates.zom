@@ -1,0 +1,28 @@
+struct Pair {
+  mut left: i32,
+  right: i32,
+  fn hasPositiveLeft(this) -> bool { return this.left > 0; }
+}
+
+fn total(value: i32) -> i32 {
+  mut pair: Pair = Pair { left: +(value + 1), right: value * 2 };
+  mut count: i32 = 0;
+  do {
+    count += 1;
+    if (count == 2) {
+      continue;
+    }
+    pair.left += count;
+    if (count == 3) {
+      break;
+    }
+  } while (count < 5);
+  if (pair.hasPositiveLeft() && pair.hasPositiveLeft()) {
+    return pair.left + pair.right;
+  }
+  return 0;
+}
+
+fn entry() -> i32 {
+  return total(7);
+}

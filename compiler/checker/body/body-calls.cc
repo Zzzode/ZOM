@@ -21,6 +21,56 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
+namespace {
+
+// The checked operand type carries these value arguments into dispatch.
+bool isComposedArgument(const ast::Node& syntax) {
+  switch (syntax.kind) {
+    case ast::SyntaxKind::UnaryExpression:
+      return !isPlaceUnary(
+          static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]));
+    case ast::SyntaxKind::BinaryExpr:
+    case ast::SyntaxKind::ConditionalExpr:
+    case ast::SyntaxKind::CallExpression:
+    case ast::SyntaxKind::IndexExpression:
+    case ast::SyntaxKind::MemberExpression:
+    case ast::SyntaxKind::StructLiteralExpr:
+    case ast::SyntaxKind::ScopeExpression:
+    case ast::SyntaxKind::UnsafeBlockExpr:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isOrdinaryScalarParameter(const type::SemanticTypeStore& types,
+                               identity::SemanticTypeId parameterType) {
+  using type::semantic::PrimitiveKind;
+  const auto kind = primitiveKindOf(types, parameterType);
+  if (kind == zc::none) return false;
+  switch (ZC_ASSERT_NONNULL(kind)) {
+    case PrimitiveKind::I8:
+    case PrimitiveKind::I16:
+    case PrimitiveKind::I32:
+    case PrimitiveKind::I64:
+    case PrimitiveKind::U8:
+    case PrimitiveKind::U16:
+    case PrimitiveKind::U32:
+    case PrimitiveKind::U64:
+    case PrimitiveKind::Isize:
+    case PrimitiveKind::Usize:
+    case PrimitiveKind::F32:
+    case PrimitiveKind::F64:
+    case PrimitiveKind::Bool:
+    case PrimitiveKind::Char:
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 zc::Maybe<ConcreteMethodCallShape> BodyCheckingContext::unwrittenDynMethodCallShape(
     ast::NodeId callNode) const {
   auto shape = devirtualizedMethodCallShape(input, callNode, nodeTypes.asPtr());
@@ -180,14 +230,16 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
       // `cell` identifiers are distinct AST nodes, so the match is by
       // owner-local binding, not by NodeId.
       const auto& argumentTree = input.boundModule.tree();
+      const auto ownerLocalReceiver =
+          resolvedOwnerLocal(input.boundModule.bindings(), value.receiverNode);
       const bool isReceiverFieldArgument =
-          !extendedDynCall && argumentTree.contains(argument) &&
+          !extendedDynCall && ownerLocalReceiver != zc::none && argumentTree.contains(argument) &&
           argumentTree.node(argument).kind == ast::SyntaxKind::MemberExpression &&
           resolvedOwnerLocal(
               input.boundModule.bindings(),
               ast::NodeId(
                   argumentTree.node(argument).payload.words[ast::kMemberExpressionObjectWord])) ==
-              resolvedOwnerLocal(input.boundModule.bindings(), value.receiverNode);
+              ownerLocalReceiver;
       if (isReceiverFieldArgument) {
         auto fieldShape = ownerLocalFieldShape(input, argument, nodeTypes.asPtr());
         if (fieldShape == zc::none) {
@@ -214,16 +266,10 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
                                          value.parameters[index], zc::mv(noAdjustment)});
         continue;
       }
-      // Binary expressions and other typed expressions on the extended dyn
-      // rail already have a node-type fact from checking the argument.
       if (argumentTree.contains(argument) &&
-          (argumentTree.node(argument).kind == ast::SyntaxKind::BinaryExpr ||
+          (isComposedArgument(argumentTree.node(argument)) ||
            (extendedDynCall && !isScalarLiteral(argumentTree.node(argument).kind)))) {
-        if (argumentType == zc::none) {
-          return BodyCheckingResult(rejectInvariant(
-              signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-              zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-        }
+        if (argumentType == zc::none) return rejectUnsupported(site);
         if (ZC_ASSERT_NONNULL(argumentType).value != value.parameters[index]) {
           ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
             ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
@@ -349,6 +395,7 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
 CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site,
                                                   TypeHint& producedType) {
   auto shape = directCallShape(input, site.node);
+  const bool nongeneric = shape != zc::none;
   // RFC 0056: false for a generic call whose substituted carrier set is
   // outside the first slice. The ordinary argument loop still runs so
   // narrowing and mismatch diagnostics take precedence; the capability
@@ -452,10 +499,15 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
     // argument is admitted through its declared function type instead of
     // draining the whole call as an unsupported construct.
     const auto directCallIntrinsicRole = callableIntrinsicRole(input.signatureFacts, value.callee);
+    const bool keywordSpawn = isCallFormSpawnInnerCall(input.boundModule.tree(), site.node);
+    const bool ordinaryCall = directCallIntrinsicRole == zc::none && !keywordSpawn;
     for (size_t index = 0; index < argumentNodes.size(); ++index) {
       const auto argument = argumentNodes[index];
       auto argumentType = nodeTypeFact(argument);
       auto literal = factEntry(literals.asPtr(), argument);
+      const bool acceptsScalarOwnerLocal =
+          ordinaryCall && nongeneric && value.raises == zc::none &&
+          isOrdinaryScalarParameter(input.semanticTypes, value.parameters[index]);
       const bool isLiteralArgument = input.boundModule.tree().contains(argument) &&
                                      isScalarLiteral(input.boundModule.tree().node(argument).kind);
       const bool isParameterArgument =
@@ -503,14 +555,14 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
         // its node-type fact is still pending at this stage, so the
         // deferred resolution is kept rather than reset.
         const bool isKeywordSpawnI64Local =
-            deferredLocalType != zc::none &&
-            isCallFormSpawnInnerCall(input.boundModule.tree(), site.node) &&
+            deferredLocalType != zc::none && keywordSpawn &&
             isI64Type(input.semanticTypes, ZC_ASSERT_NONNULL(deferredLocalType));
         if (deferredLocalType != zc::none &&
             (isByValueNominalLocalArgument(input, argument, ZC_ASSERT_NONNULL(deferredLocalType)) ||
              isScalarOwnerLocalArgument(input, argument, ZC_ASSERT_NONNULL(deferredLocalType)) ||
              isExistentialOwnerLocalArgument(input, argument,
                                              ZC_ASSERT_NONNULL(deferredLocalType)) ||
+             (acceptsScalarOwnerLocal && deferredLocalType == value.parameters[index]) ||
              isKeywordSpawnI64Local)) {
           argumentType = zc::Maybe<const checked::NodeTypeMap::Entry&>{};
         } else {
@@ -559,9 +611,8 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       // place: an owner local or a callable parameter. The role contract
       // pins the carrier to i64 and the task MIR/LIR lowering admits a
       // Copy/Move place, so admit it as an ordinary argument fact instead
-      // of routing it through the general direct-call local drain, whose
-      // scalar owner-local carrier is i32/bool-only. A projected,
-      // non-identifier, or non-i64 place stays on the fail-closed rail.
+      // of routing it through the general direct-call local check. A
+      // projected, non-identifier, or non-i64 place stays fail-closed.
       const bool isOwnerLocalIdentifier =
           isIdentifierArgument &&
           resolvedOwnerLocal(input.boundModule.bindings(), argument) != zc::none;
@@ -582,12 +633,8 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       // call nested in a keyword spawn (`spawn f(seed)`) is lowered by
       // the task-spawn HIR/MIR/LIR rail as an unprojected Copy/Move
       // place, exactly like the two-argument intrinsic's value carrier.
-      // The general direct-call owner-local carrier admits i32/bool only,
-      // so the i64 widening is scoped to the admitted spawn containment
-      // and leaves every unrelated direct call on its existing drain.
       const bool isKeywordSpawnValueArgument =
-          directCallIntrinsicRole == zc::none &&
-          isCallFormSpawnInnerCall(input.boundModule.tree(), site.node) && index == 0 &&
+          directCallIntrinsicRole == zc::none && keywordSpawn && index == 0 &&
           isIdentifierArgument && hasArgumentType && argumentTypeId == value.parameters[index] &&
           isI64Type(input.semanticTypes, argumentTypeId) &&
           (isParameterArgument || isOwnerLocalIdentifier);
@@ -598,19 +645,19 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
         continue;
       }
       if (isLocalOrGlobalArgument && hasArgumentType && argumentTypeId == value.parameters[index] &&
+          !(acceptsScalarOwnerLocal && isOwnerLocalIdentifier) &&
           !isByValueNominalLocalArgument(input, argument, argumentTypeId) &&
           !isScalarOwnerLocalArgument(input, argument, argumentTypeId) &&
           !isExistentialOwnerLocalArgument(input, argument, argumentTypeId)) {
         return rejectUnsupported(site);
       }
+      const bool isTypedValueArgument = ordinaryCall && argumentType != zc::none &&
+                                        syntaxTree.contains(argument) &&
+                                        isComposedArgument(syntaxTree.node(argument));
       if ((!isLiteralArgument && !isParameterArgument && !isReceiverFieldArgument &&
            !isDynUpcastArgument && !(isLocalOrGlobalArgument && hasArgumentType) &&
-           enumVariantType == zc::none) ||
+           enumVariantType == zc::none && !isTypedValueArgument) ||
           !hasArgumentType || (isLiteralArgument && literal == zc::none)) {
-        // A call argument whose shape the direct-call slice does not
-        // admit (e.g. a binary expression) is legal source the body
-        // slice cannot lower yet. Drain it as ZOM4099/ZOM4125 rather
-        // than a missing-fact invariant.
         return rejectUnsupported(site);
       }
       if (deferredLocalType != zc::none) {

@@ -84,6 +84,16 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
     // Each pending body variant maps to exactly one lowering
     // helper. The variant type is the discriminant; no field-presence checks.
     HirFnCtx fnCtx(nodes);
+    if (value.recursiveBody) {
+      auto lowered = lowerRecursiveBody(value, fnCtx);
+      if (lowered.is<HirBuildResult>()) {
+        ZC_IF_SOME(prior, value.priorBodyRejection) {
+          return HirBuildResult::capabilityRejected(zc::mv(prior));
+        }
+        return zc::mv(lowered).get<HirBuildResult>();
+      }
+      continue;
+    }
     if (value.shape.is<DynCarrierBody>()) {
       lowerDynCarrierFunction(zc::mv(value), fnCtx);
       continue;
@@ -118,8 +128,21 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
       continue;
     }
     if (value.shape.is<FixedArrayBody>()) {
+      const auto firstBodyNode = nodes.table.size();
       auto lowered = lowerFixedArrayBody(value, fnCtx);
-      if (lowered.is<HirBuildResult>()) return zc::mv(lowered).get<HirBuildResult>();
+      if (lowered.is<HirBuildResult>()) {
+        auto rejection = zc::mv(lowered).get<HirBuildResult>();
+        const auto& inventory = bound.definitions();
+        const auto position = inventory.indexOf(value.definition);
+        if (!isUnsupportedBody(rejection) || position == zc::none ||
+            !isRecursiveBodyEligible(inventory.definitions()[ZC_ASSERT_NONNULL(position)],
+                                     value.bodyNode, lookupSignature(value.definition))) {
+          return rejection;
+        }
+        nodes.truncate(firstBodyNode);
+        HirFnCtx recursiveContext(nodes);
+        if (lowerRecursiveBody(value, recursiveContext).is<HirBuildResult>()) return rejection;
+      }
       continue;
     }
     if (value.shape.is<LocalReturn>() || value.shape.is<StaticLengthReturn>()) {

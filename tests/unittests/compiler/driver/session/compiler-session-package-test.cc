@@ -3147,11 +3147,7 @@ ZC_TEST("CompilerSession rejects unadmitted frontend syntax before Checker publi
   rejects("fn entry() { suspend; }"_zc, diagnostics::DiagID::ConcurrencySemanticsUnavailable, 1);
   rejects("fn entry() { suspend; spawn {}; }"_zc,
           diagnostics::DiagID::ConcurrencySemanticsUnavailable, 2);
-  rejects("fn entry() { return; }"_zc, diagnostics::DiagID::VoidReturnSemanticsUnavailable, 1);
   rejects("fn entry() { 1; }"_zc, diagnostics::DiagID::ExpressionStatementSemanticsUnavailable, 1);
-  rejects("fn entry() -> i32 { mut value = 1; value = value; return value; }"_zc,
-          diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
-  rejects("fn entry() {}"_zc, diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
   rejects("fn entry() -> i32 { let value = 1; }"_zc,
           diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
   // An integer cast in return position has no admitted lowering in the scalar
@@ -3162,12 +3158,8 @@ ZC_TEST("CompilerSession rejects unadmitted frontend syntax before Checker publi
           diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
   rejects("fn entry(a: i32) -> i32 { return a as i32; }"_zc,
           diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
-  rejects("fn entry() -> i32 { while (false) { return 1; } return 2; }"_zc,
-          diagnostics::DiagID::ControlFlowSemanticsUnavailable, 1);
-  rejects("fn entry() { for (;;) { break; } }"_zc,
+  rejects("fn entry() { label: { break label; } }"_zc,
           diagnostics::DiagID::ControlFlowSemanticsUnavailable, 2);
-  rejects("fn entry() { label: while (true) { continue label; } }"_zc,
-          diagnostics::DiagID::ControlFlowSemanticsUnavailable, 3);
 }
 
 ZC_TEST("CompilerSession publishes canonical constant facts for scalar const initializers") {

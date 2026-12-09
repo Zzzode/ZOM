@@ -1,9 +1,1 @@
-// RUN: cd %corpus && ! %zomc compile --check 05-statements/inherent_method_call_unsupported_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// HIR rejects the body of `entry` when a shared-receiver call supplies a local
-// initializer. The capability diagnostic covers the owning declaration.
-
-// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
-// CHECK-LITERAL:   --> conformance/05-statements/inherent_method_call_unsupported_neg_01.zom:6:1
-// CHECK-LITERAL: 1 error generated.
+// RUN: cd %corpus && %zomc compile --check 05-statements/inherent_method_call_unsupported_neg_01.zom

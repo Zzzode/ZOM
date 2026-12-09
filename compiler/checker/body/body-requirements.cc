@@ -476,6 +476,14 @@ zc::Maybe<binder::OwnerLocalBindingId> inventoryTaskJoinReceiver(
   return binding;
 }
 
+static bool isBarePlaceOperand(const ast::Tree& tree, ast::NodeId node) {
+  if (!tree.contains(node)) return false;
+  const auto& syntax = tree.node(node);
+  return syntax.kind == ast::SyntaxKind::UnaryExpression &&
+         isPlaceUnary(static_cast<ast::UnaryOperatorKind>(
+             syntax.payload.words[ast::kUnaryExpressionOpWord]));
+}
+
 BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::build(
     const BodyFactRequirementInventoryBuildInput& buildInput) {
   const auto& boundModule = buildInput.boundModule;
@@ -666,6 +674,28 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                              [&](ast::NodeId child) { pending.add(child); });
     }
   });
+  zc::Maybe<zc::HashSet<uint32_t>> referencedLocals;
+  const auto hasCheckedReference = [&](binder::OwnerLocalBindingId local) {
+    if (referencedLocals == zc::none) {
+      zc::HashSet<uint32_t> bindings;
+      for (const auto& resolution : boundModule.bindings().nodeBindings()) {
+        const auto node = resolution.node;
+        if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::IdentExpr ||
+            hasRole(node, ExcludedSubtree) || hasRole(node, QualifiedMemberBase) ||
+            hasRole(node, ConstructionCallee) ||
+            !resolution.value.is<binder::BoundNameResolution>()) {
+          continue;
+        }
+        const auto& target =
+            resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
+        if (!target.is<binder::OwnerLocalBindingTarget>()) continue;
+        const auto binding = target.get<binder::OwnerLocalBindingTarget>().binding;
+        bindings.findOrCreate(binding.index(), [&] { return binding.index(); });
+      }
+      referencedLocals = zc::mv(bindings);
+    }
+    return ZC_ASSERT_NONNULL(referencedLocals).contains(local.index());
+  };
   ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
     if (failure != zc::none) return;
     const uint32_t ordinal = schemaPreorder++;
@@ -745,6 +775,25 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         // binding's type is resolved from the first element's NodeType fact.
         if (!hasRole(node, ForInCollection)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
+        }
+      }
+      // A checked reference already carries the declared type of an owner local.
+      bool isLateLocalPattern = false;
+      if (syntax.kind == ast::SyntaxKind::IdentifierPattern &&
+          isOwnerLocalPattern(boundModule, node)) {
+        const auto declarator = tree.parentOf(node);
+        if (tree.contains(declarator) &&
+            tree.node(declarator).kind == ast::SyntaxKind::VariableDeclarator) {
+          const auto& binding = tree.node(declarator);
+          if (!tree.contains(
+                  ast::NodeId(binding.payload.words[ast::kVariableDeclaratorInitWord])) &&
+              tree.contains(ast::NodeId(binding.payload.words[ast::kVariableDeclaratorTyWord]))) {
+            ZC_IF_SOME(local, boundModule.definitions().ownerLocalBindingAt(node)) {
+              isLateLocalPattern = !hasCheckedReference(local);
+            }
+          }
+          if (isLateLocalPattern)
+            addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
         }
       }
       // A bare identifier initializer whose annotation is an erasable dyn
@@ -918,7 +967,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Call, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Index, node, key);
-        if (!isIndexAssignmentTarget(tree, node)) {
+        if (!isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::MarkerObligation, node, key);
         }
       } else if (isPattern(syntax.kind) && !((syntax.kind == ast::SyntaxKind::IdentifierPattern ||
@@ -1089,10 +1138,12 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                      operation == ast::UnaryOperatorKind::PreIncrement ||
                      operation == ast::UnaryOperatorKind::PreDecrement) {
             const ast::NodeId operand(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
-            if (tree.contains(operand) && (tree.node(operand).kind == ast::SyntaxKind::IdentExpr ||
-                                           (isScalarLiteral(tree.node(operand).kind) &&
-                                            operation != ast::UnaryOperatorKind::PreIncrement &&
-                                            operation != ast::UnaryOperatorKind::PreDecrement))) {
+            const bool writesOperand = operation == ast::UnaryOperatorKind::PreIncrement ||
+                                       operation == ast::UnaryOperatorKind::PreDecrement;
+            if (tree.contains(operand) &&
+                (!writesOperand || tree.node(operand).kind == ast::SyntaxKind::IdentExpr ||
+                 tree.node(operand).kind == ast::SyntaxKind::MemberExpression ||
+                 tree.node(operand).kind == ast::SyntaxKind::IndexExpression)) {
               production = BodyProductionKind::PrimitiveUnaryOperation;
             }
           }
@@ -1113,9 +1164,13 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             // operand is a type error (ZOM4031); a numeric parameter that the
             // HIR builder cannot write yet stays a capability-gap drain.
             const ast::NodeId operand(syntax.payload.words[ast::kPostfixExpressionOperandWord]);
-            if (tree.contains(operand) && tree.node(operand).kind == ast::SyntaxKind::IdentExpr &&
-                (isMutableOwnerLocal(boundModule, operand) ||
-                 resolvedCallableParameter(boundModule.bindings(), operand) != zc::none)) {
+            if (!tree.contains(operand)) break;
+            const auto operandKind = tree.node(operand).kind;
+            if (operandKind == ast::SyntaxKind::MemberExpression ||
+                operandKind == ast::SyntaxKind::IndexExpression ||
+                (operandKind == ast::SyntaxKind::IdentExpr &&
+                 (isMutableOwnerLocal(boundModule, operand) ||
+                  resolvedCallableParameter(boundModule.bindings(), operand) != zc::none))) {
               production = BodyProductionKind::PostfixIncrement;
             }
           }
@@ -1160,28 +1215,14 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           }
           break;
         }
-        case ast::SyntaxKind::ConditionalExpr: {
-          // Admit a ternary conditional expression whose condition is a scalar
-          // bool literal or reference (parameter or owner local) and whose
-          // branches are scalar literals of the same type. Every other ternary
-          // shape stays unsupported so its existing rejection stands.
-          const ast::NodeId condNode(syntax.payload.words[ast::kConditionalExprCondWord]);
-          const ast::NodeId thenNode(syntax.payload.words[ast::kConditionalExprThenExprWord]);
-          const ast::NodeId elseNode(syntax.payload.words[ast::kConditionalExprElseExprWord]);
-          if (!tree.contains(condNode) || !tree.contains(thenNode) || !tree.contains(elseNode)) {
-            break;
+        case ast::SyntaxKind::ConditionalExpr:
+          if (!isBarePlaceOperand(
+                  tree, ast::NodeId(syntax.payload.words[ast::kConditionalExprThenExprWord])) &&
+              !isBarePlaceOperand(
+                  tree, ast::NodeId(syntax.payload.words[ast::kConditionalExprElseExprWord]))) {
+            production = BodyProductionKind::ConditionalExpression;
           }
-          const auto& condSyntax = tree.node(condNode);
-          const auto& thenSyntax = tree.node(thenNode);
-          const auto& elseSyntax = tree.node(elseNode);
-          if (condSyntax.kind != ast::SyntaxKind::IdentExpr &&
-              condSyntax.kind != ast::SyntaxKind::BoolLiteral) {
-            break;
-          }
-          if (!isScalarLiteral(thenSyntax.kind) || !isScalarLiteral(elseSyntax.kind)) { break; }
-          production = BodyProductionKind::ConditionalExpression;
           break;
-        }
         case ast::SyntaxKind::MatchExpr: {
           // Admit a boolean match expression whose scrutinee is a bool
           // literal or reference and whose two literal arms carry bool
@@ -1267,6 +1308,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           }
           break;
         }
+        case ast::SyntaxKind::IdentifierPattern:
+          if (isLateLocalPattern) production = BodyProductionKind::LateLocalDeclaration;
+          break;
         case ast::SyntaxKind::LambdaExpression:
         case ast::SyntaxKind::FunctionExpression:
           // RFC 0057 slice 1: a fully annotated, non-raising, non-generic,
@@ -1281,7 +1325,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           break;
       }
       CheckedFactGroup primary = CheckedFactGroup::NodeType;
-      if (isPattern(syntax.kind)) primary = CheckedFactGroup::Pattern;
+      if (isPattern(syntax.kind) && !isLateLocalPattern) primary = CheckedFactGroup::Pattern;
       if (syntax.kind == ast::SyntaxKind::MatchStmt) primary = CheckedFactGroup::Exhaustiveness;
       productionSites.add(BodyProductionSite{node, cloneNodeKey(key), primary, production});
     }

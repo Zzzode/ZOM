@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/checker/inference/checked-facts.h"
+#include "compiler/checker/operator-kind.h"
+#include "compiler/hir/build/recursive-hir-builder.h"
+#include "compiler/type/semantic-type-data.h"
+
+namespace zomlang::compiler::hir::detail {
+
+namespace {
+
+using ast::SyntaxKind;
+using checker::PrimitiveOperation;
+
+struct WriteParts final {
+  ast::NodeId target;
+  ast::NodeId value;
+  zc::Maybe<PrimitiveOperation> operation;
+};
+
+zc::Maybe<WriteParts> writeParts(const ast::Node& syntax) {
+  const auto& words = syntax.payload.words;
+  switch (syntax.kind) {
+    case SyntaxKind::AssignmentExpr: {
+      const auto op = static_cast<ast::AssignmentOperatorKind>(words[ast::kAssignmentExprOpWord]);
+      const auto operation = checker::primitiveCompoundOperation(op);
+      if (op != ast::AssignmentOperatorKind::Assign && operation == zc::none) return zc::none;
+      return WriteParts{ast::NodeId(words[ast::kAssignmentExprLhsWord]),
+                        ast::NodeId(words[ast::kAssignmentExprRhsWord]), operation};
+    }
+    case SyntaxKind::UnaryExpression:
+      switch (static_cast<ast::UnaryOperatorKind>(words[ast::kUnaryExpressionOpWord])) {
+        case ast::UnaryOperatorKind::PreIncrement:
+          return WriteParts{
+              ast::NodeId(words[ast::kUnaryExpressionOperandWord]), {}, PrimitiveOperation::Add};
+        case ast::UnaryOperatorKind::PreDecrement:
+          return WriteParts{
+              ast::NodeId(words[ast::kUnaryExpressionOperandWord]), {}, PrimitiveOperation::Sub};
+        default:
+          return zc::none;
+      }
+    case SyntaxKind::PostfixExpression:
+      switch (static_cast<ast::PostfixOperatorKind>(words[ast::kPostfixExpressionOpWord])) {
+        case ast::PostfixOperatorKind::Increment:
+          return WriteParts{
+              ast::NodeId(words[ast::kPostfixExpressionOperandWord]), {}, PrimitiveOperation::Add};
+        case ast::PostfixOperatorKind::Decrement:
+          return WriteParts{
+              ast::NodeId(words[ast::kPostfixExpressionOperandWord]), {}, PrimitiveOperation::Sub};
+        default:
+          return zc::none;
+      }
+    default:
+      return zc::none;
+  }
+}
+
+}  // namespace
+
+zc::Maybe<HirBuildContext::RecursiveBodyBuilder::Local>
+HirBuildContext::RecursiveBodyBuilder::local(binder::OwnerLocalBindingId binding) const {
+  ZC_IF_SOME(value, locals.find(binding.index())) { return value; }
+  return zc::none;
+}
+
+zc::Maybe<const HirParameter&> HirBuildContext::RecursiveBodyBuilder::parameter(
+    identity::CallableParameterId id) const {
+  ZC_IF_SOME(authority, context.registries.callableParameter(id)) {
+    ZC_IF_SOME(receiver, function.receiver) {
+      if (receiver.key == authority.key()) return receiver;
+    }
+    for (const auto& parameter : function.parameters) {
+      if (parameter.key == authority.key()) return parameter;
+    }
+  }
+  return zc::none;
+}
+
+zc::Maybe<HirBuildContext::RecursiveBodyBuilder::Place>
+HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
+  if (!tree.contains(source)) return zc::none;
+  const auto type = nodeType(source);
+  if (!type.isValid()) return zc::none;
+  const auto kind = tree.node(source).kind;
+
+  if (kind == SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(binding, resolvedOwnerLocal(bindingsMetadata, source)) {
+      const auto storage = local(binding);
+      if (storage != zc::none && ZC_ASSERT_NONNULL(storage).type == type) {
+        return Place{storage, zc::none, zc::none, {}, type, type};
+      }
+    }
+    ZC_IF_SOME(id, resolvedCallableParameter(bindingsMetadata, source)) {
+      const auto storage = parameter(id);
+      if (storage != zc::none && ZC_ASSERT_NONNULL(storage).type == type) {
+        return Place{zc::none, storage, zc::none, {}, type, type};
+      }
+    }
+    return zc::none;
+  }
+  if (kind == SyntaxKind::ThisExpr) {
+    ZC_IF_SOME(receiver, function.receiver) {
+      if (receiver.type != type) return zc::none;
+      for (const auto& binding : bindingsMetadata.thisBindings()) {
+        if (binding.expression != source) continue;
+        const auto storage = parameter(binding.binding.receiverParameter);
+        if (storage != zc::none && ZC_ASSERT_NONNULL(storage).key == receiver.key) {
+          return Place{zc::none, storage, zc::none, {}, type, type};
+        }
+      }
+    }
+    return zc::none;
+  }
+  if (kind != SyntaxKind::MemberExpression && kind != SyntaxKind::IndexExpression) return zc::none;
+  const auto object =
+      child(source, kind == SyntaxKind::MemberExpression ? ast::kMemberExpressionObjectWord
+                                                         : ast::kIndexExpressionObjectWord);
+  if (!tree.contains(object) || (tree.node(object).kind != SyntaxKind::IdentExpr &&
+                                 tree.node(object).kind != SyntaxKind::ThisExpr))
+    return zc::none;
+  auto root = place(object);
+  if (root == zc::none) return zc::none;
+  auto& projection = ZC_ASSERT_NONNULL(root);
+  if (kind == SyntaxKind::MemberExpression) {
+    const auto member = checked.members().entryFor(source);
+    if (member == zc::none) return zc::none;
+    const auto& field = ZC_ASSERT_NONNULL(member).value;
+    if (field.memberType != type || field.adjustment != zc::none || !supportsValueType(type))
+      return zc::none;
+    projection.field = field.member;
+    projection.baseType = field.receiverType;
+  } else {
+    const auto checkedIndex = checked.indexes().entryFor(source);
+    if (checkedIndex == zc::none || projection.local == zc::none) return zc::none;
+    const auto& index = ZC_ASSERT_NONNULL(checkedIndex).value;
+    const auto lookup = context.checkedTypes.get(index.collectionType);
+    if (index.elementType != type || index.collectionType != projection.baseType ||
+        !lookup.is<type::SemanticTypeLookup>() ||
+        !lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::FixedArrayTypeData>()) {
+      return zc::none;
+    }
+    projection.index = child(source, ast::kIndexExpressionIndexWord);
+    if (nodeType(projection.index) != index.indexType) return zc::none;
+  }
+  projection.type = type;
+  return root;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::readPlace(ast::NodeId source, const Place& place,
+                                                           HirNodeId loweredIndex) {
+  const auto node = output.allocNode(source);
+  const auto sourceSpan = span(source);
+  constexpr auto category = HirValueCategory::Place;
+  ZC_IF_SOME(local, place.local) {
+    ZC_IF_SOME(member, place.field) {
+      output.add(HirLocalFieldProjectionExpression{node, local.id, member, place.baseType,
+                                                   place.type, category, sourceSpan});
+    } else if (place.index) {
+      const auto index = loweredIndex.isValid() ? loweredIndex : expression(place.index);
+      if (!index.isValid()) return {};
+      output.add(
+          HirLocalIndexExpression{node, local.id, index, place.baseType, place.type, sourceSpan});
+    } else {
+      output.add(HirLocalReferenceExpression{node, local.id, place.type, category, sourceSpan});
+    }
+    return node;
+  }
+  ZC_IF_SOME(parameter, place.parameter) {
+    ZC_IF_SOME(member, place.field) {
+      output.add(HirParameterFieldProjectionExpression{node, parameter.key.clone(), place.baseType,
+                                                       member, place.type, category, sourceSpan});
+    } else {
+      output.add(HirParameterReferenceExpression{node, parameter.key.clone(), place.type, category,
+                                                 sourceSpan});
+    }
+    return node;
+  }
+  return {};
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::cachedIndex(const Local& cache,
+                                                             ir::CompactSpan sourceSpan) {
+  const auto node = output.allocNode({});
+  output.add(
+      HirLocalReferenceExpression{node, cache.id, cache.type, HirValueCategory::Place, sourceSpan});
+  return node;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
+  const auto parts = writeParts(tree.node(source));
+  if (parts == zc::none) return {};
+  const auto& write = ZC_ASSERT_NONNULL(parts);
+  const auto target = place(write.target);
+  if (target == zc::none) return {};
+  const auto& destination = ZC_ASSERT_NONNULL(target);
+  const auto type = destination.type;
+
+  if (destination.local != zc::none) {
+    if (!ZC_ASSERT_NONNULL(destination.local).mutableBinding) return {};
+  } else if (destination.parameter == zc::none || destination.field == zc::none) {
+    return {};
+  }
+  ZC_IF_SOME(checkedPlace, checked.places().entryFor(write.target)) {
+    if (!checkedPlace.value.mutablePlace || checkedPlace.value.type != type) { return {}; }
+  }
+  if (write.value && nodeType(write.value) != type) return {};
+  ZC_IF_SOME(operation, write.operation) {
+    const auto kind = primitiveKindOf(context.checkedTypes, type);
+    if (kind == zc::none ||
+        !checker::primitiveBinaryOperationAdmits(operation, ZC_ASSERT_NONNULL(kind))) {
+      return {};
+    }
+  }
+
+  zc::Maybe<Local> indexCache;
+  const auto indexSpan = destination.index ? span(destination.index) : span(source);
+  HirNodeId scope;
+  StatementList statements;
+  if (destination.index && write.operation != zc::none) {
+    // The read and the write designate the same place. Evaluate its subscript
+    // before either operation so a subscript call executes exactly once.
+    scope = output.allocNode({});
+    const auto declaration = output.allocNode({});
+    const auto localId = hirLocalId(nextLocal++);
+    const auto value = expression(destination.index);
+    if (!value.isValid()) return {};
+    const auto indexType = nodeType(destination.index);
+    indexCache = Local{localId, indexType, false};
+    output.add(HirLocalBinding{declaration, localId, indexType, value, indexSpan, indexSpan});
+    statements.add(declaration);
+  }
+
+  const auto node = output.allocNode(source);
+  HirNodeId index;
+  if (destination.index) {
+    index = indexCache != zc::none ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
+                                   : expression(destination.index);
+    if (!index.isValid()) return {};
+  }
+
+  HirNodeId value;
+  auto valueSpan = write.value ? span(write.value) : span(source);
+  ZC_IF_SOME(operation, write.operation) {
+    const auto binary = output.allocNode({});
+    const auto subscript = indexCache != zc::none
+                               ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
+                               : HirNodeId{};
+    const auto left = readPlace(write.target, destination, subscript);
+    if (!left.isValid()) return {};
+    HirNodeId right;
+    if (write.value) {
+      right = expression(write.value);
+    } else {
+      auto magnitude = zc::heapArray<uint8_t>(1);
+      magnitude[0] = 1;
+      right = constant({}, type,
+                       checker::checked::CanonicalConstValue::integer(
+                           {checker::signature::IntegerSign::NonNegative, zc::mv(magnitude)}),
+                       valueSpan);
+    }
+    if (!right.isValid()) return {};
+    valueSpan = span(source);
+    output.add(HirPrimitiveBinaryExpression{binary, left, right, type, type,
+                                            HirValueCategory::Value, operation, valueSpan, false,
+                                            !write.value, static_cast<bool>(write.value)});
+    value = binary;
+  } else {
+    value = expression(write.value);
+    if (!value.isValid()) return {};
+  }
+
+  ZC_IF_SOME(local, destination.local) {
+    output.add(HirLocalWriteStatement{node, local.id, destination.field, type, value,
+                                      HirLocalWriteKind::Overwrite, span(source), valueSpan,
+                                      index});
+  } else {
+    output.add(HirParameterFieldWriteStatement{
+        node, ZC_ASSERT_NONNULL(destination.parameter).key.clone(), destination.baseType,
+        ZC_ASSERT_NONNULL(destination.field), type, value, span(source), valueSpan});
+  }
+  if (!scope.isValid()) return node;
+  statements.add(node);
+  output.add(HirScopeStatement{scope, zc::mv(statements), span(source)});
+  return scope;
+}
+
+}  // namespace zomlang::compiler::hir::detail

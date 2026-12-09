@@ -44,6 +44,9 @@ public:
   /// \brief Selects a reserved block for statement and terminator emission.
   void selectBlock(MirBlockId block);
 
+  /// \brief Returns the block that currently accepts emitted instructions.
+  ZC_NODISCARD MirBlockId openBlock() const noexcept { return currentBlock; }
+
   /// \brief Appends one statement to the current open, unterminated block.
   void appendStatement(MirStatement statement);
 
@@ -59,8 +62,8 @@ public:
   /// \brief Pops the innermost loop context.
   void popLoopContext() noexcept;
 
-  /// \brief Returns the innermost or immediately enclosing loop.
-  const LoopContext& loopTarget(bool enclosing) const;
+  /// \brief Returns the active loop at the given depth, starting at the innermost.
+  LoopContext& loopTarget(size_t depth);
 
   /// \brief Assembles the finalized MirFunction, consuming every allocation.
   MirFunction finish(identity::DefId owner, MirFunctionKind kind,

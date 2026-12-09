@@ -14,6 +14,9 @@ namespace zomlang::compiler::mir::detail {
 struct LoopContext final {
   MirBlockId exit;
   MirBlockId continueTarget;
+  size_t lexicalDepth;
+  bool hasBreak = false;
+  bool hasContinue = false;
 };
 
 /// Active loop destinations ordered from the outermost loop to the innermost.
@@ -21,7 +24,7 @@ class LoopContextStack final {
 public:
   void push(LoopContext context);
   void pop() noexcept;
-  const LoopContext& atDepth(size_t depth) const;
+  LoopContext& atDepth(size_t depth);
 
 private:
   zc::Vector<LoopContext> contexts;

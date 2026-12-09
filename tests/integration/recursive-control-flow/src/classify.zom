@@ -1,0 +1,14 @@
+fn classify(value: i32) -> i32 {
+  if (value < 0) {
+    return 1;
+  } else if (value < 10) {
+    let shifted: i32 = value + 2;
+    return shifted * 2;
+  } else {
+    return 5;
+  }
+}
+
+fn entry() -> i32 {
+  return classify(-2) + classify(6) + classify(12);
+}
