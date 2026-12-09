@@ -305,11 +305,18 @@ zc::Maybe<ConcreteMethodCallShape> resolveExtendedDynMethodCallShape(
     return zc::none;
   }
   const ast::NodeId receiverNode(member.payload.words[ast::kMemberExpressionObjectWord]);
-  if (!tree.contains(receiverNode) || tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr) {
-    return zc::none;
+  if (!tree.contains(receiverNode)) return zc::none;
+  const auto& receiverSyntax = tree.node(receiverNode);
+  zc::Maybe<identity::SemanticTypeId> source;
+  if (receiverSyntax.kind == ast::SyntaxKind::IdentExpr) {
+    source = ownerLocalReferenceType(input, receiverNode, nodeTypes);
+    if (source == zc::none) source = callableParameterReferenceType(input, receiverNode);
+  } else if (receiverSyntax.kind == ast::SyntaxKind::CastExpression &&
+             receiverSyntax.payload.words[ast::kCastExpressionModeWord] == 0) {
+    // The receiver is checked before method resolution. A guaranteed cast can
+    // reach the existential lookup below only after producing its target type.
+    ZC_IF_SOME(type, factEntry(nodeTypes, receiverNode)) { source = type.value; }
   }
-  auto source = ownerLocalReferenceType(input, receiverNode, nodeTypes);
-  if (source == zc::none) source = callableParameterReferenceType(input, receiverNode);
   if (source == zc::none) return zc::none;
   const auto sourceType = ZC_ASSERT_NONNULL(source);
   auto existential = existentialType(input.semanticTypes, sourceType);

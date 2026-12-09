@@ -248,6 +248,7 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     return ZC_ASSERT_NONNULL(module.accessor(node)).member;
     TYPE_CASE(ScalarLiteral, expressions, type)
     TYPE_CASE(Aggregate, aggregates, type)
+    TYPE_CASE(DynUpcastExpression, dynUpcasts, type)
     TYPE_CASE(LocalReference, localReferences, type)
     TYPE_CASE(LocalIndexProjection, localIndexProjections, type)
     TYPE_CASE(LocalFieldProjection, localFieldProjections, type)
@@ -707,6 +708,16 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::Aggregate:
       return aggregate(ZC_ASSERT_NONNULL(module.aggregates(node)), zc::mv(destination),
                        initialization, span);
+    case HirNodeKind::DynUpcastExpression: {
+      const auto& upcast = ZC_ASSERT_NONNULL(module.dynUpcasts(node));
+      if (upcast.type != type) return unsupported(span);
+      auto source = operand(upcast.operand, upcast.sourceType);
+      if (source == zc::none) return false;
+      assign(zc::mv(destination),
+             MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(source)), upcast.sourceType, upcast.type),
+             initialization, span);
+      return true;
+    }
     case HirNodeKind::LocalBorrow: {
       const auto& value = ZC_ASSERT_NONNULL(module.localBorrows(node));
       const auto local = locals.find(value.local.ordinal());
@@ -868,6 +879,12 @@ bool FunctionBuilder::borrow(MirPlace destination, MirPlace source, MirBorrowKin
 bool FunctionBuilder::appendArguments(zc::Vector<MirOperand>& operands,
                                       zc::ArrayPtr<const hir::HirDirectCallArgument> arguments) {
   for (const auto& arg : arguments) {
+    ZC_IF_SOME(expression, arg.expression) {
+      auto value = operand(expression, arg.type);
+      if (value == zc::none) return false;
+      operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
+      continue;
+    }
     if (arg.value != zc::none && arg.comparisonOperation == zc::none) {
       operands.add(MirOperand::constant(arg.type, ZC_ASSERT_NONNULL(arg.value).clone()));
       continue;
@@ -922,7 +939,15 @@ bool FunctionBuilder::receiverCall(const hir::HirReceiverCallExpression& call,
   using checker::checked::ReceiverAdjustmentStep;
   zc::Maybe<MirPlace> source;
   if (call.receiver.isValid()) {
-    source = place(call.receiver);
+    ZC_IF_SOME(upcast, module.dynUpcasts(call.receiver)) {
+      auto temporary = storage(MirLocalKind::Temporary, upcast.type, upcast.sourceSpan);
+      if (!into(call.receiver, temporary.clone(), MirInitializationKind::Initialize,
+                upcast.sourceSpan))
+        return false;
+      source = zc::mv(temporary);
+    } else {
+      source = place(call.receiver);
+    }
   } else if (declaration.receiver != zc::none && !parameters.empty()) {
     source = localPlace(parameters[0].id, parameters[0].type);
   }

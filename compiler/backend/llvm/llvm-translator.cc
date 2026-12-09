@@ -648,28 +648,38 @@ LlvmTranslationResult LlvmTranslator::translate(
     externalFunctions.add(zc::mv(ZC_ASSERT_NONNULL(declared)));
   }
 
-  // 3b. Emit one private global constant per vtable. Each vtable is an array
-  //     of opaque pointers holding the impl method functions, in trait-method
-  //     order. The VtableAddr statement lowers to the global's address.
+  // Declare all vtables so initializers can reference any ancestor table.
   const auto vtables = module.vtables();
-  zc::Vector<::llvm::GlobalVariable*> llvmVtables;
+  auto* vtableElementType = ::llvm::PointerType::get(*context, 0);
+  zc::Vector<::llvm::GlobalVariable*> llvmVtables(vtables.size());
   for (const auto& vtable : vtables) {
-    zc::Vector<::llvm::Constant*> methodConstants;
+    const auto slotCount = vtable.functionIndices().size() + vtable.superVtableOrdinals().size();
+    auto* arrayType = ::llvm::ArrayType::get(vtableElementType, slotCount);
+    auto* global = new ::llvm::GlobalVariable(*llvmModule, arrayType, /*isConstant=*/true,
+                                              ::llvm::GlobalValue::PrivateLinkage,
+                                              /*Initializer=*/nullptr, ".vtable");
+    llvmVtables.add(global);
+  }
+
+  // The method slots come first, followed by pointers to strict ancestor tables.
+  for (size_t index = 0; index < vtables.size(); ++index) {
+    const auto& vtable = vtables[index];
+    auto* global = llvmVtables[index];
+    auto* arrayType = ::llvm::cast<::llvm::ArrayType>(global->getValueType());
+    zc::Vector<::llvm::Constant*> slots(arrayType->getNumElements());
     for (const auto fnIndex : vtable.functionIndices()) {
       if (fnIndex >= llvmFunctions.size()) {
         return LlvmTranslationResult::failure(zc::heapString("vtable function index out of range"));
       }
-      methodConstants.add(::llvm::ConstantExpr::getBitCast(llvmFunctions[fnIndex],
-                                                           ::llvm::PointerType::get(*context, 0)));
+      slots.add(llvmFunctions[fnIndex]);
     }
-    ::llvm::ArrayRef<::llvm::Constant*> methodRef(methodConstants.begin(), methodConstants.size());
-    auto* vtableArray = ::llvm::ConstantArray::get(
-        ::llvm::ArrayType::get(::llvm::PointerType::get(*context, 0), methodConstants.size()),
-        methodRef);
-    auto* vtableGlobal = new ::llvm::GlobalVariable(
-        *llvmModule, vtableArray->getType(),
-        /*isConstant=*/true, ::llvm::GlobalValue::PrivateLinkage, vtableArray, ".vtable");
-    llvmVtables.add(vtableGlobal);
+    for (const auto superOrdinal : vtable.superVtableOrdinals()) {
+      if (superOrdinal == 0 || superOrdinal > llvmVtables.size()) {
+        return LlvmTranslationResult::failure(zc::heapString("super vtable ordinal out of range"));
+      }
+      slots.add(llvmVtables[superOrdinal - 1]);
+    }
+    global->setInitializer(::llvm::ConstantArray::get(arrayType, {slots.begin(), slots.size()}));
   }
 
   // 3c. Emit one private global constant per global data entry. Each global is
@@ -1028,20 +1038,17 @@ LlvmTranslationResult LlvmTranslator::translate(
           }
           stored = llvmFunctions[functionIndex];
         } else if (statement.kind() == lir::StatementKind::VtableSlotLoad) {
-          // Load the vtable pointer from the base slot, then GEP to the slot
-          // index and load the function pointer. The vtable is an array of
-          // opaque pointers; the destination slot carries a pointer (LIR-
-          // verifier validated), so the loaded type matches.
+          // Every vtable slot holds an opaque pointer, whether it names an
+          // implementation method or an ancestor vtable.
           auto* vtableSlot = slotFor(statement.sourceOrdinal());
           auto* vtablePtr =
               new ::llvm::LoadInst(vtableSlot->getAllocatedType(), vtableSlot, "vtbl", target);
           ::llvm::Value* gepIndices[1] = {::llvm::ConstantInt::get(
               ::llvm::Type::getInt32Ty(*context), statement.vtableSlotIndex())};
           ::llvm::ArrayRef<::llvm::Value*> indices(gepIndices, 1);
-          ::llvm::Value* slotPtr = ::llvm::GetElementPtrInst::Create(
-              ::llvm::PointerType::get(*context, 0), vtablePtr, indices, "slotgep", target);
-          stored =
-              new ::llvm::LoadInst(::llvm::PointerType::get(*context, 0), slotPtr, "fnptr", target);
+          ::llvm::Value* slotPtr = ::llvm::GetElementPtrInst::Create(vtableElementType, vtablePtr,
+                                                                     indices, "slotgep", target);
+          stored = new ::llvm::LoadInst(vtableElementType, slotPtr, "fnptr", target);
         } else {
           stored = loadOperand(statement.value(), target);
         }

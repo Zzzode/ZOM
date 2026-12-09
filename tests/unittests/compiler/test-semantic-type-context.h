@@ -68,11 +68,23 @@ public:
 
   /// \brief Declares one nominal struct in this fixture's semantic context.
   identity::DefId declareStruct(zc::StringPtr name) {
+    return declareType(name, identity::DefinitionKind::Struct);
+  }
+
+  /// \brief Declares a type and its optional enclosing definition in this context.
+  identity::DefId declareType(zc::StringPtr name, identity::DefinitionKind kind,
+                              zc::Maybe<identity::DefId> parent = zc::none) {
     auto canonicalName = identity::DeclaredDefinitionName::fromCanonical(name);
     ZC_REQUIRE(canonicalName != zc::none);
+    zc::Vector<identity::EnclosingStableOwnerKey> owners;
+    ZC_IF_SOME(owner, parent) {
+      const auto definition = identities->definition(owner);
+      owners.add(identity::EnclosingStableOwnerKey::definition(
+          ZC_REQUIRE_NONNULL(definition).key().clone()));
+    }
     auto record = identity::DefinitionIdentityRecord::from(
-        test_identity_detail::module(), {}, identity::DefinitionKind::Struct,
-        identity::DefinitionNamespace::Type, zc::mv(ZC_ASSERT_NONNULL(canonicalName)), zc::none);
+        test_identity_detail::module(), zc::mv(owners), kind, identity::DefinitionNamespace::Type,
+        zc::mv(ZC_ASSERT_NONNULL(canonicalName)), zc::none);
     ZC_REQUIRE(record != zc::none);
     const auto& definition = ZC_ASSERT_NONNULL(record);
     auto inserted = identities->internDefinition(

@@ -68,12 +68,14 @@ struct Callable final {
 
 struct PrincipalKey final {
   DefId definition;
-  // Points to the canonical existential payload in the session's type store.
+  // Points to immutable storage in the type store or a cached vtable layout.
   zc::ArrayPtr<const SemanticTypeId> arguments;
 
   bool operator==(const PrincipalKey&) const noexcept = default;
   uint32_t hashCode() const { return zc::hashCode(definition, arguments); }
 };
+
+PrincipalKey principalKey(const type::semantic::ExistentialTypeData& existential);
 
 struct VtableKey final {
   SemanticTypeId source;
@@ -85,6 +87,7 @@ struct VtableKey final {
 struct VtableInterface final {
   checker::signature::InterfaceInstantiation instance;
   zc::Vector<DefId> methods;
+  bool markerOnly;
 };
 
 struct MachineLayout final {
@@ -101,6 +104,7 @@ public:
                        zc::ArrayPtr<const InstanceBody> instances);
   zc::Maybe<ValueType> carrier(SemanticTypeId id);
   zc::Maybe<const type::semantic::TypeData&> typeData(SemanticTypeId id) const;
+  zc::Maybe<const type::semantic::ExistentialTypeData&> existential(SemanticTypeId id) const;
   zc::Maybe<const SemanticSignature&> signature(DefId id) const;
   zc::Maybe<uint32_t> callable(DefId id) const;
   zc::Maybe<uint32_t> callable(const mir::MirCallableIdentity& id) const;
@@ -111,6 +115,7 @@ public:
   bool isTagged(SemanticTypeId type) const;
   zc::Maybe<uint32_t> methodSlot(const type::semantic::ExistentialTypeData& receiver,
                                  DefId interface, DefId method);
+  zc::Maybe<uint32_t> upcastSlot(PrincipalKey source, PrincipalKey target);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, SemanticTypeId target);
   zc::Maybe<Operand> constant(const CanonicalConstValue& value, SemanticTypeId type);
   zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
@@ -145,8 +150,8 @@ private:
   void markReferenced(DefId id);
   void markReferences();
   zc::Maybe<uint32_t> selectEntry();
-  zc::Maybe<const zc::Vector<VtableInterface>&> vtableLayout(
-      const type::semantic::ExistentialTypeData& existential);
+  zc::Maybe<zc::ArrayPtr<const VtableInterface>> vtableLayout(PrincipalKey principal);
+  zc::Maybe<uint32_t> vtable(SemanticTypeId source, PrincipalKey principal);
   zc::Maybe<identity::ImplId> vtableImplementation(
       SemanticTypeId source, const checker::signature::InterfaceInstantiation& interface) const;
   zc::Maybe<uint32_t> vtableMethod(DefId method, identity::ImplId implementation) const;
@@ -162,6 +167,7 @@ private:
   zc::HashMap<PrincipalKey, zc::Vector<VtableInterface>> vtableLayouts;
   zc::HashMap<VtableKey, uint32_t> vtableIndices;
   zc::HashSet<PrincipalKey> dispatchInterfaces;
+  zc::HashSet<PrincipalKey> upcastSources;
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
 };

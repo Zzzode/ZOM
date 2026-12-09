@@ -952,10 +952,6 @@ struct AggregateReturn {
   HirNominalAggregateExpression aggregate;
 };
 
-struct EnumConstructionReturn {
-  HirNominalAggregateExpression aggregate;
-};
-
 struct ExistentialReturn {
   HirNominalAggregateExpression aggregate;
   HirErasureRecord returnErasure;
@@ -1247,6 +1243,30 @@ struct SequentialLocalReturn {
   PendingSequentialLocalReturn sequentialLocalReturn;
 };
 
+struct PendingDynExpression final {
+  ast::NodeId anchor;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+  using Payload =
+      zc::OneOf<HirScalarLiteralExpression, HirLocalReferenceExpression,
+                HirParameterReferenceExpression, HirNominalAggregateExpression,
+                HirDynUpcastExpression, HirDirectCallExpression, HirReceiverCallExpression>;
+  Payload payload;
+  // Upcast operand, or receiver (if present) followed by explicit arguments.
+  zc::Vector<PendingDynExpression> operands{};
+};
+
+struct PendingDynLocal final {
+  ast::NodeId declarator;
+  HirLocalBinding binding;
+  PendingDynExpression initializer;
+};
+
+struct DynUpcastBody final {
+  zc::Vector<PendingDynLocal> locals;
+  PendingDynExpression result;
+};
+
 /// Catch-all shape for bodies that no specialized guard claims. The inline
 /// generic materializer reads these fields to emit HIR nodes directly. Every
 /// field combination that reaches the materializer lands here; new specialized
@@ -1273,18 +1293,17 @@ using PendingFunctionShape = zc::OneOf<
     LocalReturn, UninitializedLocalReturn, UninitializedFieldProjectionReturn, LocalWriteReturn,
     LocalFieldProjectionReturn, LocalBorrowReturn, ParameterReferenceReturn,
     ParameterReborrowReturn, LocalAliasReborrowReturn, RawDereferenceReturn, RawPointerWriteReturn,
-    AggregateReturn, EnumConstructionReturn, ExistentialReturn, AggregateFieldProjectionReturn,
-    LocalFieldBinaryReturn, DirectScalarLocalCallReturn, CapturingClosureAliasCallReturn,
-    DirectAggregateCallReturn, DirectExistentialCallReturn, DirectCallReturn,
-    ClosureValueCallReturn, ErrorPropagateCallReturn, ErrorUnwrapCallReturn,
-    DirectCallInitializerReturn, ReceiverCallReturn, ParameterReceiverCallReturn,
-    TaskJoinInitializerReturn, TaskSpawnInitializerReturn, ReceiverSelfCallReturn,
-    DiscardedReceiverCall, DynFieldAccessReturn, ReceiverFieldReturn, ByValueParameterFieldReturn,
-    ReceiverFieldWriteReturn, ReceiverFieldArithmeticReturn, ConditionalReturn,
-    ChainedConditionalReturn, LeadingLocalConditionalReturn, LoopBodyReturn,
+    AggregateReturn, ExistentialReturn, AggregateFieldProjectionReturn, LocalFieldBinaryReturn,
+    DirectScalarLocalCallReturn, CapturingClosureAliasCallReturn, DirectAggregateCallReturn,
+    DirectExistentialCallReturn, DirectCallReturn, ClosureValueCallReturn, ErrorPropagateCallReturn,
+    ErrorUnwrapCallReturn, DirectCallInitializerReturn, ReceiverCallReturn,
+    ParameterReceiverCallReturn, TaskJoinInitializerReturn, TaskSpawnInitializerReturn,
+    ReceiverSelfCallReturn, DiscardedReceiverCall, DynFieldAccessReturn, ReceiverFieldReturn,
+    ByValueParameterFieldReturn, ReceiverFieldWriteReturn, ReceiverFieldArithmeticReturn,
+    ConditionalReturn, ChainedConditionalReturn, LeadingLocalConditionalReturn, LoopBodyReturn,
     ComparisonLoopBodyReturn, ConditionalLocalWriteReturn, ComparisonReturn, PrimitiveUnaryReturn,
     PrimitiveBinaryReturn, ForLoopReturn, ForLoopAccumulatorReturn, ForInLoopAccumulatorReturn,
-    NestedForLoopAccumulatorReturn, SequentialLocalReturn, GenericShape>;
+    NestedForLoopAccumulatorReturn, SequentialLocalReturn, GenericShape, DynUpcastBody>;
 
 /// A pending function declaration ready for HIR materialization.
 ///

@@ -482,6 +482,16 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_derived"
       --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_same_principal"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_local"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_chain"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_generic"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_polymorphic"
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/fourfn-standalone-consumer/Zom.toml::fourfn_standalone_consumer::fourfn_standalone_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/raw-deref-consumer/Zom.toml::raw_deref_consumer::raw_deref_consumer"
@@ -897,6 +907,16 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_inherited::67"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/extended-dyn-consumer/Zom.toml::extended_dyn_consumer::extended_dyn_derived::73"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_same_principal::31"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_local::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_chain::43"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_generic::17"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-upcast-consumer/Zom.toml::dyn_upcast_consumer::dyn_upcast_polymorphic::47"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/match-bool-consumer/Zom.toml::match_bool_consumer::match_bool_consumer::41"
       --run-case

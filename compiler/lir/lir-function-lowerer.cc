@@ -119,6 +119,10 @@ private:
   bool construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value);
   bool erase(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
              SemanticTypeId targetType);
+  bool upcastExistential(uint32_t destination, const mir::MirOperand& value,
+                         const type::semantic::ExistentialTypeData& from,
+                         const type::semantic::ExistentialTypeData& to);
+  void buildExistential(uint32_t destination, uint32_t data, uint32_t table);
   zc::Maybe<Terminator> terminator(const mir::MirTerminator& terminator);
   zc::Maybe<Terminator> returnValue(const mir::MirReturnTerminator& value);
   zc::Maybe<Terminator> switchInt(const mir::MirSwitchIntTerminator& value);
@@ -373,6 +377,12 @@ zc::Maybe<const mir::MirNominalAggregateRvalue&> FunctionLowerer::soleConstantCo
 
 bool FunctionLowerer::erase(uint32_t destination, const mir::MirOperand& value,
                             SemanticTypeId sourceType, SemanticTypeId targetType) {
+  ZC_IF_SOME(from, module.existential(sourceType)) {
+    ZC_IF_SOME(to, module.existential(targetType)) {
+      return upcastExistential(destination, value, from, to);
+    }
+    return false;
+  }
   const auto vtable = module.vtable(sourceType, targetType);
   if (vtable == zc::none) {
     note("the existential does not have a concrete vtable in this module");
@@ -414,10 +424,42 @@ bool FunctionLowerer::erase(uint32_t destination, const mir::MirOperand& value,
   }
   const auto table = temporary(ValueType::pointer(0));
   statements.add(Statement::vtableAddr(table, ZC_ASSERT_NONNULL(vtable)));
+  buildExistential(destination, data, table);
+  return true;
+}
+
+bool FunctionLowerer::upcastExistential(uint32_t destination, const mir::MirOperand& value,
+                                        const type::semantic::ExistentialTypeData& from,
+                                        const type::semantic::ExistentialTypeData& to) {
+  if (!from.additionalInterfaces.empty() || !to.additionalInterfaces.empty()) return false;
+  auto lowered = operand(value);
+  if (lowered == zc::none) return false;
+  const auto sourceSlot = materialize(zc::mv(ZC_ASSERT_NONNULL(lowered)));
+  const auto pointer = ValueType::pointer(0);
+  const auto data = temporary(pointer);
+  const auto sourceTable = temporary(pointer);
+  statements.add(Statement::extractField(data, sourceSlot, 0));
+  statements.add(Statement::extractField(sourceTable, sourceSlot, 1));
+  auto targetTable = sourceTable;
+  const auto sourceKey = principalKey(from);
+  const auto targetKey = principalKey(to);
+  if (sourceKey != targetKey) {
+    const auto slot = module.upcastSlot(sourceKey, targetKey);
+    if (slot == zc::none) {
+      note("the existential does not have a super vtable slot in this module");
+      return false;
+    }
+    targetTable = temporary(pointer);
+    statements.add(Statement::vtableSlotLoad(targetTable, sourceTable, ZC_ASSERT_NONNULL(slot)));
+  }
+  buildExistential(destination, data, targetTable);
+  return true;
+}
+
+void FunctionLowerer::buildExistential(uint32_t destination, uint32_t data, uint32_t table) {
   statements.add(Statement::zeroInitialize(destination));
   statements.add(Statement::insertField(destination, destination, 0, Operand::localUse(data)));
   statements.add(Statement::insertField(destination, destination, 1, Operand::localUse(table)));
-  return true;
 }
 
 bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) {

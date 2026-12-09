@@ -1,0 +1,18 @@
+interface Base { fn read(this) -> i32; }
+interface Mid : Base { fn middle(this) -> i32; }
+interface Sub : Mid { fn leaf(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn read(this) -> i32 { return this.tag; } }
+impl Mid for Sprite { fn middle(this) -> i32 { return 13; } }
+impl Sub for Sprite { fn leaf(this) -> i32 { return 19; } }
+
+fn upcast(value: dyn Sub) -> dyn Base {
+  return (value as dyn Mid) as dyn Base;
+}
+
+fn entry() -> i32 {
+  let sub: dyn Sub = Sprite { tag: 43 };
+  let base: dyn Base = upcast(sub);
+  return (base as dyn Base).read();
+}

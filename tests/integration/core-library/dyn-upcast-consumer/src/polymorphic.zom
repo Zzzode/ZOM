@@ -1,0 +1,31 @@
+interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+
+struct First { tag: i32, }
+impl Base for First { fn read(this) -> i32 { return 21; } }
+impl Child for First { fn child(this) -> i32 { return 71; } }
+
+struct Second { tag: i32, }
+impl Base for Second { fn read(this) -> i32 { return this.tag; } }
+impl Child for Second { fn child(this) -> i32 { return 73; } }
+
+fn upcast(value: dyn Child) -> dyn Base { return value as dyn Base; }
+fn call_base(value: dyn Base) -> i32 { return value.read(); }
+
+fn check_results(first: i32, second: i32) -> i32 {
+  if (first == 21) {
+    return second;
+  } else {
+    return 1;
+  }
+}
+
+fn entry() -> i32 {
+  let first: dyn Child = First { tag: 0 };
+  let second: dyn Child = Second { tag: 47 };
+  let first_base = upcast(first);
+  let second_base = upcast(second);
+  let first_result = call_base(first_base as dyn Base);
+  let second_result = call_base(second_base);
+  return check_results(first_result, second_result);
+}
