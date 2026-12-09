@@ -487,6 +487,15 @@ impl Convert<i32> for Sprite {}
       R"zom(struct Holder { item: dyn Convert<i32> + Send, }
 fn erase(sprite: Sprite) -> Holder { return Holder { item: sprite }; }
 )zom"_zc,
+      R"zom(struct Holder { item: dyn Convert<i32> + Send, }
+fn erase(value: i32) -> Holder { return Holder { item: Sprite { value: value } }; }
+)zom"_zc,
+      R"zom(fn erase(value: i32) -> i32 {
+    let source = Sprite { value: value };
+    let erased: dyn Convert<i32> + Send = source;
+    return 1;
+}
+)zom"_zc,
       R"zom(fn erase(first: Sprite, sprite: Sprite) -> i32 {
     mut drawn: dyn Convert<i32> + Send = first;
     drawn = sprite;
@@ -498,6 +507,35 @@ fn erase(sprite: Sprite) -> Holder { return Holder { item: sprite }; }
     ErasureSession(zc::str(declarations, body))
         .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
   }
+}
+
+ZC_TEST("Dyn erasure requires an exact local impl for an instantiated behavior ancestor") {
+  ErasureSession(R"zom(interface Base<T> { fn read(this) -> i32; }
+interface Child : Base<i32> { fn child(this) -> i32; }
+struct Sprite { tag: i32, }
+impl Base<i64> for Sprite {}
+impl Child for Sprite {}
+fn erase(sprite: Sprite) -> i32 {
+    let erased: dyn Child = sprite;
+    return 1;
+}
+)zom"_zc)
+      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Dyn erasure admits a local principal with an inherited marker") {
+  ErasureSession(R"zom(interface Flag {}
+interface Value : Flag { fn read(this) -> i32; }
+struct Sprite { tag: i32, }
+unsafe impl Flag for Sprite;
+impl Value for Sprite { fn read(this) -> i32 { return 41; } }
+fn dispatch(value: dyn Value) -> i32 { return value.read(); }
+fn entry() -> i32 {
+    let erased: dyn Value = Sprite { tag: 0 };
+    return dispatch(erased);
+}
+)zom"_zc)
+      .expectNativeErasure();
 }
 
 ZC_TEST("Dyn erasure rejects a second behavior as a source marker bound without incidents") {
@@ -519,16 +557,28 @@ fn entry() -> i32 { let value: dyn I + Send = make(); return dispatch(value); }
       .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
 }
 
-ZC_TEST("Dead extended dyn erasure cannot discard a potentially failing division") {
-  ErasureSession(R"zom(interface I { fn read(this) -> i32; }
+ZC_TEST("Dead extended dyn erasure diagnoses division and scoped initialization") {
+  constexpr auto declarations = R"zom(interface I { fn read(this) -> i32; }
 impl I for i32 { fn read(this) -> i32 { return 42; } }
-fn entry(divisor: i32) -> i32 {
+)zom"_zc;
+  constexpr zc::StringPtr bodies[]{
+      R"zom(fn entry(divisor: i32) -> i32 {
     let source = 42 / divisor;
     let erased: dyn I + Send = source;
     return 1;
 }
-)zom"_zc)
-      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+)zom"_zc,
+      R"zom(fn entry() -> i32 {
+    let source = scope { let x = 42; x };
+    let erased: dyn I + Send = source;
+    return 1;
+}
+)zom"_zc,
+  };
+  for (const auto body : bodies) {
+    ErasureSession(zc::str(declarations, body))
+        .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+  }
 }
 
 ZC_TEST("Dyn erasure proves an inherited marker and reports an unsatisfied inherited marker") {
