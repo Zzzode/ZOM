@@ -402,6 +402,16 @@ struct HirStructure final {
     size_t nextEdge;
   };
 
+  static void propagateLoopJump(HirNodeStructure& parent, const HirNodeStructure& child,
+                                bool entersLoop) {
+    if (!child.unboundJump.isValid() || (entersLoop && child.jumpDepth == 0)) return;
+    const auto depth = child.jumpDepth - unsigned(entersLoop);
+    if (!parent.unboundJump.isValid() || parent.jumpDepth < depth) {
+      parent.unboundJump = child.unboundJump;
+      parent.jumpDepth = depth;
+    }
+  }
+
   uint32_t visit(HirNodeId root, zc::Vector<Visit>& stack) {
     auto& start = nodes[root.ordinal()];
     start.owner = root;
@@ -415,7 +425,7 @@ struct HirStructure final {
         stack.removeLast();
         continue;
       }
-      const auto& edge = edges[frame.nextEdge++];
+      const auto& edge = edges[frame.nextEdge];
       const auto target = edge.target.ordinal();
       if (target == 0 || target >= nodes.size()) return frame.node.ordinal();
       auto& child = nodes[target];
@@ -425,12 +435,18 @@ struct HirStructure final {
           !edgeTypeMatches(edge.type, child.type, types)) {
         return frame.node.ordinal();
       }
-      if (child.owner.isValid()) continue;
+      if (child.owner.isValid()) {
+        // The child has already been verified. Its deepest unresolved jump
+        // must be valid along this path as well, even if the child is shared.
+        propagateLoopJump(current, child, edge.entersLoop);
+        ++frame.nextEdge;
+        continue;
+      }
       child.owner = root;
       child.active = true;
       stack.add(Visit{edge.target, child.edgeBegin});
     }
-    return 0;
+    return start.unboundJump.ordinal();
   }
 
   bool localReference(HirNodeId node, HirLocalId local) const {
@@ -447,12 +463,15 @@ struct HirStructure final {
   }
 };
 
-zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& tree,
-                                       const checker::CheckerIdentityAuthority& identities,
-                                       const type::SemanticTypeStore& types) {
-  const auto module = candidate.checkedModule.module();
-  const auto& table = candidate.nodes.table;
-  const auto anchors = candidate.nodes.sourceNodes.asPtr();
+}  // namespace
+
+zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
+                                               const ir::SourceFileTable& sources,
+                                               const ast::Tree& tree, identity::ModuleId module,
+                                               const checker::CheckerIdentityAuthority& identities,
+                                               const type::SemanticTypeStore& types) {
+  const auto& table = builder.table;
+  const auto anchors = builder.sourceNodes.asPtr();
   if (anchors.size() != table.size()) return uint32_t{0};
   HirStructure structure{
       types, table, zc::heapArray<HirNodeStructure>(table.size() + 1), {}, {}, {}, {}, {}, {}};
@@ -472,7 +491,6 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
 
   auto registerPool = [&](const auto& pool, HirPool kind, auto&& verify) {
     return structure.pool(pool, kind, [&](const auto& record) {
-      const auto& sources = candidate.sourceFiles;
       if (!sources.contains(record.sourceSpan)) { return false; }
       if constexpr (requires { record.valueSpan; }) {
         if (!sources.contains(record.valueSpan)) { return false; }
@@ -500,8 +518,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
       if (record.receiver.isValid()) previous = record.receiver.ordinal();
     }
     for (const auto& argument : record.arguments) {
-      if (!candidate.sourceFiles.contains(argument.sourceSpan) ||
-          !structure.argument(argument, indirect))
+      if (!sources.contains(argument.sourceSpan) || !structure.argument(argument, indirect))
         return false;
       ZC_IF_SOME(expression, argument.expression) {
         if (expression.ordinal() <= previous) return false;
@@ -547,12 +564,12 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                structure.optionalEdge(node.unsafeBlock, UnsafeBlock);
                structure.optionalEdge(node.writeUnsafeBlock, UnsafeBlock);
                for (const auto& parameter : node.parameters) {
-                 if (!candidate.sourceFiles.contains(parameter.sourceSpan) ||
+                 if (!sources.contains(parameter.sourceSpan) ||
                      !structure.addParameter(node.node, parameter))
                    return false;
                }
                ZC_IF_SOME(receiver, node.receiver) {
-                 if (!candidate.sourceFiles.contains(receiver.sourceSpan) ||
+                 if (!sources.contains(receiver.sourceSpan) ||
                      !structure.addParameter(node.node, receiver))
                    return false;
                  entry.receiverType = receiver.type;
@@ -593,7 +610,8 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.returns(), Return, [&](const auto& node) {
-               return expressionEdge(node.node, node.value, node.resultType);
+               return !node.value.isValid() ||
+                      expressionEdge(node.node, node.value, node.resultType);
              })) {
     return invalid;
   }
@@ -621,9 +639,11 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.aggregates(), Aggregate, [&](const auto& node) {
-               if (!structure.definition(node.definition)) return false;
+               if (!structure.definition(node.definition) ||
+                   (!node.elements.empty() && !node.evaluatedElements.empty()))
+                 return false;
                for (const auto& element : node.elements) {
-                 if (!candidate.sourceFiles.contains(element.sourceSpan) ||
+                 if (!sources.contains(element.sourceSpan) ||
                      !structure.definition(element.field) || !structure.typeExists(element.type))
                    return false;
                  ZC_IF_SOME(erasure, element.erasure) {
@@ -634,6 +654,15 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                        !structure.typeExists(concrete.type))
                      return false;
                  }
+               }
+               zc::HashSet<identity::DefId> fields;
+               for (const auto& element : node.evaluatedElements) {
+                 if (!sources.contains(element.sourceSpan) ||
+                     !structure.definition(element.field) || !structure.typeExists(element.type) ||
+                     fields.contains(element.field))
+                   return false;
+                 fields.insert(element.field);
+                 structure.edge(element.expression, kExpression, HirEdgeType::Any, element.type);
                }
                return true;
              })) {
@@ -792,13 +821,18 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.loops(), Loop, [&](const auto& node) {
-               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               verifyStatements(node.body);
+               if (node.condition.isValid()) {
+                 structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+               }
+               for (auto statement : node.body) {
+                 structure.edges.add(HirEdge{statement, kStatement, HirEdgeType::Any, {}, true});
+               }
                if (node.update.isValid()) {
                  for (const auto statement : node.body) {
                    if (statement == node.update) return false;
                  }
-                 structure.edge(node.update, LocalWrite);
+                 structure.edge(node.update,
+                                LocalWrite | ParameterWrite | ScopeStatement | Call | ReceiverCall);
                }
                if (node.breakCondition.isValid())
                  structure.edge(node.breakCondition, kExpression, HirEdgeType::Bool);
@@ -814,6 +848,22 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                structure.edge(node.thenWrite, LocalWrite);
                if (node.elseWrite.isValid()) structure.edge(node.elseWrite, LocalWrite);
                return node.thenWrite != node.elseWrite;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.ifStatements(), If, [&](const auto& node) {
+               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+               structure.edge(node.thenBlock, Block);
+               if (node.elseBlock.isValid()) structure.edge(node.elseBlock, Block);
+               return node.thenBlock != node.elseBlock;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.loopJumps(), LoopJump, [&](const auto& node) {
+               auto& entry = structure.nodes[node.node.ordinal()];
+               entry.unboundJump = node.node;
+               entry.jumpDepth = node.targetDepth;
+               return node.kind == HirLoopJumpKind::Break || node.kind == HirLoopJumpKind::Continue;
              })) {
     return invalid;
   }
@@ -839,6 +889,18 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
   for (const auto& returned : table.returns()) {
     const auto owner = table.functions(structure.nodes[returned.node.ordinal()].owner);
     if (owner == zc::none) return returned.node.ordinal();
+    if (!returned.value.isValid()) {
+      const auto& function = ZC_ASSERT_NONNULL(owner);
+      const auto result = types.get(function.resultType);
+      if (returned.resultType != function.resultType || function.returnErasure != zc::none ||
+          !result.is<type::SemanticTypeLookup>())
+        return returned.node.ordinal();
+      const auto& data = result.get<type::SemanticTypeLookup>().data();
+      if (!data.is<type::semantic::PrimitiveTypeData>() ||
+          data.get<type::semantic::PrimitiveTypeData>().kind != type::semantic::PrimitiveKind::Unit)
+        return returned.node.ordinal();
+      continue;
+    }
     ZC_IF_SOME(erasure, ZC_ASSERT_NONNULL(owner).returnErasure) {
       const auto& operand = structure.nodes[returned.value.ordinal()];
       if (returned.resultType != erasure.targetType || operand.type != erasure.sourceType ||
@@ -959,8 +1021,6 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
   return callUses(table.receiverCalls());
 }
 
-}  // namespace
-
 ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&& candidate) {
   const auto module = candidate.impl->checkedModule.module();
   auto retainedBoundModule = candidate.impl->checkedModule.retainAdmittedBoundModule();
@@ -980,8 +1040,9 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                         ir::IrFailureKind::InputRevisionMismatch, module,
                                         retainedIdentities, 0);
   }
-  ZC_IF_SOME(invalid, verifyHirStructure(*candidate.impl, retainedBoundModule.tree(),
-                                         retainedIdentities, semanticTypeStore)) {
+  ZC_IF_SOME(invalid, verifyHirStructure(candidate.impl->nodes, candidate.impl->sourceFiles,
+                                         retainedBoundModule.tree(), module, retainedIdentities,
+                                         semanticTypeStore)) {
     return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                         ir::IrFailureKind::InvalidFact, module, retainedIdentities,
                                         invalid);

@@ -1,0 +1,26 @@
+fn inspect(skip: bool) {
+  if (skip) {
+    return;
+  }
+  mut value: i32;
+  if (skip == false) {
+    value = 12;
+  } else {
+    value = 7;
+  }
+  if (value > 0) {
+    return;
+  }
+}
+
+fn entry() -> i32 {
+  inspect(true);
+  inspect(false);
+  mut result: i32;
+  if (1 < 2) {
+    result = 23;
+  } else {
+    result = 4;
+  }
+  return result;
+}

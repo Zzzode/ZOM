@@ -184,8 +184,9 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
         break;
       }
       case mir::MirProjectionKind::Field: {
-        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
+        // A type used only behind a reference has no recipe until its carrier is resolved.
         const auto aggregate = module.carrier(projection.inputType());
+        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
         if (field == zc::none || aggregate == zc::none ||
             ZC_ASSERT_NONNULL(field) >=
                 module.layouts.fields(ZC_ASSERT_NONNULL(aggregate)).size()) {

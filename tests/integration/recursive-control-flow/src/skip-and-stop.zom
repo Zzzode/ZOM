@@ -1,0 +1,17 @@
+fn entry() -> i32 {
+  mut next: i32 = 0;
+  mut sum: i32 = 0;
+  mut count: i32 = 0;
+  while (next < 12) {
+    next++;
+    if (next % 3 == 0) {
+      continue;
+    }
+    if (next > 7) {
+      break;
+    }
+    sum += next;
+    count += 1;
+  }
+  return sum + count;
+}

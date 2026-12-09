@@ -15,6 +15,7 @@ class HirBuildContext::CallableBodyCollector final {
 public:
   CallableBodyCollector(HirBuildContext& context, const CallableSite& site);
   HirFactCollection collect();
+  HirFactCollection collectRecursive();
   HirFactCollection collectDynBody();
 
 private:
@@ -27,8 +28,8 @@ private:
   HirBuildResult missingFact() const;
   HirBuildResult invalidFact() const;
   HirBuildResult unsupportedBody() const;
-  HirFactCollection publish(PendingFunctionShape bodyShape);
-  zc::Maybe<HirBuildResult> collectSignature(bool dynBody = false);
+  HirFactCollection publish(PendingFunctionShape bodyShape, bool recursiveBody = false);
+  zc::Maybe<HirBuildResult> collectSignature(bool dynBody = false, bool recursiveBody = false);
   bool matchesErasure(const checker::checked::CoercionAdjustment& adjustment,
                       checker::checked::CoercionSite site,
                       const PendingDynExpression& expression) const;

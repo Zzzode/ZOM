@@ -335,7 +335,10 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectReceive
                 binarySelected.get<checker::checked::PrimitiveCallable>().operation)
           : zc::Maybe<checker::PrimitiveOperation>(zc::none);
   bool operationIsArithmetic = false;
-  ZC_IF_SOME(op, operation) { operationIsArithmetic = isScalarArithmeticOperation(op); }
+  ZC_IF_SOME(op, operation) {
+    if (isScalarComparisonOperation(op)) return unsupportedBody();
+    operationIsArithmetic = isScalarArithmeticOperation(op);
+  }
   if (member.node != fieldNode || member.memberType != valueType || member.adjustment != zc::none ||
       context.facts.nodeTypes().entries()[thisTypeSlot].value != receiver.type ||
       place.type != valueType || !place.movable ||
@@ -364,14 +367,13 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectReceive
     return invalidFact();
   }
   auto receiverLookup = context.checkedTypes.get(receiver.type);
-  if (!receiverLookup.is<type::SemanticTypeLookup>() ||
-      !receiverLookup.get<type::SemanticTypeLookup>()
-           .data()
-           .is<type::semantic::ReferenceTypeData>() ||
-      receiverLookup.get<type::SemanticTypeLookup>()
-              .data()
-              .get<type::semantic::ReferenceTypeData>()
-              .referent != member.receiverType) {
+  if (!receiverLookup.is<type::SemanticTypeLookup>()) return invalidFact();
+  const auto& receiverData = receiverLookup.get<type::SemanticTypeLookup>().data();
+  if (receiverData.is<type::semantic::NominalTypeData>() && receiver.type == member.receiverType) {
+    return unsupportedBody();
+  }
+  if (!receiverData.is<type::semantic::ReferenceTypeData>() ||
+      receiverData.get<type::semantic::ReferenceTypeData>().referent != member.receiverType) {
     return invalidFact();
   }
   auto fieldProjection = HirParameterFieldProjectionExpression{

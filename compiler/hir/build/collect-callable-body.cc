@@ -56,13 +56,14 @@ HirBuildResult HirBuildContext::CallableBodyCollector::unsupportedBody() const {
                                                  definition.source.clone());
 }
 
-HirFactCollection HirBuildContext::CallableBodyCollector::publish(PendingFunctionShape bodyShape) {
+HirFactCollection HirBuildContext::CallableBodyCollector::publish(PendingFunctionShape bodyShape,
+                                                                  bool recursiveBody) {
   context.pendingFunctions.add(PendingFunctionDeclaration{
       definition.definition, definition.node, resultType, zc::mv(parameters),
       zc::mv(methodReceiver), zc::mv(functionVisibility), linkageValue,
       context.compactSpan(definition.source), bodySpanValue, returnSpanValue, valueSpanValue,
       definition.key.encode(), shape.body, shape.returnStatement, shape.value,
-      zc::mv(unsafeBlockSpan), zc::mv(bodyShape)});
+      zc::mv(unsafeBlockSpan), zc::mv(bodyShape), recursiveBody});
   return CollectedHirFacts{};
 }
 

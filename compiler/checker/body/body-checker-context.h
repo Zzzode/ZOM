@@ -49,6 +49,7 @@ enum class BodyProductionKind : uint8_t {
   ScopeValue = 0x2e,
   StaticLength = 0x2f,
   DynUpcast = 0x30,
+  LateLocalDeclaration = 0x31,
   Unsupported = 0x17
 };
 
@@ -850,6 +851,7 @@ zc::Maybe<TupleLiteralShape> buildTupleLiteral(
 zc::Maybe<identity::SemanticTypeId> callableParameterReferenceType(const BodyCheckingInput& input,
                                                                    ast::NodeId node);
 
+bool isUpdateOperand(const ast::Tree& tree, ast::NodeId node);
 bool isIndexAssignmentTarget(const ast::Tree& tree, ast::NodeId node);
 
 zc::Maybe<ReadIndexShape> readIndexShape(const BodyCheckingInput& input, ast::NodeId node,
@@ -1567,6 +1569,7 @@ private:
   CheckOutcome checkReadIndex(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkPrimitiveBinaryOperation(const BodyProductionSite& site,
                                              TypeHint& producedType);
+  bool isMutableUpdateTarget(ast::NodeId node) const;
   CheckOutcome checkPrimitiveUnaryOperation(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkPostfixIncrement(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkIntegerCast(const BodyProductionSite& site, TypeHint& producedType);

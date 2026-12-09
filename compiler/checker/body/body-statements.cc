@@ -100,6 +100,19 @@ CheckOutcome BodyCheckingContext::checkStmt(ast::NodeId node) {
   if (!syntaxTree.contains(node) || checkedNodes.contains(node.value)) return {};
   checkedNodes.insert(node.value);
   const auto kind = syntaxTree.node(node).kind;
+  if (kind == ast::SyntaxKind::IdentifierPattern) {
+    ZC_IF_SOME(site, siteFor(node)) {
+      if (site.production == BodyProductionKind::LateLocalDeclaration) {
+        const auto declarator = syntaxTree.parentOf(node);
+        for (const auto& annotation : annotations) {
+          if (annotation.declarator != declarator) continue;
+          recordNodeType(node, annotation.type);
+          return {};
+        }
+        return rejectUnsupported(site);
+      }
+    }
+  }
   if (kind == ast::SyntaxKind::MatchStmt) bindMatchPatterns(node);
   if (kind == ast::SyntaxKind::SuspendStatement ||
       (isPattern(kind) && kind != ast::SyntaxKind::IdentifierPattern &&
@@ -214,6 +227,15 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
             signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
             site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::NodeType)));
       }
+    }
+  }
+  const auto assignmentOperator = static_cast<ast::AssignmentOperatorKind>(
+      assignment.payload.words[ast::kAssignmentExprOpWord]);
+  ZC_IF_SOME(operation, primitiveCompoundOperation(assignmentOperator)) {
+    const auto operandKind = primitiveKindOf(input.semanticTypes, ZC_ASSERT_NONNULL(targetType));
+    if (operandKind == zc::none ||
+        !primitiveBinaryOperationAdmits(operation, ZC_ASSERT_NONNULL(operandKind))) {
+      return rejectUnsupported(site);
     }
   }
   // RFC 0055: a write to an immutable (let) owner local that is already

@@ -77,9 +77,7 @@ void MirFnCtx::pushLoopContext(LoopContext context) { loopContexts.push(zc::mv(c
 
 void MirFnCtx::popLoopContext() noexcept { loopContexts.pop(); }
 
-const LoopContext& MirFnCtx::loopTarget(bool enclosing) const {
-  return loopContexts.atDepth(enclosing ? 1 : 0);
-}
+LoopContext& MirFnCtx::loopTarget(size_t depth) { return loopContexts.atDepth(depth); }
 
 template <typename Visitor>
 void MirFnCtx::visitTargets(MirTerminator& terminator, Visitor&& visit) {

@@ -1363,6 +1363,10 @@ struct PendingFunctionDeclaration final {
   /// The body shape variant selects the lowering helper
   /// and carries only the fields that shape needs.
   PendingFunctionShape shape;
+  /// Recursive bodies are materialized directly from frozen facts.
+  bool recursiveBody = false;
+  /// Preserve the source diagnostic when both collectors decline the body.
+  zc::Maybe<ir::SortedCapabilityFailureFacts> priorBodyRejection{};
 };
 
 }  // namespace detail

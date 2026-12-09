@@ -1,0 +1,7 @@
+fn entry() -> i32 {
+  let value: i32 = unsafe {
+    let seed: i32 = 41;
+    seed + 1
+  };
+  return value;
+}

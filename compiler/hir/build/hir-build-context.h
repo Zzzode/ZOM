@@ -34,6 +34,8 @@ struct DefinitionPosition final {
 
 using HirBuildResult = ir::IrOperationResult<HirModuleCandidate>;
 
+bool isUnsupportedBody(const HirBuildResult& result);
+
 struct CollectedHirFacts {};
 struct InapplicableHirShape {};
 
@@ -124,6 +126,16 @@ private:
   bool isExtendedDynType(identity::SemanticTypeId type) const;
 
   HirFactCollection collectCallable(const CallableSite& site);
+  HirFactCollection collectRecursiveBody(const CallableSite& site);
+  bool isRecursiveBodyEligible(
+      const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
+      zc::Maybe<const checker::signature::SemanticSignature&> signature) const;
+  HirFactCollection lowerRecursiveBody(PendingFunctionDeclaration& function, HirFnCtx& ctx);
+  class RecursiveBodyBuilder;
+  struct RecursiveBodyIndex final {
+    zc::HashMap<uint32_t, identity::SemanticTypeId> localTypes;
+    zc::HashMap<uint32_t, size_t> controlTransfers;
+  };
   zc::Maybe<FunctionReturnShape> dynCarrierReturnShape(ast::NodeId declaration,
                                                        bool isMethod) const;
   HirFactCollection collectDynCarrierBody(
@@ -175,6 +187,7 @@ private:
   zc::Vector<identity::DefId> sequentialCallDefinitions;
   zc::Vector<PendingValueDeclaration> pending;
   zc::Vector<PendingFunctionDeclaration> pendingFunctions;
+  zc::Maybe<RecursiveBodyIndex> recursiveBodyIndex;
 };
 
 }  // namespace zomlang::compiler::hir::detail

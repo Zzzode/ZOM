@@ -153,6 +153,14 @@ struct HirNominalAggregateElement final {
   zc::Vector<HirConcreteAggregateElement> concreteElements{};
 };
 
+/// \brief One runtime field initializer in a nominal aggregate expression.
+struct HirEvaluatedAggregateElement final {
+  identity::DefId field;
+  identity::SemanticTypeId type;
+  HirNodeId expression;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One verified closed nominal aggregate expression.
 struct HirNominalAggregateExpression final {
   HirNodeId node;
@@ -161,6 +169,8 @@ struct HirNominalAggregateExpression final {
   zc::Vector<HirNominalAggregateElement> elements;
   HirValueCategory category;
   ir::CompactSpan sourceSpan;
+  /// Field initializers evaluated in source order. Exclusive with constant elements.
+  zc::Vector<HirEvaluatedAggregateElement> evaluatedElements{};
 };
 
 /// \brief One function-owned local binding with a layer-local identity.
@@ -495,18 +505,10 @@ struct HirScopeStatement final {
   ir::CompactSpan sourceSpan;
 };
 
-/// \brief One checked primitive binary operation over two scalar operands
-/// retained as a conditional condition or a returned value.
+/// \brief One checked primitive binary operation over two scalar expressions.
 ///
-/// Both operands are node ids materialized in `parameterReferences` (a parameter
-/// reference) or `expressions` (a scalar literal); at least one is a parameter.
-/// `operandType` is the shared scalar type of the operands. `operation`
-/// distinguishes the two families: a relational comparison (`Eq`, `Ne`, `Lt`,
-/// `Le`, `Gt`, `Ge`) produces a bool result, so `type` is bool; an arithmetic or
-/// bitwise operator (`Add`..`BitXor`) produces the operand type, so `type` equals
-/// `operandType`. A comparison result feeds a SwitchInt discriminant (condition
-/// position) or a bool Return; an arithmetic result feeds a Return only, since a
-/// non-bool value is rejected as a condition.
+/// The operands share `operandType`. A comparison produces bool. An
+/// arithmetic or bitwise operation produces a value of the operand type.
 struct HirPrimitiveBinaryExpression final {
   HirNodeId node;
   HirNodeId left;
@@ -528,13 +530,7 @@ struct HirPrimitiveBinaryExpression final {
   bool isCompoundAssignmentDesugar = false;
 };
 
-/// \brief One checked if/else conditional expression retained for multi-block MIR lowering.
-///
-/// The condition is a bool expression; each branch yields a scalar return value. The condition
-/// node id resolves either to a `HirParameterReferenceExpression` (a bare bool parameter) or to a
-/// `HirPrimitiveBinaryExpression` (an `a == b` comparison of two same-typed scalar parameters).
-/// MIR lowering emits a SwitchInt terminator on the entry block, one block per branch, and a Return
-/// terminator in each branch block.
+/// \brief A checked boolean condition selecting one of two value expressions.
 struct HirConditionalExpression final {
   HirNodeId node;
   HirNodeId condition;
@@ -545,38 +541,19 @@ struct HirConditionalExpression final {
   ir::CompactSpan sourceSpan;
 };
 
-/// \brief One admitted `while` loop retained for reducible multi-block MIR lowering.
-///
-/// The condition is a bool parameter reference. The `body` lists, in source
-/// order, the node ids of the loop body's mutable-local write statements (empty
-/// for an empty-body loop). MIR lowering emits a header block whose SwitchInt
-/// terminator branches to the body on a true discriminant and to the exit
-/// otherwise; the body block carries the write assignments then jumps back to
-/// the header, forming a reducible back-edge.
-///
-/// A loop-body composite may end with one trailing unlabeled `break;` or
-/// `continue;`. `breakSpan` is set for a trailing break: the body block exits to
-/// the loop exit instead of jumping back to the header. `continueSpan` is set
-/// for a trailing continue: the body block jumps back to the header, the same
-/// terminator as a write-only fallthrough body (the span is retained for source
-/// fidelity). At most one is set; both are none for a write-only body.
-///
-/// A loop-body composite may instead begin with one if-guarded break
-/// (`if (<cond>) { break; }`). `breakCondition` is the condition comparison
-/// node id in that case: the MIR builder lowers a guard block that evaluates
-/// the comparison before the accumulator writes and exits the loop on true,
-/// splitting the body into a guard block and a continuation block. Invalid
-/// when the body has no guarded break. `breakSpan`/`continueSpan` stay empty
-/// for a guarded-break body (the guard block owns the exit terminator).
+/// \brief A loop with an optional boolean condition and a source-ordered body.
 struct HirLoopStatement final {
   HirNodeId node;
+  /// Invalid for an unconditional loop.
   HirNodeId condition;
   zc::Vector<HirNodeId> body;
   identity::SemanticTypeId type;
   HirValueCategory category;
   ir::CompactSpan sourceSpan;
+  /// Source span of a trailing break or continue represented on this loop.
   zc::Maybe<ir::CompactSpan> breakSpan;
   zc::Maybe<ir::CompactSpan> continueSpan;
+  /// Optional guard evaluated before the body, exiting the loop on true.
   HirNodeId breakCondition{};
   /// True when the trailing break targets an enclosing loop (labeled break).
   /// The MIR builder routes the body terminator to the enclosing loop's exit.
@@ -585,9 +562,7 @@ struct HirLoopStatement final {
   /// continue). The MIR builder routes the body terminator to the enclosing
   /// loop's header.
   bool continueTargetsEnclosing = false;
-  /// True when the loop is a do-while (body-before-condition CFG); false for
-  /// a while loop (condition-before-body CFG). The MIR builder uses this to
-  /// select the block layout when the condition is a comparison binary.
+  /// True when the condition is evaluated after the body.
   bool isDoWhile = false;
   /// The for-loop update executed after the body and on continue.
   HirNodeId update{};
@@ -608,7 +583,27 @@ struct HirConditionalLocalWriteStatement final {
   ir::CompactSpan sourceSpan;
 };
 
-/// \brief One scalar return statement in immutable semantic HIR.
+/// \brief A statement-level conditional with lexical blocks for its arms.
+struct HirIfStatement final {
+  HirNodeId node;
+  HirNodeId condition;
+  HirNodeId thenBlock;
+  HirNodeId elseBlock;
+  ir::CompactSpan sourceSpan;
+};
+
+enum class HirLoopJumpKind : uint8_t { Break, Continue };
+
+/// \brief A jump relative to the enclosing loop body.
+struct HirLoopJumpStatement final {
+  HirNodeId node;
+  HirLoopJumpKind kind;
+  /// Zero names the innermost loop, and each increment names its enclosing loop.
+  uint32_t targetDepth;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A return statement whose value may be absent for a Unit function.
 struct HirReturnStatement final {
   HirNodeId node;
   identity::SemanticTypeId resultType;
@@ -623,8 +618,8 @@ struct HirBlockStatement final {
   ir::CompactSpan sourceSpan;
 };
 
-/// \brief One module-scope function, or one inherent nominal method with a
-/// verified scalar return body. An ordinary function leaves `receiver` unset;
+/// \brief One module-scope function or nominal method with a verified body.
+/// An ordinary function leaves `receiver` unset;
 /// an inherent method sets it to its implicit `this` receiver (kept separate
 /// from `parameters`, which lists only the explicit ordinary parameters).
 struct HirFunctionDeclaration final {

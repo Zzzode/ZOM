@@ -1,0 +1,10 @@
+fn entry() -> i32 {
+  mut total: i32 = 0;
+  for (let value in [1, 2, 3]) {
+    if (value == 2) {
+      break;
+    }
+    total += value;
+  }
+  return total;
+}

@@ -1,0 +1,16 @@
+fn indexOf(position: i32) -> i32 {
+  return position;
+}
+
+fn entry() -> i32 {
+  mut values: [i32; 3] = [10, 20, 30];
+  let first: i32 = 2;
+  scope {
+    let first: i32 = 0;
+    values[indexOf(first)] += first + 4;
+  };
+  for (let iteration: i32 = 0; iteration < 1; values[1]--) {
+    ++iteration;
+  }
+  return values[0] + values[1] + values[first];
+}

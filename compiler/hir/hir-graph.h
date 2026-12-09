@@ -11,6 +11,8 @@
 
 namespace zomlang::compiler::hir::detail {
 
+struct HirNodeBuilder;
+
 inline constexpr uint64_t poolBit(HirNodeKind kind) {
   return uint64_t{1} << static_cast<uint8_t>(kind);
 }
@@ -48,6 +50,8 @@ enum HirPool : uint64_t {
   ScopeStatement = poolBit(HirNodeKind::ScopeStatement),
   LocalIndex = poolBit(HirNodeKind::LocalIndexProjection),
   DynUpcast = poolBit(HirNodeKind::DynUpcastExpression),
+  If = poolBit(HirNodeKind::IfStatement),
+  LoopJump = poolBit(HirNodeKind::LoopJumpStatement),
 };
 
 constexpr uint64_t kExpression = Literal | Aggregate | LocalReference | LocalField |
@@ -57,7 +61,7 @@ constexpr uint64_t kExpression = Literal | Aggregate | LocalReference | LocalFie
                                  ScopeExpression | LocalIndex | DynUpcast;
 constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
                                 RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
-                                Loop | ConditionalWrite | ScopeStatement;
+                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
@@ -66,6 +70,7 @@ struct HirEdge final {
   uint64_t pools;
   HirEdgeType type;
   identity::SemanticTypeId exactType{};
+  bool entersLoop = false;
 };
 
 struct HirNodeStructure final {
@@ -76,10 +81,18 @@ struct HirNodeStructure final {
   size_t edgeBegin = 0;
   size_t edgeEnd = 0;
   HirNodeId owner;
+  HirNodeId unboundJump;
+  uint32_t jumpDepth = 0;
   bool active = false;
 };
 
 bool edgeTypeMatches(HirEdgeType expected, identity::SemanticTypeId actual,
                      const type::SemanticTypeStore& types);
+
+zc::Maybe<uint32_t> verifyHirStructure(const HirNodeBuilder& builder,
+                                       const ir::SourceFileTable& sources, const ast::Tree& tree,
+                                       identity::ModuleId module,
+                                       const checker::CheckerIdentityAuthority& identities,
+                                       const type::SemanticTypeStore& types);
 
 }  // namespace zomlang::compiler::hir::detail

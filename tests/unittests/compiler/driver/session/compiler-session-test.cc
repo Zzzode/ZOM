@@ -482,7 +482,7 @@ ZC_TEST("CompilerSessionTest.OverlayLookupRequiresMatchingRetainedModuleLineage"
 
 ZC_TEST("CompilerSessionTest.RejectsUnsupportedScopeCleanupAtTheScope") {
   constexpr auto prefix =
-      "struct Cell { value: i64, }\n"
+      "struct Cell { value: i64, deinit() {} }\n"
       "fn entry() -> i64 {\n "_zc;
   constexpr auto scope = "scope { let val = Cell { value: 1 }; }"_zc;
   const auto program = zc::str(prefix, scope, ";\n return 0;\n}\n");

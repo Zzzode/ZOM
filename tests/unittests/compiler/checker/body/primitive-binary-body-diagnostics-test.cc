@@ -99,16 +99,45 @@ ZC_TEST("DirectCall.Argument.EmitsCheckedArgumentFactForInferredI32OwnerLocal") 
   ZC_EXPECT(directCalls == 1);
 }
 
-ZC_TEST("DirectCall.Argument.ReportsUnsupportedF64OwnerLocalAtTheDirectCall") {
+ZC_TEST("DirectCall.Argument.EmitsCheckedArgumentFactsForI64OwnerLocals") {
+  PrimitiveBinaryFixture fixture(R"zom(
+fn value(x: i64) -> i64 { return x + 1; }
+fn consume(x: i64) { if (x == 0) { return; } }
+fn f(input: i64, enabled: bool) -> i64 {
+  let initialized: i64 = input;
+  consume(initialized);
+  mut late: i64;
+  if (enabled) { late = input; } else { late = input + 1; }
+  return value((late));
+}
+)zom"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto i64 = fixture.primitive(type::semantic::PrimitiveKind::I64);
+  size_t directCalls = 0;
+  for (const auto& entry : facts.calls().entries()) {
+    const auto& call = entry.value.invocation;
+    if (!call.selected.variant().is<checked::DirectCallable>()) continue;
+    ++directCalls;
+    ZC_REQUIRE(call.arguments.size() == 1);
+    ZC_EXPECT(call.arguments[0].sourceType == i64);
+    ZC_EXPECT(call.arguments[0].parameterType == i64);
+    ZC_EXPECT(call.arguments[0].adjustment == zc::none);
+  }
+  ZC_EXPECT(directCalls == 2);
+}
+
+ZC_TEST("DirectCall.Argument.AdmitsAnF64OwnerLocalAtTheDirectCall") {
   PrimitiveBinaryFixture fixture(
       "fn h(x: f64) -> f64 { return x; }\n"
       "fn f() -> f64 { let a: f64 = 7.0; return h(a); }\n"_zc);
-  auto result = fixture.runBodyChecker();
-  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
-  const auto& rejection = result.get<checked::CheckedFactsSourceRejected>();
-  ZC_REQUIRE(rejection.failures.size() == 1);
-  ZC_EXPECT(rejection.failures[0].diagnostic ==
-            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto f64 = fixture.primitive(type::semantic::PrimitiveKind::F64);
+  ZC_REQUIRE(facts.calls().entries().size() == 1);
+  const auto& call = facts.calls().entries()[0].value.invocation;
+  ZC_REQUIRE(call.arguments.size() == 1);
+  ZC_EXPECT(call.arguments[0].sourceType == f64);
+  ZC_EXPECT(call.arguments[0].parameterType == f64);
+  ZC_EXPECT(call.arguments[0].adjustment == zc::none);
 }
 
 ZC_TEST("LeadingLocalConditional.AdmitsComparisonOverLeadingI32Local") {
@@ -189,20 +218,36 @@ ZC_TEST("BodyCapabilityDrain.BorrowOfOwnerLocalDrainsAsZOM4099") {
             checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
 }
 
-ZC_TEST("BodyCapabilityDrain.BinaryExpressionCallArgumentDrainsAsZOM4099") {
-  // A call argument that is a binary expression (`a + 1`) is legal source the
-  // direct-call slice does not admit yet (only literal/parameter/local/enum-
-  // variant arguments lower). The body checker drains it as ZOM4099 rather
-  // than a missing-fact invariant.
-  PrimitiveBinaryFixture fixture(
+ZC_TEST("BodyCallArguments.EmitCheckedFactsForNestedBinaryExpression") {
+  constexpr zc::StringPtr source =
       "fn callee(a: i32) -> i32 { return a; }\n"
-      "fn caller(a: i32) -> i32 { return callee(a + 1); }\n"_zc);
-  auto result = fixture.runBodyChecker();
-  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
-  const auto& rejection = result.get<checked::CheckedFactsSourceRejected>();
-  ZC_REQUIRE(rejection.failures.size() == 1);
-  ZC_EXPECT(rejection.failures[0].diagnostic ==
-            checked::CheckerErrorId::FunctionBodySemanticsUnavailable());
+      "fn caller(a: i32) -> i32 { return callee(a + 1); }\n"_zc;
+  PrimitiveBinaryFixture fixture(source);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  ZC_REQUIRE(facts.calls().size() == 2);
+
+  zc::Maybe<const checked::TypedCallFact&> directCall;
+  for (const auto& entry : facts.calls().entries()) {
+    if (entry.value.invocation.selected.variant().is<checked::DirectCallable>()) {
+      directCall = entry.value;
+    }
+  }
+  const auto& callFact = ZC_REQUIRE_NONNULL(directCall);
+  ZC_EXPECT(sourceTextAt(source, callFact.sourceSpan) == "callee(a + 1)"_zc);
+  const auto& call = callFact.invocation;
+  ZC_REQUIRE(call.arguments.size() == 1);
+  const auto& argument = call.arguments[0];
+  ZC_EXPECT(argument.sourceType == i32);
+  ZC_EXPECT(argument.parameterType == i32);
+  ZC_EXPECT(argument.adjustment == zc::none);
+
+  const auto& nested = ZC_REQUIRE_NONNULL(facts.calls().entryFor(argument.sourceNode)).value;
+  ZC_EXPECT(sourceTextAt(source, nested.sourceSpan) == "a + 1"_zc);
+  const auto& selected = nested.invocation.selected.variant();
+  ZC_REQUIRE(selected.is<checked::PrimitiveCallable>());
+  ZC_EXPECT(selected.get<checked::PrimitiveCallable>().operation == PrimitiveOperation::Add);
+  ZC_EXPECT(nested.invocation.resultType == i32);
 }
 
 ZC_TEST("BodyCallDiagnostics.DistinguishValueArityFromExplicitTypeArity") {

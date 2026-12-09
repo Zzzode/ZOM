@@ -557,7 +557,7 @@ fn entry() -> i32 { let value: dyn I + Send = make(); return dispatch(value); }
       .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
 }
 
-ZC_TEST("Struct literal reassignment requires a plain mutable existential local") {
+ZC_TEST("Struct literal assignments check destination type and operator") {
   constexpr auto declarations = R"zom(interface Drawable { fn draw(this); }
 struct Circle { tag: i32, }
 impl Drawable for Circle {}
@@ -570,7 +570,7 @@ fn update(holder: Holder) -> i32 {
   return 0;
 }
 )zom"_zc))
-      .expectRejected(DiagID::ExpressionStatementSemanticsUnavailable);
+      .expectRejected(DiagID::TypeCheckerTypeMismatch);
   ErasureSession(zc::str(declarations, R"zom(
 fn update(first: Circle) -> i32 {
   mut value: dyn Drawable = first;
@@ -586,7 +586,7 @@ fn update(first: Circle) -> i32 {
   return 0;
 }
 )zom"_zc))
-      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+      .expectAccepted();
 }
 
 ZC_TEST("Dead extended dyn erasure diagnoses division and scoped initialization") {

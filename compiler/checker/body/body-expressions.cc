@@ -471,9 +471,39 @@ CheckOutcome BodyCheckingContext::checkPrimitiveBinaryOperation(const BodyProduc
   return {};
 }
 
+bool BodyCheckingContext::isMutableUpdateTarget(ast::NodeId node) const {
+  if (syntaxTree.node(node).kind == ast::SyntaxKind::IdentExpr) {
+    return isMutableOwnerLocal(input.boundModule, node);
+  }
+  ZC_IF_SOME(place, factEntry(places.asPtr(), node)) { return place.value.mutablePlace; }
+  return false;
+}
+
 CheckOutcome BodyCheckingContext::checkPrimitiveUnaryOperation(const BodyProductionSite& site,
                                                                TypeHint& producedType) {
-  auto shape = primitiveUnaryOperationShape(input, site.node, nodeTypes.asPtr());
+  const auto& syntax = syntaxTree.node(site.node);
+  const auto op =
+      static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
+  const auto shape = [&]() -> zc::Maybe<PrimitiveUnaryOperationShape> {
+    const ast::NodeId operand(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
+    const bool update =
+        op == ast::UnaryOperatorKind::PreIncrement || op == ast::UnaryOperatorKind::PreDecrement;
+    if (update && syntaxTree.node(operand).kind == ast::SyntaxKind::IdentExpr) {
+      return primitiveUnaryOperationShape(input, site.node, nodeTypes.asPtr());
+    }
+    if (update && !isMutableUpdateTarget(operand)) return zc::none;
+    const auto operandType = typeOf(operand);
+    if (operandType == zc::none) return zc::none;
+    const auto type = ZC_ASSERT_NONNULL(operandType);
+    const auto operandKind = primitiveKindOf(input.semanticTypes, type);
+    const auto kind = OperatorKind::fromUnary(op);
+    if (operandKind == zc::none || kind == zc::none) return zc::none;
+    const auto& operationKind = ZC_ASSERT_NONNULL(kind).variant();
+    if (!operationKind.is<PrimitiveOperation>()) return zc::none;
+    const auto operation = operationKind.get<PrimitiveOperation>();
+    if (!primitiveUnaryOperationAdmits(operation, ZC_ASSERT_NONNULL(operandKind))) return zc::none;
+    return PrimitiveUnaryOperationShape{operand, type, type, operation};
+  }();
   if (shape == zc::none) {
     // The shape validator refuses both forms this slice cannot lower yet
     // and operands the operator is not defined for. Only the second is a
@@ -534,8 +564,7 @@ CheckOutcome BodyCheckingContext::checkPostfixIncrement(const BodyProductionSite
   const auto postfixOperator =
       static_cast<ast::PostfixOperatorKind>(postfix.payload.words[ast::kPostfixExpressionOpWord]);
   const ast::NodeId operand(postfix.payload.words[ast::kPostfixExpressionOperandWord]);
-  auto operandType = ownerLocalReferenceType(input, operand, nodeTypes.asPtr());
-  if (operandType == zc::none) { operandType = callableParameterReferenceType(input, operand); }
+  const auto operandType = typeOf(operand);
   if (operandType == zc::none) {
     // A postfix increment/decrement whose operand type cannot be
     // resolved is legal source the body slice cannot lower yet. Drain
@@ -567,7 +596,7 @@ CheckOutcome BodyCheckingContext::checkPostfixIncrement(const BodyProductionSite
   // capability gap: the HIR binary-write path cannot write to
   // parameters yet. Drain as ZOM4099 rather than admitting a write the
   // backend cannot lower.
-  if (!isMutableOwnerLocal(input.boundModule, operand)) { return rejectUnsupported(site); }
+  if (!isMutableUpdateTarget(operand)) return rejectUnsupported(site);
   ZC_IF_SOME(value, operandType) {
     producedType = value;
     const auto primitiveOperation = postfixOperator == ast::PostfixOperatorKind::Increment
@@ -701,9 +730,6 @@ CheckOutcome BodyCheckingContext::checkDynUpcast(const BodyProductionSite& site,
 
 CheckOutcome BodyCheckingContext::checkConditionalExpression(const BodyProductionSite& site,
                                                              TypeHint& producedType) {
-  // A ternary conditional expression `cond ? then : else`. The condition
-  // is a bool literal or reference; both branches are scalar literals of
-  // the same type. The result type is the branch type.
   const auto& condNode = input.boundModule.tree().node(site.node);
   const ast::NodeId condExpr(condNode.payload.words[ast::kConditionalExprCondWord]);
   const ast::NodeId thenExpr(condNode.payload.words[ast::kConditionalExprThenExprWord]);
