@@ -7,6 +7,7 @@
 #include "compiler/type/semantic-type-data.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
+#include "zc/core/encoding.h"
 
 namespace zomlang::compiler::lir {
 namespace {
@@ -117,7 +118,8 @@ fn drop_copy(value: dyn Drawable + Copy) -> dyn Drawable { return value as dyn D
 fn draw_bare(value: dyn Drawable) -> i32 { return value.draw(); }
 fn entry() -> i32 {
   let value: dyn Drawable + Send = Sprite { tag: 0 };
-  return draw_bare(value as dyn Drawable);
+  let plain = drop_send(value);
+  return draw_bare(plain);
 }
 )zom"_zc);
   const auto module = lowerVerified(fixture);
@@ -146,19 +148,9 @@ fn entry() -> i32 {
   }
 }
 
-ZC_TEST("Binding-only same-principal MIR upcast reuses the incoming vtable") {
-  using namespace type::semantic;
-  tests::TestSemanticTypeContext types;
-  const auto interface = types.declareType("Drawable"_zc, identity::DefinitionKind::Interface);
-  const auto pixel =
-      types.declareType("Pixel"_zc, identity::DefinitionKind::AssociatedType, interface);
-  zc::Vector<AssociatedTypeBindingData> bindings;
-  bindings.add(AssociatedTypeBindingData{pixel, types.internPrimitive(PrimitiveKind::I32)});
-  const auto source =
-      types.internType(TypeData(ExistentialTypeData{{interface, {}}, {}, {}, zc::mv(bindings)}));
-  const auto target = types.internType(TypeData(ExistentialTypeData{{interface, {}}, {}, {}, {}}));
-  ZC_REQUIRE(source != target);
-
+LoweringResult lowerSyntheticErase(const type::SemanticTypeStore& types,
+                                   identity::SemanticTypeId source,
+                                   identity::SemanticTypeId target) {
   constexpr ir::CompactSpan span{ir::SourceFileId::ModuleSource, 1, 7};
   const auto scope = ZC_REQUIRE_NONNULL(mir::MirSourceScopeId::fromOrdinal(1));
   const auto block = ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(1));
@@ -188,11 +180,44 @@ ZC_TEST("Binding-only same-principal MIR upcast reuses the incoming vtable") {
   body.blocks.add(mir::MirBasicBlock{
       block, scope, zc::mv(statements),
       mir::MirTerminator::returnValue(mir::MirOperand::move(resultPlace.clone()), span)});
-  ZC_REQUIRE(mir::verifyMirStructure(body, types.semanticTypes()));
-  const auto module = requireVerified(
-      MirToLirLowering::lowerModule(zc::arrayPtr(&body, 1), types.semanticTypes(), zc::none));
+  ZC_REQUIRE(mir::verifyMirStructure(body, types));
+  return MirToLirLowering::lowerModule(zc::arrayPtr(&body, 1), types, zc::none);
+}
+
+ZC_TEST("Binding-only same-principal MIR upcast reuses the incoming vtable") {
+  using namespace type::semantic;
+  tests::TestSemanticTypeContext types;
+  const auto interface = types.declareType("Drawable"_zc, identity::DefinitionKind::Interface);
+  const auto pixel =
+      types.declareType("Pixel"_zc, identity::DefinitionKind::AssociatedType, interface);
+  zc::Vector<AssociatedTypeBindingData> bindings;
+  bindings.add(AssociatedTypeBindingData{pixel, types.internPrimitive(PrimitiveKind::I32)});
+  const auto source =
+      types.internType(TypeData(ExistentialTypeData{{interface, {}}, {}, {}, zc::mv(bindings)}));
+  const auto target = types.internType(TypeData(ExistentialTypeData{{interface, {}}, {}, {}, {}}));
+  ZC_REQUIRE(source != target);
+
+  const auto module = requireVerified(lowerSyntheticErase(types.semanticTypes(), source, target));
   ZC_EXPECT(module.vtables().size() == 0);
-  expectVtableReuse(loweredFunction(module, body.owner));
+  ZC_REQUIRE(module.functions().size() == 1);
+  expectVtableReuse(module.functions()[0]);
+}
+
+ZC_TEST("LIR lowering rejects an erase without a valid existential target and layout") {
+  using namespace type::semantic;
+  tests::TestSemanticTypeContext types;
+  const auto interface = types.declareType("Drawable"_zc, identity::DefinitionKind::Interface);
+  const auto other = types.declareType("Readable"_zc, identity::DefinitionKind::Interface);
+  const auto source = types.internType(TypeData(ExistentialTypeData{{interface, {}}, {}, {}, {}}));
+  const auto target = types.internType(TypeData(ExistentialTypeData{{other, {}}, {}, {}, {}}));
+  const auto integer = types.internPrimitive(PrimitiveKind::I32);
+  const auto& store = types.semanticTypes();
+  ZC_EXPECT(lowerSyntheticErase(store, source, integer).is<UnsupportedFeature>());
+  ZC_EXPECT(lowerSyntheticErase(store, integer, integer).is<UnsupportedFeature>());
+  const auto missingLayout = lowerSyntheticErase(store, source, target);
+  ZC_REQUIRE(missingLayout.is<UnsupportedFeature>());
+  ZC_EXPECT(missingLayout.get<UnsupportedFeature>().reason.endsWith(
+      ": the existential does not have a super vtable slot in this module"_zc));
 }
 
 ZC_TEST("Chained upcasts share canonical diamond ancestors after the method slots") {
@@ -313,6 +338,27 @@ fn inline_argument() -> i32 {
   return dispatch(value as dyn Base);
 }
 )zom"_zc);
+  const auto hirModules = fixture.sessionRef().getVerifiedHirModules();
+  ZC_REQUIRE(hirModules.size() == 1);
+  const auto& hir = hirModules[0];
+  const auto dump = hir.dump();
+  const auto& text = ZC_REQUIRE_NONNULL(dump);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  ZC_REQUIRE(hir.dynUpcasts().size() == 3);
+  for (const auto& upcast : hir.dynUpcasts()) {
+    const auto source = types.get(upcast.sourceType);
+    const auto target = types.get(upcast.type);
+    ZC_REQUIRE(source.is<type::SemanticTypeLookup>() && target.is<type::SemanticTypeLookup>());
+    ZC_EXPECT(text.contains(zc::str(
+        "dyn-upcast h", upcast.node.ordinal(), " operand=h", upcast.operand.ordinal(),
+        " source=", zc::encodeHex(source.get<type::SemanticTypeLookup>().key().bytes()),
+        " target=", zc::encodeHex(target.get<type::SemanticTypeLookup>().key().bytes()), "\n")));
+  }
+  ZC_REQUIRE(hir.calls().size() == 1 && hir.calls()[0].arguments.size() == 1);
+  const auto argument = ZC_REQUIRE_NONNULL(hir.calls()[0].arguments[0].expression);
+  ZC_EXPECT(hir.dynUpcasts(argument) != zc::none);
+  ZC_EXPECT(text.contains(zc::str(" arg0-expr=h", argument.ordinal(), "\n")));
+
   const auto module = lowerVerified(fixture);
   const auto slots = [&](zc::StringPtr name) {
     return loadedSlots(loweredFunction(module, builtFunction(fixture, name).owner));
@@ -325,6 +371,36 @@ fn inline_argument() -> i32 {
   const auto argumentSlots = slots("inline_argument"_zc);
   ZC_REQUIRE(argumentSlots.size() == 1);
   ZC_EXPECT(argumentSlots[0] == 2);
+}
+
+ZC_TEST("Unsupported upcast bodies reject native lowering without publishing IR") {
+  constexpr zc::StringPtr noReturn = R"zom(
+interface Base {}
+interface Child : Base {}
+fn discard(value: dyn Child) {
+  let local = value as dyn Base;
+}
+)zom"_zc;
+  constexpr zc::StringPtr computedField = R"zom(
+interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn read(this) -> i32 { return 41; } }
+impl Child for Sprite { fn child(this) -> i32 { return 29; } }
+fn upcast(tag: i32) -> i32 {
+  let child: dyn Child = Sprite { tag: tag };
+  let base = child as dyn Base;
+  return base.read();
+}
+)zom"_zc;
+  for (const auto source : {noReturn, computedField}) {
+    mir::MirPipelineProbe probe(source);
+    ZC_REQUIRE(probe.parsed() && probe.bound());
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.hirModuleCount() == 0 && probe.mirModuleCount() == 0);
+  }
 }
 
 ZC_TEST("Generic ancestor upcast selects the substituted concrete implementation") {
