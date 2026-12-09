@@ -119,11 +119,14 @@ private:
   bool supportsNativeDynDispatch(const checker::checked::CheckedCallEnvelope& invocation,
                                  const checker::checked::DynMethodCallable& method) const;
   bool supportsNativeDynErase(const checker::checked::CoercionAdjustment& adjustment) const;
+  bool supportsNativeDynType(identity::SemanticTypeId type) const;
   bool supportsNativeDynUpcast(const checker::checked::CheckedCastFact& cast) const;
   bool isExtendedDynType(identity::SemanticTypeId type) const;
 
   HirFactCollection collectCallable(const CallableSite& site);
-  HirFactCollection collectDynUpcastBody(
+  zc::Maybe<FunctionReturnShape> dynCarrierReturnShape(ast::NodeId declaration,
+                                                       bool isMethod) const;
+  HirFactCollection collectDynCarrierBody(
       const binder::MaterializedDefinitionInventoryEntry& definition,
       zc::Maybe<const checker::signature::SemanticSignature&> signature, uint32_t ordinal,
       size_t rootSlot, bool isMethod);

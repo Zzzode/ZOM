@@ -1,0 +1,20 @@
+interface Drawable { fn draw(this) -> i32; }
+
+struct Sprite { tag: i32, }
+impl Drawable for Sprite { fn draw(this) -> i32 { return this.tag; } }
+
+fn passthrough(d: dyn Drawable) -> dyn Drawable {
+  return d;
+}
+
+fn alias_return(d: dyn Drawable) -> dyn Drawable {
+  let saved = d;
+  return saved;
+}
+
+fn entry() -> i32 {
+  let d: dyn Drawable = Sprite { tag: 37 };
+  let r = passthrough(d);
+  let returned = alias_return(r);
+  return returned.draw();
+}

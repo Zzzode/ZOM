@@ -126,9 +126,17 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
   // the return-value node is the operand call whose type is the error
   // union, not the success type. The call's successType is verified
   // against callable.success in the direct-call assembly path below.
+  bool hasReturnErasure = false;
+  if (dynBody) {
+    ZC_IF_SOME(coercion, context.facts.coercions().entryFor(shape.value)) {
+      hasReturnErasure = coercion.value.site == checker::checked::CoercionSite::Return &&
+                         coercion.value.source == valueType &&
+                         coercion.value.destination == callable.success;
+    }
+  }
   const bool successTypeValid = shape.isVoidBody || callable.success == valueType ||
-                                shape.returnsErrorPropagateCall || shape.returnsErrorUnwrapCall ||
-                                shape.returnsAggregateConstruction;
+                                hasReturnErasure || shape.returnsErrorPropagateCall ||
+                                shape.returnsErrorUnwrapCall || shape.returnsAggregateConstruction;
   if (resolvedVisibility == zc::none || functionLinkage == zc::none ||
       signature.definitionKind !=
           (isMethod ? identity::DefinitionKind::Method : identity::DefinitionKind::Function) ||
@@ -191,9 +199,11 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectSignatu
        !typeExists(ZC_ASSERT_NONNULL(methodReceiver).type, context.checkedTypes))) {
     return invalidFact();
   }
-  if (!dynBody && isExistentialSemanticType(context.checkedTypes, callable.success) &&
-      !shape.returnsAggregateConstruction) {
-    return unsupportedBody();
+  if (isExistentialSemanticType(context.checkedTypes, callable.success)) {
+    if (dynBody ? !context.supportsNativeDynType(callable.success)
+                : !shape.returnsAggregateConstruction) {
+      return unsupportedBody();
+    }
   }
 
   resultType = callable.success;

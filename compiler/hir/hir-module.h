@@ -265,7 +265,7 @@ struct HirRawPointerWriteStatement final {
   ir::CompactSpan valueSpan;
 };
 
-/// \brief One verified scalar write to a mutable function-local place.
+/// \brief One verified write to a mutable function-local place.
 struct HirLocalWriteStatement final {
   HirNodeId node;
   HirLocalId local;
@@ -277,6 +277,8 @@ struct HirLocalWriteStatement final {
   ir::CompactSpan valueSpan;
   /// A checked element index when the destination is an array projection.
   HirNodeId index{};
+  /// The checked erasure applied to the value of a whole-local write.
+  zc::Maybe<HirErasureRecord> erasure{};
 };
 
 /// \brief One immutable function parameter retained from its checked signature.
@@ -599,6 +601,7 @@ struct HirConditionalLocalWriteStatement final {
   HirNodeId node;
   HirNodeId condition;
   HirNodeId thenWrite;
+  /// Invalid when the false branch leaves the local unchanged.
   HirNodeId elseWrite;
   identity::SemanticTypeId type;
   HirValueCategory category;
@@ -645,11 +648,7 @@ struct HirFunctionDeclaration final {
   /// ExtractField and Comparison rvalues without a mutable type store.
   zc::Maybe<identity::SemanticTypeId> errorUnwrapTagType = zc::none;
   zc::Maybe<identity::SemanticTypeId> errorUnwrapBoolType = zc::none;
-  /// Set when the return value is a concrete aggregate construction erased to
-  /// an existential return type (`fn f() -> dyn I { return P { .. }; }`).
-  /// The record carries the concrete source type, existential target type,
-  /// impl, and interface so the MIR builder emits an Erase rvalue and the LIR
-  /// builder constructs the fat-pointer carrier.
+  /// The checked erasure applied to a concrete value returned as an existential.
   zc::Maybe<HirErasureRecord> returnErasure = zc::none;
   /// Set for the raw-pointer write-read body shape
   /// (`unsafe { *ptr = <lit>; }; return unsafe { *ptr };`): the unsafe block

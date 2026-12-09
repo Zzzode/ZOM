@@ -9,54 +9,112 @@
 #include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::hir::detail {
+namespace {
 
-HirFactCollection HirBuildContext::collectDynUpcastBody(
-    const binder::MaterializedDefinitionInventoryEntry& definition,
-    zc::Maybe<const checker::signature::SemanticSignature&> signature, uint32_t ordinal,
-    size_t rootSlot, bool isMethod) {
+using checker::checked::CoercionAdjustment;
+using checker::checked::CoercionSite;
+using checker::checked::DynEraseStep;
+
+HirErasureRecord eraseRecord(const CoercionAdjustment& adjustment) {
+  const auto& step = adjustment.steps[0].variant().get<DynEraseStep>();
+  return HirErasureRecord{adjustment.source, adjustment.destination, step.impl,
+                          step.interface.interface};
+}
+
+}  // namespace
+
+bool HirBuildContext::CallableBodyCollector::matchesErasure(
+    const CoercionAdjustment& adjustment, CoercionSite site,
+    const PendingDynExpression& expression) const {
+  return adjustment.site == site && adjustment.source == expression.type &&
+         isSingleDynEraseAdjustment(adjustment) &&
+         context.spanMatches(adjustment.sourceSpan, expression.sourceSpan);
+}
+
+zc::Maybe<FunctionReturnShape> HirBuildContext::dynCarrierReturnShape(ast::NodeId declarationNode,
+                                                                      bool isMethod) const {
   const auto& tree = bound.tree();
-  const auto& declaration = tree.node(definition.node);
+  if (!tree.contains(declarationNode)) return zc::none;
+  const auto& declaration = tree.node(declarationNode);
+  if (declaration.kind !=
+      (isMethod ? ast::SyntaxKind::MethodDecl : ast::SyntaxKind::FunctionDecl)) {
+    return zc::none;
+  }
   const auto word = isMethod ? ast::kMethodDeclBodyWord : ast::kFunctionDeclBodyWord;
   const ast::NodeId body(declaration.payload.words[word]);
-  const auto unsupported = [&] {
-    return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
-                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                   definition.source.clone());
-  };
   if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) {
-    return unsupported();
+    return zc::none;
   }
   const auto& block = tree.node(body);
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements) || statements.empty()) return unsupported();
+  if (!tree.contains(statements) || statements.empty()) return zc::none;
   const auto tail = statementItem(tree, tree.list(statements)[statements.size - 1]);
   if (tail == zc::none || tree.node(ZC_ASSERT_NONNULL(tail)).kind != ast::SyntaxKind::ReturnStmt) {
-    return unsupported();
+    return zc::none;
   }
   const auto returned = ZC_ASSERT_NONNULL(tail);
   const ast::NodeId result(tree.node(returned).payload.words[ast::kReturnStmtValueWord]);
-  if (!tree.contains(result)) return unsupported();
+  if (!tree.contains(result)) return zc::none;
   FunctionReturnShape shape;
   shape.body = body;
   shape.returnStatement = returned;
   shape.value = result;
-  const CallableSite site{definition, shape, signature, ordinal, rootSlot, isMethod};
+  return shape;
+}
+
+HirFactCollection HirBuildContext::collectDynCarrierBody(
+    const binder::MaterializedDefinitionInventoryEntry& definition,
+    zc::Maybe<const checker::signature::SemanticSignature&> signature, uint32_t ordinal,
+    size_t rootSlot, bool isMethod) {
+  auto shape = dynCarrierReturnShape(definition.node, isMethod);
+  if (shape == zc::none) {
+    return rejectHirCapability<HirModuleCandidate>(definition.definition, registries,
+                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                   definition.source.clone());
+  }
+  const CallableSite site{definition, ZC_ASSERT_NONNULL(shape), signature, ordinal, rootSlot,
+                          isMethod};
   return CallableBodyCollector(*this, site).collectDynBody();
 }
 
 HirFactCollection HirBuildContext::CallableBodyCollector::collectDynBody() {
-  using checker::checked::CoercionSite;
-  using checker::checked::DynEraseStep;
   const auto& block = tree.node(shape.body);
   const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
                                  block.payload.words[ast::kBlockStmtStmtsSizeWord]};
   zc::Vector<binder::OwnerLocalBindingId> bindingIds;
   zc::Vector<PendingDynLocal> bindings;
-  if (context.facts.coercions().indexOf(shape.value) != zc::none) return unsupportedBody();
+  zc::Vector<PendingDynStatement> prefix;
   ZC_IF_SOME(failure, collectSignature(/*dynBody=*/true)) { return zc::mv(failure); }
   for (size_t index = 0; index + 1 < statements.size; ++index) {
-    const auto declarator = localDeclarator(tree, tree.list(statements)[index]);
+    const auto statement = tree.list(statements)[index];
+    const auto item = statementItem(tree, statement);
+    if (item == zc::none) return unsupportedBody();
+    const auto sourceStatement = ZC_ASSERT_NONNULL(item);
+    const auto& syntax = tree.node(sourceStatement);
+    if (syntax.kind == ast::SyntaxKind::IfStmt) {
+      auto write =
+          collectDynConditionalWrite(sourceStatement, bindingIds.asPtr(), bindings.asPtr());
+      if (write == zc::none) return unsupportedBody();
+      prefix.add(PendingDynStatement(zc::mv(ZC_ASSERT_NONNULL(write))));
+      continue;
+    }
+    if (syntax.kind == ast::SyntaxKind::ExpressionStatement) {
+      const ast::NodeId expression(syntax.payload.words[ast::kExpressionStatementExpressionWord]);
+      if (!tree.contains(expression)) return unsupportedBody();
+      if (tree.node(expression).kind == ast::SyntaxKind::AssignmentExpr) {
+        auto write = collectDynWrite(sourceStatement, bindingIds.asPtr(), bindings.asPtr());
+        if (write == zc::none) return unsupportedBody();
+        prefix.add(PendingDynStatement(zc::mv(ZC_ASSERT_NONNULL(write))));
+        continue;
+      }
+      if (tree.node(expression).kind != ast::SyntaxKind::CallExpression) return unsupportedBody();
+      auto call = collectDynExpression(expression, bindingIds.asPtr(), bindings.asPtr());
+      if (call == zc::none) return unsupportedBody();
+      prefix.add(PendingDynStatement(zc::mv(ZC_ASSERT_NONNULL(call))));
+      continue;
+    }
+    const auto declarator = localDeclarator(tree, statement);
     if (declarator == zc::none) return unsupportedBody();
     const auto& declaration = tree.node(ZC_ASSERT_NONNULL(declarator));
     const ast::NodeId pattern(declaration.payload.words[ast::kVariableDeclaratorPatternWord]);
@@ -70,28 +128,146 @@ HirFactCollection HirBuildContext::CallableBodyCollector::collectDynBody() {
     zc::Maybe<HirErasureRecord> erasure;
     ZC_IF_SOME(coercion, context.facts.coercions().entryFor(source)) {
       const auto& adjustment = coercion.value;
-      if (adjustment.site != CoercionSite::AnnotatedInitializer ||
-          adjustment.source != bindingType || !isSingleDynEraseAdjustment(adjustment)) {
+      if (!matchesErasure(adjustment, CoercionSite::AnnotatedInitializer, value)) {
         return unsupportedBody();
       }
-      const auto& step = adjustment.steps[0].variant().get<DynEraseStep>();
       bindingType = adjustment.destination;
-      erasure =
-          HirErasureRecord{adjustment.source, bindingType, step.impl, step.interface.interface};
+      erasure = eraseRecord(adjustment);
     }
+    const bool isMutable =
+        static_cast<ast::BindingDeclarationKind>(syntax.payload.words[ast::kLetStmtKindWord]) ==
+        ast::BindingDeclarationKind::Mut;
+    prefix.add(PendingDynStatement(bindings.size()));
     bindingIds.add(ZC_ASSERT_NONNULL(id));
     bindings.add(PendingDynLocal{
         ZC_ASSERT_NONNULL(declarator),
         HirLocalBinding{HirNodeId(), hirLocalId(static_cast<uint32_t>(bindingIds.size())),
                         bindingType, zc::none, ZC_ASSERT_NONNULL(span), value.sourceSpan,
                         zc::mv(erasure)},
-        zc::mv(value)});
+        zc::mv(value), isMutable});
   }
   auto returned = collectDynExpression(shape.value, bindingIds.asPtr(), bindings.asPtr());
-  if (returned == zc::none || ZC_ASSERT_NONNULL(returned).type != resultType) {
+  if (returned == zc::none) return unsupportedBody();
+  auto& result = ZC_ASSERT_NONNULL(returned);
+  zc::Maybe<HirErasureRecord> erasure;
+  ZC_IF_SOME(coercion, context.facts.coercions().entryFor(shape.value)) {
+    const auto& adjustment = coercion.value;
+    if (!matchesErasure(adjustment, CoercionSite::Return, result) ||
+        adjustment.destination != resultType ||
+        (!result.payload.is<HirLocalReferenceExpression>() &&
+         !result.payload.is<HirParameterReferenceExpression>())) {
+      return unsupportedBody();
+    }
+    erasure = eraseRecord(adjustment);
+  } else if (result.type != resultType) {
     return unsupportedBody();
   }
-  return publish(DynUpcastBody{zc::mv(bindings), zc::mv(ZC_ASSERT_NONNULL(returned))});
+  return publish(DynCarrierBody{zc::mv(bindings), zc::mv(prefix), zc::mv(result), zc::mv(erasure)});
+}
+
+zc::Maybe<PendingDynWrite> HirBuildContext::CallableBodyCollector::collectDynWrite(
+    ast::NodeId statement, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+    zc::ArrayPtr<const PendingDynLocal> bindings) {
+  if (!tree.contains(statement) ||
+      tree.node(statement).kind != ast::SyntaxKind::ExpressionStatement)
+    return zc::none;
+  const auto& syntax = tree.node(statement);
+  const ast::NodeId assignment(syntax.payload.words[ast::kExpressionStatementExpressionWord]);
+  if (!tree.contains(assignment)) return zc::none;
+  const auto& write = tree.node(assignment);
+  if (write.kind != ast::SyntaxKind::AssignmentExpr ||
+      static_cast<ast::AssignmentOperatorKind>(write.payload.words[ast::kAssignmentExprOpWord]) !=
+          ast::AssignmentOperatorKind::Assign) {
+    return zc::none;
+  }
+  const ast::NodeId target(write.payload.words[ast::kAssignmentExprLhsWord]);
+  const ast::NodeId source(write.payload.words[ast::kAssignmentExprRhsWord]);
+  if (!tree.contains(target) || tree.node(target).kind != ast::SyntaxKind::IdentExpr)
+    return zc::none;
+  const auto id = resolvedOwnerLocal(context.bound.bindings(), target);
+  const auto targetType = context.facts.nodeTypes().entryFor(target);
+  const auto writeType = context.facts.nodeTypes().entryFor(assignment);
+  const auto span = context.compactRange(syntax.range);
+  if (id == zc::none || targetType == zc::none || writeType == zc::none || span == zc::none) {
+    return zc::none;
+  }
+  const auto destination = ZC_ASSERT_NONNULL(targetType).value;
+  if (ZC_ASSERT_NONNULL(writeType).value != destination ||
+      !context.supportsNativeDynType(destination)) {
+    return zc::none;
+  }
+  for (size_t index = 0; index < bindingIds.size(); ++index) {
+    if (bindingIds[index] != ZC_ASSERT_NONNULL(id)) continue;
+    const auto& local = bindings[index];
+    if (!local.mutableBinding || local.binding.type != destination) return zc::none;
+    auto collected = collectDynExpression(source, bindingIds, bindings);
+    if (collected == zc::none) return zc::none;
+    auto& value = ZC_ASSERT_NONNULL(collected);
+    zc::Maybe<HirErasureRecord> erasure;
+    ZC_IF_SOME(coercion, context.facts.coercions().entryFor(source)) {
+      const auto& adjustment = coercion.value;
+      if (!matchesErasure(adjustment, CoercionSite::AssignmentRhs, value) ||
+          adjustment.destination != destination) {
+        return zc::none;
+      }
+      erasure = eraseRecord(adjustment);
+    } else if (value.type != destination) {
+      return zc::none;
+    }
+    return PendingDynWrite{statement,
+                           HirLocalWriteStatement{HirNodeId(),
+                                                  local.binding.local,
+                                                  zc::none,
+                                                  destination,
+                                                  HirNodeId(),
+                                                  HirLocalWriteKind::Overwrite,
+                                                  ZC_ASSERT_NONNULL(span),
+                                                  value.sourceSpan,
+                                                  {},
+                                                  zc::mv(erasure)},
+                           zc::mv(value)};
+  }
+  return zc::none;
+}
+
+zc::Maybe<PendingDynConditionalWrite>
+HirBuildContext::CallableBodyCollector::collectDynConditionalWrite(
+    ast::NodeId statement, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+    zc::ArrayPtr<const PendingDynLocal> bindings) {
+  const auto& syntax = tree.node(statement);
+  const ast::NodeId conditionNode(syntax.payload.words[ast::kIfStmtCondWord]);
+  const ast::NodeId thenNode(syntax.payload.words[ast::kIfStmtThenStmtWord]);
+  const ast::NodeId elseNode(syntax.payload.words[ast::kIfStmtElseStmtWord]);
+  auto condition = collectDynExpression(conditionNode, bindingIds, bindings);
+  const auto span = context.compactRange(syntax.range);
+  if (condition == zc::none || span == zc::none ||
+      !isBoolSemanticType(context.checkedTypes, ZC_ASSERT_NONNULL(condition).type)) {
+    return zc::none;
+  }
+  const auto collectArm = [&](ast::NodeId arm) -> zc::Maybe<PendingDynWrite> {
+    if (!tree.contains(arm) || tree.node(arm).kind != ast::SyntaxKind::BlockStmt) return zc::none;
+    const auto& block = tree.node(arm);
+    const ast::NodeList list{block.payload.words[ast::kBlockStmtStmtsFirstWord],
+                             block.payload.words[ast::kBlockStmtStmtsSizeWord]};
+    if (!tree.contains(list) || list.size != 1) return zc::none;
+    ZC_IF_SOME(item, statementItem(tree, tree.list(list)[0])) {
+      return collectDynWrite(item, bindingIds, bindings);
+    }
+    return zc::none;
+  };
+  auto thenWrite = collectArm(thenNode);
+  if (thenWrite == zc::none) return zc::none;
+  zc::Maybe<PendingDynWrite> elseWrite;
+  if (elseNode) {
+    elseWrite = collectArm(elseNode);
+    if (elseWrite == zc::none ||
+        ZC_ASSERT_NONNULL(elseWrite).write.local != ZC_ASSERT_NONNULL(thenWrite).write.local) {
+      return zc::none;
+    }
+  }
+  return PendingDynConditionalWrite{statement, ZC_ASSERT_NONNULL(span),
+                                    zc::mv(ZC_ASSERT_NONNULL(condition)),
+                                    zc::mv(ZC_ASSERT_NONNULL(thenWrite)), zc::mv(elseWrite)};
 }
 
 zc::Maybe<PendingDynExpression> HirBuildContext::CallableBodyCollector::collectDynExpression(

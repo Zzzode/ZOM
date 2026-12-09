@@ -133,13 +133,23 @@ zc::Maybe<identity::SemanticTypeId> dynAssignmentTarget(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     type::SemanticTypeStore& semanticTypes, ast::NodeId assignment,
     const cross_module::ImportedSignatureView* importedSignatures) {
-  if (!isSimpleLocalWrite(boundModule, assignment)) return zc::none;
-  const auto& syntax = boundModule.tree().node(assignment);
+  const auto& tree = boundModule.tree();
+  const auto& syntax = tree.node(assignment);
   if (static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]) !=
       ast::AssignmentOperatorKind::Assign) {
     return zc::none;
   }
   const ast::NodeId lhs(syntax.payload.words[ast::kAssignmentExprLhsWord]);
+  const ast::NodeId rhs(syntax.payload.words[ast::kAssignmentExprRhsWord]);
+  if (!tree.contains(lhs) || !tree.contains(rhs) ||
+      tree.node(lhs).kind != ast::SyntaxKind::IdentExpr) {
+    return zc::none;
+  }
+  const bool structLiteral = tree.node(rhs).kind == ast::SyntaxKind::StructLiteralExpr;
+  if (!(structLiteral ? isMutableOwnerLocal(boundModule, lhs)
+                      : isSimpleLocalWrite(boundModule, assignment))) {
+    return zc::none;
+  }
   ZC_IF_SOME(binding, resolvedOwnerLocal(boundModule.bindings(), lhs)) {
     ZC_IF_SOME(initializer, ownerLocalInitializer(boundModule, binding)) {
       ZC_IF_SOME(declared, ownerLocalInitializerDeclaredType(boundModule, identities, semanticTypes,

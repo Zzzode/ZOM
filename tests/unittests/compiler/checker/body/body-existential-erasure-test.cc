@@ -453,7 +453,7 @@ fn redraw(first: First, second: Second) -> i32 {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(invocation.receiver).sourceType == assignment.destination);
 }
 
-ZC_TEST("Dyn erasure accepts a local generic principal in dead and call argument positions") {
+ZC_TEST("Dyn erasure accepts a local closed generic principal at supported coercion sites") {
   constexpr auto declarations = R"zom(interface Convert<T> { fn convert(this, input: T) -> T; }
 struct Sprite { value: i32, }
 impl Convert<i32> for Sprite {}
@@ -472,6 +472,14 @@ impl Convert<i32> for Sprite {}
       R"zom(fn take(value: dyn Convert<i32> + Send) -> i32 { return 1; }
 fn erase(sprite: Sprite) -> i32 { return take(sprite); }
 )zom"_zc,
+      R"zom(fn erase(sprite: Sprite) -> dyn Convert<i32> + Send { return sprite; }
+)zom"_zc,
+      R"zom(fn erase(first: Sprite, sprite: Sprite) -> i32 {
+    mut drawn: dyn Convert<i32> + Send = first;
+    drawn = sprite;
+    return 1;
+}
+)zom"_zc,
   };
   for (const auto body : bodies) { ErasureSession(zc::str(declarations, body)).expectAccepted(); }
 }
@@ -482,8 +490,6 @@ struct Sprite { value: i32, }
 impl Convert<i32> for Sprite {}
 )zom"_zc;
   constexpr zc::StringPtr bodies[]{
-      R"zom(fn erase(sprite: Sprite) -> dyn Convert<i32> + Send { return sprite; }
-)zom"_zc,
       R"zom(struct Holder { item: dyn Convert<i32> + Send, }
 fn erase(sprite: Sprite) -> Holder { return Holder { item: sprite }; }
 )zom"_zc,
@@ -493,12 +499,6 @@ fn erase(value: i32) -> Holder { return Holder { item: Sprite { value: value } }
       R"zom(fn erase(value: i32) -> i32 {
     let source = Sprite { value: value };
     let erased: dyn Convert<i32> + Send = source;
-    return 1;
-}
-)zom"_zc,
-      R"zom(fn erase(first: Sprite, sprite: Sprite) -> i32 {
-    mut drawn: dyn Convert<i32> + Send = first;
-    drawn = sprite;
     return 1;
 }
 )zom"_zc,
@@ -649,6 +649,22 @@ fn erase(sprite: Local) -> i32 {
   ErasureSession(R"zom(import app::child as lib;
 fn erase(sprite: lib::Sprite) -> i32 {
     let drawn: dyn lib::Drawable = sprite;
+    return 1;
+}
+)zom"_zc,
+                 child)
+      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+  ErasureSession(R"zom(import app::child as lib;
+struct Local { value: i32, }
+impl lib::Drawable for Local {}
+fn erase(sprite: Local) -> dyn lib::Drawable { return sprite; }
+)zom"_zc,
+                 child)
+      .expectRejected(DiagID::FunctionBodySemanticsUnavailable);
+  ErasureSession(R"zom(import app::child as lib;
+fn erase(current: dyn lib::Drawable, next: lib::Sprite) -> i32 {
+    mut drawn: dyn lib::Drawable = current;
+    drawn = next;
     return 1;
 }
 )zom"_zc,

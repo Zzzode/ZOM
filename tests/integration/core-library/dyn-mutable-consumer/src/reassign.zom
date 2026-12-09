@@ -1,0 +1,22 @@
+interface Drawable { fn draw(this) -> i32; }
+
+struct First { tag: i32, }
+struct Second { padding: i32, tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return this.tag; } }
+impl Drawable for Second { fn draw(this) -> i32 { return this.tag; } }
+
+fn check_order(before: i32, after: i32) -> i32 {
+  if (before == 13) {
+    return after;
+  } else {
+    return 1;
+  }
+}
+
+fn entry() -> i32 {
+  mut d: dyn Drawable = First { tag: 13 };
+  let before = d.draw();
+  d = Second { padding: 5, tag: 29 };
+  let after = d.draw();
+  return check_order(before, after);
+}

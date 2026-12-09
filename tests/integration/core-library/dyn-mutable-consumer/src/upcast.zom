@@ -1,0 +1,25 @@
+interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+
+struct First { tag: i32, }
+struct Second { padding: i32, tag: i32, }
+impl Base for First { fn read(this) -> i32 { return this.tag; } }
+impl Child for First { fn child(this) -> i32 { return 11; } }
+impl Base for Second { fn read(this) -> i32 { return this.tag; } }
+
+fn check_order(before: i32, after: i32) -> i32 {
+  if (before == 23) {
+    return after;
+  } else {
+    return 1;
+  }
+}
+
+fn entry() -> i32 {
+  let child: dyn Child = First { tag: 23 };
+  mut base: dyn Base = child as dyn Base;
+  let before = base.read();
+  base = Second { padding: 5, tag: 59 };
+  let after = base.read();
+  return check_order(before, after);
+}

@@ -981,8 +981,13 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         case ast::SyntaxKind::IdentExpr:
           production = BodyProductionKind::IdentifierReference;
           break;
-        case ast::SyntaxKind::AssignmentExpr:
-          if (isSimpleLocalWrite(boundModule, node)) {
+        case ast::SyntaxKind::AssignmentExpr: {
+          const ast::NodeId rhs(syntax.payload.words[ast::kAssignmentExprRhsWord]);
+          const bool dynStructWrite =
+              tree.contains(rhs) && tree.node(rhs).kind == ast::SyntaxKind::StructLiteralExpr &&
+              dynAssignmentTarget(boundModule, buildInput.identities, buildInput.semanticTypes,
+                                  node, buildInput.importedSignatures) != zc::none;
+          if (dynStructWrite || isSimpleLocalWrite(boundModule, node)) {
             production = BodyProductionKind::LocalWrite;
           } else if (writeRegistry.recognizes(node)) {
             // RFC 0055: a write to an immutable (let) owner local. A first
@@ -999,6 +1004,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             production = BodyProductionKind::ArrayElementWrite;
           }
           break;
+        }
         case ast::SyntaxKind::MemberExpression: {
           if (isStaticLengthMember(boundModule, node)) {
             production = BodyProductionKind::StaticLength;

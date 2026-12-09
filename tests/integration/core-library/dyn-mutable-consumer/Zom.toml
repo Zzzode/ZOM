@@ -1,0 +1,24 @@
+[package]
+name = "dyn_mutable_consumer"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "dyn_mutable_reassign"
+path = "src/reassign.zom"
+
+[[bin]]
+name = "dyn_mutable_conditional"
+path = "src/conditional.zom"
+
+[[bin]]
+name = "dyn_mutable_identity_return"
+path = "src/identity-return.zom"
+
+[[bin]]
+name = "dyn_mutable_extended"
+path = "src/extended.zom"
+
+[[bin]]
+name = "dyn_mutable_upcast"
+path = "src/upcast.zom"

@@ -274,6 +274,19 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
     ZC_IF_SOME(key, definition) { append(output, zc::encodeHex(key.key().encode().asPtr())); }
     append(output, "\n"_zc);
   }
+  const auto appendErasure = [&](const zc::Maybe<HirErasureRecord>& adjustment) {
+    ZC_IF_SOME(erasure, adjustment) {
+      const auto source = impl->semanticTypes.get(erasure.sourceType);
+      const auto target = impl->semanticTypes.get(erasure.targetType);
+      if (!source.is<type::SemanticTypeLookup>() || !target.is<type::SemanticTypeLookup>())
+        return false;
+      append(output, " erase-from="_zc);
+      append(output, zc::encodeHex(source.get<type::SemanticTypeLookup>().key().bytes()));
+      append(output, " erase-to="_zc);
+      append(output, zc::encodeHex(target.get<type::SemanticTypeLookup>().key().bytes()));
+    }
+    return true;
+  };
   for (const auto& function : functions()) {
     auto definition = impl->identities.definition(function.definition);
     auto resultType = impl->semanticTypes.get(function.resultType);
@@ -286,6 +299,7 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, " body=h"_zc);
     append(output, zc::str(function.body.ordinal()));
+    if (!appendErasure(function.returnErasure)) return zc::none;
     append(output, "\n"_zc);
   }
   for (const auto& block : blocks()) {
@@ -399,6 +413,7 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
       append(output, " index=h"_zc);
       append(output, zc::str(write.index.ordinal()));
     }
+    if (!appendErasure(write.erasure)) return zc::none;
     append(output, "\n"_zc);
   }
   for (const auto& call : calls()) {
@@ -617,8 +632,10 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
     append(output, zc::str(conditionalWrite.condition.ordinal()));
     append(output, " then=h"_zc);
     append(output, zc::str(conditionalWrite.thenWrite.ordinal()));
-    append(output, " else=h"_zc);
-    append(output, zc::str(conditionalWrite.elseWrite.ordinal()));
+    if (conditionalWrite.elseWrite.isValid()) {
+      append(output, " else=h"_zc);
+      append(output, zc::str(conditionalWrite.elseWrite.ordinal()));
+    }
     append(output, " type="_zc);
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, "\n"_zc);
@@ -774,6 +791,21 @@ struct HirStructure final {
     return typeExists(erasure.sourceType) && typeExists(erasure.targetType) &&
            implementations.contains(erasure.impl) && definition(erasure.interface) &&
            (!erasure.concreteDefinition.isValid() || definition(erasure.concreteDefinition));
+  }
+
+  bool nativeErasure(const HirErasureRecord& value, identity::SemanticTypeId destination) const {
+    if (value.targetType != destination || !erasure(value) ||
+        type::semantic::containsOpenType(types, value.sourceType) ||
+        type::semantic::containsOpenType(types, destination)) {
+      return false;
+    }
+    const auto source = types.get(value.sourceType);
+    const auto target = types.get(destination);
+    const auto& data = target.get<type::SemanticTypeLookup>().data();
+    return source.get<type::SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>() &&
+           data.is<type::semantic::ExistentialTypeData>() &&
+           data.get<type::semantic::ExistentialTypeData>().additionalInterfaces.empty() &&
+           data.get<type::semantic::ExistentialTypeData>().principal.definition == value.interface;
   }
 
   bool addParameter(HirNodeId owner, const HirParameter& parameter) {
@@ -1008,7 +1040,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
                  entry.receiverType = receiver.type;
                }
                ZC_IF_SOME(erasure, node.returnErasure) {
-                 if (!structure.erasure(erasure)) return false;
+                 if (!structure.nativeErasure(erasure, node.resultType)) return false;
                }
                ZC_IF_SOME(tag, node.errorUnwrapTagType) {
                  if (!isI32SemanticType(types, tag)) return false;
@@ -1101,7 +1133,15 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.localWrites(), LocalWrite, [&](const auto& node) {
-               structure.edge(node.value);
+               ZC_IF_SOME(erasure, node.erasure) {
+                 if (node.field != zc::none || node.index.isValid() ||
+                     node.value.ordinal() <= node.node.ordinal() ||
+                     !structure.nativeErasure(erasure, node.type))
+                   return false;
+                 structure.edge(node.value, kExpression, HirEdgeType::Any, erasure.sourceType);
+               } else {
+                 structure.edge(node.value);
+               }
                ZC_IF_SOME(field, node.field) {
                  if (!structure.definition(field)) return false;
                }
@@ -1254,7 +1294,7 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
              registerPool(table.conditionalLocalWrites(), ConditionalWrite, [&](const auto& node) {
                structure.edge(node.condition, kExpression, HirEdgeType::Bool);
                structure.edge(node.thenWrite, LocalWrite);
-               structure.edge(node.elseWrite, LocalWrite);
+               if (node.elseWrite.isValid()) structure.edge(node.elseWrite, LocalWrite);
                return node.thenWrite != node.elseWrite;
              })) {
     return invalid;
@@ -1277,6 +1317,18 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
   }
   for (const auto& scope : table.scopeExpressions()) {
     if (structure.nodes[scope.value.ordinal()].type != scope.type) return scope.node.ordinal();
+  }
+  for (const auto& returned : table.returns()) {
+    const auto owner = table.functions(structure.nodes[returned.node.ordinal()].owner);
+    if (owner == zc::none) return returned.node.ordinal();
+    ZC_IF_SOME(erasure, ZC_ASSERT_NONNULL(owner).returnErasure) {
+      const auto& operand = structure.nodes[returned.value.ordinal()];
+      if (returned.resultType != erasure.targetType || operand.type != erasure.sourceType ||
+          returned.value.ordinal() <= returned.node.ordinal() ||
+          (operand.pool & (LocalReference | ParameterReference | Aggregate)) == 0) {
+        return returned.node.ordinal();
+      }
+    }
   }
 
   // A local ordinal and a parameter key identify storage within the enclosing
@@ -1313,6 +1365,13 @@ zc::Maybe<uint32_t> verifyHirStructure(const auto& candidate, const ast::Tree& t
     if (write.index.isValid() && (!verifyIndex(write.node, write.local, write.type, zc::none) ||
                                   structure.nodes[write.value.ordinal()].type != write.type)) {
       return write.node.ordinal();
+    }
+    if (write.erasure != zc::none) {
+      const auto owner = structure.nodes[write.node.ordinal()].owner;
+      const auto local = structure.locals.find(localKey(owner, write.local));
+      if (local == zc::none || ZC_ASSERT_NONNULL(local) != write.type) {
+        return write.node.ordinal();
+      }
     }
   }
   auto localUse = [&](const auto& records) -> zc::Maybe<uint32_t> {

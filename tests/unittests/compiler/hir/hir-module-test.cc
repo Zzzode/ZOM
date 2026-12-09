@@ -3983,23 +3983,22 @@ ZC_TEST("HIR pipeline drains a mutating-receiver method conditional as ZOM4099")
   ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
 }
 
-ZC_TEST("HIR pipeline drains an identity dyn-to-dyn return as ZOM4099") {
-  // A dyn parameter returned to the same dyn type is an identity copy that
-  // needs no coercion, so the body checker publishes no erasure fact. The HIR
-  // builder rejects the function as ZOM4099 because the existential return
-  // carrier is not built yet, never an internal compiler error.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session,
+ZC_TEST("HIR pipeline preserves an identity dyn-to-dyn return") {
+  HirPipelineFixture fixture(
       "interface Drawable { fn draw(this); }\n"
       "fn make(d: dyn Drawable) -> dyn Drawable { return d; }\n"
       "fn entry() -> i32 { return 42; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.parameterReferences().size() == 1);
+  ZC_REQUIRE(module.returns().size() == 2);
+  const auto& function = module.functions()[0];
+  const auto& parameter = module.parameterReferences()[0];
+  const auto& returned = module.returns()[0];
+  ZC_EXPECT(returned.value == parameter.node);
+  ZC_EXPECT(returned.resultType == parameter.type);
+  ZC_EXPECT(function.resultType == parameter.type);
+  ZC_EXPECT(function.returnErasure == zc::none);
 }
 
 ZC_TEST("HIR pipeline lowers a shared-receiver method returning an explicit parameter") {
