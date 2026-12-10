@@ -134,6 +134,47 @@ fn probe(values: [i32; 2], index: i32, counter: &mut Counter) -> i32 {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("index-projection h"_zc));
 }
 
+ZC_TEST("HIR borrows preserve local and parameter projection carriers") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Counter {
+  mut value: i32;
+  mutating fn borrow_value(this) -> i32 {
+    let slot: &mut i32 = &mut this.value;
+    *slot += 1;
+    return *slot;
+  }
+}
+fn peek(counter: Counter) -> i32 {
+  let slot: &i32 = &counter.value;
+  return *slot;
+}
+fn update(seed: i32) -> i32 {
+  mut counter = Counter { value: seed };
+  mut values: [i32; 2] = [1, 3];
+  let field: &mut i32 = &mut counter.value;
+  let item: &mut i32 = &mut values[1];
+  *field += *item;
+  return *field;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 3);
+  ZC_REQUIRE(module.borrows().size() == 4);
+  const auto& receiver = ZC_REQUIRE_NONNULL(module.functions()[0].receiver);
+  const auto& receiverBorrow = module.borrows()[0];
+  const auto& receiverField =
+      ZC_REQUIRE_NONNULL(module.parameterFieldProjections(receiverBorrow.place));
+  ZC_EXPECT(receiverField.parameter == receiver.key);
+  ZC_EXPECT(receiverBorrow.mutability == type::semantic::Mutability::Mutable);
+  const auto& parameterBorrow = module.borrows()[1];
+  const auto& parameterField =
+      ZC_REQUIRE_NONNULL(module.parameterFieldProjections(parameterBorrow.place));
+  ZC_EXPECT(parameterField.parameter == module.functions()[1].parameters[0].key);
+  ZC_EXPECT(parameterBorrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(module.localFieldProjections(module.borrows()[2].place) != zc::none);
+  ZC_EXPECT(module.localIndexProjections(module.borrows()[3].place) != zc::none);
+}
+
 enum class RawMutation {
   None,
   Unscoped,
@@ -225,6 +266,110 @@ ZC_TEST("HIR verification requires raw dereferences to be scoped along every par
         RawMutation::WrongKind, RawMutation::WriteThroughConst, RawMutation::BorrowThroughRaw}) {
     const RawCandidate candidate(function, mutation);
     ZC_EXPECT(ZC_REQUIRE_NONNULL(verify(candidate)) == candidate.rejected.ordinal());
+  }
+}
+
+enum class RawReferenceAccess { Read, UnsafeTail, Write, Field, Index };
+
+struct RawReferenceCandidate final {
+  explicit RawReferenceCandidate(const HirFunctionDeclaration& source, RawReferenceAccess access,
+                                 const type::SemanticTypeStore& types, identity::DefId field) {
+    const auto span = source.sourceSpan;
+    const auto function = nodes.allocateNode({});
+    const auto body = nodes.allocateNode({});
+    const auto region = nodes.allocateNode({});
+    const auto returned = nodes.allocateNode({});
+    zc::Vector<HirParameter> parameters;
+    for (const auto& parameter : source.parameters) {
+      parameters.add(HirParameter{parameter.key.clone(), parameter.type, parameter.sourceSpan});
+    }
+    nodes.table.add(HirFunctionDeclaration{function, source.definition, source.resultType,
+                                           zc::mv(parameters), zc::none, source.visibility.clone(),
+                                           source.linkage, span, body, zc::none});
+    const auto useParameter = [&](size_t index) {
+      const auto node = nodes.allocateNode({});
+      const auto& parameter = source.parameters[index];
+      nodes.table.add(HirParameterReferenceExpression{node, parameter.key.clone(), parameter.type,
+                                                      HirValueCategory::Place, span});
+      return node;
+    };
+
+    const auto parameterIndex = access == RawReferenceAccess::Index   ? 1u
+                                : access == RawReferenceAccess::Field ? 2u
+                                                                      : 0u;
+    const auto pointer = useParameter(parameterIndex);
+    const auto pointerType = source.parameters[parameterIndex].type;
+    const auto reference = source.parameters[3].type;
+    const auto pointee = ZC_REQUIRE_NONNULL(detail::hirIndirection(types, pointerType)).pointee;
+    const auto index = useParameter(4);
+    zc::Vector<HirNodeId> scoped;
+    if (access == RawReferenceAccess::Write) {
+      rejected = nodes.allocateNode({});
+      const auto input = useParameter(3);
+      nodes.table.add(HirDereferenceWriteStatement{rejected, pointer, zc::none, pointerType,
+                                                   reference, input, true, span, span});
+      scoped.add(rejected);
+    } else {
+      if (access == RawReferenceAccess::UnsafeTail) {
+        rejected = nodes.allocateNode({});
+        nodes.table.add(HirUnsafeBlockExpression{rejected, pointer, reference, span});
+      } else {
+        const auto dereference = nodes.allocateNode({});
+        nodes.table.add(
+            HirDereferenceExpression{dereference, pointer, pointerType, pointee, true, span});
+        rejected = dereference;
+        if (access == RawReferenceAccess::Field) {
+          rejected = nodes.allocateNode({});
+          nodes.table.add(
+              HirFieldProjectionExpression{rejected, dereference, field, pointee, reference, span});
+        } else if (access == RawReferenceAccess::Index) {
+          rejected = nodes.allocateNode({});
+          nodes.table.add(
+              HirIndexProjectionExpression{rejected, dereference, index, pointee, reference, span});
+        }
+      }
+      const auto binding = nodes.allocateNode({});
+      const auto local = ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(1));
+      nodes.table.add(HirLocalBinding{binding, local, reference, rejected, span, span});
+      scoped.add(binding);
+    }
+    scoped.add(returned);
+    nodes.table.add(HirReturnStatement{returned, source.resultType, index, span});
+    nodes.table.add(HirUnsafeStatement{region, zc::mv(scoped), span});
+    zc::Vector<HirNodeId> statements;
+    statements.add(region);
+    nodes.table.add(HirBlockStatement{body, zc::mv(statements), span});
+  }
+
+  detail::HirNodeBuilder nodes;
+  HirNodeId rejected;
+};
+
+ZC_TEST("HIR rejects safe reference payloads read or written through raw storage") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Witness { reference: &i32; }
+fn types(direct: *mut &i32, indexed: *const [&i32; 2], record: *const Witness,
+         witness: &i32, index: i32) -> i32 { return index; }
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  identity::DefId field;
+  for (const auto& definition : bound.definitions().identities().definitions()) {
+    if (definition.record().kind() == identity::DefinitionKind::Field) field = definition.handle();
+  }
+  ZC_REQUIRE(field.isValid());
+  const auto& function = module.functions()[0];
+  for (const auto access :
+       {RawReferenceAccess::Read, RawReferenceAccess::UnsafeTail, RawReferenceAccess::Write,
+        RawReferenceAccess::Field, RawReferenceAccess::Index}) {
+    const RawReferenceCandidate candidate(function, access, types, field);
+    const auto result = detail::verifyHirStructure(
+        candidate.nodes, module.sourceFiles(), bound.tree(), module.module(), identities, types);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == candidate.rejected.ordinal());
   }
 }
 
