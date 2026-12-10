@@ -182,6 +182,35 @@ SemanticDiagnosticBatchProjectionResult projectSurfaceSourceFailures(
   return batch;
 }
 
+SemanticDiagnosticBatchProjectionResult projectCheckedUnsafeFailures(
+    const checker::CheckerIdentityAuthority& identities,
+    const checker::checked::VerifiedCheckedFacts& facts,
+    zc::ArrayPtr<const checker::checked::NodeFactRequirement> requirements) {
+  SemanticDiagnosticFactBatch batch;
+  const auto module = identities.module(facts.module());
+  if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
+  const auto& key = ZC_ASSERT_NONNULL(module).key();
+  const auto owner = key.encode();
+  for (const auto& requirement : requirements) {
+    if (requirement.group != checker::checked::CheckedFactGroup::UnsafeOperation) continue;
+    ZC_IF_SOME(found, facts.unsafeOperations().entryFor(requirement.node)) {
+      if (found.value.acknowledged ||
+          found.value.operation != checker::checked::UnsafeOperation::RawDereference) {
+        continue;
+      }
+      const uint32_t path[] = {requirement.key.schemaPreorder};
+      if (!appendProjection(
+              batch,
+              diagnostics::projectSemanticDiagnosticFact(
+                  key, diagnostics::SemanticDiagnosticDomain::OwnershipSurface, owner.asPtr(), path,
+                  DiagID::RawPointerBoundaryRequiresUnsafe, {}, requirement.key.sourceSpan, {}))) {
+        return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+      }
+    }
+  }
+  return batch;
+}
+
 SemanticDiagnosticBatchProjectionResult projectOwnershipSourceFailures(
     const checker::CheckerIdentityAuthority& identities,
     zc::ArrayPtr<const SourceFailure> failures) {

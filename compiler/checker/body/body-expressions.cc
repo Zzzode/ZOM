@@ -36,6 +36,17 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
         return callableSuccess(input.signatureFacts, owner);
       }
       break;
+    case ast::SyntaxKind::ExpressionStatement: {
+      const auto item = syntaxTree.parentOf(parent);
+      const auto block = syntaxTree.parentOf(item);
+      const auto scope = syntaxTree.parentOf(block);
+      if (syntaxTree.contains(scope) &&
+          syntaxTree.node(scope).kind == ast::SyntaxKind::UnsafeBlockExpr &&
+          syntaxTree.blockTailExpression(block) == node) {
+        return expectedChild(scope);
+      }
+      break;
+    }
     case ast::SyntaxKind::AssignmentExpr:
       if (node == ast::NodeId(syntax.payload.words[ast::kAssignmentExprRhsWord])) {
         return typeOf(ast::NodeId(syntax.payload.words[ast::kAssignmentExprLhsWord]));
@@ -224,12 +235,7 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
       if (site.production == BodyProductionKind::ReferenceDereference) {
         return checkReferenceDereference(site, producedType);
       }
-      if (site.production == BodyProductionKind::ReferenceReborrow) {
-        return checkReferenceReborrow(site, producedType);
-      }
-      if (site.production == BodyProductionKind::LocalBorrow) {
-        return checkLocalBorrow(site, producedType);
-      }
+      if (site.production == BodyProductionKind::Borrow) { return checkBorrow(site, producedType); }
       return checkPrimitiveUnaryOperation(site, producedType);
     case ast::SyntaxKind::PostfixExpression:
       if (site.production == BodyProductionKind::ErrorOperator) {
@@ -253,8 +259,8 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
           return checkOwnerLocalFieldWrite(site, producedType);
         case BodyProductionKind::ReceiverFieldWrite:
           return checkReceiverFieldWrite(site, producedType);
-        case BodyProductionKind::RawPointerWrite:
-          return checkRawPointerWrite(site, producedType);
+        case BodyProductionKind::DereferenceWrite:
+          return checkDereferenceWrite(site, producedType);
         case BodyProductionKind::ArrayElementWrite:
           return checkArrayElementWrite(site, producedType);
         default:
@@ -771,6 +777,10 @@ CheckOutcome BodyCheckingContext::checkConditionalExpression(const BodyProductio
         signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
         site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
   }
+  // A reference-valued join needs verified origins from both branches.
+  ZC_IF_SOME(data, lookupTypeData(input, then)) {
+    if (data.is<type::semantic::ReferenceTypeData>()) return rejectUnsupported(site);
+  }
   producedType = then;
   return {};
 }
@@ -836,82 +846,6 @@ CheckOutcome BodyCheckingContext::checkMatchExpression(const BodyProductionSite&
     }
   }
   producedType = ZC_ASSERT_NONNULL(firstArmType);
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkReferenceDereference(const BodyProductionSite& site,
-                                                            TypeHint& producedType) {
-  const auto& syntax = input.boundModule.tree().node(site.node);
-  const ast::NodeId source(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
-  auto sourceType = referenceSourceType(input, source, nodeTypes.asPtr());
-  if (sourceType == zc::none) { return rejectUnsupported(site); }
-  ZC_IF_SOME(type, sourceType) {
-    auto lookup = input.semanticTypes.get(type);
-    if (!lookup.is<type::SemanticTypeLookup>()) {
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-    if (data.is<type::semantic::ReferenceTypeData>()) {
-      producedType = data.get<type::semantic::ReferenceTypeData>().referent;
-    } else if (data.is<type::semantic::RawPointerTypeData>()) {
-      const auto& rawPointer = data.get<type::semantic::RawPointerTypeData>();
-      // A raw-pointer dereference is an unsafe operation. Find the
-      // nearest enclosing unsafe block (if any) to decide whether the
-      // operation is acknowledged.
-      const auto enclosingNode = input.boundModule.tree().enclosingUnsafeBlock(site.node);
-      const bool acknowledged = static_cast<bool>(enclosingNode);
-      zc::Maybe<ast::NodeId> enclosing;
-      if (acknowledged) { enclosing = enclosingNode; }
-      unsafeOperations.add(checked::UnsafeOperationFactMap::Entry{
-          site.node,
-          checked::UnsafeScopeFact{site.node, checked::UnsafeOperation::RawDereference,
-                                   zc::mv(enclosing), acknowledged},
-          zc::Array<uint8_t>()});
-      producedType = rawPointer.pointee;
-    } else {
-      // A dereference whose source is neither a reference nor a raw
-      // pointer is an ordinary user type error (ZOM4030), not a
-      // compiler invariant.
-      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-        ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectDereferenceNonReference(site, ownerOrdinal, type), input, factStoreBrands));
-        }
-      }
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-  }
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkReferenceReborrow(const BodyProductionSite& site,
-                                                         TypeHint& producedType) {
-  auto shape = referenceReborrowShape(input, site.node, nodeTypes.asPtr());
-  if (shape == zc::none) {
-    // A plain `&param` or `&mut param` borrow is legal source the body
-    // slice cannot lower yet (only the `&*x` reborrow shape is admitted).
-    // Drain it as ZOM4099/ZOM4125 rather than a missing-fact invariant.
-    return rejectUnsupported(site);
-  }
-  ZC_IF_SOME(value, shape) { producedType = value.sourceType; }
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkLocalBorrow(const BodyProductionSite& site,
-                                                   TypeHint& producedType) {
-  auto shape = localBorrowShape(input, site.node, nodeTypes.asPtr());
-  if (shape == zc::none) {
-    // A borrow of an owner local whose initializer type cannot be
-    // resolved at the borrow's stage is legal source the body slice
-    // cannot lower yet. Drain it as ZOM4099/ZOM4125 rather than a
-    // missing-fact invariant.
-    return rejectUnsupported(site);
-  }
-  ZC_IF_SOME(value, shape) { producedType = value.type; }
   return {};
 }
 

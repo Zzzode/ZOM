@@ -1204,32 +1204,4 @@ bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::
   return tree.contains(receiver) && tree.node(receiver).kind == ast::SyntaxKind::ThisExpr;
 }
 
-bool isSimpleRawPointerWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(assignment)) return false;
-  const auto& syntax = tree.node(assignment);
-  if (syntax.kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId target(syntax.payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId value(syntax.payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value) ||
-      tree.node(target).kind != ast::SyntaxKind::UnaryExpression) {
-    return false;
-  }
-  const auto derefOp = static_cast<ast::UnaryOperatorKind>(
-      tree.node(target).payload.words[ast::kUnaryExpressionOpWord]);
-  if (derefOp != ast::UnaryOperatorKind::Deref) return false;
-  const ast::NodeId operand(tree.node(target).payload.words[ast::kUnaryExpressionOperandWord]);
-  if (!tree.contains(operand) || tree.node(operand).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
-  // The pointer operand must resolve to a callable parameter; the raw-pointer
-  // type and mutability are validated downstream at the production site.
-  if (resolvedCallableParameter(boundModule.bindings(), operand) == zc::none) return false;
-  return isScalarLiteral(tree.node(value).kind);
-}
-
 }  // namespace zomlang::compiler::checker::body::detail

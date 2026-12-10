@@ -1,0 +1,28 @@
+[package]
+name = "unsafe_and_borrows"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "local_borrows"
+path = "src/local-borrows.zom"
+
+[[bin]]
+name = "reference_arguments"
+path = "src/reference-arguments.zom"
+
+[[bin]]
+name = "reborrows_and_fields"
+path = "src/reborrows-and-fields.zom"
+
+[[bin]]
+name = "raw_pointer_control_flow"
+path = "src/raw-pointer-control-flow.zom"
+
+[[bin]]
+name = "reference_returns"
+path = "src/reference-returns.zom"
+
+[[bin]]
+name = "reject_unacknowledged_raw_dereference"
+path = "src/reject-unacknowledged-raw-dereference.zom"

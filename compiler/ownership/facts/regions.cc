@@ -204,10 +204,12 @@ zc::Maybe<zc::Vector<ReborrowRegion>> derive(const VerifiedFlow& flow,
     ZC_IF_SOME(value, loan) {
       const bool entryShapeValid =
           reference.origin.entry.location.owner == reference.owner &&
-          reference.origin.entry.operandOrdinal == 0 &&
           ((reference.origin.detail.is<ParameterReferenceOrigin>() &&
+            reference.origin.entry.operandOrdinal ==
+                reference.origin.detail.get<ParameterReferenceOrigin>().rootParameter &&
             reference.origin.entry.location.point.kind() == MirPointKind::Entry) ||
            (reference.origin.detail.is<LocalReferenceOrigin>() &&
+            reference.origin.entry.operandOrdinal == 0 &&
             reference.origin.entry.location.point.kind() == MirPointKind::BeforeStatement));
       if (value.activeFrom != reference.origin.activation || !entryShapeValid) { return zc::none; }
       zc::Vector<Point> members;

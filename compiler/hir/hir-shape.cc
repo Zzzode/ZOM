@@ -217,14 +217,8 @@ zc::Maybe<FunctionReturnShape> functionReturnShape(const ast::Tree& tree,
     const ast::NodeList unsafeStatements{
         unsafeBodyNode.payload.words[ast::kBlockStmtStmtsFirstWord],
         unsafeBodyNode.payload.words[ast::kBlockStmtStmtsSizeWord]};
-    if (!tree.contains(unsafeStatements) || unsafeStatements.empty()) return zc::none;
-    auto unsafeItem = statementItem(tree, tree.list(unsafeStatements)[unsafeStatements.size - 1]);
-    if (unsafeItem == zc::none) return zc::none;
-    ast::NodeId innerStatement;
-    ZC_IF_SOME(item, unsafeItem) { innerStatement = item; }
-    if (tree.node(innerStatement).kind != ast::SyntaxKind::ExpressionStatement) return zc::none;
-    const ast::NodeId innerValue(
-        tree.node(innerStatement).payload.words[ast::kExpressionStatementExpressionWord]);
+    if (!tree.contains(unsafeStatements) || unsafeStatements.size != 1) return zc::none;
+    const auto innerValue = tree.blockTailExpression(unsafeBody);
     if (!tree.contains(innerValue)) return zc::none;
     // Track the outermost unsafe block; inner layers are transparent.
     if (unsafeBlock == zc::none) {

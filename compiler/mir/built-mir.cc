@@ -15,6 +15,7 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/build/recursive-mir-builder.h"
 #include "compiler/mir/built-mir-internal.h"
+#include "compiler/mir/mir-unsafe-scopes.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/map.h"
 
@@ -296,64 +297,9 @@ bool verifyMirStructure(const MirFunction& function,
       seenNonParameter = true;
     }
   }
-  // Follow every successor once and reject edges outside the function.
-  if (function.blocks.empty()) return false;
-  auto reached = zc::heapArray<bool>(function.blocks.size());
-  for (auto& value : reached) { value = false; }
-  zc::Vector<uint32_t> worklist;
-  worklist.add(0);
-  reached[0] = true;
-  size_t visited = 0;
-  while (!worklist.empty()) {
-    const uint32_t index = worklist.back();
-    worklist.removeLast();
-    ++visited;
-    const auto addTarget = [&](MirBlockId target) {
-      if (!target.isValid() || target.ordinal() > function.blocks.size()) return false;
-      const uint32_t successor = target.ordinal() - 1;
-      if (!reached[successor]) {
-        reached[successor] = true;
-        worklist.add(successor);
-      }
-      return true;
-    };
-    const auto addCallTargets = [&](const auto& call) {
-      if (!addTarget(call.normalTarget)) return false;
-      ZC_IF_SOME(unwind, call.unwindTarget) { return addTarget(unwind); }
-      return true;
-    };
-    const auto& terminator = function.blocks[index].terminator;
-    switch (terminator.kind()) {
-      case MirTerminatorKind::Return:
-      case MirTerminatorKind::Unreachable:
-        break;
-      case MirTerminatorKind::Call:
-        if (!addCallTargets(terminator.callValue())) return false;
-        break;
-      case MirTerminatorKind::IndirectCall:
-        if (!addCallTargets(terminator.indirectCallValue())) return false;
-        break;
-      case MirTerminatorKind::CodePointerCall:
-        if (!addCallTargets(terminator.codePointerCallValue())) return false;
-        break;
-      case MirTerminatorKind::TaskSpawn:
-        if (!addTarget(terminator.taskSpawnValue().normalTarget)) return false;
-        break;
-      case MirTerminatorKind::TaskJoin:
-        if (!addTarget(terminator.taskJoinValue().normalTarget)) return false;
-        break;
-      case MirTerminatorKind::Goto:
-        if (!addTarget(terminator.gotoValue().target)) return false;
-        break;
-      case MirTerminatorKind::SwitchInt:
-        for (const auto& arm : terminator.switchIntValue().arms) {
-          if (!addTarget(arm.target)) return false;
-        }
-        if (!addTarget(terminator.switchIntValue().defaultTarget)) return false;
-        break;
-    }
-  }
-  if (visited != function.blocks.size()) return false;
+  const auto entries = computeUnsafeScopeEntries(function);
+  if (entries == zc::none) return false;
+  const auto& blockEntries = ZC_ASSERT_NONNULL(entries);
 
   // StorageLive before first use: every non-parameter local must have a
   // StorageLive statement before any statement or terminator that references
@@ -375,12 +321,26 @@ bool verifyMirStructure(const MirFunction& function,
   const auto liveLocal = [&](MirLocalId id) {
     return validLocal(id) && storageLive[id.ordinal() - 1];
   };
-  const auto checkPlace = [&](const MirPlace& place) {
+  size_t activeUnsafeScopes = 0;
+  const auto checkPlace = [&](const MirPlace& place, bool allowRawDereference = true) {
     if (!liveLocal(place.local()) || !place.hasConsistentTypeChain() ||
         place.rootType() != function.locals[place.local().ordinal() - 1].type) {
       return false;
     }
     for (const auto& projection : place.projections()) {
+      ZC_IF_SOME(store, semanticTypes) {
+        if (projection.kind() == MirProjectionKind::Dereference) {
+          const auto input = store.get(projection.inputType());
+          if (!input.is<type::SemanticTypeLookup>()) return false;
+          const auto& type = input.get<type::SemanticTypeLookup>().data();
+          if (type.is<type::semantic::RawPointerTypeData>()) {
+            if (!allowRawDereference || activeUnsafeScopes == 0 ||
+                type.get<type::semantic::RawPointerTypeData>().pointee != projection.resultType()) {
+              return false;
+            }
+          }
+        }
+      }
       if (!projection.isStructurallyValid() || !validType(projection.resultType()) ||
           (projection.kind() == MirProjectionKind::Index &&
            !liveLocal(projection.indexValue().index)) ||
@@ -448,10 +408,8 @@ bool verifyMirStructure(const MirFunction& function,
     }
     ZC_UNREACHABLE
   };
-  auto openUnsafe = zc::heapArray<bool>(function.sourceScopes.size());
-  for (auto& value : openUnsafe) { value = false; }
-  zc::Vector<MirSourceScopeId> unsafeStack;
   for (const auto& block : function.blocks) {
+    activeUnsafeScopes = blockEntries[block.id.ordinal() - 1].size();
     for (const auto& statement : block.statements) {
       if (statement.kind() == MirStatementKind::StorageLive ||
           statement.kind() == MirStatementKind::StorageDead) {
@@ -463,20 +421,15 @@ bool verifyMirStructure(const MirFunction& function,
         continue;
       }
       if (statement.kind() == MirStatementKind::UnsafeScopeBoundary) {
-        const auto& boundary = statement.unsafeScopeBoundaryValue();
-        if (!validScope(boundary.scope)) return false;
-        const auto index = boundary.scope.ordinal() - 1;
-        if (boundary.kind == MirUnsafeScopeBoundaryKind::Enter) {
-          if (openUnsafe[index]) return false;
-          openUnsafe[index] = true;
-          unsafeStack.add(boundary.scope);
-        } else {
-          if (boundary.kind != MirUnsafeScopeBoundaryKind::Exit || unsafeStack.empty() ||
-              unsafeStack.back() != boundary.scope)
-            return false;
-          openUnsafe[index] = false;
-          unsafeStack.removeLast();
+        switch (statement.unsafeScopeBoundaryValue().kind) {
+          case MirUnsafeScopeBoundaryKind::Enter:
+            ++activeUnsafeScopes;
+            break;
+          case MirUnsafeScopeBoundaryKind::Exit:
+            --activeUnsafeScopes;
+            break;
         }
+        continue;
       }
       if (statement.kind() == MirStatementKind::Assign) {
         const auto& assign = statement.assignmentValue();
@@ -498,7 +451,7 @@ bool verifyMirStructure(const MirFunction& function,
       } else if (statement.kind() == MirStatementKind::BorrowCreation) {
         const auto& borrow = statement.borrowCreationValue();
         if (!checkPlace(borrow.destination)) return false;
-        if (!checkPlace(borrow.source)) return false;
+        if (!checkPlace(borrow.source, /*allowRawDereference=*/false)) return false;
       } else if (statement.kind() == MirStatementKind::SetDiscriminant) {
         if (!checkPlace(statement.setDiscriminantValue().destination)) return false;
       } else if (statement.kind() == MirStatementKind::Deinitialize) {
@@ -548,7 +501,7 @@ bool verifyMirStructure(const MirFunction& function,
         return false;
     }
   }
-  return unsafeStack.empty();
+  return true;
 }
 
 MirRevisionId MirRevisionId::fromDigest(const identity::Sha256Digest& digest) noexcept {

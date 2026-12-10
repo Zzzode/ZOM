@@ -14,7 +14,9 @@
 
 #include "compiler/ownership/facts/borrow-source.h"
 
+#include "compiler/identity/canonical/overload-header.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/mir/mir-cfg.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
 
@@ -404,113 +406,679 @@ bool loanActiveAt(const mir::MirFunction& function, const LoanFact& loan,
   return false;
 }
 
-/// \brief Returns true when the borrow source is a reborrow of the loan destination.
-bool isReborrowOf(const mir::MirPlace& borrowSource, const mir::MirPlace& loanDestination) {
-  if (borrowSource.local() != loanDestination.local()) return false;
-  if (loanDestination.projections().size() != 0) return false;
-  if (borrowSource.projections().size() != 1) return false;
-  return borrowSource.projections()[0].kind() == mir::MirProjectionKind::Dereference;
+struct ReferenceUse final {
+  mir::MirBlockId block;
+  uint32_t statementLimit;
+  mir::MirLocalId local;
+
+  bool operator==(const ReferenceUse&) const noexcept = default;
+};
+
+bool writesReferenceRoot(const mir::MirPlace& place, mir::MirLocalId local) {
+  return place.local() == local && place.projections().size() == 0;
 }
 
-/// \brief Emits BorrowDoesNotLiveLongEnoughFailure for each returned local borrow.
-///
-/// A returned reference may originate only from a parameter or receiver. A
-/// local borrow that escapes through the return has a referent whose storage
-/// dies before the caller can use the reference, so the source is rejected.
-void escapeFailures(const mir::VerifiedBuiltMir& builtMir,
-                    const VerifiedOwnershipEventOverlay& overlay,
-                    const VerifiedReferenceDefinitions& references,
-                    zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
-  for (const auto& definition : references.definitions()) {
-    if (!definition.origin.detail.is<LocalReferenceOrigin>()) continue;
-    zc::Maybe<const mir::MirFunction&> mirFunction;
-    for (const auto& candidate : builtMir.functions()) {
-      if (candidate.owner == definition.owner) {
-        mirFunction = candidate;
+zc::Maybe<checker::borrow::BorrowInputRegion> borrowedCallResult(
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, identity::DefId callee) {
+  const auto find = [&](zc::ArrayPtr<const checker::borrow::BorrowSignatureSummary> summaries)
+      -> zc::Maybe<checker::borrow::BorrowInputRegion> {
+    for (const auto& summary : summaries) {
+      if (summary.callable == callee &&
+          summary.returnRelation.tag() == checker::borrow::BorrowReturnRelationTag::DirectRoot) {
+        return summary.returnRelation.source();
+      }
+    }
+    return zc::none;
+  };
+  ZC_IF_SOME(source, find(evidence.localSummaries())) { return source; }
+  for (const auto& imported : evidence.importedSurfaces()) {
+    ZC_IF_SOME(source, find(imported.surface().summaries())) { return source; }
+  }
+  return zc::none;
+}
+
+zc::Maybe<const mir::MirOperand&> borrowedArgument(
+    const mir::MirCallTerminator& call, const checker::CheckerIdentityAuthority& identities,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+  if (call.callee.kind() != mir::MirCallableIdentityKind::Source) return zc::none;
+  const auto callee = call.callee.sourceValue();
+  const auto input = borrowedCallResult(evidence, callee);
+  if (input == zc::none) return zc::none;
+  const auto& region = ZC_ASSERT_NONNULL(input);
+  if (region.tag() == checker::borrow::BorrowInputRegionTag::Receiver) {
+    if (call.arguments.empty()) return zc::none;
+    return call.arguments[0];
+  }
+  size_t index = region.parameterIndex();
+  ZC_IF_SOME(authority, identities.definitionAuthority(callee)) {
+    ZC_IF_SOME(overload, authority.overloadHeaderAuthority()) {
+      if (overload.header().receiver() != zc::none) ++index;
+    }
+  }
+  if (index >= call.arguments.size()) return zc::none;
+  return call.arguments[index];
+}
+
+zc::Maybe<const mir::MirOperand&> borrowedArgument(
+    const mir::MirIndirectCallTerminator& call,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+  ZC_IF_SOME(region, borrowedCallResult(evidence, call.method)) {
+    if (region.tag() == checker::borrow::BorrowInputRegionTag::Receiver) return call.receiver;
+    if (region.parameterIndex() < call.arguments.size()) {
+      return call.arguments[region.parameterIndex()];
+    }
+  }
+  return zc::none;
+}
+
+using BlockPredecessors = zc::Array<zc::Vector<mir::MirBlockId>>;
+
+BlockPredecessors predecessorsOf(const mir::MirFunction& function) {
+  auto predecessors = zc::heapArray<zc::Vector<mir::MirBlockId>>(function.blocks.size());
+  for (const auto& block : function.blocks) {
+    mir::forEachMirSuccessor(block.terminator, [&](mir::MirBlockId next) {
+      predecessors[next.ordinal() - 1].add(block.id);
+      return true;
+    });
+  }
+  return predecessors;
+}
+
+// Trace a reference to the reachable definitions of its slot. Each
+// work item reads a specific local at a specific position before a write.
+// Returning or forwarding the value through a call must retain the loan from
+// which the reference originated.
+enum class LoanTrace { Origin, Immediate, Ancestry };
+
+zc::Vector<MirEventKey> reachingLoans(
+    const mir::MirFunction& function, const BlockPredecessors& predecessors, ReferenceUse start,
+    const checker::CheckerIdentityAuthority& identities,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace) {
+  zc::Vector<MirEventKey> origins;
+  zc::Vector<ReferenceUse> pending;
+  zc::Vector<ReferenceUse> visited;
+  const auto follow = [&](mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value) {
+    if (value.kind() != mir::MirOperandKind::Constant && value.place().projections().size() == 0) {
+      pending.add(ReferenceUse{block, limit, value.place().local()});
+    }
+  };
+  pending.add(start);
+  while (!pending.empty()) {
+    const auto use = pending.back();
+    pending.removeLast();
+    bool seen = false;
+    for (const auto& known : visited) {
+      if (known == use) {
+        seen = true;
         break;
       }
     }
-    if (mirFunction == zc::none) continue;
-    auto functionOverlay = overlayFor(overlay, definition.owner);
-    if (functionOverlay == zc::none) continue;
-    ZC_IF_SOME(function, mirFunction) {
-      auto returnSpan = sourceForEvent(function, definition.returned);
-      auto borrowSpan = sourceForEvent(function, definition.loan);
-      if (returnSpan == zc::none || borrowSpan == zc::none) continue;
-      ZC_IF_SOME(returnSpanValue, returnSpan) {
-        ZC_IF_SOME(borrowSpanValue, borrowSpan) {
-          zc::Vector<EscapeFailureCause> causes;
-          causes.add(
-              EscapeFailureCause{definition.loan, builtMir.sourceFiles().expand(borrowSpanValue)});
-          failures.add(BorrowDoesNotLiveLongEnoughFailure{
-              definition.owner, definition.returned, builtMir.sourceFiles().expand(returnSpanValue),
-              MovePathKey{definition.origin.referent.owner,
-                          definition.origin.referent.place.clone()},
-              traversalOrdinal++, zc::mv(causes)});
+    if (seen) continue;
+    visited.add(use);
+    const auto& block = function.blocks[use.block.ordinal() - 1];
+    bool foundDefinition = false;
+    for (uint32_t index = use.statementLimit; index > 0; --index) {
+      const auto ordinal = index - 1;
+      const auto& statement = block.statements[ordinal];
+      if (statement.kind() == mir::MirStatementKind::Assign) {
+        const auto& assignment = statement.assignmentValue();
+        if (!writesReferenceRoot(assignment.destination, use.local)) continue;
+        if (assignment.value.kind() == mir::MirRvalueKind::Use) {
+          follow(block.id, ordinal, assignment.value.useValue().operand);
+        }
+      } else if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
+        const auto& borrow = statement.borrowCreationValue();
+        if (!writesReferenceRoot(borrow.destination, use.local)) continue;
+        const bool reborrow =
+            borrow.source.projections().size() != 0 &&
+            borrow.source.projections()[0].kind() == mir::MirProjectionKind::Dereference;
+        if (reborrow && trace != LoanTrace::Immediate) {
+          pending.add(ReferenceUse{block.id, ordinal, borrow.source.local()});
+        }
+        if (!reborrow || trace != LoanTrace::Origin) {
+          origins.add(MirEventKey{
+              MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 1});
+        }
+      } else if (statement.kind() == mir::MirStatementKind::StorageLive ||
+                 statement.kind() == mir::MirStatementKind::StorageDead) {
+        if (statement.storageLocal() != use.local) continue;
+      } else if (statement.kind() == mir::MirStatementKind::Deinitialize) {
+        if (!writesReferenceRoot(statement.deinitializeValue().destination, use.local)) continue;
+      } else {
+        continue;
+      }
+      foundDefinition = true;
+      break;
+    }
+    if (foundDefinition) continue;
+    for (const auto predecessor : predecessors[use.block.ordinal() - 1]) {
+      const auto& incoming = function.blocks[predecessor.ordinal() - 1];
+      const auto limit = static_cast<uint32_t>(incoming.statements.size());
+      const auto& end = incoming.terminator;
+      if (end.kind() == mir::MirTerminatorKind::Call) {
+        const auto& call = end.callValue();
+        if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
+          ZC_IF_SOME(value, borrowedArgument(call, identities, evidence)) {
+            follow(predecessor, limit, value);
+          }
+          continue;
+        }
+      } else if (end.kind() == mir::MirTerminatorKind::IndirectCall) {
+        const auto& call = end.indirectCallValue();
+        if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
+          ZC_IF_SOME(value, borrowedArgument(call, evidence)) { follow(predecessor, limit, value); }
+          continue;
+        }
+      } else if (end.kind() == mir::MirTerminatorKind::CodePointerCall &&
+                 end.codePointerCallValue().normalTarget == use.block &&
+                 writesReferenceRoot(end.codePointerCallValue().destination, use.local)) {
+        continue;
+      }
+      pending.add(ReferenceUse{predecessor, limit, use.local});
+    }
+  }
+  return origins;
+}
+
+struct LoanUse final {
+  MirEventKey issue;
+  MirEventKey use;
+  ir::CompactSpan sourceSpan;
+};
+
+template <typename Observe>
+void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
+  for (const auto& block : function.blocks) {
+    for (uint32_t index = 0; index < block.statements.size(); ++index) {
+      const auto& statement = block.statements[index];
+      const auto visit = [&](const mir::MirPlace& place, uint32_t ordinal) {
+        if (place.projections().size() == 0 ||
+            place.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
+          observe(
+              ReferenceUse{block.id, index, place.local()},
+              MirEventKey{MirLocation{function.owner, MirPoint::beforeStatement(block.id, index)},
+                          ordinal},
+              statement.sourceSpan());
+        }
+      };
+      const auto operand = [&](const mir::MirOperand& value, uint32_t ordinal) {
+        if (value.kind() != mir::MirOperandKind::Constant) visit(value.place(), ordinal);
+      };
+      if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
+        const auto& source = statement.borrowCreationValue().source;
+        if (source.projections().size() != 0) visit(source, 0);
+      } else if (statement.kind() == mir::MirStatementKind::Assign) {
+        const auto& assign = statement.assignmentValue();
+        const auto& rvalue = assign.value;
+        uint32_t destinationOrdinal = 2;
+        switch (rvalue.kind()) {
+          case mir::MirRvalueKind::Use:
+            operand(rvalue.useValue().operand, 0);
+            break;
+          case mir::MirRvalueKind::Arithmetic:
+            operand(rvalue.arithmeticValue().left, 0);
+            operand(rvalue.arithmeticValue().right, 1);
+            destinationOrdinal = 3;
+            break;
+          case mir::MirRvalueKind::Comparison:
+            operand(rvalue.comparisonValue().left, 0);
+            operand(rvalue.comparisonValue().right, 1);
+            destinationOrdinal = 3;
+            break;
+          case mir::MirRvalueKind::ExtractField:
+            operand(rvalue.extractFieldValue().source, 0);
+            break;
+          case mir::MirRvalueKind::NominalAggregate:
+            for (const auto& element : rvalue.nominalAggregateValue().elements) {
+              operand(element.operand, 0);
+            }
+            break;
+          case mir::MirRvalueKind::Discriminant:
+            visit(rvalue.discriminantValue().source, 0);
+            break;
+          case mir::MirRvalueKind::Erase:
+            operand(rvalue.eraseValue().source, 0);
+            break;
+          case mir::MirRvalueKind::ErrorUnion:
+            operand(rvalue.errorUnionValue().payload, 0);
+            break;
+          case mir::MirRvalueKind::FunctionAddress:
+            break;
+        }
+        if (assign.destination.projections().size() != 0) {
+          visit(assign.destination, destinationOrdinal);
         }
       }
+    }
+    const auto& end = block.terminator;
+    const auto use = [&](const mir::MirOperand& value, uint32_t ordinal) {
+      if (value.kind() == mir::MirOperandKind::Constant) return;
+      const auto& place = value.place();
+      if (place.projections().size() != 0 &&
+          place.projections()[0].kind() != mir::MirProjectionKind::Dereference) {
+        return;
+      }
+      observe(
+          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()), place.local()},
+          MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, ordinal},
+          end.sourceSpan());
+    };
+    const auto arguments = [&](const auto& call, uint32_t first) {
+      for (const auto& argument : call.arguments) { use(argument, first++); }
+    };
+    switch (end.kind()) {
+      case mir::MirTerminatorKind::Return:
+        ZC_IF_SOME(value, end.returnValue().value) { use(value, 0); }
+        break;
+      case mir::MirTerminatorKind::Call:
+        arguments(end.callValue(), 0);
+        break;
+      case mir::MirTerminatorKind::IndirectCall:
+        use(end.indirectCallValue().receiver, 0);
+        arguments(end.indirectCallValue(), 1);
+        break;
+      case mir::MirTerminatorKind::CodePointerCall:
+        use(end.codePointerCallValue().function, 0);
+        arguments(end.codePointerCallValue(), 1);
+        break;
+      case mir::MirTerminatorKind::SwitchInt:
+        use(end.switchIntValue().discriminant, 0);
+        break;
+      case mir::MirTerminatorKind::TaskSpawn:
+        use(end.taskSpawnValue().argument, 0);
+        break;
+      case mir::MirTerminatorKind::TaskJoin:
+        use(end.taskJoinValue().handle, 0);
+        break;
+      case mir::MirTerminatorKind::Goto:
+      case mir::MirTerminatorKind::Unreachable:
+        break;
     }
   }
 }
 
-/// \brief Emits borrow-conflict failures for BorrowCreation statements with active overlapping
-/// loans.
-///
-/// A mutable borrow conflicts with every active overlapping loan. A shared
-/// borrow conflicts only with an active mutable loan. Reborrows of a loan
-/// destination suspend the parent rather than conflicting with it.
+zc::Vector<LoanUse> loanUses(const mir::MirFunction& function,
+                             const BlockPredecessors& predecessors,
+                             const checker::CheckerIdentityAuthority& identities,
+                             const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+  zc::Vector<LoanUse> result;
+  visitReferenceUses(
+      function, [&](ReferenceUse source, const MirEventKey& use, ir::CompactSpan span) {
+        for (const auto& origin : reachingLoans(function, predecessors, source, identities,
+                                                evidence, LoanTrace::Ancestry)) {
+          result.add(LoanUse{origin, use, span});
+        }
+      });
+  return result;
+}
+
+struct WalkPoint final {
+  mir::MirBlockId block;
+  uint32_t statement;
+  bool ended;
+
+  bool operator==(const WalkPoint&) const noexcept = default;
+};
+
+bool useAfterStorageEnd(const mir::MirFunction& function, const LoanFact& loan,
+                        const MirEventKey& use) {
+  const auto issue = loan.issue.location.point.beforeStatementValue();
+  const auto& point = use.location.point;
+  const bool statementUse = point.kind() == MirPointKind::BeforeStatement;
+  const auto useBlock =
+      statementUse ? point.beforeStatementValue().block : point.beforeTerminatorValue().block;
+  const auto useOrdinal = statementUse ? point.beforeStatementValue().ordinal
+                                       : function.blocks[useBlock.ordinal() - 1].statements.size();
+  zc::Vector<WalkPoint> pending;
+  zc::Vector<WalkPoint> visited;
+  pending.add(WalkPoint{issue.block, issue.ordinal + 1, false});
+  while (!pending.empty()) {
+    auto here = pending.back();
+    pending.removeLast();
+    bool seen = false;
+    for (const auto& existing : visited) {
+      if (existing == here) {
+        seen = true;
+        break;
+      }
+    }
+    if (seen) continue;
+    visited.add(here);
+    const auto& block = function.blocks[here.block.ordinal() - 1];
+    bool hitsReissue = false;
+    for (auto ordinal = here.statement; ordinal < block.statements.size(); ++ordinal) {
+      if (here.block == useBlock && ordinal == useOrdinal && here.ended) return true;
+      if (here.block == issue.block && ordinal == issue.ordinal) {
+        hitsReissue = true;
+        break;
+      }
+      const auto& statement = block.statements[ordinal];
+      if (statement.kind() == mir::MirStatementKind::StorageDead &&
+          statement.storageLocal() == loan.source.place.local()) {
+        here.ended = true;
+      }
+    }
+    if (hitsReissue) continue;
+    if (here.block == useBlock && !statementUse && here.ended) return true;
+    mir::forEachMirSuccessor(block.terminator, [&](mir::MirBlockId next) {
+      pending.add(WalkPoint{next, 0, here.ended});
+      return true;
+    });
+  }
+  return false;
+}
+
+bool appendBorrowEscapeFailure(const mir::VerifiedBuiltMir& builtMir, const mir::MirFunction& body,
+                               const LoanFact& loan, const MirEventKey& use, ir::CompactSpan span,
+                               zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
+  const auto origin = sourceForEvent(body, loan.issue);
+  if (origin == zc::none) return false;
+  zc::Vector<EscapeFailureCause> causes;
+  causes.add(
+      EscapeFailureCause{loan.issue, builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(origin))});
+  failures.add(
+      BorrowDoesNotLiveLongEnoughFailure{body.owner, use, builtMir.sourceFiles().expand(span),
+                                         MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                         traversalOrdinal++, zc::mv(causes)});
+  return true;
+}
+
+bool returnsReferenceSlot(const mir::MirFunction& body, const MirEventKey& use) {
+  const auto& point = use.location.point;
+  if (point.kind() != MirPointKind::BeforeTerminator) return false;
+  const auto& block = body.blocks[point.beforeTerminatorValue().block.ordinal() - 1];
+  if (block.terminator.kind() != mir::MirTerminatorKind::Return) return false;
+  ZC_IF_SOME(result, block.terminator.returnValue().value) {
+    return result.kind() != mir::MirOperandKind::Constant &&
+           result.place().projections().size() == 0;
+  }
+  return false;
+}
+
+bool appendStorageEscapes(const mir::VerifiedBuiltMir& builtMir, const mir::MirFunction& body,
+                          zc::ArrayPtr<const LoanFact> loans, zc::ArrayPtr<const LoanUse> uses,
+                          zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
+  for (const auto& loan : loans) {
+    if (loan.owner != body.owner) continue;
+    const auto& source = loan.source.place;
+    if (source.projections().size() != 0 &&
+        source.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
+      continue;
+    }
+    bool endsStorage = false;
+    for (const auto& block : body.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() == mir::MirStatementKind::StorageDead &&
+            statement.storageLocal() == source.local()) {
+          endsStorage = true;
+          break;
+        }
+      }
+    }
+    if (!endsStorage) continue;
+    for (const auto& use : uses) {
+      // The return analysis already covers bare reference transfers. A
+      // projected return operand still needs its storage lifetime checked.
+      if (use.issue != loan.issue || returnsReferenceSlot(body, use.use) ||
+          !useAfterStorageEnd(body, loan, use.use)) {
+        continue;
+      }
+      if (!appendBorrowEscapeFailure(builtMir, body, loan, use.use, use.sourceSpan, failures,
+                                     traversalOrdinal)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool escapeFailures(const mir::VerifiedBuiltMir& builtMir, const VerifiedLoanFacts& loans,
+                    const checker::CheckerIdentityAuthority& identities,
+                    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
+                    zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
+  if (loans.loans().size() == 0) return true;
+  for (const auto& function : builtMir.functions()) {
+    if (!mir::isOwnershipAnalyzedFunction(function)) continue;
+    bool hasLoan = false;
+    for (const auto& loan : loans.loans()) {
+      if (loan.owner == function.owner) {
+        hasLoan = true;
+        break;
+      }
+    }
+    if (!hasLoan) continue;
+    const auto predecessors = predecessorsOf(function);
+    const auto uses = loanUses(function, predecessors, identities, evidence);
+    if (!appendStorageEscapes(builtMir, function, loans.loans(), uses.asPtr(), failures,
+                              traversalOrdinal)) {
+      return false;
+    }
+
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Return) continue;
+      const MirEventKey returned{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
+                                 0};
+      ZC_IF_SOME(result, block.terminator.returnValue().value) {
+        if (result.kind() == mir::MirOperandKind::Constant ||
+            result.place().projections().size() != 0) {
+          continue;
+        }
+        const auto origins =
+            reachingLoans(function, predecessors,
+                          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()),
+                                       result.place().local()},
+                          identities, evidence, LoanTrace::Origin);
+        for (const auto& origin : origins) {
+          for (const auto& loan : loans.loans()) {
+            if (loan.issue != origin) continue;
+            if (!appendBorrowEscapeFailure(builtMir, function, loan, returned,
+                                           block.terminator.sourceSpan(), failures,
+                                           traversalOrdinal)) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+struct ResolvedAccess final {
+  mir::MirPlace place;
+  zc::Vector<MirEventKey> throughLoans;
+};
+
+bool containsLoan(zc::ArrayPtr<const MirEventKey> keys, const MirEventKey& issue) {
+  for (const auto& key : keys) {
+    if (key == issue) return true;
+  }
+  return false;
+}
+
+bool eventReaches(const mir::MirFunction& function, const MirEventKey& from,
+                  const MirEventKey& to) {
+  const auto start = eventPosition(function, from.location.point);
+  const auto end = eventPosition(function, to.location.point);
+  if (start == zc::none || end == zc::none) return false;
+  const auto& first = ZC_ASSERT_NONNULL(start);
+  const auto& last = ZC_ASSERT_NONNULL(end);
+  if (first.blockIndex == last.blockIndex) return !beforeInFunction(function, to, from);
+  auto visited = zc::heapArray<bool>(function.blocks.size());
+  for (auto& seen : visited) { seen = false; }
+  zc::Vector<uint32_t> pending;
+  pending.add(first.blockIndex);
+  visited[first.blockIndex] = true;
+  while (!pending.empty()) {
+    const auto index = pending.back();
+    pending.removeLast();
+    if (index == last.blockIndex) return true;
+    mir::forEachMirSuccessor(function.blocks[index].terminator, [&](mir::MirBlockId next) {
+      const auto successor = next.ordinal() - 1;
+      if (!visited[successor]) {
+        visited[successor] = true;
+        pending.add(successor);
+      }
+      return true;
+    });
+  }
+  return false;
+}
+
+class LoanAccesses final {
+public:
+  LoanAccesses(const mir::MirFunction& body, zc::ArrayPtr<const LoanFact> loans,
+               const checker::CheckerIdentityAuthority& identities,
+               const interface::borrow_evidence::VerifiedBorrowEvidence& evidence)
+      : body(body),
+        loans(loans),
+        identities(identities),
+        evidence(evidence),
+        predecessors(predecessorsOf(body)),
+        uses(loanUses(body, predecessors, identities, evidence)) {}
+
+  zc::Vector<ResolvedAccess> resolve(const mir::MirPlace& place, ReferenceUse site,
+                                     zc::ArrayPtr<const MirEventKey> throughLoans = {}) const {
+    zc::Vector<ResolvedAccess> resolved;
+    if (place.projections().size() != 0 &&
+        place.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
+      for (const auto& issue :
+           reachingLoans(body, predecessors, site, identities, evidence, LoanTrace::Immediate)) {
+        if (containsLoan(throughLoans, issue)) continue;
+        for (const auto& loan : loans) {
+          if (loan.issue != issue ||
+              loan.source.place.resultType() != place.projections()[0].resultType()) {
+            continue;
+          }
+          const auto& point = issue.location.point.beforeStatementValue();
+          zc::Vector<MirEventKey> path;
+          path.addAll(throughLoans);
+          path.add(issue);
+          auto sources =
+              resolve(loan.source.place,
+                      ReferenceUse{point.block, point.ordinal, loan.source.place.local()}, path);
+          for (auto& source : sources) {
+            zc::Vector<mir::MirProjection> projections;
+            for (const auto& projection : source.place.projections()) {
+              projections.add(projection.clone());
+            }
+            for (size_t index = 1; index < place.projections().size(); ++index) {
+              projections.add(place.projections()[index].clone());
+            }
+            resolved.add(ResolvedAccess{mir::MirPlace(source.place.local(), source.place.rootType(),
+                                                      zc::mv(projections), place.resultType()),
+                                        zc::mv(source.throughLoans)});
+          }
+        }
+      }
+    }
+    if (resolved.empty()) {
+      zc::Vector<MirEventKey> path;
+      path.addAll(throughLoans);
+      resolved.add(ResolvedAccess{place.clone(), zc::mv(path)});
+    }
+    return resolved;
+  }
+
+  bool conflicts(const LoanFact& loan, zc::ArrayPtr<const ResolvedAccess> requested) const {
+    const auto& point = loan.issue.location.point.beforeStatementValue();
+    const auto sources = resolve(
+        loan.source.place, ReferenceUse{point.block, point.ordinal, loan.source.place.local()});
+    for (const auto& access : requested) {
+      if (containsLoan(access.throughLoans.asPtr(), loan.issue)) continue;
+      for (const auto& source : sources) {
+        if (placesConflict(access.place, source.place)) return true;
+      }
+    }
+    return false;
+  }
+
+  bool activeAt(const LoanFact& loan, const MirEventKey& event) const {
+    const auto activation = activationEvent(body, loan);
+    if (activation == zc::none || !eventReaches(body, ZC_ASSERT_NONNULL(activation), event)) {
+      return false;
+    }
+    for (const auto& use : uses) {
+      if (use.issue == loan.issue && eventReaches(body, event, use.use)) return true;
+    }
+    return false;
+  }
+
+private:
+  const mir::MirFunction& body;
+  zc::ArrayPtr<const LoanFact> loans;
+  const checker::CheckerIdentityAuthority& identities;
+  const interface::borrow_evidence::VerifiedBorrowEvidence& evidence;
+  BlockPredecessors predecessors;
+  zc::Vector<LoanUse> uses;
+};
+
+/// \brief Rejects borrow creation and write access that conflicts with a live loan.
 void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
                             const VerifiedOwnershipEventOverlay& overlay,
                             const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
+                            const checker::CheckerIdentityAuthority& identities,
+                            const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
                             zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
   for (const auto& function : builtMir.functions()) {
-    if (!mir::isOwnershipAnalyzedFunction(function)) continue;
-    auto functionOverlay = overlayFor(overlay, function.owner);
-    if (functionOverlay == zc::none) continue;
+    if (!mir::isOwnershipAnalyzedFunction(function) ||
+        overlayFor(overlay, function.owner) == zc::none)
+      continue;
+    bool hasLoan = false;
+    for (const auto& loan : loans.loans()) {
+      if (loan.owner == function.owner) {
+        hasLoan = true;
+        break;
+      }
+    }
+    if (!hasLoan) continue;
+    const LoanAccesses accesses(function, loans.loans(), identities, evidence);
+    const auto inspect = [&](const mir::MirPlace& place, bool exclusive, const MirEventKey& event,
+                             ReferenceUse site) {
+      const auto requested = accesses.resolve(place, site);
+      zc::Vector<LoanFailureCause> causes;
+      for (const auto& loan : loans.loans()) {
+        if (loan.owner != function.owner ||
+            (!exclusive && loan.kind != mir::MirBorrowKind::Mutable) ||
+            !accesses.activeAt(loan, event) || !accesses.conflicts(loan, requested.asPtr())) {
+          continue;
+        }
+        ZC_IF_SOME(span, sourceForEvent(function, loan.issue)) {
+          causes.add(LoanFailureCause{LoanKey{loan.issue},
+                                      MovePathKey{loan.source.owner, loan.source.place.clone()},
+                                      loan.issue, builtMir.sourceFiles().expand(span)});
+        }
+      }
+      if (causes.empty()) return;
+      auto path = findMovePath(movePaths, function.owner, place);
+      const auto span = sourceForEvent(function, event);
+      if (path == zc::none || span == zc::none) return;
+      auto key = zc::mv(ZC_ASSERT_NONNULL(path));
+      auto source = builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(span));
+      if (exclusive) {
+        failures.add(MutableBorrowConflictFailure{function.owner, event, zc::mv(source),
+                                                  zc::mv(key), traversalOrdinal++, zc::mv(causes)});
+      } else {
+        failures.add(SharedBorrowConflictFailure{function.owner, event, zc::mv(source), zc::mv(key),
+                                                 traversalOrdinal++, zc::mv(causes)});
+      }
+    };
     for (const auto& block : function.blocks) {
       for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
         const auto& statement = block.statements[ordinal];
-        if (statement.kind() != mir::MirStatementKind::BorrowCreation) continue;
-        const auto& borrow = statement.borrowCreationValue();
-        const MirEventKey borrowEvent{
-            MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 1};
-        zc::Vector<LoanFailureCause> causes;
-        for (const auto& loan : loans.loans()) {
-          if (loan.owner != function.owner) continue;
-          if (isReborrowOf(borrow.source, loan.destination.place)) continue;
-          if (!loanActiveAt(function, loan, borrowEvent)) continue;
-          if (!placesConflict(borrow.source, loan.source.place)) continue;
-          if (borrow.kind == mir::MirBorrowKind::Shared &&
-              loan.kind != mir::MirBorrowKind::Mutable) {
-            continue;
-          }
-          auto loanSpan = sourceForEvent(function, loan.issue);
-          if (loanSpan == zc::none) continue;
-          ZC_IF_SOME(spanValue, loanSpan) {
-            causes.add(LoanFailureCause{LoanKey{loan.issue},
-                                        MovePathKey{loan.source.owner, loan.source.place.clone()},
-                                        loan.issue, builtMir.sourceFiles().expand(spanValue)});
-          }
-        }
-        if (causes.size() == 0) continue;
-        auto sourcePath = findMovePath(movePaths, function.owner, borrow.source);
-        if (sourcePath == zc::none) continue;
-        auto borrowSpan = sourceForEvent(function, borrowEvent);
-        if (borrowSpan == zc::none) continue;
-        ZC_IF_SOME(pathValue, sourcePath) {
-          ZC_IF_SOME(spanValue, borrowSpan) {
-            if (borrow.kind == mir::MirBorrowKind::Mutable) {
-              failures.add(MutableBorrowConflictFailure{
-                  function.owner, borrowEvent, builtMir.sourceFiles().expand(spanValue),
-                  MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                  zc::mv(causes)});
-            } else {
-              failures.add(SharedBorrowConflictFailure{
-                  function.owner, borrowEvent, builtMir.sourceFiles().expand(spanValue),
-                  MovePathKey{pathValue.owner, pathValue.place.clone()}, traversalOrdinal++,
-                  zc::mv(causes)});
-            }
-          }
+        const MirLocation location{function.owner, MirPoint::beforeStatement(block.id, ordinal)};
+        if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
+          const auto& borrow = statement.borrowCreationValue();
+          inspect(borrow.source, borrow.kind == mir::MirBorrowKind::Mutable,
+                  MirEventKey{location, 1}, ReferenceUse{block.id, ordinal, borrow.source.local()});
+        } else if (statement.kind() == mir::MirStatementKind::Assign) {
+          const auto& assignment = statement.assignmentValue();
+          const auto kind = assignment.value.kind();
+          const uint32_t writeOrdinal =
+              kind == mir::MirRvalueKind::Arithmetic || kind == mir::MirRvalueKind::Comparison ? 3
+                                                                                               : 2;
+          inspect(assignment.destination, true, MirEventKey{location, writeOrdinal},
+                  ReferenceUse{block.id, ordinal, assignment.destination.local()});
         }
       }
     }
@@ -680,7 +1248,8 @@ void moveOutOfBorrowFailures(const mir::VerifiedBuiltMir& builtMir,
 zc::Maybe<zc::Vector<SourceFailure>> borrowSourceFailures(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
-    const VerifiedReferenceDefinitions& references) {
+    const checker::CheckerIdentityAuthority& identities,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
   // eventPosition and beforeInFunction compute program order as (blockIndex,
   // localIndex), a linear block-order assumption that is not branch-aware. The
   // admitted subset admits branches, so this ordering is only sound for the
@@ -689,8 +1258,11 @@ zc::Maybe<zc::Vector<SourceFailure>> borrowSourceFailures(
   if (!allFunctionsAdmitted(builtMir)) { return zc::none; }
   zc::Vector<SourceFailure> failures;
   uint32_t traversalOrdinal = 0;
-  escapeFailures(builtMir, overlay, references, failures, traversalOrdinal);
-  borrowConflictFailures(builtMir, overlay, movePaths, loans, failures, traversalOrdinal);
+  if (!escapeFailures(builtMir, loans, identities, evidence, failures, traversalOrdinal)) {
+    return zc::none;
+  }
+  borrowConflictFailures(builtMir, overlay, movePaths, loans, identities, evidence, failures,
+                         traversalOrdinal);
   moveOutOfBorrowFailures(builtMir, overlay, movePaths, loans, failures, traversalOrdinal);
   return failures;
 }
@@ -727,9 +1299,14 @@ BorrowSourceVerificationResult BorrowSourceVerifier::verify(
     const auto identities = builtMir.retainIdentityAuthority();
     return reject(builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
   }
-  auto failures = borrowSourceFailures(builtMir, overlay, movePaths, loans, references);
+  const auto identities = builtMir.retainIdentityAuthority();
+  const auto evidence = builtMir.borrowEvidence();
+  if (!evidence.isResolved()) {
+    return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
+  }
+  auto failures =
+      borrowSourceFailures(builtMir, overlay, movePaths, loans, identities, evidence.evidence());
   if (failures == zc::none) {
-    const auto identities = builtMir.retainIdentityAuthority();
     return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
   }
   ZC_IF_SOME(values, failures) {

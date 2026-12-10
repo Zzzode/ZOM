@@ -134,6 +134,28 @@ NodeId Tree::enclosingUnsafeBlock(NodeId id) const {
   return contains(id) ? impl->unsafeBlocks[indexOf(id)] : NodeId();
 }
 
+NodeId Tree::blockTailExpression(NodeId block) const {
+  if (!contains(block) || node(block).kind != SyntaxKind::BlockStmt) return {};
+  const auto& payload = node(block).payload.words;
+  const NodeList statements{payload[kBlockStmtStmtsFirstWord], payload[kBlockStmtStmtsSizeWord]};
+  if (!contains(statements) || statements.empty()) return {};
+  auto tail = list(statements).back();
+  if (contains(tail) && node(tail).kind == SyntaxKind::StatementListItem) {
+    tail = NodeId(node(tail).payload.words[kStatementListItemItemWord]);
+  }
+  if (!contains(tail) || node(tail).kind != SyntaxKind::ExpressionStatement) return {};
+  const auto& statement = node(tail);
+  const NodeId expression(statement.payload.words[kExpressionStatementExpressionWord]);
+  if (!contains(expression) || node(expression).kind == SyntaxKind::AssignmentExpr) return {};
+  // The parser's statement range ends at the last token, including a
+  // semicolon when the statement discards its value.
+  if (statement.range.getLength() != 0 &&
+      *(statement.range.getEnd() - 1) == static_cast<zc::byte>(';')) {
+    return {};
+  }
+  return expression;
+}
+
 zc::Maybe<uint32_t> Tree::schemaPreorder(NodeId id) const {
   if (!contains(id) || (id != root() && !parentOf(id))) { return zc::none; }
   return impl->preorders[indexOf(id)];

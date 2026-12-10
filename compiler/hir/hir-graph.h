@@ -13,6 +13,15 @@ namespace zomlang::compiler::hir::detail {
 
 struct HirNodeBuilder;
 
+struct HirIndirection final {
+  identity::SemanticTypeId pointee;
+  type::semantic::Mutability mutability;
+  bool isRawPointer;
+};
+
+zc::Maybe<HirIndirection> hirIndirection(const type::SemanticTypeStore& types,
+                                         identity::SemanticTypeId type);
+
 inline constexpr uint64_t poolBit(HirNodeKind kind) {
   return uint64_t{1} << static_cast<uint8_t>(kind);
 }
@@ -52,16 +61,25 @@ enum HirPool : uint64_t {
   DynUpcast = poolBit(HirNodeKind::DynUpcastExpression),
   If = poolBit(HirNodeKind::IfStatement),
   LoopJump = poolBit(HirNodeKind::LoopJumpStatement),
+  UnsafeStatement = poolBit(HirNodeKind::UnsafeStatement),
+  Borrow = poolBit(HirNodeKind::Borrow),
+  Dereference = poolBit(HirNodeKind::Dereference),
+  DereferenceWrite = poolBit(HirNodeKind::DereferenceWrite),
+  FieldProjection = poolBit(HirNodeKind::FieldProjection),
+  IndexProjection = poolBit(HirNodeKind::IndexProjection),
 };
 
-constexpr uint64_t kExpression = Literal | Aggregate | LocalReference | LocalField |
-                                 ParameterField | ParameterReference | ParameterReborrow |
-                                 LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
-                                 TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional |
-                                 ScopeExpression | LocalIndex | DynUpcast;
+constexpr uint64_t kExpression =
+    Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference |
+    ParameterReborrow | LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
+    TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex |
+    DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection;
+constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
+                            LocalIndex | Dereference | FieldProjection | IndexProjection;
 constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
                                 RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
-                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump;
+                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
+                                UnsafeStatement | DereferenceWrite;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
@@ -82,6 +100,7 @@ struct HirNodeStructure final {
   size_t edgeEnd = 0;
   HirNodeId owner;
   HirNodeId unboundJump;
+  HirNodeId unacknowledgedUnsafe;
   uint32_t jumpDepth = 0;
   bool active = false;
 };

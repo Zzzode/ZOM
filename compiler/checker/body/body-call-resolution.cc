@@ -21,97 +21,6 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
-zc::Maybe<identity::SemanticTypeId> referenceSourceType(
-    const BodyCheckingInput& input, ast::NodeId source,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
-  auto local = ownerLocalReferenceType(input, source, nodeTypes);
-  if (local != zc::none) return local;
-  return callableParameterReferenceType(input, source);
-}
-
-zc::Maybe<ReferenceReborrowShape> referenceReborrowShape(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
-  const auto& tree = input.boundModule.tree();
-  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::UnaryExpression) {
-    return zc::none;
-  }
-  const auto operation = static_cast<ast::UnaryOperatorKind>(
-      tree.node(node).payload.words[ast::kUnaryExpressionOpWord]);
-  if (operation != ast::UnaryOperatorKind::Ref && operation != ast::UnaryOperatorKind::RefMut) {
-    return zc::none;
-  }
-  const ast::NodeId dereference(tree.node(node).payload.words[ast::kUnaryExpressionOperandWord]);
-  if (!tree.contains(dereference) ||
-      tree.node(dereference).kind != ast::SyntaxKind::UnaryExpression ||
-      static_cast<ast::UnaryOperatorKind>(
-          tree.node(dereference).payload.words[ast::kUnaryExpressionOpWord]) !=
-          ast::UnaryOperatorKind::Deref) {
-    return zc::none;
-  }
-  const ast::NodeId source(tree.node(dereference).payload.words[ast::kUnaryExpressionOperandWord]);
-  auto sourceType = referenceSourceType(input, source, nodeTypes);
-  if (sourceType == zc::none) return zc::none;
-  ZC_IF_SOME(type, sourceType) {
-    auto lookup = input.semanticTypes.get(type);
-    if (!lookup.is<type::SemanticTypeLookup>() ||
-        !lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ReferenceTypeData>()) {
-      return zc::none;
-    }
-    const auto& reference =
-        lookup.get<type::SemanticTypeLookup>().data().get<type::semantic::ReferenceTypeData>();
-    const auto expectedMutability = operation == ast::UnaryOperatorKind::Ref
-                                        ? type::semantic::Mutability::Const
-                                        : type::semantic::Mutability::Mutable;
-    if (reference.mutability != expectedMutability) return zc::none;
-    return ReferenceReborrowShape{dereference, source, type, reference.referent};
-  }
-  ZC_UNREACHABLE
-}
-
-zc::Maybe<LocalBorrowShape> localBorrowShape(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
-  const auto& tree = input.boundModule.tree();
-  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::UnaryExpression) {
-    return zc::none;
-  }
-  const auto operation = static_cast<ast::UnaryOperatorKind>(
-      tree.node(node).payload.words[ast::kUnaryExpressionOpWord]);
-  if (operation != ast::UnaryOperatorKind::Ref && operation != ast::UnaryOperatorKind::RefMut) {
-    return zc::none;
-  }
-  const ast::NodeId operand(tree.node(node).payload.words[ast::kUnaryExpressionOperandWord]);
-  if (!tree.contains(operand) || tree.node(operand).kind != ast::SyntaxKind::IdentExpr) {
-    return zc::none;
-  }
-  auto binding = resolvedOwnerLocal(input.boundModule.bindings(), operand);
-  if (binding == zc::none) return zc::none;
-  ZC_IF_SOME(initializer, ownerLocalInitializer(input.boundModule, ZC_ASSERT_NONNULL(binding))) {
-    if (tree.node(initializer).kind == ast::SyntaxKind::CallExpression &&
-        ownerLocalInitializerDeclaredType(input.boundModule, input.identities, input.semanticTypes,
-                                          initializer, &input.importedSignatures) == zc::none &&
-        taskJoinInitializerType(input, initializer, nodeTypes) == zc::none) {
-      // Borrow lowering requires an explicit storage type for ordinary
-      // call-initialized locals.
-      return zc::none;
-    }
-  }
-  auto sourceType = ownerLocalReferenceType(input, operand, nodeTypes);
-  if (sourceType == zc::none) return zc::none;
-  const auto expectedMutability = operation == ast::UnaryOperatorKind::Ref
-                                      ? type::semantic::Mutability::Const
-                                      : type::semantic::Mutability::Mutable;
-  auto canonical = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
-      type::semantic::ReferenceTypeData{expectedMutability, ZC_ASSERT_NONNULL(sourceType)}));
-  if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto interned =
-      input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
-  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-  return LocalBorrowShape{operand, ZC_ASSERT_NONNULL(sourceType),
-                          interned.get<type::SemanticTypeInterned>().id, expectedMutability};
-}
-
 /// \brief Carrier set admitted by the RFC 0056 monomorphization slices.
 ///
 /// i32 and bool are the stage-4 direct-return/initializer scalar carriers;
@@ -1332,8 +1241,9 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
           receiverMode = receiver.mode;
         }
         for (const auto& parameter : callable.parameters) {
-          if (parameter.hasDefault || parameter.mode != signature::ParameterMode::Value)
+          if (parameter.hasDefault || parameter.mode == signature::ParameterMode::Move) {
             return zc::none;
+          }
           parameters.add(parameter.type);
         }
         selected = candidate;
@@ -1535,7 +1445,7 @@ zc::Maybe<ConcreteMethodCallShape> implMethodCallShapeForImpl(
     }
     receiverMode = receiverSignature.mode;
     for (const auto& parameter : callable.parameters) {
-      if (parameter.hasDefault || parameter.mode != signature::ParameterMode::Value) {
+      if (parameter.hasDefault || parameter.mode == signature::ParameterMode::Move) {
         return zc::none;
       }
       parameters.add(parameter.type);

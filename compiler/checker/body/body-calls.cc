@@ -27,8 +27,6 @@ namespace {
 bool isComposedArgument(const ast::Node& syntax) {
   switch (syntax.kind) {
     case ast::SyntaxKind::UnaryExpression:
-      return !isPlaceUnary(
-          static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]));
     case ast::SyntaxKind::BinaryExpr:
     case ast::SyntaxKind::ConditionalExpr:
     case ast::SyntaxKind::CallExpression:
@@ -41,6 +39,14 @@ bool isComposedArgument(const ast::Node& syntax) {
     default:
       return false;
   }
+}
+
+bool isPointerCarrier(const BodyCheckingInput& input, identity::SemanticTypeId type) {
+  ZC_IF_SOME(data, lookupTypeData(input, type)) {
+    return data.is<type::semantic::ReferenceTypeData>() ||
+           data.is<type::semantic::RawPointerTypeData>();
+  }
+  return false;
 }
 
 bool isOrdinaryScalarParameter(const type::SemanticTypeStore& types,
@@ -266,8 +272,12 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
                                          value.parameters[index], zc::mv(noAdjustment)});
         continue;
       }
+      const bool pointerReference =
+          argumentType != zc::none && argumentTree.contains(argument) &&
+          argumentTree.node(argument).kind == ast::SyntaxKind::IdentExpr &&
+          isPointerCarrier(input, ZC_ASSERT_NONNULL(argumentType).value);
       if (argumentTree.contains(argument) &&
-          (isComposedArgument(argumentTree.node(argument)) ||
+          (isComposedArgument(argumentTree.node(argument)) || pointerReference ||
            (extendedDynCall && !isScalarLiteral(argumentTree.node(argument).kind)))) {
         if (argumentType == zc::none) return rejectUnsupported(site);
         if (ZC_ASSERT_NONNULL(argumentType).value != value.parameters[index]) {
@@ -562,6 +572,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
              isScalarOwnerLocalArgument(input, argument, ZC_ASSERT_NONNULL(deferredLocalType)) ||
              isExistentialOwnerLocalArgument(input, argument,
                                              ZC_ASSERT_NONNULL(deferredLocalType)) ||
+             (ordinaryCall && isPointerCarrier(input, ZC_ASSERT_NONNULL(deferredLocalType))) ||
              (acceptsScalarOwnerLocal && deferredLocalType == value.parameters[index]) ||
              isKeywordSpawnI64Local)) {
           argumentType = zc::Maybe<const checked::NodeTypeMap::Entry&>{};
@@ -646,6 +657,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       }
       if (isLocalOrGlobalArgument && hasArgumentType && argumentTypeId == value.parameters[index] &&
           !(acceptsScalarOwnerLocal && isOwnerLocalIdentifier) &&
+          !(ordinaryCall && isOwnerLocalIdentifier && isPointerCarrier(input, argumentTypeId)) &&
           !isByValueNominalLocalArgument(input, argument, argumentTypeId) &&
           !isScalarOwnerLocalArgument(input, argument, argumentTypeId) &&
           !isExistentialOwnerLocalArgument(input, argument, argumentTypeId)) {

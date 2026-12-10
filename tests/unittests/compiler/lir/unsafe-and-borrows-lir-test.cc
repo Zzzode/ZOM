@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/lir/mir-to-lir.h"
+#include "compiler/lir/verify/lir-verifier.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
+#include "zc/ztest/test.h"
+
+namespace zomlang::compiler::lir {
+namespace {
+
+Module lowerSource(zc::StringPtr source) {
+  const mir::MirPipelineFixture fixture(source);
+  const auto types = fixture.sessionRef().getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  auto result = MirToLirLowering::lowerModule(fixture.builtMir().functions(),
+                                              ZC_REQUIRE_NONNULL(types), zc::none);
+  if (result.is<UnsupportedFeature>()) {
+    ZC_FAIL_REQUIRE(result.get<UnsupportedFeature>().reason.cStr());
+  }
+  if (result.is<InvalidMir>()) ZC_FAIL_REQUIRE(result.get<InvalidMir>().reason.cStr());
+  auto module = zc::mv(result.get<Module>());
+  ZC_REQUIRE(LirStructuralVerifier::verify(module) == zc::none);
+  return module;
+}
+
+bool hasOperation(const Function& function, StatementKind kind) {
+  for (const auto& block : function.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == kind) return true;
+    }
+  }
+  return false;
+}
+
+ZC_TEST("Native reference calls lower addressable arguments and return a pointer carrier") {
+  const auto module = lowerSource(R"zom(
+fn forward(value: &i32, direct: bool) -> &i32 {
+  if (direct) { return value; }
+  return &*value;
+}
+fn entry() -> i32 {
+  let source: i32 = 42;
+  let selected = forward(&source, false);
+  return *selected;
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 2);
+  const auto i32 = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+  for (const auto& entry : module.functions()) {
+    if (entry.returnCarrier() != i32) continue;
+    ZC_EXPECT(hasOperation(entry, StatementKind::TakeAddress));
+    ZC_EXPECT(hasOperation(entry, StatementKind::LoadField));
+    for (const auto& block : entry.blocks()) {
+      const auto& call = block.terminator();
+      if (call.kind() != TerminatorKind::Call) continue;
+      ZC_REQUIRE(call.calleeIndex() < module.functions().size());
+      const auto& forward = module.functions()[call.calleeIndex()];
+      ZC_EXPECT(forward.returnCarrier() == ValueType::pointer(0));
+      ZC_REQUIRE(forward.parameters().size() == 2);
+      ZC_EXPECT(forward.parameters()[0].carrier() == ValueType::pointer(0));
+      ZC_EXPECT(call.callArguments().size() == 2);
+      return;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing reference call");
+}
+
+ZC_TEST("Unsafe scopes preserve raw-pointer loads and stores across LIR blocks") {
+  const auto module = lowerSource(R"zom(
+fn entry(target: *mut i32, source: *const i32, take: bool) -> i32 {
+  return unsafe {
+    let amount = *source;
+    if (take) { *target += amount; }
+    *target
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& body = module.functions()[0];
+  ZC_REQUIRE(body.parameters().size() == 3);
+  ZC_EXPECT(body.parameters()[0].carrier() == ValueType::pointer(0));
+  ZC_EXPECT(body.parameters()[1].carrier() == ValueType::pointer(0));
+  ZC_EXPECT(body.blocks().size() > 1);
+  ZC_EXPECT(hasOperation(body, StatementKind::LoadField));
+  ZC_EXPECT(hasOperation(body, StatementKind::StoreField));
+}
+
+}  // namespace
+}  // namespace zomlang::compiler::lir

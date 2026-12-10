@@ -198,6 +198,7 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
   const auto& targetType = producedType;
   auto valueType = nodeTypeFact(value);
   if (targetType == zc::none || valueType == zc::none) {
+    if (site.production == BodyProductionKind::DereferenceWrite) { return rejectUnsupported(site); }
     return BodyCheckingResult(rejectInvariant(
         signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
         site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::NodeType)));
@@ -381,56 +382,6 @@ CheckOutcome BodyCheckingContext::checkReceiverFieldWrite(const BodyProductionSi
   return {};
 }
 
-CheckOutcome BodyCheckingContext::checkRawPointerWrite(const BodyProductionSite& site,
-                                                       TypeHint& producedType) {
-  const auto& assignment = input.boundModule.tree().node(site.node);
-  const ast::NodeId target(assignment.payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId operand(
-      input.boundModule.tree().node(target).payload.words[ast::kUnaryExpressionOperandWord]);
-  auto pointerType = callableParameterReferenceType(input, operand);
-  if (pointerType == zc::none) { return rejectUnsupported(site); }
-  ZC_IF_SOME(type, pointerType) {
-    auto lookup = input.semanticTypes.get(type);
-    if (!lookup.is<type::SemanticTypeLookup>()) {
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-    if (!data.is<type::semantic::RawPointerTypeData>()) {
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-    const auto& rawPointer = data.get<type::semantic::RawPointerTypeData>();
-    if (rawPointer.mutability != type::semantic::Mutability::Mutable) {
-      zc::Maybe<uint32_t> ownerOrdinal;
-      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-        ownerOrdinal = definitionPreorder(input.boundModule, owner);
-      }
-      if (ownerOrdinal == zc::none) {
-        return BodyCheckingResult(rejectInvariant(
-            signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-            site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-      }
-      auto operandName =
-          identity::SemanticIdentifier::fromSource(input.boundModule.tree().ident(ast::IdentId(
-              input.boundModule.tree().node(operand).payload.words[ast::kIdentExprNameWord])));
-      return BodyCheckingResult(
-          attachRecoveryLedger(rejectCannotMutateImmutableVariable(
-                                   site, ZC_ASSERT_NONNULL(ownerOrdinal), zc::mv(operandName)),
-                               input, factStoreBrands));
-    }
-    // The unsafe-operation fact is produced by the ReferenceDereference
-    // production on the deref node; the write site only needs to
-    // contribute its node-type fact (the pointee type) so the
-    // assignment type-match check and the enclosing unsafe-block
-    // tail-expression lookup can resolve it.
-    producedType = rawPointer.pointee;
-  }
-  return {};
-}
-
 CheckOutcome BodyCheckingContext::checkArrayElementWrite(const BodyProductionSite& site,
                                                          TypeHint& producedType) {
   const auto& assignment = input.boundModule.tree().node(site.node);
@@ -455,37 +406,9 @@ CheckOutcome BodyCheckingContext::checkUnsafeBlock(const BodyProductionSite& sit
         signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
         site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
   }
-  const auto& blockNode = input.boundModule.tree().node(body);
-  const ast::NodeList statements{blockNode.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 blockNode.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!input.boundModule.tree().contains(statements) || statements.empty()) {
-    return BodyCheckingResult(rejectInvariant(
-        signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-        site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-  }
-  ast::NodeId tailStatement = input.boundModule.tree().list(statements)[statements.size - 1];
-  if (input.boundModule.tree().node(tailStatement).kind == ast::SyntaxKind::StatementListItem) {
-    tailStatement = ast::NodeId(input.boundModule.tree()
-                                    .node(tailStatement)
-                                    .payload.words[ast::kStatementListItemItemWord]);
-  }
-  if (!input.boundModule.tree().contains(tailStatement) ||
-      input.boundModule.tree().node(tailStatement).kind != ast::SyntaxKind::ExpressionStatement) {
-    return BodyCheckingResult(rejectInvariant(
-        signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-        site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-  }
-  const ast::NodeId tailExpression(input.boundModule.tree()
-                                       .node(tailStatement)
-                                       .payload.words[ast::kExpressionStatementExpressionWord]);
-  auto tailType = nodeTypeFact(tailExpression);
-  if (tailType == zc::none) {
-    // An unsafe block tail whose expression type is produced by a later
-    // production stage is legal source the body slice cannot lower yet.
-    // Drain it as ZOM4099/ZOM4125 rather than a missing-fact invariant.
-    return rejectUnsupported(site);
-  }
-  ZC_IF_SOME(value, tailType) { producedType = value.value; }
+  const auto tailExpression = syntaxTree.blockTailExpression(body);
+  producedType = tailExpression ? typeOf(tailExpression)
+                                : internPrimitiveKind(input, type::semantic::PrimitiveKind::Unit);
   return {};
 }
 

@@ -1,0 +1,27 @@
+fn forward(source: &i32, flag: bool) -> &i32 {
+  mut remaining: i32 = 1;
+  while (remaining > 0) {
+    mut scratch: i32 = 40;
+    let buffer = &mut scratch;
+    *buffer += 2;
+    let shared = &*buffer;
+    if (flag && *shared == 42) { return source; }
+    remaining -= 1;
+  }
+  return &*source;
+}
+
+fn forwardMutable(source: &mut i32, reborrow: bool) -> &mut i32 {
+  if (reborrow) { return &mut *source; }
+  return source;
+}
+
+fn entry() -> i32 {
+  let early: i32 = 20;
+  let late: i32 = 22;
+  let selected = forward(&early, true);
+  mut total = *selected + *forward(&late, false) - 2;
+  let destination = forwardMutable(&mut total, true);
+  *destination += 2;
+  return *destination;
+}

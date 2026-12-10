@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "compiler/checker/core/marker-authority.h"
+#include "compiler/mir/mir-unsafe-scopes.h"
 #include "compiler/ownership/overlay/overlay-internal.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/hash.h"
@@ -386,7 +387,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     zc::Vector<VerifiedCastResourcePlanFact> castResourcePlans;
     zc::Vector<mir::MirPlace> castDestinations;
     zc::Vector<MirUnsafeOccurrence> unsafeOccurrences;
-    zc::Vector<MirEventKey> unsafeEnterStack;
+    const auto unsafeEntries = mir::computeUnsafeScopeEntries(function);
+    if (unsafeEntries == zc::none) return zc::none;
     for (uint32_t ordinal = 0; ordinal < function.locals.size(); ++ordinal) {
       zc::Vector<EventRole> roles;
       const MirEventKey event{MirLocation{function.owner, MirPoint::entry()}, ordinal};
@@ -394,6 +396,13 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
       slots.add(MirEventSlot{event, EventStage::Commit, zc::mv(roles)});
     }
     for (const auto& block : function.blocks) {
+      zc::Vector<MirEventKey> unsafeEnterStack;
+      for (const auto& entry : ZC_ASSERT_NONNULL(unsafeEntries)[block.id.ordinal() - 1]) {
+        unsafeEnterStack.add(
+            MirEventKey{MirLocation{function.owner,
+                                    MirPoint::beforeStatement(entry.block, entry.statementOrdinal)},
+                        0});
+      }
       uint32_t statementOrdinal = 0;
       for (const auto& statement : block.statements) {
         auto emit = [&](uint32_t eventOrdinal, EventStage stage, zc::Vector<EventRole>&& roles) {
@@ -556,7 +565,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                                           MirPoint::beforeStatement(block.id, statementOrdinal)},
                               0});
             } else {
-              if (!unsafeEnterStack.empty()) unsafeEnterStack.removeLast();
+              unsafeEnterStack.removeLast();
             }
             emit(0, EventStage::Effect, zc::mv(effectRoles));
             break;

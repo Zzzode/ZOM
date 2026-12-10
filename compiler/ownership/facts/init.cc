@@ -606,6 +606,15 @@ bool hasOperandRead(const FunctionEventOverlay& overlay, const MirEventKey& even
   return false;
 }
 
+bool hasDestinationWrite(const FunctionEventOverlay& overlay, const MirEventKey& event) {
+  for (const auto& slot : overlay.slots) {
+    if (slot.key == event) {
+      return slot.stage == EventStage::Commit && hasRole(slot, EventRole::DestinationWrite);
+    }
+  }
+  return false;
+}
+
 bool sameMarkerUseKey(const MarkerUseKey& left, const MarkerUseKey& right) {
   return left.event == right.event && left.marker == right.marker &&
          left.subject == right.subject &&
@@ -646,9 +655,14 @@ bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirF
                          const mir::MirPlace& source, ir::CompactSpan useSpan,
                          uint32_t operandOrdinal, uint32_t& traversalOrdinal,
                          zc::Vector<SourceFailure>& failures,
-                         const zc::Vector<mir::MirPlace>& linearPlaces, bool moving = false) {
+                         const zc::Vector<mir::MirPlace>& linearPlaces, bool moving = false,
+                         EventRole use = EventRole::OperandRead) {
   const auto primary = detail::eventAt(function.owner, MirPoint(point), operandOrdinal);
-  if (!hasOperandRead(overlay, primary)) return false;
+  if (use == EventRole::DestinationWrite) {
+    if (!hasDestinationWrite(overlay, primary)) return false;
+  } else {
+    if (!hasOperandRead(overlay, primary)) return false;
+  }
   const auto fact = initializationAt(initialization, point, source);
   if (fact == zc::none) return false;
   ZC_IF_SOME(state, fact) {
@@ -764,7 +778,8 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
                   ZC_ASSERT_NONNULL(facts), point, operand, statement.sourceSpan(), index,
                   traversalOrdinal, failures, linearPlaces);
             };
-            const auto& rvalue = statement.assignmentValue().value;
+            const auto& assignment = statement.assignmentValue();
+            const auto& rvalue = assignment.value;
             if (rvalue.kind() == mir::MirRvalueKind::Use) {
               if (!appendOperand(rvalue.useValue().operand, 0)) return zc::none;
             } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
@@ -784,6 +799,28 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
                       statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces)) {
                 return zc::none;
               }
+            }
+            zc::Vector<mir::MirProjection> address;
+            for (const auto& projection : assignment.destination.projections()) {
+              if (projection.kind() == mir::MirProjectionKind::Dereference) {
+                const auto parent =
+                    mir::MirPlace(assignment.destination.local(), assignment.destination.rootType(),
+                                  zc::mv(address), projection.inputType());
+                const uint32_t destinationOrdinal =
+                    rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
+                            rvalue.kind() == mir::MirRvalueKind::Comparison
+                        ? 3
+                        : 2;
+                if (!appendSourceFailure(
+                        builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
+                        ZC_ASSERT_NONNULL(facts), point, parent, statement.sourceSpan(),
+                        destinationOrdinal, traversalOrdinal, failures, linearPlaces, false,
+                        EventRole::DestinationWrite)) {
+                  return zc::none;
+                }
+                break;
+              }
+              address.add(projection.clone());
             }
             break;
           }

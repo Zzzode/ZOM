@@ -1,0 +1,16 @@
+struct Pair {
+  enabled: bool,
+  mut value: i32,
+}
+
+fn entry() -> i32 {
+  mut pair = Pair { enabled: true, value: 6 };
+  let exclusive = &mut pair;
+  let shared = &*exclusive;
+  let before = shared.value;
+  let reborrow = &mut *exclusive;
+  (*reborrow).value += before;
+  let field = &mut reborrow.value;
+  *field = *field + 30;
+  return exclusive.value;
+}

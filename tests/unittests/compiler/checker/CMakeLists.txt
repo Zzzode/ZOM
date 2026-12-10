@@ -1,4 +1,5 @@
 add_ztest_unit_test(body-body-checker-test body/body-checker-test.cc LIBRARIES driver)
+add_ztest_unit_test(body-borrows-test body/body-borrows-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   body-control-flow-admission-test body/control-flow-admission-test.cc
   LIBRARIES driver)
@@ -59,6 +60,7 @@ add_ztest_unit_test(semantic-type-key-test semantic-type-key-test.cc LIBRARIES t
 add_ztest_unit_test(semantic-type-store-test semantic-type-store-test.cc LIBRARIES type)
 
 set_tests_properties(body-body-checker-test PROPERTIES TIMEOUT 180)
+set_tests_properties(body-borrows-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-control-flow-admission-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-method-dispatch-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-dyn-upcast-test PROPERTIES TIMEOUT 600)

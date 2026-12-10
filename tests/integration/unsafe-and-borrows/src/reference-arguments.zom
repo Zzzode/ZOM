@@ -1,0 +1,29 @@
+fn addInto(total: &mut i32, delta: &i32) {
+  *total += *delta;
+}
+
+fn swap(left: &mut i32, right: &mut i32) {
+  let previous = *left;
+  *left = *right;
+  *right = previous;
+}
+
+struct Counter {
+  mut value: i32,
+  mutating fn exchange(this, other: &mut i32, add: &i32) {
+    let previous = this.value;
+    this.value = *other + *add;
+    *other = previous;
+  }
+}
+
+fn entry() -> i32 {
+  mut left: i32 = 40;
+  mut right: i32 = 7;
+  let delta: i32 = 2;
+  addInto(&mut left, &delta);
+  swap(&mut left, &mut right);
+  mut counter = Counter { value: 40 };
+  counter.exchange(&mut left, &delta);
+  return right + counter.value - left;
+}

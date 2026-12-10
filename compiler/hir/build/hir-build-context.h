@@ -67,8 +67,6 @@ struct PrimitiveUnaryDesugar final {
   checker::checked::CanonicalConstValue syntheticValue;
 };
 
-zc::Maybe<type::semantic::PrimitiveKind> primitiveKindOf(const type::SemanticTypeStore& store,
-                                                         identity::SemanticTypeId id);
 bool isExistentialSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 zc::Maybe<PrimitiveUnaryDesugar> desugarPrimitiveUnary(checker::PrimitiveOperation unaryOperation,
                                                        type::semantic::PrimitiveKind kind);

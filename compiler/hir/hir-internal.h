@@ -351,6 +351,9 @@ zc::Maybe<identity::DefId> resolveClosureAliasCallee(
 /// \brief Returns true when the semantic type is the primitive bool type.
 bool isBoolSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 
+zc::Maybe<type::semantic::PrimitiveKind> primitiveKindOf(const type::SemanticTypeStore& store,
+                                                         identity::SemanticTypeId id);
+
 /// \brief Returns true when the semantic type is the primitive i32 type.
 bool isI32SemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 

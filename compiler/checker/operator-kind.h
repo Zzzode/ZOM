@@ -99,12 +99,6 @@ ZC_NODISCARD bool primitiveBinaryOperationAdmits(PrimitiveOperation operation,
 ZC_NODISCARD bool primitiveUnaryOperationAdmits(PrimitiveOperation operation,
                                                 type::semantic::PrimitiveKind kind) noexcept;
 
-/// \brief Whether unary syntax forms or dereferences a place.
-ZC_NODISCARD inline bool isPlaceUnary(ast::UnaryOperatorKind operation) noexcept {
-  return operation == ast::UnaryOperatorKind::Ref || operation == ast::UnaryOperatorKind::RefMut ||
-         operation == ast::UnaryOperatorKind::Deref;
-}
-
 /// \brief Binary operation used by a supported compound assignment.
 ZC_NODISCARD inline zc::Maybe<PrimitiveOperation> primitiveCompoundOperation(
     ast::AssignmentOperatorKind operation) noexcept {

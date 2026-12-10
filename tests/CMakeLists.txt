@@ -151,6 +151,32 @@ foreach(case_name IN ITEMS classify skip_and_stop labeled_loops compose_calls
   endif()
 endforeach()
 
+set(ZOM_UNSAFE_AND_BORROWS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/unsafe-and-borrows")
+set(ZOM_UNSAFE_AND_BORROWS_MANIFEST "${ZOM_UNSAFE_AND_BORROWS_DIR}/Zom.toml")
+foreach(case_name IN ITEMS local_borrows reference_arguments reborrows_and_fields
+                           raw_pointer_control_flow reference_returns)
+  add_test(
+    NAME unsafe-and-borrows-${case_name}-cli
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir
+            --manifest-path "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}"
+            --package unsafe_and_borrows --bin "${case_name}")
+  set_tests_properties(unsafe-and-borrows-${case_name}-cli
+                       PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(unsafe-and-borrows-${case_name}-cli)
+  endif()
+endforeach()
+
+add_test(
+  NAME unsafe-and-borrows-raw-dereference-rejected
+  COMMAND ${Python3_EXECUTABLE} "${ZOM_UNSAFE_AND_BORROWS_DIR}/check-raw-pointer.py"
+          --zomc "$<TARGET_FILE:zomc>" --manifest "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}")
+set_tests_properties(unsafe-and-borrows-raw-dereference-rejected
+                     PROPERTIES LABELS "unittest;cli" TIMEOUT 120)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(unsafe-and-borrows-raw-dereference-rejected)
+endif()
+
 # RFC 0021 O5/KR5.1: with the LLVM backend built, binary emission is available
 # (`zomc compile --emit=binary` writes an object), so the native-execution
 # check runs the full compile-link-inspect-publish-execute path via
@@ -583,8 +609,10 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-unsafe-block-consumer/Zom.toml::reject_unsafe_block_consumer::reject_unsafe_block_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_unsafe_statements"
+      --reject-case
+      "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::reject_unacknowledged_raw_dereference"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-closure-consumer/Zom.toml::reject_closure_consumer::reject_closure_consumer"
       --reject-case
@@ -617,12 +645,27 @@ endif()
 # frontend-only lane never registers a native-run test.
 if(ZOM_ENABLE_LLVM_BACKEND)
   add_test(
+    NAME unsafe-and-borrows-raw-pointer-native
+    COMMAND ${Python3_EXECUTABLE} "${ZOM_UNSAFE_AND_BORROWS_DIR}/check-raw-pointer.py"
+            --zomc "$<TARGET_FILE:zomc>" --manifest "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}"
+            --cc "${CMAKE_C_COMPILER}")
+  set_tests_properties(unsafe-and-borrows-raw-pointer-native
+                       PROPERTIES LABELS "llvm;cli" TIMEOUT 120)
+  add_test(
     NAME native-run-cli
     COMMAND
       ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-run.py"
       --zomc
       "$<TARGET_FILE:zomc>"
+      --run-case
+      "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::local_borrows::42"
+      --run-case
+      "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::reference_arguments::11"
+      --run-case
+      "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::reborrows_and_fields::42"
+      --run-case
+      "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::reference_returns::42"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer::42"
       --run-case

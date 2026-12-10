@@ -6,6 +6,7 @@
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
+#include "compiler/hir/hir-graph.h"
 #include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -14,6 +15,14 @@ namespace {
 
 using ast::SyntaxKind;
 using checker::PrimitiveOperation;
+using type::semantic::Mutability;
+
+bool isDereference(const ast::Tree& tree, ast::NodeId node) {
+  return tree.contains(node) && tree.node(node).kind == SyntaxKind::UnaryExpression &&
+         static_cast<ast::UnaryOperatorKind>(
+             tree.node(node).payload.words[ast::kUnaryExpressionOpWord]) ==
+             ast::UnaryOperatorKind::Deref;
+}
 
 struct WriteParts final {
   ast::NodeId target;
@@ -130,6 +139,8 @@ HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
     const auto& field = ZC_ASSERT_NONNULL(member).value;
     if (field.memberType != type || field.adjustment != zc::none || !supportsValueType(type))
       return zc::none;
+    if (projection.type != field.receiverType && tree.node(object).kind != SyntaxKind::ThisExpr)
+      return zc::none;
     projection.field = field.member;
     projection.baseType = field.receiverType;
   } else {
@@ -181,6 +192,120 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::readPlace(ast::NodeId source, c
   return {};
 }
 
+HirNodeId HirBuildContext::RecursiveBodyBuilder::placeExpression(ast::NodeId source) {
+  ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
+  const auto type = nodeType(source);
+  if (!tree.contains(source) || !supportsValueType(type)) return {};
+  if (isDereference(tree, source)) {
+    return dereference(source, child(source, ast::kUnaryExpressionOperandWord), type);
+  }
+  return projectedPlace(source, type);
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::borrow(ast::NodeId source,
+                                                        identity::SemanticTypeId type,
+                                                        Mutability mutability) {
+  const auto operand = child(source, ast::kUnaryExpressionOperandWord);
+  const auto sourceType = nodeType(operand);
+  const auto reference = hirIndirection(context.checkedTypes, type);
+  if (reference == zc::none || ZC_ASSERT_NONNULL(reference).isRawPointer ||
+      ZC_ASSERT_NONNULL(reference).pointee != sourceType ||
+      ZC_ASSERT_NONNULL(reference).mutability != mutability)
+    return {};
+  const auto node = output.allocNode(source);
+  const auto target = placeExpression(operand);
+  if (!target.isValid()) return {};
+  output.add(HirBorrowExpression{node, target, sourceType, type, mutability, span(source)});
+  return node;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::dereference(ast::NodeId source,
+                                                             ast::NodeId operand,
+                                                             identity::SemanticTypeId type) {
+  const auto sourceType = nodeType(operand);
+  const auto indirection = hirIndirection(context.checkedTypes, sourceType);
+  if (indirection == zc::none || ZC_ASSERT_NONNULL(indirection).pointee != type) return {};
+  const auto node = output.allocNode(source);
+  const auto pointer = expression(operand);
+  if (!pointer.isValid()) return {};
+  output.add(HirDereferenceExpression{node, pointer, sourceType, type,
+                                      ZC_ASSERT_NONNULL(indirection).isRawPointer, span(source)});
+  return node;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::projectedPlace(ast::NodeId source,
+                                                                identity::SemanticTypeId type) {
+  switch (tree.node(source).kind) {
+    case SyntaxKind::MemberExpression: {
+      const auto member = checked.members().entryFor(source);
+      if (member == zc::none) return {};
+      const auto& field = ZC_ASSERT_NONNULL(member).value;
+      if (field.memberType != type || field.adjustment != zc::none) return {};
+      const auto object = child(source, ast::kMemberExpressionObjectWord);
+      const auto node = output.allocNode(source);
+      const auto lowered = nodeType(object) == field.receiverType
+                               ? placeExpression(object)
+                               : dereference(object, object, field.receiverType);
+      if (!lowered.isValid()) return {};
+      output.add(HirFieldProjectionExpression{node, lowered, field.member, field.receiverType, type,
+                                              span(source)});
+      return node;
+    }
+    case SyntaxKind::IndexExpression: {
+      const auto checkedIndex = checked.indexes().entryFor(source);
+      if (checkedIndex == zc::none) return {};
+      const auto& fact = ZC_ASSERT_NONNULL(checkedIndex).value;
+      const auto object = child(source, ast::kIndexExpressionObjectWord);
+      const auto subscript = child(source, ast::kIndexExpressionIndexWord);
+      const auto collection = context.checkedTypes.get(fact.collectionType);
+      if (fact.elementType != type || nodeType(object) != fact.collectionType ||
+          nodeType(subscript) != fact.indexType || !collection.is<type::SemanticTypeLookup>() ||
+          !collection.get<type::SemanticTypeLookup>()
+               .data()
+               .is<type::semantic::FixedArrayTypeData>())
+        return {};
+      const auto node = output.allocNode(source);
+      const auto lowered = placeExpression(object);
+      if (!lowered.isValid()) return {};
+      const auto index = expression(subscript);
+      if (!index.isValid()) return {};
+      output.add(HirIndexProjectionExpression{node, lowered, index, fact.collectionType, type,
+                                              span(source)});
+      return node;
+    }
+    default:
+      return {};
+  }
+}
+
+zc::Maybe<HirBuildContext::RecursiveBodyBuilder::IndirectWriteTarget>
+HirBuildContext::RecursiveBodyBuilder::indirectWriteTarget(ast::NodeId source) const {
+  auto address = source;
+  auto pointee = nodeType(source);
+  zc::Maybe<identity::DefId> field;
+  if (tree.node(source).kind == SyntaxKind::MemberExpression) {
+    const auto member = checked.members().entryFor(source);
+    if (member == zc::none || ZC_ASSERT_NONNULL(member).value.adjustment != zc::none)
+      return zc::none;
+    const auto& projection = ZC_ASSERT_NONNULL(member).value;
+    if (projection.memberType != pointee) return zc::none;
+    address = child(source, ast::kMemberExpressionObjectWord);
+    pointee = projection.receiverType;
+    field = projection.member;
+  }
+  if (isDereference(tree, address)) {
+    address = child(address, ast::kUnaryExpressionOperandWord);
+  } else if (field == zc::none) {
+    return zc::none;
+  }
+  ZC_IF_SOME(indirection, hirIndirection(context.checkedTypes, nodeType(address))) {
+    if (indirection.pointee == pointee && indirection.mutability == Mutability::Mutable) {
+      return IndirectWriteTarget{address, field, pointee, indirection.isRawPointer};
+    }
+  }
+  return zc::none;
+}
+
 HirNodeId HirBuildContext::RecursiveBodyBuilder::cachedIndex(const Local& cache,
                                                              ir::CompactSpan sourceSpan) {
   const auto node = output.allocNode({});
@@ -194,14 +319,15 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   if (parts == zc::none) return {};
   const auto& write = ZC_ASSERT_NONNULL(parts);
   const auto target = place(write.target);
-  if (target == zc::none) return {};
-  const auto& destination = ZC_ASSERT_NONNULL(target);
-  const auto type = destination.type;
-
-  if (destination.local != zc::none) {
-    if (!ZC_ASSERT_NONNULL(destination.local).mutableBinding) return {};
-  } else if (destination.parameter == zc::none || destination.field == zc::none) {
-    return {};
+  const auto indirect = target == zc::none ? indirectWriteTarget(write.target) : zc::none;
+  if (target == zc::none && indirect == zc::none) return {};
+  const auto type = nodeType(write.target);
+  ZC_IF_SOME(destination, target) {
+    if (destination.local != zc::none) {
+      if (!ZC_ASSERT_NONNULL(destination.local).mutableBinding) return {};
+    } else if (destination.parameter == zc::none || destination.field == zc::none) {
+      return {};
+    }
   }
   ZC_IF_SOME(checkedPlace, checked.places().entryFor(write.target)) {
     if (!checkedPlace.value.mutablePlace || checkedPlace.value.type != type) { return {}; }
@@ -216,18 +342,19 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   }
 
   zc::Maybe<Local> indexCache;
-  const auto indexSpan = destination.index ? span(destination.index) : span(source);
+  const auto subscriptSource = target == zc::none ? ast::NodeId{} : ZC_ASSERT_NONNULL(target).index;
+  const auto indexSpan = subscriptSource ? span(subscriptSource) : span(source);
   HirNodeId scope;
   StatementList statements;
-  if (destination.index && write.operation != zc::none) {
+  if (subscriptSource && write.operation != zc::none) {
     // The read and the write designate the same place. Evaluate its subscript
     // before either operation so a subscript call executes exactly once.
     scope = output.allocNode({});
     const auto declaration = output.allocNode({});
     const auto localId = hirLocalId(nextLocal++);
-    const auto value = expression(destination.index);
+    const auto value = expression(subscriptSource);
     if (!value.isValid()) return {};
-    const auto indexType = nodeType(destination.index);
+    const auto indexType = nodeType(subscriptSource);
     indexCache = Local{localId, indexType, false};
     output.add(HirLocalBinding{declaration, localId, indexType, value, indexSpan, indexSpan});
     statements.add(declaration);
@@ -235,10 +362,17 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
 
   const auto node = output.allocNode(source);
   HirNodeId index;
-  if (destination.index) {
+  if (subscriptSource) {
     index = indexCache != zc::none ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
-                                   : expression(destination.index);
+                                   : expression(subscriptSource);
     if (!index.isValid()) return {};
+  }
+  HirNodeId address;
+  identity::SemanticTypeId addressType;
+  ZC_IF_SOME(destination, indirect) {
+    addressType = nodeType(destination.operand);
+    address = expression(destination.operand);
+    if (!address.isValid()) return {};
   }
 
   HirNodeId value;
@@ -248,7 +382,21 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
     const auto subscript = indexCache != zc::none
                                ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
                                : HirNodeId{};
-    const auto left = readPlace(write.target, destination, subscript);
+    HirNodeId left;
+    ZC_IF_SOME(destination, indirect) {
+      const auto dereferenced = output.allocNode(write.target);
+      const auto targetSpan = span(write.target);
+      output.add(HirDereferenceExpression{dereferenced, address, addressType, destination.pointee,
+                                          destination.isRawPointer, targetSpan});
+      left = dereferenced;
+      ZC_IF_SOME(field, destination.field) {
+        left = output.allocNode(write.target);
+        output.add(HirFieldProjectionExpression{left, dereferenced, field, destination.pointee,
+                                                type, targetSpan});
+      }
+    } else {
+      left = readPlace(write.target, ZC_ASSERT_NONNULL(target), subscript);
+    }
     if (!left.isValid()) return {};
     HirNodeId right;
     if (write.value) {
@@ -272,6 +420,13 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
     if (!value.isValid()) return {};
   }
 
+  ZC_IF_SOME(destination, indirect) {
+    output.add(HirDereferenceWriteStatement{node, address, destination.field, addressType, type,
+                                            value, destination.isRawPointer, span(source),
+                                            valueSpan});
+    return node;
+  }
+  const auto& destination = ZC_ASSERT_NONNULL(target);
   ZC_IF_SOME(local, destination.local) {
     output.add(HirLocalWriteStatement{node, local.id, destination.field, type, value,
                                       HirLocalWriteKind::Overwrite, span(source), valueSpan,

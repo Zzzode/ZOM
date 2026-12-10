@@ -1,0 +1,23 @@
+fn entry(writePtr: *mut i32, readPtr: *const i32, limit: i32) -> i32 {
+  let destination = writePtr;
+  let base = unsafe {
+    let snapshot = *readPtr;
+    snapshot + 1
+  };
+  mut index: i32 = 0;
+  while (index < limit) {
+    unsafe {
+      index += 1;
+      if (index == 2) { continue; }
+      if (index == 4) {
+        if (base > 40) { return *destination + 1; }
+        break;
+      }
+      while (*destination < base) {
+        *destination += *readPtr;
+      }
+      *destination = *destination + index;
+    };
+  }
+  return unsafe { *destination };
+}
