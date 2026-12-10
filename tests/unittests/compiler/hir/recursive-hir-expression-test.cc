@@ -264,13 +264,19 @@ fn read(ptr: *const i32, enabled: bool) -> i32 {
   ZC_EXPECT(module.locals()[0].initializer == unsafeBlock.node);
 }
 
-ZC_TEST("Recursive HIR declines an unsafe value with preceding statements") {
-  expectRecursiveCapabilityDrain(R"zom(
+ZC_TEST("Recursive HIR retains statements before an unsafe expression tail") {
+  const mir::MirPipelineFixture fixture(R"zom(
 fn read(enabled: bool) -> i32 {
   if (!enabled) { return 0; }
   return unsafe { let x = 2; x };
 }
 )zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
+  const auto& unsafeBlock = module.unsafeBlocks()[0];
+  ZC_REQUIRE(unsafeBlock.statements.size() == 1);
+  ZC_EXPECT(module.locals(unsafeBlock.statements[0]) != zc::none);
+  ZC_EXPECT(module.localReferences(unsafeBlock.body) != zc::none);
 }
 
 ZC_TEST("Recursive HIR declines fixed-array values without a supported operand carrier") {

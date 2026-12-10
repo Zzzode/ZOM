@@ -9,6 +9,22 @@
 
 namespace zomlang::compiler::hir::detail {
 
+zc::Maybe<HirIndirection> hirIndirection(const type::SemanticTypeStore& types,
+                                         identity::SemanticTypeId type) {
+  auto lookup = types.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (data.is<type::semantic::ReferenceTypeData>()) {
+    const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+    return HirIndirection{reference.referent, reference.mutability, false};
+  }
+  if (data.is<type::semantic::RawPointerTypeData>()) {
+    const auto& pointer = data.get<type::semantic::RawPointerTypeData>();
+    return HirIndirection{pointer.pointee, pointer.mutability, true};
+  }
+  return zc::none;
+}
+
 bool edgeTypeMatches(HirEdgeType expected, identity::SemanticTypeId actual,
                      const type::SemanticTypeStore& types) {
   switch (expected) {

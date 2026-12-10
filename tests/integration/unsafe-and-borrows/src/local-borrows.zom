@@ -1,0 +1,11 @@
+fn initial() -> i32 { return 11; }
+
+fn entry() -> i32 {
+  let delta: i32 = initial();
+  mut total: i32 = 20;
+  let shared = &delta;
+  let exclusive = &mut total;
+  *exclusive = *exclusive + *shared;
+  *exclusive += *shared;
+  return *exclusive;
+}

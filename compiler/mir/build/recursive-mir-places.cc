@@ -1,0 +1,399 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#include "compiler/mir/build/recursive-mir-internal.h"
+#include "compiler/type/semantic-type-store.h"
+
+namespace zomlang::compiler::mir::detail {
+
+using hir::HirNodeKind;
+using type::semantic::RawPointerTypeData;
+using type::semantic::ReferenceTypeData;
+
+MirPlace localPlace(MirLocalId local, SemanticTypeId type) {
+  return MirPlace(local, type, {}, type);
+}
+
+MirPlace project(const MirPlace& base, MirProjection projection) {
+  zc::Vector<MirProjection> projections;
+  for (const auto& step : base.projections()) { projections.add(step.clone()); }
+  const auto type = projection.resultType();
+  projections.add(zc::mv(projection));
+  return MirPlace(base.local(), base.rootType(), zc::mv(projections), type);
+}
+
+zc::Maybe<MirOperand> placeUse(checker::marker::MarkerProofEngine& proofs, identity::DefId copy,
+                               MirPlace place, bool carrierTransfer) {
+  const auto proof = proofs.prove(copy, place.resultType());
+  if (proof.is<checker::marker::MarkerProofPositive>()) {
+    if (carrierTransfer) return MirOperand::move(zc::mv(place));
+    return MirOperand::copy(zc::mv(place));
+  }
+  if (proof.is<checker::marker::MarkerProofNegative>() ||
+      proof.is<checker::marker::MarkerProofUnsatisfied>())
+    return MirOperand::move(zc::mv(place));
+  return zc::none;
+}
+
+zc::Maybe<FunctionBuilder::Local> FunctionBuilder::parameter(
+    const identity::CallableParameterKey& key) const {
+  ZC_IF_SOME(receiver, declaration.receiver) {
+    if (receiver.key == key) return parameters[0];
+  }
+  const size_t offset = declaration.receiver != zc::none ? 1 : 0;
+  for (size_t index = 0; index < declaration.parameters.size(); ++index) {
+    if (declaration.parameters[index].key == key) return parameters[index + offset];
+  }
+  return zc::none;
+}
+
+zc::Maybe<const type::semantic::TypeData&> FunctionBuilder::typeData(SemanticTypeId type) const {
+  const auto result = types.get(type);
+  if (result.is<type::SemanticTypeLookup>()) return result.get<type::SemanticTypeLookup>().data();
+  return zc::none;
+}
+
+SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
+  switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
+#define TYPE_CASE(kind, accessor, member) \
+  case HirNodeKind::kind:                 \
+    return ZC_ASSERT_NONNULL(module.accessor(node)).member;
+    TYPE_CASE(ScalarLiteral, expressions, type)
+    TYPE_CASE(Aggregate, aggregates, type)
+    TYPE_CASE(DynUpcastExpression, dynUpcasts, type)
+    TYPE_CASE(LocalReference, localReferences, type)
+    TYPE_CASE(LocalIndexProjection, localIndexProjections, type)
+    TYPE_CASE(LocalFieldProjection, localFieldProjections, type)
+    TYPE_CASE(ParameterReference, parameterReferences, type)
+    TYPE_CASE(ParameterFieldProjection, parameterFieldProjections, type)
+    TYPE_CASE(ParameterReborrow, parameterReborrows, type)
+    TYPE_CASE(LocalBorrow, localBorrows, type)
+    TYPE_CASE(Borrow, borrows, type)
+    TYPE_CASE(Dereference, dereferences, type)
+    TYPE_CASE(FieldProjection, fieldProjections, type)
+    TYPE_CASE(IndexProjection, indexProjections, type)
+    TYPE_CASE(DirectCall, calls, resultType)
+    TYPE_CASE(ReceiverCall, receiverCalls, resultType)
+    TYPE_CASE(IndirectCall, indirectCalls, resultType)
+    TYPE_CASE(ClosureAddress, closureAddresses, functionType)
+    TYPE_CASE(TaskSpawn, taskSpawns, resultType)
+    TYPE_CASE(TaskJoin, taskJoins, resultType)
+    TYPE_CASE(UnsafeBlock, unsafeBlocks, type)
+    TYPE_CASE(PrimitiveBinary, primitiveBinaryOperations, type)
+    TYPE_CASE(Conditional, conditionals, type)
+    TYPE_CASE(ScopeExpression, scopeExpressions, type)
+#undef TYPE_CASE
+    default:
+      return {};
+  }
+}
+
+zc::Maybe<MirOperand> FunctionBuilder::read(MirPlace place) {
+  const auto type = typeData(place.resultType());
+  // A marker proof for the hidden value describes its capabilities. Built MIR
+  // transfers the owned existential carrier by move.
+  const bool carrierTransfer =
+      type != zc::none && ZC_ASSERT_NONNULL(type).is<type::semantic::ExistentialTypeData>();
+  return placeUse(proofs, copyMarker, zc::mv(place), carrierTransfer);
+}
+
+MirPlace FunctionBuilder::field(const MirPlace& base, identity::DefId definition,
+                                SemanticTypeId type) const {
+  const auto data = typeData(base.resultType());
+  ZC_IF_SOME(value, data) {
+    if (value.is<type::semantic::ReferenceTypeData>()) {
+      const auto referent = value.get<type::semantic::ReferenceTypeData>().referent;
+      auto dereference = project(base, MirProjection::dereference(base.resultType(), referent));
+      return project(dereference, MirProjection::field(definition, referent, type));
+    }
+  }
+  return project(base, MirProjection::field(definition, base.resultType(), type));
+}
+
+zc::Maybe<MirPlace> FunctionBuilder::indexed(const MirPlace& base, HirNodeId index,
+                                             SemanticTypeId type) {
+  const auto indexType = expressionType(index);
+  if (!indexType.isValid()) return zc::none;
+  auto slot = storage(MirLocalKind::Temporary, indexType, span(index));
+  if (!into(index, slot.clone(), MirInitializationKind::Initialize, span(index))) return zc::none;
+  if (!fallsThrough) return zc::none;
+  return project(base, MirProjection::index(slot.local(), base.resultType(), type));
+}
+
+zc::Maybe<MirPlace> FunctionBuilder::placeOrTemporary(HirNodeId node, SemanticTypeId type) {
+  auto source = place(node);
+  if (source != zc::none || !fallsThrough) return zc::mv(source);
+  if (expressionType(node) != type) return zc::none;
+  auto slot = storage(MirLocalKind::Temporary, type, span(node));
+  if (!into(node, slot.clone(), MirInitializationKind::Initialize, span(node)) || !fallsThrough)
+    return zc::none;
+  return zc::mv(slot);
+}
+
+zc::Maybe<MirPlace> FunctionBuilder::dereferenced(HirNodeId node, SemanticTypeId type,
+                                                  bool isRawPointer) {
+  const auto data = typeData(type);
+  if (data == zc::none) return zc::none;
+  const auto& pointer = ZC_ASSERT_NONNULL(data);
+  SemanticTypeId referent;
+  if (isRawPointer && !unsafeRegions.empty() && pointer.is<RawPointerTypeData>()) {
+    referent = pointer.get<RawPointerTypeData>().pointee;
+  } else if (!isRawPointer && pointer.is<ReferenceTypeData>()) {
+    referent = pointer.get<ReferenceTypeData>().referent;
+  } else {
+    return zc::none;
+  }
+  ZC_IF_SOME(source, placeOrTemporary(node, type)) {
+    return project(source, MirProjection::dereference(type, referent));
+  }
+  return zc::none;
+}
+
+bool FunctionBuilder::hasRawDereference(const MirPlace& place) const {
+  for (const auto& projection : place.projections()) {
+    if (projection.kind() != MirProjectionKind::Dereference) continue;
+    ZC_IF_SOME(data, typeData(projection.inputType())) {
+      if (data.is<RawPointerTypeData>()) return true;
+    }
+  }
+  return false;
+}
+
+zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
+  ZC_IF_SOME(value, module.localReferences(node)) {
+    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
+      return localPlace(local.id, local.type);
+    }
+  }
+  ZC_IF_SOME(value, module.parameterReferences(node)) {
+    ZC_IF_SOME(local, parameter(value.parameter)) { return localPlace(local.id, local.type); }
+  }
+  ZC_IF_SOME(value, module.localIndexProjections(node)) {
+    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
+      return indexed(localPlace(local.id, local.type), value.index, value.type);
+    }
+  }
+  ZC_IF_SOME(value, module.localFieldProjections(node)) {
+    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
+      return field(localPlace(local.id, local.type), value.field, value.type);
+    }
+  }
+  ZC_IF_SOME(value, module.parameterFieldProjections(node)) {
+    if (value.fieldIndex != 0) return zc::none;
+    ZC_IF_SOME(local, parameter(value.parameter)) {
+      return field(localPlace(local.id, local.type), value.field, value.type);
+    }
+  }
+  ZC_IF_SOME(value, module.dereferences(node)) {
+    return dereferenced(value.operand, value.sourceType, value.isRawPointer);
+  }
+  ZC_IF_SOME(value, module.fieldProjections(node)) {
+    ZC_IF_SOME(base, placeOrTemporary(value.object, value.receiverType)) {
+      return project(base, MirProjection::field(value.field, value.receiverType, value.type));
+    }
+  }
+  ZC_IF_SOME(value, module.indexProjections(node)) {
+    ZC_IF_SOME(base, placeOrTemporary(value.object, value.arrayType)) {
+      return indexed(base, value.index, value.type);
+    }
+  }
+  return zc::none;
+}
+
+bool FunctionBuilder::dereferenceWrite(const hir::HirDereferenceWriteStatement& write) {
+  auto target = dereferenced(write.target, write.targetType, write.isRawPointer);
+  if (target == zc::none) return !fallsThrough;
+  auto destination = zc::mv(ZC_ASSERT_NONNULL(target));
+  ZC_IF_SOME(member, write.field) {
+    destination =
+        project(destination, MirProjection::field(member, destination.resultType(), write.type));
+  }
+  ZC_IF_SOME(operation, module.primitiveBinaryOperations(write.value)) {
+    if (operation.isCompoundAssignmentDesugar || operation.isIncrementDesugar) {
+      auto left = operation.left;
+      ZC_IF_SOME(member, write.field) {
+        ZC_IF_SOME(field, module.fieldProjections(left)) {
+          if (field.field == member) left = field.object;
+        }
+      }
+      ZC_IF_SOME(dereference, module.dereferences(left)) {
+        if (dereference.operand == write.target) {
+          auto readValue = read(destination.clone());
+          if (readValue == zc::none) return false;
+          return binary(operation, zc::mv(destination), MirInitializationKind::Overwrite,
+                        write.sourceSpan, zc::mv(readValue));
+        }
+      }
+    }
+  }
+  return into(write.value, zc::mv(destination), MirInitializationKind::Overwrite, write.sourceSpan);
+}
+
+MirSourceScopeId FunctionBuilder::enterUnsafe(CompactSpan source) {
+  const auto parent = scope;
+  scope = ctx.pushScope(parent, source);
+  ctx.appendStatement(
+      MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Enter, scope, source));
+  unsafeRegions.add(UnsafeRegion{scope, source});
+  return parent;
+}
+
+void FunctionBuilder::appendUnsafeExits(size_t depth) {
+  for (size_t index = unsafeRegions.size(); index > depth; --index) {
+    const auto& region = unsafeRegions[index - 1];
+    ctx.appendStatement(MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit,
+                                                          region.scope, region.source));
+  }
+}
+
+void FunctionBuilder::leaveUnsafe(MirSourceScopeId parent) {
+  if (fallsThrough) appendUnsafeExits(unsafeRegions.size() - 1);
+  unsafeRegions.removeLast();
+  scope = parent;
+}
+
+zc::Maybe<MirOperand> FunctionBuilder::unsafeOperand(const hir::HirUnsafeBlockExpression& block,
+                                                     SemanticTypeId type) {
+  const auto parent = enterUnsafe(block.sourceSpan);
+  if (!block.body.isValid()) {
+    if (!scopedContents(block.statements, block.sourceSpan)) return zc::none;
+    leaveUnsafe(parent);
+    if (!fallsThrough) return zc::none;
+    return MirOperand::constant(type, checker::checked::CanonicalConstValue::unit());
+  }
+  auto temporary = storage(MirLocalKind::Temporary, type, block.sourceSpan);
+  if (!scopedContents(block.statements, block.sourceSpan, block.body, temporary.clone(),
+                      MirInitializationKind::Initialize)) {
+    return zc::none;
+  }
+  leaveUnsafe(parent);
+  if (!fallsThrough) return zc::none;
+  return read(zc::mv(temporary));
+}
+
+zc::Maybe<MirOperand> FunctionBuilder::operand(HirNodeId node, SemanticTypeId expected) {
+  if (!expected.isValid()) expected = expressionType(node);
+  if (!expected.isValid()) {
+    unsupported(span(node));
+    return zc::none;
+  }
+  ZC_IF_SOME(value, module.expressions(node)) {
+    if (expected == value.type) return MirOperand::constant(value.type, value.value.clone());
+    return zc::none;
+  }
+  ZC_IF_SOME(source, place(node)) {
+    if (source.resultType() == expected) return read(zc::mv(source));
+    ZC_IF_SOME(data, typeData(source.resultType())) {
+      if (data.is<type::semantic::RawPointerTypeData>() &&
+          data.get<type::semantic::RawPointerTypeData>().pointee == expected &&
+          !unsafeRegions.empty()) {
+        return read(project(source, MirProjection::dereference(source.resultType(), expected)));
+      }
+    }
+    return zc::none;
+  }
+  if (!fallsThrough) return zc::none;
+  ZC_IF_SOME(block, module.unsafeBlocks(node)) { return unsafeOperand(block, expected); }
+  switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
+    case HirNodeKind::LocalReference:
+    case HirNodeKind::ParameterReference:
+    case HirNodeKind::LocalFieldProjection:
+    case HirNodeKind::LocalIndexProjection:
+    case HirNodeKind::Dereference:
+    case HirNodeKind::FieldProjection:
+    case HirNodeKind::IndexProjection:
+      return zc::none;
+    default:
+      break;
+  }
+  auto temp = storage(MirLocalKind::Temporary, expected, span(node));
+  if (!into(node, temp.clone(), MirInitializationKind::Initialize, span(node))) return zc::none;
+  if (!fallsThrough) return zc::none;
+  return read(zc::mv(temp));
+}
+
+zc::Maybe<MirOperand> FunctionBuilder::capture(MirOperand operand, SemanticTypeId type,
+                                               CompactSpan source) {
+  if (operand.kind() == MirOperandKind::Constant) return zc::mv(operand);
+  auto temporary = storage(MirLocalKind::Temporary, type, source);
+  assign(temporary.clone(), MirRvalue::use(zc::mv(operand)), MirInitializationKind::Initialize,
+         source);
+  return read(zc::mv(temporary));
+}
+
+bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
+  ZC_IF_SOME(cached, expressionEffects.find(node.ordinal())) { return cached; }
+  bool effectful = false;
+  switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
+    case HirNodeKind::DirectCall:
+    case HirNodeKind::ReceiverCall:
+    case HirNodeKind::IndirectCall:
+    case HirNodeKind::TaskSpawn:
+    case HirNodeKind::TaskJoin:
+    case HirNodeKind::ScopeExpression:
+      effectful = true;
+      break;
+    case HirNodeKind::PrimitiveBinary: {
+      const auto& value = ZC_ASSERT_NONNULL(module.primitiveBinaryOperations(node));
+      effectful = hasEvaluationEffects(value.left) || hasEvaluationEffects(value.right);
+      break;
+    }
+    case HirNodeKind::Conditional: {
+      const auto& value = ZC_ASSERT_NONNULL(module.conditionals(node));
+      effectful = hasEvaluationEffects(value.condition) ||
+                  hasEvaluationEffects(value.thenReturnValue) ||
+                  hasEvaluationEffects(value.elseReturnValue);
+      break;
+    }
+    case HirNodeKind::LocalIndexProjection:
+      effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.localIndexProjections(node)).index);
+      break;
+    case HirNodeKind::Dereference:
+      effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.dereferences(node)).operand);
+      break;
+    case HirNodeKind::FieldProjection:
+      effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.fieldProjections(node)).object);
+      break;
+    case HirNodeKind::IndexProjection: {
+      const auto& value = ZC_ASSERT_NONNULL(module.indexProjections(node));
+      effectful = hasEvaluationEffects(value.object) || hasEvaluationEffects(value.index);
+      break;
+    }
+    case HirNodeKind::Borrow:
+      // Issuing a loan must precede uses embedded in subsequent operands.
+      effectful = true;
+      break;
+    case HirNodeKind::DynUpcastExpression:
+      effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.dynUpcasts(node)).operand);
+      break;
+    case HirNodeKind::UnsafeBlock: {
+      const auto& block = ZC_ASSERT_NONNULL(module.unsafeBlocks(node));
+      effectful = !block.statements.empty() || hasEvaluationEffects(block.body);
+      break;
+    }
+    case HirNodeKind::Aggregate:
+      for (const auto& field : ZC_ASSERT_NONNULL(module.aggregates(node)).evaluatedElements) {
+        if (hasEvaluationEffects(field.expression)) {
+          effectful = true;
+          break;
+        }
+      }
+      break;
+    default:
+      break;
+  }
+  expressionEffects.insert(node.ordinal(), effectful);
+  return effectful;
+}
+
+bool FunctionBuilder::borrow(MirPlace destination, MirPlace source, MirBorrowKind kind,
+                             CompactSpan span) {
+  prepareRepeatedDestination(destination, span);
+  ctx.appendStatement(
+      MirStatement::borrowCreation(zc::mv(destination), kind, zc::mv(source), span));
+  return true;
+}
+
+}  // namespace zomlang::compiler::mir::detail

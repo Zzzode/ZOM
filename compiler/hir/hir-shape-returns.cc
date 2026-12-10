@@ -110,9 +110,8 @@ zc::Maybe<FunctionReturnShape> rawPointerWriteReturnShape(const ReturnShapeInput
           const ast::NodeList writeUnsafeStmts{
               writeBlockNode.payload.words[ast::kBlockStmtStmtsFirstWord],
               writeBlockNode.payload.words[ast::kBlockStmtStmtsSizeWord]};
-          if (tree.contains(writeUnsafeStmts) && !writeUnsafeStmts.empty()) {
-            auto writeTailItem =
-                statementItem(tree, tree.list(writeUnsafeStmts)[writeUnsafeStmts.size - 1]);
+          if (tree.contains(writeUnsafeStmts) && writeUnsafeStmts.size == 1) {
+            auto writeTailItem = statementItem(tree, tree.list(writeUnsafeStmts)[0]);
             if (writeTailItem != zc::none) {
               ast::NodeId writeTailStmt;
               ZC_IF_SOME(item, writeTailItem) { writeTailStmt = item; }
@@ -148,9 +147,9 @@ zc::Maybe<FunctionReturnShape> rawPointerWriteReturnShape(const ReturnShapeInput
                           const ast::NodeList retUnsafeStmts{
                               retBlockNode.payload.words[ast::kBlockStmtStmtsFirstWord],
                               retBlockNode.payload.words[ast::kBlockStmtStmtsSizeWord]};
-                          if (tree.contains(retUnsafeStmts) && !retUnsafeStmts.empty()) {
-                            auto retTailItem = statementItem(
-                                tree, tree.list(retUnsafeStmts)[retUnsafeStmts.size - 1]);
+                          if (tree.contains(retUnsafeStmts) && retUnsafeStmts.size == 1 &&
+                              tree.blockTailExpression(retUnsafeBody)) {
+                            auto retTailItem = statementItem(tree, tree.list(retUnsafeStmts)[0]);
                             if (retTailItem != zc::none) {
                               ast::NodeId retTailStmt;
                               ZC_IF_SOME(item, retTailItem) { retTailStmt = item; }

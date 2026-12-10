@@ -161,6 +161,9 @@ public:
   /// \brief Return the enclosing unsafe block, including the node itself.
   NodeId enclosingUnsafeBlock(NodeId id) const;
 
+  /// \brief Return the block's unterminated value expression, if present.
+  NodeId blockTailExpression(NodeId block) const;
+
   /// \brief Return the first depth-first schema position of a reachable node.
   zc::Maybe<uint32_t> schemaPreorder(NodeId id) const;
 

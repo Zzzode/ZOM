@@ -35,8 +35,17 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
     }
     value.writing = true;
   }
-  auto evidence = value.writing ? zc::none : copyEvidence(input, value.elementType);
-  if (!value.writing && evidence == zc::none) return rejectUnsupported(site);
+  const bool borrowed = isBorrowOperand(syntaxTree, site.node);
+  if (borrowed) {
+    auto collection = lookupTypeData(input, value.collectionType);
+    if (collection == zc::none ||
+        !ZC_ASSERT_NONNULL(collection).is<type::semantic::FixedArrayTypeData>()) {
+      return rejectUnsupported(site);
+    }
+  }
+  const bool readsElement = !value.writing && !borrowed;
+  auto evidence = readsElement ? copyEvidence(input, value.elementType) : zc::none;
+  if (readsElement && evidence == zc::none) return rejectUnsupported(site);
   auto receiverType = value.collectionType;
   auto accessResult = value.elementType;
   if (value.writing) {
@@ -88,10 +97,12 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
       zc::Array<uint8_t>()});
   zc::Vector<checked::PlaceProjection> projections;
   projections.add(checked::PlaceProjection(checked::IndexProjection{value.indexNode}));
+  const bool writable =
+      value.writing || (borrowed && isMutableOwnerLocal(input.boundModule, value.baseNode));
   places.add(checked::PlaceFactMap::Entry{
       site.node,
       checked::CheckedPlaceFact{site.node, zc::mv(value.root), zc::mv(projections),
-                                value.elementType, value.writing, false},
+                                value.elementType, writable, false},
       zc::Array<uint8_t>()});
   indexes.add(checked::IndexFactMap::Entry{
       site.node,
@@ -125,7 +136,7 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalFieldReference(const BodyProduc
                             : parameterFieldShape(input, site.node, nodeTypes.asPtr());
   if (thisShape == zc::none && destructorShape == zc::none && shape == zc::none &&
       parameterShape == zc::none) {
-    return rejectUnsupported(site);
+    return checkDereferencedField(site, producedType);
   }
   ZC_IF_SOME(value, thisShape) {
     producedType = value.fieldType;

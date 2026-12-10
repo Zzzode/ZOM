@@ -304,7 +304,6 @@ zc::Maybe<uint32_t> parameterOrigin(const mir::MirFunction& function, const mir:
 }
 
 zc::Maybe<MirEventKey> localOrigin(const mir::MirFunction& function, const mir::MirPlace& source) {
-  if (source.projections().size() != 0) return zc::none;
   zc::Maybe<const mir::MirLocalDeclaration&> sourceLocal;
   for (const auto& local : function.locals) {
     if (local.id != source.local()) continue;
@@ -347,20 +346,19 @@ zc::Maybe<zc::Vector<ReferenceDefinition>> derive(
       returned = returnedFrom(function, loan.destination.place, overlay);
     }
     if (returned == zc::none) continue;
-    const bool isParameterReborrow =
-        loan.source.place.projections().size() == 1 &&
+    const bool isReborrow =
+        loan.source.place.projections().size() != 0 &&
         loan.source.place.projections()[0].kind() == mir::MirProjectionKind::Dereference;
-    const bool isLocalBorrow = loan.source.place.projections().size() == 0;
-    if (!isParameterReborrow && !isLocalBorrow) return zc::none;
     if (loan.destination.place.projections().size() != 0) return zc::none;
     MirEventKey entryEvent{MirLocation{loan.owner, MirPoint::entry()}, 0};
     zc::OneOf<ParameterReferenceOrigin, LocalReferenceOrigin> detail{LocalReferenceOrigin{}};
-    if (isParameterReborrow) {
+    if (isReborrow) {
       zc::Maybe<uint32_t> parameterOrdinal;
       ZC_IF_SOME(function, sourceFunction) {
         parameterOrdinal = parameterOrigin(function, loan.source.place);
       }
-      if (parameterOrdinal == zc::none) return zc::none;
+      // Indirect origins are checked by the source escape analysis.
+      if (parameterOrdinal == zc::none) continue;
       ZC_IF_SOME(ordinal, parameterOrdinal) {
         if (!hasEntryRoot(overlay, loan.owner, ordinal) ||
             !hasDirectRootParameter(evidence, loan.owner, ordinal)) {
@@ -374,7 +372,7 @@ zc::Maybe<zc::Vector<ReferenceDefinition>> derive(
       ZC_IF_SOME(function, sourceFunction) {
         localEntry = localOrigin(function, loan.source.place);
       }
-      if (localEntry == zc::none) return zc::none;
+      if (localEntry == zc::none) continue;
       ZC_IF_SOME(event, localEntry) { entryEvent = event; }
     }
     ZC_IF_SOME(returnEvent, returned) {

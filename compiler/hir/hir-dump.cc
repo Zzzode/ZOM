@@ -323,12 +323,75 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
   for (const auto& unsafeBlock : hir.unsafeBlocks()) {
     auto resultType = types.get(unsafeBlock.type);
     if (!resultType.is<type::SemanticTypeLookup>()) return zc::none;
-    append(output, "unsafe-block h"_zc);
-    append(output, zc::str(unsafeBlock.node.ordinal()));
-    append(output, " body=h"_zc);
-    append(output, zc::str(unsafeBlock.body.ordinal()));
+    appendScope("unsafe-block h"_zc, unsafeBlock);
+    if (unsafeBlock.body.isValid()) {
+      append(output, zc::str(" body=h", unsafeBlock.body.ordinal()));
+    } else {
+      append(output, " body=unit"_zc);
+    }
     append(output, " type="_zc);
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
+    append(output, "\n"_zc);
+  }
+  for (const auto& unsafeStatement : hir.unsafeStatements()) {
+    appendScope("unsafe-statement h"_zc, unsafeStatement);
+    append(output, "\n"_zc);
+  }
+  const auto appendType = [&](zc::StringPtr label, identity::SemanticTypeId id) {
+    auto lookup = types.get(id);
+    if (!lookup.is<type::SemanticTypeLookup>()) return false;
+    append(output, label);
+    append(output, zc::encodeHex(lookup.get<type::SemanticTypeLookup>().key().bytes()));
+    return true;
+  };
+  const auto appendField = [&](identity::DefId id) {
+    ZC_IF_SOME(field, identities.definition(id)) {
+      append(output, " field="_zc);
+      append(output, zc::encodeHex(field.key().encode().asPtr()));
+      return true;
+    }
+    return false;
+  };
+  for (const auto& borrow : hir.borrows()) {
+    append(output, zc::str("borrow h", borrow.node.ordinal(), " place=h", borrow.place.ordinal()));
+    append(output,
+           borrow.mutability == type::semantic::Mutability::Mutable ? " mut"_zc : " shared"_zc);
+    if (!appendType(" source="_zc, borrow.sourceType) || !appendType(" type="_zc, borrow.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& read : hir.dereferences()) {
+    append(output,
+           zc::str("dereference h", read.node.ordinal(), " operand=h", read.operand.ordinal()));
+    if (read.isRawPointer) append(output, " raw"_zc);
+    if (!appendType(" source="_zc, read.sourceType) || !appendType(" type="_zc, read.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& write : hir.dereferenceWrites()) {
+    append(output, zc::str("dereference-write h", write.node.ordinal(), " target=h",
+                           write.target.ordinal(), " value=h", write.value.ordinal()));
+    if (write.isRawPointer) append(output, " raw"_zc);
+    ZC_IF_SOME(field, write.field) {
+      if (!appendField(field)) return zc::none;
+    }
+    if (!appendType(" target-type="_zc, write.targetType) || !appendType(" type="_zc, write.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& field : hir.fieldProjections()) {
+    append(output, zc::str("field-projection h", field.node.ordinal(), " object=h",
+                           field.object.ordinal()));
+    if (!appendField(field.field) || !appendType(" receiver="_zc, field.receiverType) ||
+        !appendType(" type="_zc, field.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& index : hir.indexProjections()) {
+    append(output, zc::str("index-projection h", index.node.ordinal(), " object=h",
+                           index.object.ordinal(), " index=h", index.index.ordinal()));
+    if (!appendType(" array="_zc, index.arrayType) || !appendType(" type="_zc, index.type))
+      return zc::none;
     append(output, "\n"_zc);
   }
   for (const auto& upcast : hir.dynUpcasts()) {

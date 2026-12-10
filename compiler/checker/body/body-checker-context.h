@@ -25,8 +25,7 @@ enum class BodyProductionKind : uint8_t {
   StructLiteral = 0x0e,
   OwnerLocalFieldWrite = 0x0f,
   ReferenceDereference = 0x10,
-  ReferenceReborrow = 0x11,
-  LocalBorrow = 0x12,
+  Borrow = 0x11,
   ErrorOperator = 0x13,
   ConcreteMethodCall = 0x14,
   OwnerLocalMethodReference = 0x15,
@@ -41,7 +40,7 @@ enum class BodyProductionKind : uint8_t {
   EnumVariantValue = 0x1f,
   EnumVariantConstruction = 0x20,
   MatchExpression = 0x21,
-  RawPointerWrite = 0x25,
+  DereferenceWrite = 0x25,
   ArrayLiteral = 0x26,
   TupleLiteral = 0x29,
   ArrayElementWrite = 0x2a,
@@ -395,20 +394,6 @@ struct ReceiverMethodCallName final {
   uint32_t parameterCount;
 };
 
-struct ReferenceReborrowShape final {
-  ast::NodeId dereference;
-  ast::NodeId source;
-  identity::SemanticTypeId sourceType;
-  identity::SemanticTypeId referentType;
-};
-
-struct LocalBorrowShape final {
-  ast::NodeId source;
-  identity::SemanticTypeId sourceType;
-  identity::SemanticTypeId type;
-  type::semantic::Mutability mutability;
-};
-
 struct DirectCallableShape final {
   identity::DefId callee;
   identity::SemanticTypeId calleeType;
@@ -733,7 +718,8 @@ bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::N
 /// through a shared receiver drains there instead of being admitted here.
 bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
 
-bool isSimpleRawPointerWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment);
+bool isDereferenceWrite(const ast::Tree& tree, ast::NodeId assignment);
+bool isBorrowOperand(const ast::Tree& tree, ast::NodeId node);
 
 zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
                                                const type::semantic::NominalTypeData& instantiated,
@@ -993,18 +979,6 @@ zc::Maybe<PrimitiveBinaryOperationShape> primitiveBinaryOperationShape(
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
 zc::Maybe<PrimitiveUnaryOperationShape> primitiveUnaryOperationShape(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
-
-zc::Maybe<identity::SemanticTypeId> referenceSourceType(
-    const BodyCheckingInput& input, ast::NodeId source,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
-
-zc::Maybe<ReferenceReborrowShape> referenceReborrowShape(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
-
-zc::Maybe<LocalBorrowShape> localBorrowShape(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
@@ -1579,15 +1553,16 @@ private:
   CheckOutcome checkLocalWrite(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkOwnerLocalFieldWrite(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkReceiverFieldWrite(const BodyProductionSite& site, TypeHint& producedType);
-  CheckOutcome checkRawPointerWrite(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkDereferenceWrite(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkDereferencedField(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome rejectImmutablePlace(const BodyProductionSite& site, ast::NodeId place);
   CheckOutcome checkArrayElementWrite(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkOwnerLocalFieldReference(const BodyProductionSite& site,
                                              TypeHint& producedType);
   CheckOutcome checkOwnerLocalMethodReference(const BodyProductionSite& site,
                                               TypeHint& producedType);
   CheckOutcome checkReferenceDereference(const BodyProductionSite& site, TypeHint& producedType);
-  CheckOutcome checkReferenceReborrow(const BodyProductionSite& site, TypeHint& producedType);
-  CheckOutcome checkLocalBorrow(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkBorrow(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkStructLiteral(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkArrayLiteral(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkTupleLiteral(const BodyProductionSite& site, TypeHint& producedType);

@@ -82,6 +82,13 @@ bool isAdmittedWriteTarget(const ast::Tree& tree, ast::NodeId target) {
                                    tree.node(object).kind == ast::SyntaxKind::ThisExpr);
 }
 
+bool isDereference(const ast::Tree& tree, ast::NodeId node) {
+  return tree.contains(node) && tree.node(node).kind == ast::SyntaxKind::UnaryExpression &&
+         static_cast<ast::UnaryOperatorKind>(
+             tree.node(node).payload.words[ast::kUnaryExpressionOpWord]) ==
+             ast::UnaryOperatorKind::Deref;
+}
+
 // RFC 0060 R2: the only spawn surface admitted into lowering is a
 // zero-modifier, no-priority call form (`spawn f(a)`). Block, detached,
 // blocking, and priority-qualified spawns stay on the existing concurrency
@@ -106,23 +113,6 @@ bool isAdmittedCallFormSpawn(const ast::Tree& tree, const ast::Node& spawn) {
   const ast::NodeList innerArgs{tree.node(inner).payload.words[ast::kCallExpressionArgsFirstWord],
                                 tree.node(inner).payload.words[ast::kCallExpressionArgsSizeWord]};
   return tree.contains(innerArgs) && tree.list(innerArgs).size() == 1;
-}
-
-bool isBarePlaceOperation(const ast::Node& expression) {
-  return expression.kind == ast::SyntaxKind::UnaryExpression &&
-         checker::isPlaceUnary(static_cast<ast::UnaryOperatorKind>(
-             expression.payload.words[ast::kUnaryExpressionOpWord]));
-}
-
-bool hasBarePlaceOperation(const ast::Tree& tree, ast::NodeId expression) {
-  const auto& syntax = tree.node(expression);
-  if (isBarePlaceOperation(syntax)) return true;
-  if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) return false;
-  bool found = false;
-  ast::visitChildNodeIds(tree, syntax, [&](ast::NodeId child) {
-    if (!found) found = hasBarePlaceOperation(tree, child);
-  });
-  return found;
 }
 
 bool hasBlockAncestor(const ast::Tree& tree, ast::NodeId node) {
@@ -159,9 +149,6 @@ bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
   const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
                                 call.payload.words[ast::kCallExpressionArgsSizeWord]};
   if (!tree.contains(arguments)) return false;
-  for (const auto argument : tree.list(arguments)) {
-    if (hasBarePlaceOperation(tree, argument)) return false;
-  }
   const auto& syntax = tree.node(callee);
   if (syntax.kind == ast::SyntaxKind::MemberExpression) {
     const ast::NodeId receiver(syntax.payload.words[ast::kMemberExpressionObjectWord]);
@@ -199,9 +186,19 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
   const ast::NodeId expression(
       tree.node(statement).payload.words[ast::kExpressionStatementExpressionWord]);
   if (!tree.contains(expression)) return false;
+  const auto listItem = tree.parentOf(statement);
+  const auto block = tree.parentOf(listItem);
+  const auto scope = tree.parentOf(block);
+  if (tree.contains(scope) && tree.node(scope).kind == ast::SyntaxKind::UnsafeBlockExpr &&
+      tree.blockTailExpression(block) == expression) {
+    return true;
+  }
   if (tree.node(expression).kind == ast::SyntaxKind::ScopeExpression ||
       tree.node(expression).kind == ast::SyntaxKind::SpawnExpression) {
     return true;
+  }
+  if (tree.node(expression).kind == ast::SyntaxKind::UnsafeBlockExpr) {
+    return hasBlockAncestor(tree, statement);
   }
   if (tree.node(expression).kind == ast::SyntaxKind::CallExpression) {
     const auto parent = tree.parentOf(statement);
@@ -231,51 +228,7 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
         tree.node(expression).payload.words[ast::kUnaryExpressionOperandWord]);
     return isAdmittedWriteTarget(tree, operand);
   }
-  if (tree.node(expression).kind != ast::SyntaxKind::AssignmentExpr) {
-    // An unsafe block expression statement (`unsafe { *ptr = <literal>; }`) is
-    // admitted when its sole inner statement is a raw-pointer write: an
-    // assignment whose target is a Deref unary over an identifier and whose
-    // value is a scalar literal. Pointer mutability and pointee type matching
-    // are checker decisions, kept out of surface admission.
-    if (tree.node(expression).kind != ast::SyntaxKind::UnsafeBlockExpr) return false;
-    const ast::NodeId unsafeBody(
-        tree.node(expression).payload.words[ast::kUnsafeBlockExprBodyWord]);
-    if (!tree.contains(unsafeBody) || tree.node(unsafeBody).kind != ast::SyntaxKind::BlockStmt) {
-      return false;
-    }
-    const ast::NodeList unsafeStatements{
-        tree.node(unsafeBody).payload.words[ast::kBlockStmtStmtsFirstWord],
-        tree.node(unsafeBody).payload.words[ast::kBlockStmtStmtsSizeWord]};
-    if (!tree.contains(unsafeStatements) || unsafeStatements.size != 1) return false;
-    auto innerItem = statementItem(tree, tree.list(unsafeStatements)[0]);
-    if (innerItem == zc::none) return false;
-    ast::NodeId innerStatement;
-    ZC_IF_SOME(item, innerItem) { innerStatement = item; }
-    if (!tree.contains(innerStatement) ||
-        tree.node(innerStatement).kind != ast::SyntaxKind::ExpressionStatement) {
-      return false;
-    }
-    const ast::NodeId innerExpr(
-        tree.node(innerStatement).payload.words[ast::kExpressionStatementExpressionWord]);
-    if (!tree.contains(innerExpr) || tree.node(innerExpr).kind != ast::SyntaxKind::AssignmentExpr) {
-      return false;
-    }
-    const auto innerOp = static_cast<ast::AssignmentOperatorKind>(
-        tree.node(innerExpr).payload.words[ast::kAssignmentExprOpWord]);
-    if (innerOp != ast::AssignmentOperatorKind::Assign) return false;
-    const ast::NodeId innerTarget(tree.node(innerExpr).payload.words[ast::kAssignmentExprLhsWord]);
-    const ast::NodeId innerValue(tree.node(innerExpr).payload.words[ast::kAssignmentExprRhsWord]);
-    if (!tree.contains(innerTarget) || !tree.contains(innerValue)) return false;
-    if (tree.node(innerTarget).kind != ast::SyntaxKind::UnaryExpression) return false;
-    const auto derefOp = static_cast<ast::UnaryOperatorKind>(
-        tree.node(innerTarget).payload.words[ast::kUnaryExpressionOpWord]);
-    if (derefOp != ast::UnaryOperatorKind::Deref) return false;
-    const ast::NodeId derefOperand(
-        tree.node(innerTarget).payload.words[ast::kUnaryExpressionOperandWord]);
-    return tree.contains(derefOperand) &&
-           tree.node(derefOperand).kind == ast::SyntaxKind::IdentExpr &&
-           isScalarLiteral(tree.node(innerValue).kind);
-  }
+  if (tree.node(expression).kind != ast::SyntaxKind::AssignmentExpr) return false;
   const auto& assignment = tree.node(expression);
   const auto assignmentOp = static_cast<ast::AssignmentOperatorKind>(
       assignment.payload.words[ast::kAssignmentExprOpWord]);
@@ -292,7 +245,13 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
       tree.node(value).kind == ast::SyntaxKind::StructLiteralExpr) {
     return false;
   }
-  return isAdmittedWriteTarget(tree, target) && !hasBarePlaceOperation(tree, value);
+  if (isAdmittedWriteTarget(tree, target) || isDereference(tree, target)) return true;
+  if (tree.node(target).kind != ast::SyntaxKind::MemberExpression) return false;
+  const auto& member = tree.node(target);
+  return static_cast<ast::MemberAccessKind>(
+             member.payload.words[ast::kMemberExpressionAccessWord]) ==
+             ast::MemberAccessKind::Dot &&
+         isDereference(tree, ast::NodeId(member.payload.words[ast::kMemberExpressionObjectWord]));
 }
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement) {
@@ -428,8 +387,7 @@ bool isCallableBodyReturn(const ast::Tree& tree, ast::NodeId node) {
     const auto& param = tree.node(parameter);
     if (param.kind != ast::SyntaxKind::FunctionParameterDecl) continue;
     const ast::NodeId type(param.payload.words[ast::kFunctionParameterDeclTyWord]);
-    if (tree.contains(type) && (tree.node(type).kind == ast::SyntaxKind::ReferenceTypeExpr ||
-                                tree.node(type).kind == ast::SyntaxKind::UnionTypeExpr)) {
+    if (tree.contains(type) && tree.node(type).kind == ast::SyntaxKind::UnionTypeExpr) {
       return false;
     }
   }
@@ -505,8 +463,6 @@ bool isAdmittedLoopStatement(const checker::CheckerBoundModuleView& boundModule,
   const bool checkWriteTargets = updateEffect || tree.node(body).kind != ast::SyntaxKind::BlockStmt;
   const auto unsupported = [&](ast::NodeId node, auto&& self) -> bool {
     const auto& item = tree.node(node);
-    if (item.kind == ast::SyntaxKind::UnsafeBlockExpr) return false;
-    if (isBarePlaceOperation(item)) return true;
     if (returnsUnit && item.kind == ast::SyntaxKind::ReturnStmt) {
       const ast::NodeId value(item.payload.words[ast::kReturnStmtValueWord]);
       if (tree.contains(value) && isScalarLiteral(tree.node(value).kind) &&
@@ -882,9 +838,6 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
   zc::Vector<SurfaceFailure> functionVoidReturns;
   bool hasUnadmittedModuleExpression = false;
   uint32_t traversalOrdinal = 0;
-  // Custom traversal that skips the interior of unsafe blocks: their tail
-  // expression is admitted as the block's value, not as a standalone
-  // expression statement.
   const auto& tree = boundModule.tree();
   auto walk = [&](ast::NodeId nodeId, auto&& self) -> void {
     const auto& syntax = tree.node(nodeId);
@@ -955,12 +908,7 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
         isAdmittedCallFormSpawn(boundModule.tree(), syntax)) {
       return;
     }
-    if (syntax.kind == ast::SyntaxKind::UnsafeBlockExpr) return;
-    // A `scope` expression is admitted as a unit: its body is a nested
-    // statement scope, so the trailing expression is the block's value rather
-    // than a standalone expression statement, and the inner statements are
-    // checked by the checker and lowered by a later slice. Matches the unsafe
-    // block skip above.
+    // The body checker validates the scope operation and its nested statements.
     if (syntax.kind == ast::SyntaxKind::ScopeExpression) return;
     ast::visitChildNodeIds(tree, syntax, [&](ast::NodeId child) { self(child, self); });
   };

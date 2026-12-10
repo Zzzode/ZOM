@@ -15,6 +15,7 @@ struct LoopContext final {
   MirBlockId exit;
   MirBlockId continueTarget;
   size_t lexicalDepth;
+  size_t unsafeDepth;
   bool hasBreak = false;
   bool hasContinue = false;
 };

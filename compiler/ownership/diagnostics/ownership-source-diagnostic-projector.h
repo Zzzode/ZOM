@@ -27,6 +27,12 @@ ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectSurface
     identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
     zc::ArrayPtr<const SurfaceFailure> failures);
 
+/// \brief Project missed raw-pointer acknowledgements from checked syntax before HIR admission.
+ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectCheckedUnsafeFailures(
+    const checker::CheckerIdentityAuthority& identities,
+    const checker::checked::VerifiedCheckedFacts& facts,
+    zc::ArrayPtr<const checker::checked::NodeFactRequirement> requirements);
+
 /// \brief Project closed ownership source failures with their cause-note diagnostics.
 ///
 /// The switch over `SourceFailure` is compile-time exhaustive: adding a

@@ -79,6 +79,19 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         *session.semanticTypeStore});
     if (!checkedModule.isVerified()) { return rejectIrOperation(checkedModule); }
 
+    ZC_IF_SOME(facts, input.checkedRepository.lookup(input.checkedEvidence[ordinaryIndex])) {
+      if (facts.unsafeOperations().size() != 0) {
+        auto unsafeFailures = ownership::projectCheckedUnsafeFailures(
+            input.authority, facts, input.bodyRequirements[ordinaryIndex].nodeRequirements());
+        if (!unsafeFailures.is<diagnostics::SemanticDiagnosticFactBatch>() ||
+            !unsafeFailures.get<diagnostics::SemanticDiagnosticFactBatch>().facts.empty()) {
+          static_cast<void>(session.collectSemanticDiagnostics(
+              zc::mv(unsafeFailures), diagnostics::DiagnosticIncidentProducer::Ownership));
+          return false;
+        }
+      }
+    }
+
     auto hirCandidate =
         hir::HirBuilder::build(zc::mv(checkedModule).takeVerified(), *session.semanticTypeStore,
                                &session.frontend.intrinsicRoleRegistry);

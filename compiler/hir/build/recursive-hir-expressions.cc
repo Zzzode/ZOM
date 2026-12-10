@@ -6,6 +6,7 @@
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
+#include "compiler/hir/hir-graph.h"
 #include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -52,10 +53,13 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
   if (!tree.contains(source)) return {};
   const auto kind = tree.node(source).kind;
   const auto type = nodeType(source);
-  if (kind == SyntaxKind::IdentExpr || kind == SyntaxKind::ThisExpr ||
-      kind == SyntaxKind::MemberExpression || kind == SyntaxKind::IndexExpression) {
+  if (kind == SyntaxKind::IndexExpression) {
     ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
     return {};
+  }
+  if (kind == SyntaxKind::IdentExpr || kind == SyntaxKind::ThisExpr ||
+      kind == SyntaxKind::MemberExpression) {
+    return placeExpression(source);
   }
   if (!supportsValueType(type)) return {};
   if (isScalarLiteral(kind)) return literal(source, type);
@@ -130,12 +134,23 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::binary(ast::NodeId source,
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::unary(ast::NodeId source,
                                                        identity::SemanticTypeId type) {
+  const auto operandSource = child(source, ast::kUnaryExpressionOperandWord);
+  switch (static_cast<ast::UnaryOperatorKind>(
+      tree.node(source).payload.words[ast::kUnaryExpressionOpWord])) {
+    case ast::UnaryOperatorKind::Deref:
+      return dereference(source, operandSource, type);
+    case ast::UnaryOperatorKind::Ref:
+      return borrow(source, type, type::semantic::Mutability::Const);
+    case ast::UnaryOperatorKind::RefMut:
+      return borrow(source, type, type::semantic::Mutability::Mutable);
+    default:
+      break;
+  }
   const auto plan = dispatch(source);
   if (plan == zc::none) return {};
   const auto operation = primitiveOperation(ZC_ASSERT_NONNULL(plan), type, 1);
   const auto kind = primitiveKindOf(context.checkedTypes, type);
   if (kind == zc::none || operation == zc::none) return {};
-  const auto operandSource = child(source, ast::kUnaryExpressionOperandWord);
   auto expansion = desugarPrimitiveUnary(ZC_ASSERT_NONNULL(operation), ZC_ASSERT_NONNULL(kind));
   if (expansion == zc::none || nodeType(operandSource) != type) return {};
 
@@ -339,48 +354,61 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::scopeExpression(ast::NodeId sou
       child(source, isUnsafe ? ast::kUnsafeBlockExprBodyWord : ast::kScopeExpressionBodyWord);
   if (!tree.contains(body) || tree.node(body).kind != SyntaxKind::BlockStmt) { return {}; }
   const auto items = blockItems(body);
-  if (items.size() == 0) return {};
-  const auto last = unwrapStatement(items.back());
-  if (!tree.contains(last) || tree.node(last).kind != SyntaxKind::ExpressionStatement) {
+  ast::NodeId tail;
+  if (isUnsafe) {
+    tail = tree.blockTailExpression(body);
+  } else if (items.size() != 0) {
+    const auto last = unwrapStatement(items.back());
+    if (tree.contains(last) && tree.node(last).kind == SyntaxKind::ExpressionStatement)
+      tail = child(last, ast::kExpressionStatementExpressionWord);
+  }
+  if (tail ? nodeType(tail) != type
+           : !isUnsafe || primitiveKindOf(context.checkedTypes, type) != PrimitiveKind::Unit) {
     return {};
   }
-  const auto tail = child(last, ast::kExpressionStatementExpressionWord);
-  if (nodeType(tail) != type) return {};
   const auto node = output.allocNode(source);
-  if (isUnsafe) {
-    // The unsafe expression carrier wraps one value and its boundary.
-    if (items.size() != 1) return {};
-    HirNodeId value;
-    if (tree.node(tail).kind == SyntaxKind::UnaryExpression &&
-        static_cast<ast::UnaryOperatorKind>(
-            tree.node(tail).payload.words[ast::kUnaryExpressionOpWord]) ==
-            ast::UnaryOperatorKind::Deref) {
-      const auto pointer = child(tail, ast::kUnaryExpressionOperandWord);
-      const auto lookup = context.checkedTypes.get(nodeType(pointer));
-      const auto referent = place(pointer);
-      if (referent == zc::none || ZC_ASSERT_NONNULL(referent).parameter == zc::none ||
-          !lookup.is<type::SemanticTypeLookup>())
-        return {};
-      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-      if (!data.is<type::semantic::RawPointerTypeData>() ||
-          data.get<type::semantic::RawPointerTypeData>().pointee != type)
-        return {};
-      value = readPlace(pointer, ZC_ASSERT_NONNULL(referent));
-    } else {
-      value = expression(tail);
-    }
-    if (!value.isValid()) return {};
-    output.add(HirUnsafeBlockExpression{node, value, type, span(source)});
-    return node;
-  }
-
   StatementList statements;
-  for (size_t index = 0; index + 1 < items.size(); ++index) {
+  const auto statementCount = items.size() - unsigned(static_cast<bool>(tail));
+  for (size_t index = 0; index < statementCount; ++index) {
     if (!appendStatement(items[index], statements)) return {};
   }
-  const auto value = expression(tail);
-  if (!value.isValid()) return {};
-  output.add(HirScopeExpression{node, zc::mv(statements), value, type, span(source)});
+  HirNodeId value;
+  if (isUnsafe && statementCount == 0 && tail &&
+      tree.node(tail).kind == SyntaxKind::UnaryExpression &&
+      static_cast<ast::UnaryOperatorKind>(
+          tree.node(tail).payload.words[ast::kUnaryExpressionOpWord]) ==
+          ast::UnaryOperatorKind::Deref) {
+    // The single-tail raw parameter carrier keeps its original HIR identity.
+    const auto operand = child(tail, ast::kUnaryExpressionOperandWord);
+    ZC_IF_SOME(indirect, hirIndirection(context.checkedTypes, nodeType(operand))) {
+      ZC_IF_SOME(reference, place(operand)) {
+        if (indirect.isRawPointer && reference.parameter != zc::none && reference.field == zc::none)
+          value = readPlace(operand, reference);
+      }
+    }
+  }
+  if (tail && !value.isValid()) {
+    value = expression(tail);
+    if (!value.isValid()) return {};
+  }
+  if (isUnsafe) {
+    output.add(HirUnsafeBlockExpression{node, value, type, span(source), zc::mv(statements)});
+  } else {
+    output.add(HirScopeExpression{node, zc::mv(statements), value, type, span(source)});
+  }
+  return node;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::unsafeStatement(ast::NodeId source) {
+  const auto body = child(source, ast::kUnsafeBlockExprBodyWord);
+  if (!tree.contains(body) || tree.node(body).kind != SyntaxKind::BlockStmt) return {};
+  if (tree.blockTailExpression(body)) return scopeExpression(source, nodeType(source), true);
+  const auto node = output.allocNode(source);
+  StatementList statements;
+  for (auto item : blockItems(body)) {
+    if (!appendStatement(item, statements)) return {};
+  }
+  output.add(HirUnsafeStatement{node, zc::mv(statements), span(source)});
   return node;
 }
 

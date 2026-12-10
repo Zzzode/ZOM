@@ -261,6 +261,39 @@ uint64_t localKey(HirNodeId owner, HirLocalId local) {
   return (uint64_t{owner.ordinal()} << 32) | local.ordinal();
 }
 
+bool fieldOf(const checker::CheckerIdentityAuthority& identities,
+             const type::SemanticTypeStore& types, identity::SemanticTypeId receiver,
+             identity::DefId field) {
+  auto record = types.get(receiver);
+  if (!record.is<type::SemanticTypeLookup>()) return false;
+  const auto& data = record.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::NominalTypeData>()) return false;
+  auto nominal = identities.definition(data.get<type::semantic::NominalTypeData>().definition);
+  auto member = identities.definition(field);
+  if (nominal == zc::none || member == zc::none) return false;
+  const auto& definition = ZC_ASSERT_NONNULL(member).record();
+  const auto owners = definition.owners();
+  if (definition.kind() != identity::DefinitionKind::Field || owners.size() == 0) return false;
+  ZC_IF_SOME(owner, owners.back().definitionKey()) {
+    return owner == ZC_ASSERT_NONNULL(nominal).key();
+  }
+  return false;
+}
+
+bool mutableField(const checker::CheckerIdentityAuthority& identities, identity::DefId field) {
+  ZC_IF_SOME(declaration, identities.definitionDeclaration(field)) {
+    ZC_IF_SOME(module, identities.module(declaration.record.module())) {
+      ZC_IF_SOME(bound, identities.boundModule(module.handle())) {
+        if (!bound.tree().contains(declaration.node)) return false;
+        const auto& syntax = bound.tree().node(declaration.node);
+        return syntax.kind == ast::SyntaxKind::FieldDecl &&
+               syntax.payload.words[ast::kFieldDeclIsMutWord] != 0;
+      }
+    }
+  }
+  return false;
+}
+
 /// A temporary edge table over the indexed HIR. The verifier visits it once
 /// from declaration roots, independently of payload positions and node order.
 struct HirStructure final {
@@ -273,7 +306,7 @@ struct HirStructure final {
   zc::HashSet<identity::ImplId> implementations;
   zc::HashSet<identity::DefId> declarations;
   zc::HashMap<zc::ArrayPtr<const uint8_t>, HirNodeId> parameters;
-  zc::HashMap<uint64_t, identity::SemanticTypeId> locals;
+  zc::HashMap<uint64_t, const HirLocalBinding&> locals;
 
   template <typename Record, typename Verify>
   zc::Maybe<uint32_t> pool(zc::ArrayPtr<const Record> records, HirPool kind, Verify&& verify) {
@@ -315,6 +348,11 @@ struct HirStructure final {
   }
 
   bool typeExists(identity::SemanticTypeId type) const { return detail::typeExists(type, types); }
+
+  bool isReference(identity::SemanticTypeId type) const {
+    ZC_IF_SOME(indirection, hirIndirection(types, type)) { return !indirection.isRawPointer; }
+    return false;
+  }
 
   bool definition(identity::DefId def) const { return definitions.find(def) != zc::none; }
 
@@ -412,6 +450,13 @@ struct HirStructure final {
     }
   }
 
+  static void propagateUnsafe(HirNodeStructure& parent, const HirNodeStructure& child) {
+    if ((parent.pool & (UnsafeBlock | UnsafeStatement)) == 0 &&
+        !parent.unacknowledgedUnsafe.isValid()) {
+      parent.unacknowledgedUnsafe = child.unacknowledgedUnsafe;
+    }
+  }
+
   uint32_t visit(HirNodeId root, zc::Vector<Visit>& stack) {
     auto& start = nodes[root.ordinal()];
     start.owner = root;
@@ -439,6 +484,7 @@ struct HirStructure final {
         // The child has already been verified. Its deepest unresolved jump
         // must be valid along this path as well, even if the child is shared.
         propagateLoopJump(current, child, edge.entersLoop);
+        propagateUnsafe(current, child);
         ++frame.nextEdge;
         continue;
       }
@@ -446,7 +492,8 @@ struct HirStructure final {
       child.active = true;
       stack.add(Visit{edge.target, child.edgeBegin});
     }
-    return start.unboundJump.ordinal();
+    return start.unboundJump.isValid() ? start.unboundJump.ordinal()
+                                       : start.unacknowledgedUnsafe.ordinal();
   }
 
   bool localReference(HirNodeId node, HirLocalId local) const {
@@ -460,6 +507,95 @@ struct HirStructure final {
       return owner == nodes[node.ordinal()].owner;
     }
     return false;
+  }
+
+  identity::SemanticTypeId parameterType(HirNodeId node,
+                                         const identity::CallableParameterKey& parameter) const {
+    if (!parameterReference(node, parameter)) return {};
+    const auto& function = ZC_ASSERT_NONNULL(table.functions(nodes[node.ordinal()].owner));
+    ZC_IF_SOME(receiver, function.receiver) {
+      if (receiver.key == parameter) return receiver.type;
+    }
+    for (const auto& value : function.parameters) {
+      if (value.key == parameter) return value.type;
+    }
+    return {};
+  }
+
+  bool crossesRawPointer(HirNodeId place) const {
+    while (true) {
+      ZC_IF_SOME(deref, table.dereferences(place)) {
+        if (deref.isRawPointer) return true;
+        place = deref.operand;
+        continue;
+      }
+      ZC_IF_SOME(field, table.fieldProjections(place)) {
+        place = field.object;
+        continue;
+      }
+      ZC_IF_SOME(index, table.indexProjections(place)) {
+        place = index.object;
+        continue;
+      }
+      return false;
+    }
+  }
+
+  bool borrowablePlace(HirNodeId place, bool writing,
+                       const checker::CheckerIdentityAuthority& identities) const {
+    const auto hasLocal = [&](HirLocalId id, identity::SemanticTypeId type) {
+      const auto owner = nodes[place.ordinal()].owner;
+      ZC_IF_SOME(local, locals.find(localKey(owner, id))) {
+        return local.type == type && (!writing || local.mutableBinding);
+      }
+      return false;
+    };
+    while (true) {
+      ZC_IF_SOME(local, table.localReferences(place)) {
+        return local.category == HirValueCategory::Place && hasLocal(local.local, local.type);
+      }
+      ZC_IF_SOME(parameter, table.parameterReferences(place)) {
+        return !writing && parameter.category == HirValueCategory::Place &&
+               parameterType(place, parameter.parameter) == parameter.type;
+      }
+      ZC_IF_SOME(deref, table.dereferences(place)) {
+        return !crossesRawPointer(place) &&
+               (!writing || ZC_ASSERT_NONNULL(hirIndirection(types, deref.sourceType)).mutability ==
+                                type::semantic::Mutability::Mutable);
+      }
+      ZC_IF_SOME(field, table.localFieldProjections(place)) {
+        return field.category == HirValueCategory::Place &&
+               hasLocal(field.local, field.receiverType) &&
+               fieldOf(identities, types, field.receiverType, field.field) &&
+               (!writing || mutableField(identities, field.field));
+      }
+      ZC_IF_SOME(field, table.parameterFieldProjections(place)) {
+        if (field.category != HirValueCategory::Place || field.fieldIndex != 0 ||
+            !fieldOf(identities, types, field.receiverType, field.field))
+          return false;
+        const auto source = parameterType(place, field.parameter);
+        if (source == field.receiverType) return !writing;
+        ZC_IF_SOME(reference, hirIndirection(types, source)) {
+          return !reference.isRawPointer && reference.pointee == field.receiverType &&
+                 (!writing || (reference.mutability == type::semantic::Mutability::Mutable &&
+                               mutableField(identities, field.field)));
+        }
+        return false;
+      }
+      ZC_IF_SOME(index, table.localIndexProjections(place)) {
+        return hasLocal(index.local, index.arrayType);
+      }
+      ZC_IF_SOME(field, table.fieldProjections(place)) {
+        if (writing && !mutableField(identities, field.field)) return false;
+        place = field.object;
+        continue;
+      }
+      ZC_IF_SOME(index, table.indexProjections(place)) {
+        place = index.object;
+        continue;
+      }
+      return false;
+    }
   }
 };
 
@@ -596,6 +732,13 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.scopeStatements(), ScopeStatement, [&](const auto& node) {
+               verifyStatements(node.statements);
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.unsafeStatements(), UnsafeStatement, [&](const auto& node) {
                verifyStatements(node.statements);
                return true;
              })) {
@@ -744,6 +887,73 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.localBorrows(), LocalBorrow, borrow)) { return invalid; }
+  ZC_IF_SOME(invalid, registerPool(table.borrows(), Borrow, [&](const auto& node) {
+               const auto result = hirIndirection(types, node.type);
+               structure.edge(node.place, kPlace, HirEdgeType::Any, node.sourceType);
+               ZC_IF_SOME(reference, result) {
+                 return !reference.isRawPointer && reference.pointee == node.sourceType &&
+                        reference.mutability == node.mutability;
+               }
+               return false;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.dereferences(), Dereference, [&](const auto& node) {
+               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
+               if (node.isRawPointer) {
+                 if (structure.isReference(node.type)) return false;
+                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+               }
+               ZC_IF_SOME(source, hirIndirection(types, node.sourceType)) {
+                 return source.isRawPointer == node.isRawPointer && source.pointee == node.type;
+               }
+               return false;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.dereferenceWrites(), DereferenceWrite, [&](const auto& node) {
+               structure.edge(node.target, kExpression, HirEdgeType::Any, node.targetType);
+               structure.edge(node.value, kExpression, HirEdgeType::Any, node.type);
+               if (node.isRawPointer) {
+                 if (structure.isReference(node.type)) return false;
+                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+               }
+               ZC_IF_SOME(target, hirIndirection(types, node.targetType)) {
+                 if (target.isRawPointer != node.isRawPointer ||
+                     target.mutability != type::semantic::Mutability::Mutable)
+                   return false;
+                 ZC_IF_SOME(field, node.field) {
+                   return fieldOf(identities, types, target.pointee, field) &&
+                          mutableField(identities, field);
+                 }
+                 return target.pointee == node.type;
+               }
+               return false;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.fieldProjections(), FieldProjection, [&](const auto& node) {
+               structure.edge(node.object, kPlace, HirEdgeType::Any, node.receiverType);
+               return fieldOf(identities, types, node.receiverType, node.field);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.indexProjections(), IndexProjection,
+                          [&](const HirIndexProjectionExpression& node) {
+                            structure.edge(node.object, kPlace, HirEdgeType::Any, node.arrayType);
+                            structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
+                            const auto array = types.get(node.arrayType);
+                            if (!array.is<type::SemanticTypeLookup>()) return false;
+                            const auto& data = array.get<type::SemanticTypeLookup>().data();
+                            return data.is<type::semantic::FixedArrayTypeData>() &&
+                                   data.get<type::semantic::FixedArrayTypeData>().element ==
+                                       node.type;
+                          })) {
+    return invalid;
+  }
   ZC_IF_SOME(invalid, registerPool(table.calls(), Call, [&](const auto& node) {
                ZC_IF_SOME(substitution, node.substitution) {
                  if (!substitution.belongsTo(types.context())) return false;
@@ -799,7 +1009,24 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.unsafeBlocks(), UnsafeBlock, [&](const auto& node) {
-               structure.edge(node.body, kExpression | RawPointerWrite);
+               verifyStatements(node.statements);
+               if (!node.body.isValid()) {
+                 return primitiveKindOf(types, node.type) == type::semantic::PrimitiveKind::Unit;
+               }
+               if (node.statements.empty()) {
+                 ZC_IF_SOME(parameter, table.parameterReferences(node.body)) {
+                   ZC_IF_SOME(pointer, hirIndirection(types, parameter.type)) {
+                     if (pointer.isRawPointer && pointer.pointee == node.type) {
+                       if (structure.isReference(node.type)) return false;
+                       structure.edge(node.body, ParameterReference);
+                       return true;
+                     }
+                   }
+                 }
+               }
+               const auto tailKinds =
+                   kExpression | (node.statements.empty() ? uint64_t{RawPointerWrite} : 0);
+               structure.edge(node.body, tailKinds, HirEdgeType::Any, node.type);
                return true;
              })) {
     return invalid;
@@ -831,8 +1058,8 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                  for (const auto statement : node.body) {
                    if (statement == node.update) return false;
                  }
-                 structure.edge(node.update,
-                                LocalWrite | ParameterWrite | ScopeStatement | Call | ReceiverCall);
+                 structure.edge(node.update, LocalWrite | ParameterWrite | ScopeStatement | Call |
+                                                 ReceiverCall | DereferenceWrite);
                }
                if (node.breakCondition.isValid())
                  structure.edge(node.breakCondition, kExpression, HirEdgeType::Bool);
@@ -920,17 +1147,30 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
         structure.locals.find(key) != zc::none) {
       return local.node.ordinal();
     }
-    structure.locals.insert(key, local.type);
+    structure.locals.insert(key, local);
+  }
+  for (const auto& borrow : table.borrows()) {
+    const bool writing = borrow.mutability == type::semantic::Mutability::Mutable;
+    if (!structure.borrowablePlace(borrow.place, writing, identities)) return borrow.node.ordinal();
+  }
+  for (const auto& field : table.fieldProjections()) {
+    if (structure.isReference(field.type) && structure.crossesRawPointer(field.object))
+      return field.node.ordinal();
+  }
+  for (const auto& index : table.indexProjections()) {
+    if (structure.isReference(index.type) && structure.crossesRawPointer(index.object))
+      return index.node.ordinal();
   }
   const auto verifyIndex = [&](HirNodeId node, HirLocalId local, identity::SemanticTypeId element,
                                zc::Maybe<identity::SemanticTypeId> expectedArrayType) {
     const auto owner = structure.nodes[node.ordinal()].owner;
     auto actual = structure.locals.find(localKey(owner, local));
-    if (actual == zc::none || (expectedArrayType != zc::none &&
-                               ZC_ASSERT_NONNULL(actual) != ZC_ASSERT_NONNULL(expectedArrayType))) {
+    if (actual == zc::none ||
+        (expectedArrayType != zc::none &&
+         ZC_ASSERT_NONNULL(actual).type != ZC_ASSERT_NONNULL(expectedArrayType))) {
       return false;
     }
-    auto lookup = types.get(ZC_ASSERT_NONNULL(actual));
+    auto lookup = types.get(ZC_ASSERT_NONNULL(actual).type);
     if (!lookup.is<type::SemanticTypeLookup>()) return false;
     const auto& data = lookup.get<type::SemanticTypeLookup>().data();
     return data.is<type::semantic::FixedArrayTypeData>() &&
@@ -949,7 +1189,7 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     if (write.erasure != zc::none) {
       const auto owner = structure.nodes[write.node.ordinal()].owner;
       const auto local = structure.locals.find(localKey(owner, write.local));
-      if (local == zc::none || ZC_ASSERT_NONNULL(local) != write.type) {
+      if (local == zc::none || ZC_ASSERT_NONNULL(local).type != write.type) {
         return write.node.ordinal();
       }
     }

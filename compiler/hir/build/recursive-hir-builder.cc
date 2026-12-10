@@ -7,6 +7,7 @@
 
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
+#include "compiler/hir/hir-graph.h"
 #include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -164,6 +165,9 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
   if (data.is<type::semantic::FixedArrayTypeData>()) {
     return supportsValueType(data.get<type::semantic::FixedArrayTypeData>().element);
   }
+  ZC_IF_SOME(indirection, hirIndirection(context.checkedTypes, type)) {
+    return supportsValueType(indirection.pointee);
+  }
   return false;
 }
 
@@ -261,10 +265,11 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
       value = lowered;
       valueSpan = span(initializer);
     }
-    locals.insert(ZC_ASSERT_NONNULL(binding).index(),
-                  Local{localId, type,
-                        forInitializer || declarationKind == ast::BindingDeclarationKind::Mut});
-    output.add(HirLocalBinding{node, localId, type, value, span(pattern), valueSpan});
+    const bool mutableBinding =
+        forInitializer || declarationKind == ast::BindingDeclarationKind::Mut;
+    locals.insert(ZC_ASSERT_NONNULL(binding).index(), Local{localId, type, mutableBinding});
+    output.add(
+        HirLocalBinding{node, localId, type, value, span(pattern), valueSpan, {}, mutableBinding});
     statements.add(node);
   }
   return true;
@@ -429,6 +434,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::effect(ast::NodeId source) {
       return write(source);
     case SyntaxKind::ScopeExpression:
       return scopeStatement(source, child(source, ast::kScopeExpressionBodyWord));
+    case SyntaxKind::UnsafeBlockExpr:
+      return unsafeStatement(source);
     case SyntaxKind::CallExpression:
       return call(source, nodeType(source));
     default:

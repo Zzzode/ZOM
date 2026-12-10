@@ -38,6 +38,13 @@ private:
     identity::SemanticTypeId baseType;
   };
 
+  struct IndirectWriteTarget final {
+    ast::NodeId operand;
+    zc::Maybe<identity::DefId> field;
+    identity::SemanticTypeId pointee;
+    bool isRawPointer;
+  };
+
   using StatementList = zc::Vector<HirNodeId>;
 
   ir::CompactSpan span(ast::NodeId source) const;
@@ -60,6 +67,7 @@ private:
   HirNodeId returnStatement(ast::NodeId source);
   HirNodeId effect(ast::NodeId source);
   HirNodeId write(ast::NodeId source);
+  zc::Maybe<IndirectWriteTarget> indirectWriteTarget(ast::NodeId source) const;
 
   HirNodeId expression(ast::NodeId source);
   HirNodeId literal(ast::NodeId source, identity::SemanticTypeId type);
@@ -67,10 +75,16 @@ private:
                      checker::checked::CanonicalConstValue value, ir::CompactSpan span);
   HirNodeId binary(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId unary(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId borrow(ast::NodeId source, identity::SemanticTypeId type,
+                   type::semantic::Mutability mutability);
+  HirNodeId dereference(ast::NodeId source, ast::NodeId operand, identity::SemanticTypeId type);
+  HirNodeId placeExpression(ast::NodeId source);
+  HirNodeId projectedPlace(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId conditional(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId aggregate(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId call(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId scopeExpression(ast::NodeId source, identity::SemanticTypeId type, bool isUnsafe);
+  HirNodeId unsafeStatement(ast::NodeId source);
   zc::Maybe<Local> local(binder::OwnerLocalBindingId binding) const;
   zc::Maybe<const HirParameter&> parameter(identity::CallableParameterId id) const;
   zc::Maybe<Place> place(ast::NodeId source) const;

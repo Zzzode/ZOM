@@ -149,8 +149,9 @@ ZC_TEST("Loop admission requires a supported header effect and a structured jump
 
 ZC_TEST("Discarded expression statements require an admitted call target and arguments") {
   constexpr auto effect = DiagID::ExpressionStatementSemanticsUnavailable;
-  expectSurfaceRejection("fn consume(x: &i32) {} fn exercise(value: i32) { consume(&value); }"_zc,
-                         effect);
+  const mir::MirPipelineFixture sharedReference(
+      "fn consume(x: &i32) {} fn exercise(value: i32) { consume(&value); }"_zc);
+  ZC_EXPECT(sharedReference.builtMir().functions().size() == 2);
   expectSurfaceRejection("fn consume() {} fn exercise() { let f = fn() { consume(); }; }"_zc,
                          effect);
   expectSurfaceRejection("fn exercise(fun: fn() -> i32) { fun(); }"_zc, effect);

@@ -187,6 +187,8 @@ struct HirLocalBinding final {
   /// and a call reads the erased local as an argument or receiver. The MIR builder
   /// emits an Erase rvalue to construct the existential carrier.
   zc::Maybe<HirErasureRecord> erasure{};
+  /// Whether this local provides mutable storage for a place borrow.
+  bool mutableBinding = false;
 };
 
 /// \brief One checked use of a function-local binding as a place expression.
@@ -479,12 +481,71 @@ struct HirTaskJoinExpression final {
 
 /// \brief One checked unsafe block expression retained for ownership boundary lowering.
 ///
-/// The body is the scalar expression produced by the block tail; MIR lowering wraps it in
-/// Enter/Exit unsafe-scope boundary statements so the ownership overlay can acknowledge the
-/// unsafe region.
+/// The body is the tail expression when present. A statement-only body yields Unit.
 struct HirUnsafeBlockExpression final {
   HirNodeId node;
   HirNodeId body;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+  zc::Vector<HirNodeId> statements{};
+};
+
+/// \brief A lexical block that acknowledges unsafe operations in its statements.
+struct HirUnsafeStatement final {
+  HirNodeId node;
+  zc::Vector<HirNodeId> statements;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A reference created from the storage denoted by a place.
+struct HirBorrowExpression final {
+  HirNodeId node;
+  HirNodeId place;
+  identity::SemanticTypeId sourceType;
+  identity::SemanticTypeId type;
+  type::semantic::Mutability mutability;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief The place reached through a reference or raw pointer.
+struct HirDereferenceExpression final {
+  HirNodeId node;
+  HirNodeId operand;
+  identity::SemanticTypeId sourceType;
+  identity::SemanticTypeId type;
+  bool isRawPointer;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief An overwrite of a dereferenced place or one of its fields.
+struct HirDereferenceWriteStatement final {
+  HirNodeId node;
+  HirNodeId target;
+  zc::Maybe<identity::DefId> field;
+  identity::SemanticTypeId targetType;
+  identity::SemanticTypeId type;
+  HirNodeId value;
+  bool isRawPointer;
+  ir::CompactSpan sourceSpan;
+  ir::CompactSpan valueSpan;
+};
+
+/// \brief A field selected from a recursively lowered place.
+struct HirFieldProjectionExpression final {
+  HirNodeId node;
+  HirNodeId object;
+  identity::DefId field;
+  identity::SemanticTypeId receiverType;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A fixed-array element selected from a recursively lowered place.
+struct HirIndexProjectionExpression final {
+  HirNodeId node;
+  HirNodeId object;
+  HirNodeId index;
+  identity::SemanticTypeId arrayType;
   identity::SemanticTypeId type;
   ir::CompactSpan sourceSpan;
 };

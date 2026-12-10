@@ -476,12 +476,13 @@ zc::Maybe<binder::OwnerLocalBindingId> inventoryTaskJoinReceiver(
   return binding;
 }
 
-static bool isBarePlaceOperand(const ast::Tree& tree, ast::NodeId node) {
+static bool isBorrowExpression(const ast::Tree& tree, ast::NodeId node) {
   if (!tree.contains(node)) return false;
   const auto& syntax = tree.node(node);
-  return syntax.kind == ast::SyntaxKind::UnaryExpression &&
-         isPlaceUnary(static_cast<ast::UnaryOperatorKind>(
-             syntax.payload.words[ast::kUnaryExpressionOpWord]));
+  if (syntax.kind != ast::SyntaxKind::UnaryExpression) return false;
+  const auto operation =
+      static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
+  return operation == ast::UnaryOperatorKind::Ref || operation == ast::UnaryOperatorKind::RefMut;
 }
 
 BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::build(
@@ -512,9 +513,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     QualifiedMemberBase = 1 << 0,
     EnumDiscriminant = 1 << 1,
     ConstructionCallee = 1 << 2,
-    ReborrowDereference = 1 << 3,
-    ForInCollection = 1 << 4,
-    ExcludedSubtree = 1 << 5,
+    ForInCollection = 1 << 3,
+    ExcludedSubtree = 1 << 4,
   };
   zc::Vector<uint8_t> roles;
   roles.resize(tree.nodeCount() + 1);
@@ -625,24 +625,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         mark(callee, ConstructionCallee);
       }
       break;
-    }
-  });
-  // Collect Deref nodes that are the direct operand of a Ref/RefMut unary
-  // expression (the `*p` inside `&*p`).  The ReferenceReborrow production
-  // handles the outer node and produces no UnsafeOperation fact on the inner
-  // deref, so the operator-requirement pass must not register one for it.
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
-    if (syntax.kind != ast::SyntaxKind::UnaryExpression) return;
-    const auto op =
-        static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
-    if (op != ast::UnaryOperatorKind::Ref && op != ast::UnaryOperatorKind::RefMut) return;
-    const ast::NodeId operand(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
-    if (!tree.contains(operand)) return;
-    const auto& inner = tree.node(operand);
-    if (inner.kind != ast::SyntaxKind::UnaryExpression) return;
-    if (static_cast<ast::UnaryOperatorKind>(inner.payload.words[ast::kUnaryExpressionOpWord]) ==
-        ast::UnaryOperatorKind::Deref) {
-      mark(operand, ReborrowDereference);
     }
   });
   // Collect for-in collection nodes: an ArrayLiteral that is the collection
@@ -967,7 +949,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Call, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Index, node, key);
-        if (!isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node)) {
+        if (!isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node) &&
+            !isBorrowOperand(tree, node)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::MarkerObligation, node, key);
         }
       } else if (isPattern(syntax.kind) && !((syntax.kind == ast::SyntaxKind::IdentifierPattern ||
@@ -981,22 +964,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                  syntax.kind == ast::SyntaxKind::BinaryExpr ||
                  syntax.kind == ast::SyntaxKind::PostfixExpression ||
                  syntax.kind == ast::SyntaxKind::AssignmentExpr) {
-        if (syntax.kind == ast::SyntaxKind::UnaryExpression &&
-            static_cast<ast::UnaryOperatorKind>(
-                syntax.payload.words[ast::kUnaryExpressionOpWord]) ==
-                ast::UnaryOperatorKind::Deref) {
-          // A deref inside a reborrow (`&*p`) is handled by the
-          // ReferenceReborrow production on the outer node, which produces no
-          // UnsafeOperation fact.  Skip the operator requirement so the count
-          // gate does not demand a fact that will never arrive.
-          if (!hasRole(node, ReborrowDereference) &&
-              !addOperatorRequirements(syntax, node, key, nodeRequirements)) {
-            failure =
-                rejectInvariant(signature::CheckerInvariantKind::InvalidFact, boundModule.module(),
-                                ordinal, zc::none, node, sourceSpan.clone());
-            return;
-          }
-        } else if (!addOperatorRequirements(syntax, node, key, nodeRequirements)) {
+        if (!addOperatorRequirements(syntax, node, key, nodeRequirements)) {
           failure =
               rejectInvariant(signature::CheckerInvariantKind::InvalidFact, boundModule.module(),
                               ordinal, zc::none, node, sourceSpan.clone());
@@ -1047,8 +1015,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             production = BodyProductionKind::OwnerLocalFieldWrite;
           } else if (isSimpleReceiverFieldWrite(boundModule, node)) {
             production = BodyProductionKind::ReceiverFieldWrite;
-          } else if (isSimpleRawPointerWrite(boundModule, node)) {
-            production = BodyProductionKind::RawPointerWrite;
+          } else if (isDereferenceWrite(tree, node)) {
+            production = BodyProductionKind::DereferenceWrite;
           } else if (isSimpleArrayElementWrite(boundModule, node)) {
             production = BodyProductionKind::ArrayElementWrite;
           }
@@ -1122,13 +1090,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
               syntax.payload.words[ast::kUnaryExpressionOpWord]);
           if (operation == ast::UnaryOperatorKind::Ref ||
               operation == ast::UnaryOperatorKind::RefMut) {
-            const ast::NodeId operand(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
-            if (tree.contains(operand) && tree.node(operand).kind == ast::SyntaxKind::IdentExpr &&
-                resolvedOwnerLocal(boundModule.bindings(), operand) != zc::none) {
-              production = BodyProductionKind::LocalBorrow;
-            } else {
-              production = BodyProductionKind::ReferenceReborrow;
-            }
+            production = BodyProductionKind::Borrow;
           } else if (operation == ast::UnaryOperatorKind::Deref) {
             production = BodyProductionKind::ReferenceDereference;
           } else if (operation == ast::UnaryOperatorKind::Plus ||
@@ -1216,9 +1178,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           break;
         }
         case ast::SyntaxKind::ConditionalExpr:
-          if (!isBarePlaceOperand(
+          if (!isBorrowExpression(
                   tree, ast::NodeId(syntax.payload.words[ast::kConditionalExprThenExprWord])) &&
-              !isBarePlaceOperand(
+              !isBorrowExpression(
                   tree, ast::NodeId(syntax.payload.words[ast::kConditionalExprElseExprWord]))) {
             production = BodyProductionKind::ConditionalExpression;
           }
