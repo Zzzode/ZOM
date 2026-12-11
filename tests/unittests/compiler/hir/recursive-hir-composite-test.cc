@@ -141,6 +141,35 @@ ZC_TEST("Recursive HIR resolves each binding of a tuple destructure") {
   ZC_EXPECT(rightInteger.magnitude[0] == 1);
 }
 
+ZC_TEST("HIR preserves a qualified unit enum initializer for a devirtualized call") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface RedCheck { fn isRed(this) -> i32; }
+enum Color { Red, Green, Blue }
+impl RedCheck for Color { fn isRed(this) -> i32 { return 41; } }
+fn entry() -> i32 {
+  let color: dyn RedCheck = Color::Red;
+  return color.isRed();
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.locals().size() == 1);
+  ZC_REQUIRE(module.receiverCalls().size() == 1);
+  const auto& local = module.locals()[0];
+  const auto& call = module.receiverCalls()[0];
+  const auto& literal =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(local.initializer)));
+  const auto& tag = ZC_REQUIRE_NONNULL(literal.value.integerValue());
+  const auto& receiver = ZC_REQUIRE_NONNULL(module.localReferences(call.receiver));
+  ZC_EXPECT(tag.magnitude.size() == 0);
+  ZC_EXPECT(local.erasure == zc::none);
+  ZC_EXPECT(literal.type == local.type);
+  ZC_EXPECT(receiver.local == local.local);
+  ZC_EXPECT(call.receiverSourceType == local.type);
+  ZC_EXPECT(call.callee == module.functions()[0].definition);
+  ZC_EXPECT(call.interface == zc::none);
+}
+
 ZC_TEST("HIR verification enforces the tuple index and its exact element type") {
   const mir::MirPipelineFixture fixture("fn first(pair: (i32, bool)) -> i32 { return pair.0; }"_zc);
   const auto& session = fixture.sessionRef();
