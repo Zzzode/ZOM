@@ -404,7 +404,9 @@ zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynExp
   if (syntax.kind == ast::SyntaxKind::StructLiteralExpr) {
     return collectDynBodyAggregate(node, type, span);
   }
-  if (syntax.kind == ast::SyntaxKind::MemberExpression) {
+  if (syntax.kind == ast::SyntaxKind::MemberExpression &&
+      static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]) ==
+          ast::MemberAccessKind::Dot) {
     const auto checked = context.facts.members().entryFor(node);
     const auto place = context.facts.places().entryFor(node);
     const ast::NodeId object(syntax.payload.words[ast::kMemberExpressionObjectWord]);
