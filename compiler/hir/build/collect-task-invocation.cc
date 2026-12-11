@@ -192,12 +192,65 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
                                                    ir::IrFailureKind::UnsupportedSourceConstruct,
                                                    definition.source.clone());
   };
+  const auto rejectTaskFact = [&](ir::IrFailureKind kind) {
+    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction, kind, module,
+                                         registries, ordinal + 2);
+  };
   if (sites.repeated) return rejectTaskCapability();
   const auto source = taskBody(bound.tree(), definition.node);
   if (source == zc::none) return rejectTaskCapability();
   const auto& body = ZC_ASSERT_NONNULL(source);
   const bool isMethod = definition.record.kind() == identity::DefinitionKind::Method;
   const auto& tree = bound.tree();
+  const auto taskParameters =
+      [&](const checker::signature::CallableSignature& callable,
+          bool combined) -> zc::OneOf<zc::Vector<HirParameter>, HirBuildResult> {
+    const auto rejectParameter = [&](ir::IrFailureKind kind) {
+      return combined ? rejectTaskCapability() : rejectTaskFact(kind);
+    };
+    const auto paramsWord =
+        isMethod ? ast::kMethodDeclParamsIdWord : ast::kFunctionDeclParamsIdWord;
+    const NodeId parameterList(tree.node(definition.node).payload.words[paramsWord]);
+    if (!tree.contains(parameterList) ||
+        tree.node(parameterList).kind != SyntaxKind::FunctionParameterList) {
+      return rejectParameter(ir::IrFailureKind::InvalidFact);
+    }
+    const auto& words = tree.node(parameterList).payload.words;
+    const ast::NodeList nodes{words[ast::kFunctionParameterListParamsFirstWord],
+                              words[ast::kFunctionParameterListParamsSizeWord]};
+    if (!tree.contains(nodes) || nodes.size != callable.parameters.size()) {
+      return rejectParameter(ir::IrFailureKind::InvalidFact);
+    }
+    zc::Vector<HirParameter> parameters(callable.parameters.size());
+    for (size_t index = 0; index < callable.parameters.size(); ++index) {
+      const auto node = tree.list(nodes)[index];
+      const auto& parameter = callable.parameters[index];
+      if (!tree.contains(node) || tree.node(node).kind != SyntaxKind::FunctionParameterDecl ||
+          parameter.hasDefault || !typeExists(parameter.type, checkedTypes)) {
+        return rejectParameter(ir::IrFailureKind::InvalidFact);
+      }
+      const auto span = compactRange(tree.node(node).range);
+      if (span == zc::none) return rejectParameter(ir::IrFailureKind::MissingRequiredFact);
+      parameters.add(
+          HirParameter{parameter.parameter.clone(), parameter.type, ZC_ASSERT_NONNULL(span)});
+    }
+    return parameters;
+  };
+  const auto taskParameterReference =
+      [&](const checker::signature::CallableSignature& callable, identity::CallableParameterId id,
+          ir::CompactSpan span) -> zc::Maybe<HirParameterReferenceExpression> {
+    const auto parameter = registries.callableParameter(id);
+    if (parameter == zc::none) return zc::none;
+    const auto position = ZC_ASSERT_NONNULL(parameter).record().position();
+    const auto index = position.ordinal();
+    if (position.kind() != identity::CallableParameterPositionKind::Ordinary || index == zc::none ||
+        ZC_ASSERT_NONNULL(index) >= callable.parameters.size()) {
+      return zc::none;
+    }
+    return HirParameterReferenceExpression{HirNodeId(), ZC_ASSERT_NONNULL(parameter).key().clone(),
+                                           callable.parameters[ZC_ASSERT_NONNULL(index)].type,
+                                           HirValueCategory::Place, span};
+  };
   // RFC 0060 R2 W6: the combined keyword-spawn plus method-join caller.
   // One owner carries both a TaskSpawn fact and a TaskJoin fact; the join
   // consumes the spawn handle owner local and the trailing return reads the
@@ -244,9 +297,7 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
         }
         const auto& root = signatures.roots[rootSlot];
         if (root.canonicalDefinition != definition.definition || root.sourceModule != module) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::InvalidFact, module, registries,
-                                               ordinal + 2);
+          return rejectTaskFact(ir::IrFailureKind::InvalidFact);
         }
         combinedVisibility = visibility(root.visibility);
       }
@@ -291,9 +342,7 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
         seedPatternSpan = compactRange(tree.node(seedPatternNode).range);
         seedInitSpan = compactRange(tree.node(seedInitNode).range);
         if (seedPatternSpan == zc::none || seedInitSpan == zc::none) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::MissingRequiredFact, module,
-                                               registries, ordinal + 2);
+          return rejectTaskFact(ir::IrFailureKind::MissingRequiredFact);
         }
         seedLocal = HirLocalBinding{HirNodeId(),
                                     hirLocalId(1),
@@ -308,16 +357,12 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
       // The keyword spawn and the method-form join intrinsic are both
       // resolved from the session role registry; neither has a call fact.
       if (intrinsicRoleRegistry == nullptr) {
-        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                             ir::IrFailureKind::InvalidFact, module, registries,
-                                             ordinal + 2);
+        return rejectTaskFact(ir::IrFailureKind::InvalidFact);
       }
       const auto spawnCallee = intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskSpawn);
       const auto joinCallee = intrinsicRoleRegistry->ownerOf(ast::CoreIntrinsicRole::TaskJoin);
       if (spawnCallee == zc::none || joinCallee == zc::none) {
-        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                             ir::IrFailureKind::InvalidFact, module, registries,
-                                             ordinal + 2);
+        return rejectTaskFact(ir::IrFailureKind::InvalidFact);
       }
       auto combinedBodySpan = compactRange(tree.node(body.block).range);
       auto combinedReturnSpan = compactRange(tree.node(body.returnStatement).range);
@@ -331,9 +376,7 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
           combinedValueSpan == zc::none || spawnPatternSpan == zc::none ||
           spawnInitSpan == zc::none || joinPatternSpan == zc::none || joinInitSpan == zc::none ||
           argumentSpan == zc::none) {
-        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                             ir::IrFailureKind::MissingRequiredFact, module,
-                                             registries, ordinal + 2);
+        return rejectTaskFact(ir::IrFailureKind::MissingRequiredFact);
       }
       // Local numbering: the owner-local form seeds local 1, so the
       // handle is local 2 and the answer local 3; every other form keeps
@@ -344,25 +387,9 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
       zc::Maybe<HirParameterReferenceExpression> parameterArgument;
       zc::Maybe<HirLocalReferenceExpression> ownerLocalArgument;
       if (isParameterForm) {
-        const auto argumentEntry = registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
-        if (argumentEntry == zc::none) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::InvalidFact, module, registries,
-                                               ordinal + 2);
-        }
-        const auto argumentPosition = ZC_ASSERT_NONNULL(argumentEntry).record().position();
-        const auto argumentOrdinal = argumentPosition.ordinal();
-        if (argumentPosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
-            argumentOrdinal == zc::none ||
-            ZC_ASSERT_NONNULL(argumentOrdinal) >= combinedCallable.parameters.size()) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::InvalidFact, module, registries,
-                                               ordinal + 2);
-        }
-        parameterArgument = HirParameterReferenceExpression{
-            HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(),
-            combinedCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type,
-            HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpan)};
+        parameterArgument = taskParameterReference(
+            combinedCallable, ZC_ASSERT_NONNULL(argumentParamId), ZC_ASSERT_NONNULL(argumentSpan));
+        if (parameterArgument == zc::none) return rejectTaskFact(ir::IrFailureKind::InvalidFact);
       } else if (isOwnerLocalForm) {
         ownerLocalArgument = HirLocalReferenceExpression{
             HirNodeId(), hirLocalId(1), ZC_ASSERT_NONNULL(seedLocal).type, HirValueCategory::Place,
@@ -399,47 +426,16 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
       HirTaskSpawnExpression pendingSpawn{HirNodeId(),           ZC_ASSERT_NONNULL(spawnCallee),
                                           spawnFact.entryCallee, HirNodeId(),
                                           spawnFact.handleType,  compactSpan(spawnFact.sourceSpan)};
-      // The callable's own parameter list is carried into the HIR
-      // declaration so a parameter-argument spawn resolves its slot.
-      zc::Vector<HirParameter> combinedParameters(combinedCallable.parameters.size());
-      const ast::NodeId combinedParameterListNode(
-          tree.node(definition.node)
-              .payload
-              .words[isMethod ? ast::kMethodDeclParamsIdWord : ast::kFunctionDeclParamsIdWord]);
-      if (!tree.contains(combinedParameterListNode) ||
-          tree.node(combinedParameterListNode).kind != ast::SyntaxKind::FunctionParameterList) {
-        return rejectTaskCapability();
-      }
-      {
-        const auto& parameterList = tree.node(combinedParameterListNode);
-        const ast::NodeList parameterNodes{
-            parameterList.payload.words[ast::kFunctionParameterListParamsFirstWord],
-            parameterList.payload.words[ast::kFunctionParameterListParamsSizeWord]};
-        if (!tree.contains(parameterNodes) ||
-            parameterNodes.size != combinedCallable.parameters.size()) {
-          return rejectTaskCapability();
-        }
-        for (size_t index = 0; index < combinedCallable.parameters.size(); ++index) {
-          const auto parameterNode = tree.list(parameterNodes)[index];
-          const auto& parameter = combinedCallable.parameters[index];
-          if (!tree.contains(parameterNode) ||
-              tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl ||
-              parameter.hasDefault || !typeExists(parameter.type, checkedTypes)) {
-            return rejectTaskCapability();
-          }
-          auto parameterSpan = compactRange(tree.node(parameterNode).range);
-          if (parameterSpan == zc::none) { return rejectTaskCapability(); }
-          combinedParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
-                                              ZC_ASSERT_NONNULL(parameterSpan)});
-        }
-      }
+      auto parameters = taskParameters(combinedCallable, /*combined=*/true);
+      if (parameters.is<HirBuildResult>()) return zc::mv(parameters).get<HirBuildResult>();
       zc::Array<uint8_t> combinedOrderingKey = definition.key.encode();
       pendingFunctions.add(PendingFunctionDeclaration{
           definition.definition, definition.node, combinedCallable.success,
-          zc::mv(combinedParameters), zc::none, zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)),
-          zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)), compactSpan(definition.source),
-          ZC_ASSERT_NONNULL(combinedBodySpan), ZC_ASSERT_NONNULL(combinedReturnSpan),
-          zc::mv(combinedOrderingKey), body.block, body.returnStatement, body.value,
+          zc::mv(parameters).get<zc::Vector<HirParameter>>(), zc::none,
+          zc::mv(ZC_ASSERT_NONNULL(combinedVisibility)), zc::mv(ZC_ASSERT_NONNULL(combinedLinkage)),
+          compactSpan(definition.source), ZC_ASSERT_NONNULL(combinedBodySpan),
+          ZC_ASSERT_NONNULL(combinedReturnSpan), zc::mv(combinedOrderingKey), body.block,
+          body.returnStatement, body.value,
           TaskSpawnInitializerReturn{zc::mv(pendingSpawn), zc::mv(handleLocal),
                                      zc::mv(literalArgument), zc::mv(parameterArgument),
                                      zc::mv(ownerLocalArgument), zc::mv(seedLocal),
@@ -464,18 +460,12 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
   }
   const auto taskPatternNode = ZC_ASSERT_NONNULL(taskBinding).pattern;
   loweredTaskCalls.add(taskCallNode);
-  if (signaturePtr == zc::none) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::MissingRequiredFact, module, registries,
-                                         ordinal + 2);
-  }
+  if (signaturePtr == zc::none) { return rejectTaskFact(ir::IrFailureKind::MissingRequiredFact); }
   const auto& signature = ZC_ASSERT_NONNULL(signaturePtr);
   // A call fact on a definition whose signature is not callable is a
   // broken cross-layer fact, independent of the task lowering contract.
   if (!signature.payload.variant().is<checker::signature::CallableSignature>()) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::InvalidFact, module, registries,
-                                         ordinal + 2);
+    return rejectTaskFact(ir::IrFailureKind::InvalidFact);
   }
   const auto& taskCallable =
       signature.payload.variant().get<checker::signature::CallableSignature>();
@@ -494,49 +484,15 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
   if (taskVisibilityMaybe == zc::none || taskLinkageMaybe == zc::none ||
       root.canonicalDefinition != definition.definition || root.sourceModule != module ||
       !(signature.declarationSpan == definition.source)) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::InvalidFact, module, registries,
-                                         ordinal + 2);
+    return rejectTaskFact(ir::IrFailureKind::InvalidFact);
   }
   HirVisibility taskVisibility = zc::mv(ZC_ASSERT_NONNULL(taskVisibilityMaybe));
   HirLinkage taskLinkage = ZC_ASSERT_NONNULL(taskLinkageMaybe);
-  const ast::NodeId parameterListNode(
-      tree.node(definition.node).payload.words[ast::kFunctionDeclParamsIdWord]);
-  if (!tree.contains(parameterListNode) ||
-      tree.node(parameterListNode).kind != ast::SyntaxKind::FunctionParameterList) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::InvalidFact, module, registries,
-                                         ordinal + 2);
+  auto collectedParameters = taskParameters(taskCallable, /*combined=*/false);
+  if (collectedParameters.is<HirBuildResult>()) {
+    return zc::mv(collectedParameters).get<HirBuildResult>();
   }
-  const auto& parameterList = tree.node(parameterListNode);
-  const ast::NodeList parameterNodes{
-      parameterList.payload.words[ast::kFunctionParameterListParamsFirstWord],
-      parameterList.payload.words[ast::kFunctionParameterListParamsSizeWord]};
-  if (!tree.contains(parameterNodes) || parameterNodes.size != taskCallable.parameters.size()) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::InvalidFact, module, registries,
-                                         ordinal + 2);
-  }
-  zc::Vector<HirParameter> taskParameters(taskCallable.parameters.size());
-  for (size_t index = 0; index < taskCallable.parameters.size(); ++index) {
-    const auto parameterNode = tree.list(parameterNodes)[index];
-    const auto& parameter = taskCallable.parameters[index];
-    if (!tree.contains(parameterNode) ||
-        tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl ||
-        parameter.hasDefault || !typeExists(parameter.type, checkedTypes)) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
-    auto parameterSpan = compactRange(tree.node(parameterNode).range);
-    if (parameterSpan == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::MissingRequiredFact, module,
-                                           registries, ordinal + 2);
-    }
-    taskParameters.add(HirParameter{parameter.parameter.clone(), parameter.type,
-                                    ZC_ASSERT_NONNULL(parameterSpan)});
-  }
+  auto parameters = zc::mv(collectedParameters).get<zc::Vector<HirParameter>>();
   auto bodySpanMaybe = compactRange(tree.node(body.block).range);
   auto returnSpanMaybe = compactRange(tree.node(body.returnStatement).range);
   auto valueSpanMaybe = compactRange(tree.node(body.value).range);
@@ -544,45 +500,29 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
   auto initializerSpanMaybe = compactRange(tree.node(taskCallNode).range);
   if (bodySpanMaybe == zc::none || returnSpanMaybe == zc::none || valueSpanMaybe == zc::none ||
       patternSpanMaybe == zc::none || initializerSpanMaybe == zc::none) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::MissingRequiredFact, module, registries,
-                                         ordinal + 2);
+    return rejectTaskFact(ir::IrFailureKind::MissingRequiredFact);
   }
   const bool isKeywordSpawn = tree.node(taskCallNode).kind == ast::SyntaxKind::SpawnExpression;
   zc::Maybe<identity::DefId> resolvedTaskCallee;
   if (isKeywordSpawn) {
     // A keyword spawn/join has no intrinsic call fact; the intrinsic
     // DefId is read from the session role registry.
-    if (intrinsicRoleRegistry == nullptr) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
+    if (intrinsicRoleRegistry == nullptr) { return rejectTaskFact(ir::IrFailureKind::InvalidFact); }
     const auto role =
         joinSlot != zc::none ? ast::CoreIntrinsicRole::TaskJoin : ast::CoreIntrinsicRole::TaskSpawn;
     resolvedTaskCallee = intrinsicRoleRegistry->ownerOf(role);
   } else {
     const auto callSlot = facts.calls().indexOf(taskCallNode);
-    if (callSlot == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
+    if (callSlot == zc::none) { return rejectTaskFact(ir::IrFailureKind::InvalidFact); }
     const auto& taskInvocation =
         facts.calls().entries()[ZC_ASSERT_NONNULL(callSlot)].value.invocation;
     if (!taskInvocation.selected.variant().is<checker::checked::DirectCallable>()) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
+      return rejectTaskFact(ir::IrFailureKind::InvalidFact);
     }
     resolvedTaskCallee =
         taskInvocation.selected.variant().get<checker::checked::DirectCallable>().callee;
   }
-  if (resolvedTaskCallee == zc::none) {
-    return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                         ir::IrFailureKind::InvalidFact, module, registries,
-                                         ordinal + 2);
-  }
+  if (resolvedTaskCallee == zc::none) { return rejectTaskFact(ir::IrFailureKind::InvalidFact); }
   const identity::DefId taskCallee = ZC_ASSERT_NONNULL(resolvedTaskCallee);
   zc::Array<uint8_t> taskOrderingKey = definition.key.encode();
   if (joinSlot != zc::none) {
@@ -594,33 +534,11 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
     // names another handle kind, it is an unsupported shape, not a
     // broken fact; classify it as a capability drain.
     if (handleId == zc::none) { return rejectTaskCapability(); }
-    const auto handleEntry = registries.callableParameter(ZC_ASSERT_NONNULL(handleId));
-    if (handleEntry == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
-    // Carry the parameter's own declared signature type rather than the
-    // join result type. Under the i64-only role contract the two are
-    // equal, but this keeps the reference correct if handle width is
-    // widened later. A receiver position or an out-of-range ordinal is a
-    // broken fact: the caller was already proven receiver-less above.
-    const auto handlePosition = ZC_ASSERT_NONNULL(handleEntry).record().position();
-    const auto handleOrdinal = handlePosition.ordinal();
-    if (handlePosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
-        handleOrdinal == zc::none ||
-        ZC_ASSERT_NONNULL(handleOrdinal) >= taskCallable.parameters.size()) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
-    const identity::SemanticTypeId handleType =
-        taskCallable.parameters[ZC_ASSERT_NONNULL(handleOrdinal)].type;
-    HirParameterReferenceExpression handleReference{
-        HirNodeId(), ZC_ASSERT_NONNULL(handleEntry).key().clone(), handleType,
-        HirValueCategory::Place,
-        compactRange(tree.node(joinFact.handleNode).range)
-            .orDefault(ZC_ASSERT_NONNULL(initializerSpanMaybe))};
+    const auto handleSpan = compactRange(tree.node(joinFact.handleNode).range);
+    auto handleReference =
+        taskParameterReference(taskCallable, ZC_ASSERT_NONNULL(handleId),
+                               handleSpan.orDefault(ZC_ASSERT_NONNULL(initializerSpanMaybe)));
+    if (handleReference == zc::none) return rejectTaskFact(ir::IrFailureKind::InvalidFact);
     HirTaskJoinExpression joinExpression{HirNodeId(), taskCallee, HirNodeId(), joinFact.resultType,
                                          compactSpan(joinFact.sourceSpan)};
     HirLocalBinding joinLocal{HirNodeId(),
@@ -633,12 +551,13 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
                                                    HirValueCategory::Place,
                                                    ZC_ASSERT_NONNULL(valueSpanMaybe)};
     pendingFunctions.add(PendingFunctionDeclaration{
-        definition.definition, definition.node, taskCallable.success, zc::mv(taskParameters),
-        zc::none, zc::mv(taskVisibility), taskLinkage, compactSpan(definition.source),
+        definition.definition, definition.node, taskCallable.success, zc::mv(parameters), zc::none,
+        zc::mv(taskVisibility), taskLinkage, compactSpan(definition.source),
         ZC_ASSERT_NONNULL(bodySpanMaybe), ZC_ASSERT_NONNULL(returnSpanMaybe),
         zc::mv(taskOrderingKey), body.block, body.returnStatement, body.value,
         TaskJoinInitializerReturn{zc::mv(joinExpression), zc::mv(joinLocal),
-                                  zc::mv(joinLocalReference), zc::mv(handleReference)}});
+                                  zc::mv(joinLocalReference),
+                                  zc::mv(ZC_ASSERT_NONNULL(handleReference))}});
     return CollectedHirFacts{};
   }
   const auto& spawnFact = facts.taskSpawns().entries()[ZC_ASSERT_NONNULL(spawnSlot)].value;
@@ -680,26 +599,11 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
   zc::Maybe<HirLocalBinding> ownerLocalSeed;
   zc::Maybe<HirScalarLiteralExpression> ownerLocalSeedLiteral;
   if (argumentParamId != zc::none) {
-    const auto argumentEntry = registries.callableParameter(ZC_ASSERT_NONNULL(argumentParamId));
-    auto argumentSpanMaybe = compactRange(tree.node(spawnFact.argumentNode).range);
-    if (argumentEntry == zc::none || argumentSpanMaybe == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
-    const auto argumentPosition = ZC_ASSERT_NONNULL(argumentEntry).record().position();
-    const auto argumentOrdinal = argumentPosition.ordinal();
-    if (argumentPosition.kind() != identity::CallableParameterPositionKind::Ordinary ||
-        argumentOrdinal == zc::none ||
-        ZC_ASSERT_NONNULL(argumentOrdinal) >= taskCallable.parameters.size()) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
-    const auto argumentType = taskCallable.parameters[ZC_ASSERT_NONNULL(argumentOrdinal)].type;
-    parameterArgument = HirParameterReferenceExpression{
-        HirNodeId(), ZC_ASSERT_NONNULL(argumentEntry).key().clone(), argumentType,
-        HirValueCategory::Place, ZC_ASSERT_NONNULL(argumentSpanMaybe)};
+    const auto argumentSpan = compactRange(tree.node(spawnFact.argumentNode).range);
+    if (argumentSpan == zc::none) return rejectTaskFact(ir::IrFailureKind::InvalidFact);
+    parameterArgument = taskParameterReference(taskCallable, ZC_ASSERT_NONNULL(argumentParamId),
+                                               ZC_ASSERT_NONNULL(argumentSpan));
+    if (parameterArgument == zc::none) return rejectTaskFact(ir::IrFailureKind::InvalidFact);
   } else if (isOwnerLocalForm) {
     const auto seed = taskBindingAt(tree, body, 0);
     if (seed == zc::none ||
@@ -738,8 +642,8 @@ SpecializedHirFactCollection HirBuildContext::collectTaskBody(
         compactSpan(argumentLiteral.sourceSpan)};
   }
   pendingFunctions.add(PendingFunctionDeclaration{
-      definition.definition, definition.node, taskCallable.success, zc::mv(taskParameters),
-      zc::none, zc::mv(taskVisibility), taskLinkage, compactSpan(definition.source),
+      definition.definition, definition.node, taskCallable.success, zc::mv(parameters), zc::none,
+      zc::mv(taskVisibility), taskLinkage, compactSpan(definition.source),
       ZC_ASSERT_NONNULL(bodySpanMaybe), ZC_ASSERT_NONNULL(returnSpanMaybe), zc::mv(taskOrderingKey),
       body.block, body.returnStatement, body.value,
       TaskSpawnInitializerReturn{zc::mv(spawnExpression), zc::mv(spawnLocal),
