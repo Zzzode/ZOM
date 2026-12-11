@@ -287,6 +287,25 @@ ZC_TEST("LIR verifier accepts a well-formed insert-field module") {
   ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
 }
 
+ZC_TEST("LIR verifier rejects a zero-stride address without an array bound") {
+  const auto pointer = ValueType::pointer(0);
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, pointer));
+  zc::Vector<Local> locals;
+  locals.add(Local(2, pointer));
+  zc::Vector<Statement> statements;
+  statements.add(Statement::offsetAddress(2, 1, Operand::constant(i32Constant(1)), 0));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnLocal(2)));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("zom.bad_zero_stride"), pointer,
+                         zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  const auto finding = LirStructuralVerifier::verify(Module(zc::mv(functions)));
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).statementIndex == 1);
+}
+
 // --- Verifier: extract-field rejection cases ------------------------------
 
 ZC_TEST("LIR verifier rejects extract field from a non-aggregate source") {

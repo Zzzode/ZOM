@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-graph.h"
 #include "compiler/hir/hir-node-table.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
@@ -255,7 +256,7 @@ fn use(operation: fn(i32) -> i32, value: i32) -> (Signal, i32) {
 ZC_TEST("A complete boolean match can supply a return value directly") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn score(ready: bool) -> i32 {
-  return match (ready) { when true => 42; when false => 7; };
+  return match (ready) { when true => 42; when false => 7; default => 99; };
 }
 )zom"_zc);
   const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
@@ -265,6 +266,38 @@ fn score(ready: bool) -> i32 {
   ZC_EXPECT(module.parameterReferences(conditional.condition) != zc::none);
   ZC_EXPECT(module.expressions(conditional.thenReturnValue) != zc::none);
   ZC_EXPECT(module.expressions(conditional.elseReturnValue) != zc::none);
+  ZC_EXPECT(module.expressions().size() == 2);
+}
+
+ZC_TEST("Recursive HIR recovers checked tags for compact unit-variant match facts") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Tone { Quiet = 17, Clear = 9, Loud = 42 }
+fn score(tone: Tone, seed: i32) -> i32 {
+  let runtime = [seed, seed + 1];
+  if (runtime[0] < 0) { return 0; }
+  match (tone) {
+    when Tone::Quiet => return 1;
+    when Tone::Clear => return 2;
+    when Tone::Loud => return 3;
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.arrayAggregates().size() == 1);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  const auto& statement = module.matchStatements()[0];
+  ZC_REQUIRE(statement.arms.size() == 3);
+  constexpr uint8_t expected[] = {17, 9, 42};
+  for (size_t index = 0; index < statement.arms.size(); ++index) {
+    const auto& pattern = statement.arms[index].pattern;
+    ZC_EXPECT(pattern.kind == HirMatchPatternKind::Enum);
+    ZC_EXPECT(pattern.children.empty());
+    const auto& value = ZC_REQUIRE_NONNULL(pattern.value);
+    const auto& tag = ZC_REQUIRE_NONNULL(value.integerValue());
+    ZC_EXPECT(tag.sign == checker::signature::IntegerSign::NonNegative);
+    ZC_REQUIRE(tag.magnitude.size() == 1);
+    ZC_EXPECT(tag.magnitude[0] == expected[index]);
+  }
 }
 
 ZC_TEST("HIR rejects a non-boolean guard, wrong tuple field, and escaped pattern local") {
@@ -471,6 +504,114 @@ fn sum(seed: i32) -> i32 {
   verify(Mutation::IndexType);
   verify(Mutation::ConditionType);
   verify(Mutation::PatternType);
+}
+
+ZC_TEST("HIR match authority verifies checked arm provenance and nominal field identity") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Meter { value: i32 }
+enum Reading { Missing, Measurement(Meter) }
+fn measure(reading: Reading, allow: bool) -> i32 {
+  match (reading) {
+    when Reading::Measurement(Meter { value }) if allow => return value;
+    when _ => return 0;
+  }
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  const auto& repository = ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository());
+  const auto& checked = ZC_REQUIRE_NONNULL(repository.lookup(module.checkedEvidenceLease()));
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  const auto signatures = session.getVerifiedSignatureFacts()[0].signatures();
+  const auto& visible = session.getVerifiedModuleInterfaces()[0].signatures();
+  ZC_REQUIRE(checked.exhaustiveness().size() == 1);
+  const auto matchSource = checked.exhaustiveness().entries()[0].key;
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  const auto& match = module.matchStatements()[0];
+  ZC_REQUIRE(match.arms.size() == 2);
+  const auto& enumeration = match.arms[0].pattern;
+  const auto& wildcard = match.arms[1].pattern;
+  ZC_REQUIRE(enumeration.children.size() == 1);
+  const auto& structure = enumeration.children[0];
+  ZC_REQUIRE(structure.children.size() == 1);
+  const auto& member = structure.children[0];
+  const auto boolType = module.functions()[0].parameters[1].type;
+
+  enum class Mutation {
+    None,
+    MissingAnchor,
+    MissingArm,
+    FakeDefault,
+    WrongDiscriminant,
+    WrongPayloadSlot,
+    WrongFieldSlot,
+    WrongFieldType
+  };
+  const auto verify = [&](Mutation mutation) {
+    detail::HirNodeBuilder candidate;
+    const auto node =
+        candidate.allocateNode(mutation == Mutation::MissingAnchor ? ast::NodeId{} : matchSource);
+    HirMatchPattern enumerationPattern{.kind = enumeration.kind,
+                                       .type = enumeration.type,
+                                       .value = ZC_REQUIRE_NONNULL(enumeration.value).clone(),
+                                       .tagType = enumeration.tagType,
+                                       .definition = enumeration.definition,
+                                       .variant = enumeration.variant,
+                                       .sourceSpan = enumeration.sourceSpan};
+    if (mutation == Mutation::WrongDiscriminant) {
+      enumerationPattern.value = checker::checked::CanonicalConstValue::integer(
+          checker::signature::CanonicalInteger::fromScalar(
+              checker::signature::IntegerSign::NonNegative, 99));
+    }
+    HirMatchPattern structurePattern{
+        .kind = structure.kind,
+        .type = structure.type,
+        .definition = structure.definition,
+        .index = mutation == Mutation::WrongPayloadSlot ? 0 : structure.index,
+        .field = structure.field,
+        .sourceSpan = structure.sourceSpan};
+    structurePattern.children.add(
+        HirMatchPattern{.kind = member.kind,
+                        .type = mutation == Mutation::WrongFieldType ? boolType : member.type,
+                        .local = member.local,
+                        .index = mutation == Mutation::WrongFieldSlot ? 1 : member.index,
+                        .field = member.field,
+                        .sourceSpan = member.sourceSpan});
+    enumerationPattern.children.add(zc::mv(structurePattern));
+
+    zc::Vector<HirMatchArm> arms;
+    arms.add(HirMatchArm{zc::mv(enumerationPattern), match.arms[0].guard, match.arms[0].body});
+    HirNodeId defaultArm;
+    if (mutation == Mutation::FakeDefault) {
+      defaultArm = match.arms[1].body;
+    } else if (mutation != Mutation::MissingArm) {
+      arms.add(HirMatchArm{
+          HirMatchPattern{
+              .kind = wildcard.kind, .type = wildcard.type, .sourceSpan = wildcard.sourceSpan},
+          {},
+          match.arms[1].body});
+    }
+    candidate.table.add(HirMatchStatement{node, match.scrutinee, match.scrutineeType, zc::mv(arms),
+                                          defaultArm, match.sourceSpan});
+    const auto result = detail::verifyHirMatchAuthority(candidate, checked, signatures, visible,
+                                                        identities, types, bound.tree());
+    if (mutation == Mutation::None) {
+      ZC_EXPECT(result == zc::none);
+    } else {
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == node.ordinal());
+    }
+  };
+  verify(Mutation::None);
+  verify(Mutation::MissingAnchor);
+  verify(Mutation::MissingArm);
+  verify(Mutation::FakeDefault);
+  verify(Mutation::WrongDiscriminant);
+  verify(Mutation::WrongPayloadSlot);
+  verify(Mutation::WrongFieldSlot);
+  verify(Mutation::WrongFieldType);
 }
 
 }  // namespace
