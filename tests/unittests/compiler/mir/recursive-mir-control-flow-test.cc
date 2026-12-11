@@ -8,6 +8,24 @@
 namespace zomlang::compiler::mir {
 namespace {
 
+ZC_TEST("Built MIR emits a Unit return where empty branches rejoin") {
+  const MirPipelineFixture fixture(R"zom(
+fn branch(flag: bool) {
+  if (flag) {} else {}
+}
+)zom"_zc);
+  const auto& function = fixture.builtMir().functions()[0];
+  ZC_EXPECT(function.blocks[0].terminator.kind() == MirTerminatorKind::SwitchInt);
+  unsigned returns = 0;
+  for (const auto& block : function.blocks) {
+    if (block.terminator.kind() != MirTerminatorKind::Return) continue;
+    ZC_EXPECT(block.terminator.returnValue().value == zc::none);
+    ++returns;
+  }
+  ZC_EXPECT(returns == 1);
+  ZC_EXPECT(fixture.sessionRef().getVerifiedExecutableMirModules().size() == 1);
+}
+
 ZC_TEST("Built MIR omits the join when both statement branches return") {
   const MirPipelineFixture fixture(R"zom(
 fn choose(flag: bool, a: i32, b: i32) -> i32 {

@@ -668,6 +668,23 @@ ZC_TEST("MonoInstanceBody.acceptsAdmittedScalarBodyWithNoActivationCalls") {
   ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), fixture.store()) == zc::none);
 }
 
+ZC_TEST("MonoInstanceBody.acceptsUnitResultAndDiscardedTemporary") {
+  MonoCoreFixture fixture;
+  const auto unit = fixture.primitive(tpsem::PrimitiveKind::Unit);
+  const auto genericDef = fixture.functionDefinition("unit_body"_zc);
+  auto statement = MirStatement::deinitialize(placeOf(localId(1), unit), span());
+  auto body = statementBody(genericDef, unit, zc::mv(statement));
+  body.locals[0].kind = MirLocalKind::Temporary;
+  zc::Vector<GenericParameterKey> noKeys;
+
+  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), fixture.store()) == zc::none);
+
+  body.locals[0].kind = MirLocalKind::Parameter;
+  const auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
+}
+
 ZC_TEST("MonoInstanceBody.acceptsI64ScalarCarrier") {
   MonoCoreFixture fixture;
   const auto i64 = fixture.primitive(tpsem::PrimitiveKind::I64);

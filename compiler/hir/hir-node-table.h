@@ -32,17 +32,6 @@ public:
 
   size_t size() const noexcept { return index.size(); }
 
-  /// Drops the nodes allocated after a construction checkpoint.
-  void truncate(size_t size) {
-#define ZOM_HIR_NODE(kind, record, accessor)                                             \
-  while (!accessor##Records.empty() && accessor##Records.back().node.ordinal() > size) { \
-    accessor##Records.removeLast();                                                      \
-  }
-#include "compiler/hir/hir-node-records.def"
-#undef ZOM_HIR_NODE
-    index.truncate(size);
-  }
-
   zc::Maybe<const HirNodeIndex&> entry(HirNodeId node) const noexcept {
     if (!node.isValid() || node.ordinal() > index.size()) return zc::none;
     const auto& slot = index[node.ordinal() - 1];
@@ -93,11 +82,6 @@ struct HirNodeBuilder final {
   HirNodeId allocateNode(ast::NodeId source) {
     sourceNodes.add(source);
     return table.allocateNode();
-  }
-
-  void truncate(size_t size) {
-    table.truncate(size);
-    sourceNodes.truncate(size);
   }
 
   HirNodeTable table;

@@ -1,0 +1,24 @@
+fn condition(trace: &mut i32) -> bool {
+  *trace += 1;
+  return false;
+}
+
+fn emptyBlocks(enabled: bool, trace: &mut i32) {
+  {}
+  if (enabled) {} else {}
+  while (condition(&mut *trace)) {}
+  do {} while (condition(&mut *trace));
+  for (let index: i32 = 0; index < 2; index = index + 1) {}
+  for (item in [1, 2, 3]) {}
+  match (enabled) {
+    when true => {}
+    default => {}
+  }
+}
+
+fn entry() -> i32 {
+  mut trace: i32 = 39;
+  emptyBlocks(true, &mut trace);
+  emptyBlocks(false, &mut trace);
+  return trace;
+}

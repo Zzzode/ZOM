@@ -1,5 +1,7 @@
 // RUN: cd %corpus && ! %zomc compile --check 05-statements/body_shape_neg_02.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
-// CHECK-LITERAL:   --> conformance/05-statements/body_shape_neg_02.zom:1:1
+// Falling through the body produces unit, which cannot satisfy the i32 result.
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected i32, got unit
+// CHECK-LITERAL:   --> conformance/05-statements/body_shape_neg_02.zom:1:19
+// CHECK-NOT: internal compiler error

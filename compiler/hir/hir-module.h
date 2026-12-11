@@ -360,21 +360,6 @@ struct HirParameterFieldWriteStatement final {
   ir::CompactSpan valueSpan;
 };
 
-/// \brief One verified scalar write through a mutable raw-pointer parameter.
-///
-/// Lowers `unsafe { *ptr = <literal>; }` where `ptr` is a `*mut T` parameter.
-/// The MIR builder emits an Overwrite assign to a [Dereference] projection on
-/// the parameter place; the LIR builder emits a StoreField at offset zero.
-struct HirRawPointerWriteStatement final {
-  HirNodeId node;
-  identity::CallableParameterKey parameter;
-  identity::SemanticTypeId pointerType;
-  identity::SemanticTypeId type;
-  HirNodeId value;
-  ir::CompactSpan sourceSpan;
-  ir::CompactSpan valueSpan;
-};
-
 /// \brief One verified write to a mutable function-local place.
 struct HirLocalWriteStatement final {
   HirNodeId node;
@@ -404,30 +389,6 @@ struct HirParameterReferenceExpression final {
   identity::CallableParameterKey parameter;
   identity::SemanticTypeId type;
   HirValueCategory category;
-  ir::CompactSpan sourceSpan;
-};
-
-/// \brief One checked reborrow rooted in a reference parameter.
-struct HirParameterReborrowExpression final {
-  HirNodeId node;
-  identity::CallableParameterKey parameter;
-  zc::Maybe<HirLocalId> sourceAlias;
-  identity::SemanticTypeId sourceType;
-  identity::SemanticTypeId type;
-  type::semantic::Mutability mutability;
-  ir::CompactSpan sourceSpan;
-};
-
-/// \brief One checked borrow of a function-local binding without a dereference projection.
-///
-/// Unlike a parameter reborrow, the borrow source is the local itself, so the MIR
-/// BorrowCreation source place carries zero projections.
-struct HirLocalBorrowExpression final {
-  HirNodeId node;
-  HirLocalId local;
-  identity::SemanticTypeId sourceType;
-  identity::SemanticTypeId type;
-  type::semantic::Mutability mutability;
   ir::CompactSpan sourceSpan;
 };
 
@@ -485,37 +446,6 @@ struct HirDirectCallExpression final {
   zc::Vector<HirDirectCallArgument> arguments;
   zc::Maybe<checker::checked::CanonicalSubstitutionId> substitution;
   zc::Maybe<checker::checked::WitnessArgumentsId> witnesses;
-  ir::CompactSpan sourceSpan;
-};
-
-/// \brief One verified materialization of a non-capturing closure's address.
-///
-/// The initializer of the origin local in a closure-value copy chain
-/// (`let f = fn(..) { .. };`). The closure is a bare code pointer with no
-/// hidden environment parameter, so the local's carrier is an opaque pointer.
-/// `functionType` is the closure's structural function type; MIR lowers the
-/// record to a FunctionAddress rvalue naming the anonymous closure definition.
-struct HirClosureAddressExpression final {
-  HirNodeId node;
-  identity::DefId closure;
-  identity::SemanticTypeId functionType;
-  ir::CompactSpan sourceSpan;
-};
-
-/// \brief One verified call through a stored closure-value pointer.
-///
-/// The return value of a closure-value caller (`let f = fn(..) { .. }; let g =
-/// f; return g(42);`). `function` names the pooled pointer operand: a local
-/// reference to the final slot of a bounded whole-local copy chain whose
-/// origin is a HirClosureAddressExpression. `callee` names the same closure
-/// definition the checker call fact targets, retained for independent
-/// verification; MIR lowers the record to a CodePointerCall terminator.
-struct HirIndirectCallExpression final {
-  HirNodeId node;
-  HirNodeId function;
-  identity::DefId callee;
-  identity::SemanticTypeId resultType;
-  zc::Vector<HirDirectCallArgument> arguments;
   ir::CompactSpan sourceSpan;
 };
 
@@ -722,6 +652,13 @@ struct HirScopeStatement final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief Evaluate an expression and discard its result at the statement boundary.
+struct HirDiscardStatement final {
+  HirNodeId node;
+  HirNodeId value;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One checked primitive binary operation over two scalar expressions.
 ///
 /// The operands share `operandType`. A comparison produces bool. An
@@ -863,11 +800,6 @@ struct HirFunctionDeclaration final {
   zc::Maybe<identity::SemanticTypeId> errorUnwrapBoolType = zc::none;
   /// The checked erasure applied to a concrete value returned as an existential.
   zc::Maybe<HirErasureRecord> returnErasure = zc::none;
-  /// Set for the raw-pointer write-read body shape
-  /// (`unsafe { *ptr = <lit>; }; return unsafe { *ptr };`): the unsafe block
-  /// wrapping the leading write statement. The trailing `unsafeBlock` field
-  /// still carries the return's unsafe block.
-  zc::Maybe<HirNodeId> writeUnsafeBlock = zc::none;
   /// Environment tuple transferred from the leading parameter upon a consuming call.
   zc::Maybe<identity::SemanticTypeId> ownedClosureEnvironment = zc::none;
 };

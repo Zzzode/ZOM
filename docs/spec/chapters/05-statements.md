@@ -43,28 +43,16 @@ ExpressionStatement ::= Expression ';'
 
 The first token of the expression MUST NOT be `{`, `class`, `struct`, `enum`, `mut`, `let`, `const`, `fn`, `interface`, `error`, `alias`, or `module` to avoid ambiguity with declarations and block statements.
 
-#### Admitted expression-statement shapes
-
-The parser accepts the full `ExpressionStatement` production above. Semantic
-lowering currently admits only the following expression-statement forms:
-
-- A plain assignment (`=`) to a local binding, or to a field reached through a
-  local binding or the method receiver (`this.value = x;`). The write value is a
-  scalar literal, an identifier reference, or — for a local target only — an
-  admitted primitive binary expression. A field write through a shared
-  (non-`mutating`) receiver is rejected with `ZOM4126`.
-- A method call on an identifier receiver with scalar literal arguments whose
-  result is discarded (`cell.set(42);`), used for its effect.
-
-Every other expression statement — a bare literal or identifier, a prefix or
-postfix unary operation, a compound assignment, and a direct free-function call
-(`g();`) — has no admitted semantic contract yet and is rejected with `ZOM4098`
-(this expression statement is not supported yet).
+An expression statement evaluates its expression once and discards the result.
+Its effects, including calls and writes, occur in source order. An owned
+temporary produced by the expression is destroyed at the end of the statement.
+The expression must satisfy the usual typing, ownership, and effect rules.
 
 ```zom
 x = y + z;                  // Assignment to a local
 this.value = x;             // Field write through a mutating receiver
-array.push(newElement);     // Discarded method call
+compute(x);                 // Call whose result is discarded
+(1, 2);                     // Discarded tuple value
 ```
 
 ### Empty Statement
@@ -544,7 +532,10 @@ fn divide(a: f64, b: f64) -> f64? {
 }
 ```
 
-If the function has a declared return type, the expression (if present) must be assignable to that type. A bare `return` (no expression) is valid only in functions returning `()`.
+A returned expression must be assignable to the callable's result type.
+A bare `return;` returns Unit. Control reaching the end of a Unit-returning
+body returns Unit implicitly, including when the body is empty. Every reachable
+exit path of a non-Unit body must return a value of its result type.
 
 ## Labeled Statements
 

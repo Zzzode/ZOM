@@ -5,6 +5,7 @@
 
 #include "compiler/ast/tuple-projection.h"
 #include "compiler/checker/facts/dispatch-facts.h"
+#include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
 #include "compiler/hir/hir-graph.h"
@@ -21,7 +22,6 @@ using type::semantic::PrimitiveKind;
 
 bool identityDispatch(const checker::dispatch::DispatchFact& plan, identity::SemanticTypeId type) {
   return plan.successType == type && plan.resultType == type && plan.raises == zc::none &&
-         plan.substitutions == zc::none && plan.witnesses == zc::none &&
          plan.resultTransform.variant().is<checker::dispatch::IdentityResultTransform>();
 }
 
@@ -29,6 +29,7 @@ zc::Maybe<PrimitiveOperation> primitiveOperation(const checker::dispatch::Dispat
                                                  identity::SemanticTypeId type, size_t arguments) {
   const auto& target = plan.target.variant();
   if (!identityDispatch(plan, type) || plan.receiver != zc::none ||
+      plan.substitutions != zc::none || plan.witnesses != zc::none ||
       plan.arguments.size() != arguments || !target.is<checker::dispatch::PrimitiveTarget>()) {
     return zc::none;
   }
@@ -76,13 +77,19 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
     const auto access = static_cast<ast::MemberAccessKind>(
         tree.node(source).payload.words[ast::kMemberExpressionAccessWord]);
     if (access == ast::MemberAccessKind::Qualified) return enumValue(source, type);
+    if (checked.members().entryFor(source) == zc::none) {
+      const auto length = staticLength(source, type);
+      if (length.isValid()) return length;
+    }
   }
   if (kind == SyntaxKind::IdentExpr || kind == SyntaxKind::ThisExpr ||
       kind == SyntaxKind::MemberExpression) {
     return placeExpression(source);
   }
   if (!supportsValueType(type)) return {};
-  if (isScalarLiteral(kind)) return literal(source, type);
+  if (isScalarLiteral(kind) || checker::scalar_literal::isUnitValueLiteral(tree.node(source))) {
+    return literal(source, type);
+  }
   switch (kind) {
     case SyntaxKind::FunctionExpression:
     case SyntaxKind::LambdaExpression:
@@ -91,6 +98,25 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
       return binary(source, type);
     case SyntaxKind::UnaryExpression:
       return unary(source, type);
+    case SyntaxKind::PostfixExpression:
+      return updateValue(source, type);
+    case SyntaxKind::CastExpression: {
+      const auto entry = checked.casts().entryFor(source);
+      if (entry == zc::none) return {};
+      const auto& conversion = ZC_ASSERT_NONNULL(entry).value;
+      if (conversion.mode != checker::checked::CastMode::Guaranteed || conversion.result != type ||
+          conversion.target != type) {
+        return {};
+      }
+      if (conversion.kind == checker::checked::CastKind::IntegerWiden &&
+          conversion.source == type) {
+        return expression(child(source, ast::kCastExpressionExprWord));
+      }
+      ZC_IF_SOME(value, context.lowerLiteralFloatCast(source, type)) {
+        return constant(source, type, zc::mv(value), span(source));
+      }
+      return {};
+    }
     case SyntaxKind::ConditionalExpr:
       return conditional(source, type);
     case SyntaxKind::MatchExpr:
@@ -130,6 +156,22 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::literal(ast::NodeId source,
   return {};
 }
 
+HirNodeId HirBuildContext::RecursiveBodyBuilder::staticLength(ast::NodeId source,
+                                                              identity::SemanticTypeId type) {
+  const auto object = child(source, ast::kMemberExpressionObjectWord);
+  const auto binding = resolvedOwnerLocal(bindingsMetadata, object);
+  if (binding == zc::none) return {};
+  const auto value = local(ZC_ASSERT_NONNULL(binding));
+  if (value == zc::none || !ZC_ASSERT_NONNULL(value).declarator) return {};
+  const auto declaration = ZC_ASSERT_NONNULL(value).declarator;
+  const auto pattern = child(declaration, ast::kVariableDeclaratorPatternWord);
+  const auto initializer = child(declaration, ast::kVariableDeclaratorInitWord);
+  ZC_IF_SOME(length, context.lowerStaticLength(source, pattern, initializer, type)) {
+    return constant(source, type, zc::mv(length), span(source));
+  }
+  return {};
+}
+
 HirNodeId HirBuildContext::RecursiveBodyBuilder::binary(ast::NodeId source,
                                                         identity::SemanticTypeId type) {
   const auto leftSource = child(source, ast::kBinaryExprLhsWord);
@@ -139,8 +181,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::binary(ast::NodeId source,
   if (plan == zc::none || !operandType.isValid() || nodeType(rightSource) != operandType) {
     return {};
   }
-  // String equality requires byte comparison in the native backend.
-  if (primitiveKindOf(context.checkedTypes, operandType) == PrimitiveKind::Str) return {};
+  if (primitiveKindOf(context.checkedTypes, operandType) == PrimitiveKind::Str) {
+    ZC_IF_SOME(value, context.lowerLiteralConcatenation(source, type)) {
+      return constant(source, type, zc::mv(value), span(source));
+    }
+    return {};
+  }
   const auto operation = primitiveOperation(ZC_ASSERT_NONNULL(plan), type, 2);
   if (operation == zc::none) return {};
   const auto op = ZC_ASSERT_NONNULL(operation);
@@ -164,6 +210,9 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::unary(ast::NodeId source,
   const auto operandSource = child(source, ast::kUnaryExpressionOperandWord);
   switch (static_cast<ast::UnaryOperatorKind>(
       tree.node(source).payload.words[ast::kUnaryExpressionOpWord])) {
+    case ast::UnaryOperatorKind::PreIncrement:
+    case ast::UnaryOperatorKind::PreDecrement:
+      return updateValue(source, type);
     case ast::UnaryOperatorKind::Deref:
       return dereference(source, operandSource, type);
     case ast::UnaryOperatorKind::Ref:
@@ -235,7 +284,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::aggregate(ast::NodeId source,
   if (kind.is<checker::checked::ArrayAggregate>()) return arrayAggregate(source, aggregate);
   if (!kind.is<checker::checked::NominalAggregate>()) return {};
   const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
-  if (!hasDefinitionKind(definition, identity::DefinitionKind::Struct)) return {};
+  if (!hasDefinitionKind(definition, identity::DefinitionKind::Struct) &&
+      !hasDefinitionKind(definition, identity::DefinitionKind::Class)) {
+    return {};
+  }
 
   const auto node = output.allocNode(source);
   zc::Vector<HirEvaluatedAggregateElement> elements;
@@ -297,6 +349,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   }
   const auto& invocation = ZC_ASSERT_NONNULL(typed).value.invocation;
   const auto& plan = ZC_ASSERT_NONNULL(dispatched);
+  if (invocation.successType != type || invocation.resultType != type ||
+      invocation.raises != zc::none || invocation.substitutions != plan.substitutions ||
+      invocation.witnesses != plan.witnesses ||
+      (invocation.substitutions == zc::none) != (invocation.witnesses == zc::none)) {
+    return {};
+  }
   const auto& selected = invocation.selected.variant();
   const auto& target = plan.target.variant();
   if (target.is<checker::dispatch::IndirectTarget>() &&
@@ -307,10 +365,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
       selected.is<checker::checked::DirectCallable>()) {
     const auto callee = target.get<checker::dispatch::DirectTarget>().callee;
     if (callee != selected.get<checker::checked::DirectCallable>().callee ||
-        invocation.receiver != zc::none || plan.receiver != zc::none) {
+        invocation.receiver != zc::none || invocation.receiverMode != zc::none ||
+        invocation.receiverAdjustment != zc::none || plan.receiver != zc::none) {
       return {};
     }
     if (context.bound.definitions().closureDefinition(callee) != zc::none) {
+      if (invocation.substitutions != zc::none) return {};
       return closureCall(source, callee, invocation, plan);
     }
     const auto node = output.allocNode(source);
@@ -324,10 +384,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
       }
     }
     output.add(HirDirectCallExpression{node, callee, invocation.calleeType, type, zc::mv(arguments),
-                                       zc::none, zc::none, span(source)});
+                                       invocation.substitutions, invocation.witnesses,
+                                       span(source)});
     return node;
   }
 
+  if (invocation.substitutions != zc::none) return {};
   const auto node = output.allocNode(source);
   zc::Vector<HirDirectCallArgument> arguments;
   identity::DefId callee;
@@ -383,11 +445,15 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::scopeExpression(ast::NodeId sou
     tail = tree.blockTailExpression(body);
   } else if (items.size() != 0) {
     const auto last = unwrapStatement(items.back());
-    if (tree.contains(last) && tree.node(last).kind == SyntaxKind::ExpressionStatement)
-      tail = child(last, ast::kExpressionStatementExpressionWord);
+    if (tree.contains(last) && tree.node(last).kind == SyntaxKind::ExpressionStatement) {
+      const auto expression = child(last, ast::kExpressionStatementExpressionWord);
+      if (tree.contains(expression) && tree.node(expression).kind != SyntaxKind::AssignmentExpr) {
+        tail = expression;
+      }
+    }
   }
   if (tail ? nodeType(tail) != type
-           : !isUnsafe || primitiveKindOf(context.checkedTypes, type) != PrimitiveKind::Unit) {
+           : primitiveKindOf(context.checkedTypes, type) != PrimitiveKind::Unit) {
     return {};
   }
   const auto node = output.allocNode(source);
@@ -418,6 +484,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::scopeExpression(ast::NodeId sou
   if (isUnsafe) {
     output.add(HirUnsafeBlockExpression{node, value, type, span(source), zc::mv(statements)});
   } else {
+    if (!value.isValid()) value = constant({}, type, CanonicalConstValue::unit(), span(source));
     output.add(HirScopeExpression{node, zc::mv(statements), value, type, span(source)});
   }
   return node;
@@ -426,7 +493,6 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::scopeExpression(ast::NodeId sou
 HirNodeId HirBuildContext::RecursiveBodyBuilder::unsafeStatement(ast::NodeId source) {
   const auto body = child(source, ast::kUnsafeBlockExprBodyWord);
   if (!tree.contains(body) || tree.node(body).kind != SyntaxKind::BlockStmt) return {};
-  if (tree.blockTailExpression(body)) return scopeExpression(source, nodeType(source), true);
   const auto node = output.allocNode(source);
   StatementList statements;
   for (auto item : blockItems(body)) {

@@ -67,8 +67,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::forIn(ast::NodeId source) {
   if (pattern == zc::none) return {};
 
   activeControlTargets.add(source);
+  ++loopDepth;
   const auto bodySource = child(source, ast::kForInStatementBodyWord);
   const auto body = scopeStatement(bodySource, bodySource);
+  --loopDepth;
   activeControlTargets.removeLast();
   if (!body.isValid()) return {};
   output.add(HirForInStatement{node, collection, arrayType, indexType, boolType,

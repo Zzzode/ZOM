@@ -59,13 +59,8 @@ enum HirPool : uint64_t {
   LocalField = poolBit(HirNodeKind::LocalFieldProjection),
   ParameterField = poolBit(HirNodeKind::ParameterFieldProjection),
   ParameterWrite = poolBit(HirNodeKind::ParameterFieldWrite),
-  RawPointerWrite = poolBit(HirNodeKind::RawPointerWrite),
   ParameterReference = poolBit(HirNodeKind::ParameterReference),
-  ParameterReborrow = poolBit(HirNodeKind::ParameterReborrow),
-  LocalBorrow = poolBit(HirNodeKind::LocalBorrow),
   Call = poolBit(HirNodeKind::DirectCall),
-  ClosureAddress = poolBit(HirNodeKind::ClosureAddress),
-  IndirectCall = poolBit(HirNodeKind::IndirectCall),
   ReceiverCall = poolBit(HirNodeKind::ReceiverCall),
   TaskSpawn = poolBit(HirNodeKind::TaskSpawn),
   TaskJoin = poolBit(HirNodeKind::TaskJoin),
@@ -98,23 +93,23 @@ enum HirPool : uint64_t {
   ClosureEnvironment = poolBit(HirNodeKind::ClosureEnvironment),
   ClosureCall = poolBit(HirNodeKind::ClosureCall),
   PlaceWrite = poolBit(HirNodeKind::PlaceWrite),
+  Discard = poolBit(HirNodeKind::DiscardStatement),
 };
 
 constexpr uint64_t kExpression =
-    Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference |
-    ParameterReborrow | LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
-    TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex |
-    DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection | TupleAggregate |
-    TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall | ArrayAggregate |
-    MatchExpression | ClosureEnvironment | ClosureCall;
+    Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference | Call |
+    ReceiverCall | TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression |
+    LocalIndex | DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection |
+    TupleAggregate | TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall |
+    ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection |
                             TupleProjection;
 constexpr uint64_t kStatement =
-    Block | Return | Local | LocalWrite | ParameterWrite | RawPointerWrite | Call | IndirectCall |
-    ReceiverCall | UnsafeBlock | Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
-    UnsafeStatement | DereferenceWrite | EnumConstruction | FunctionValueCall | MatchStatement |
-    ForInStatement | ClosureCall | PlaceWrite;
+    Block | Return | Local | LocalWrite | ParameterWrite | Call | ReceiverCall | UnsafeBlock |
+    Loop | ConditionalWrite | ScopeStatement | If | LoopJump | UnsafeStatement | DereferenceWrite |
+    EnumConstruction | FunctionValueCall | MatchStatement | ForInStatement | ClosureCall |
+    PlaceWrite | Discard;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 

@@ -454,17 +454,11 @@ fn exercise(enabled: bool) -> i32 {
       flow);
 }
 
-ZC_TEST("Loop admission requires a supported header effect and a structured jump target") {
+ZC_TEST("Loop admission accepts discarded initializer values and requires structured targets") {
   constexpr auto flow = DiagID::ControlFlowSemanticsUnavailable;
-  mir::MirPipelineProbe header(
+  const mir::MirPipelineFixture header(
       "fn exercise() -> i32 { mut x: i32 = 0; for (4; x < 2; ++x) { x += 1; } return x; }"_zc);
-  ZC_REQUIRE(header.parsed());
-  ZC_REQUIRE(header.bound());
-  ZC_EXPECT(!header.checked());
-  ZC_EXPECT(header.incidentCount() == 0);
-  ZC_EXPECT(header.hirModuleCount() == 0);
-  ZC_EXPECT(header.diagnosticCount(flow) == 1);
-  ZC_EXPECT(header.diagnosticCount(DiagID::ExpressionStatementSemanticsUnavailable) == 1);
+  ZC_EXPECT(header.builtMir().functions().size() == 1);
 
   expectSurfaceRejection("fn exercise() { outer: { break outer; } }"_zc, flow, 2);
   const mir::MirPipelineFixture arrayLoop(
@@ -472,20 +466,60 @@ ZC_TEST("Loop admission requires a supported header effect and a structured jump
   ZC_EXPECT(arrayLoop.builtMir().functions().size() == 1);
 }
 
-ZC_TEST("Discarded expression statements require an admitted call target and arguments") {
-  constexpr auto effect = DiagID::ExpressionStatementSemanticsUnavailable;
+ZC_TEST("Discarded expressions allow checked values and preserve call capability diagnostics") {
   const mir::MirPipelineFixture sharedReference(
       "fn consume(x: &i32) {} fn exercise(value: i32) { consume(&value); }"_zc);
   ZC_EXPECT(sharedReference.builtMir().functions().size() == 2);
   const mir::MirPipelineFixture callback("fn exercise(fun: fn() -> i32) { fun(); }"_zc);
   ZC_EXPECT(callback.builtMir().functions().size() == 1);
-  expectSurfaceRejection("fn consume() {} fn exercise() { let f = fn() { consume(); }; }"_zc,
-                         effect);
-  expectSurfaceRejection("enum Choice { Empty } fn exercise() { Choice::Empty(); }"_zc, effect);
-  expectSurfaceRejection("fn consume<T>(value: T) {} fn exercise() { consume(1); }"_zc, effect);
+  const mir::MirPipelineFixture nestedUnit(R"zom(
+fn consume() -> () {}
+fn exercise() {
+  let f = fn() { consume(); };
+  let g = fn() -> () { return (); };
+  f();
+  g();
+  ();
+  (2, false);
+  1 + 2;
+}
+)zom"_zc);
+  ZC_EXPECT(nestedUnit.builtMir().functions().size() == 4);
+  const mir::MirPipelineFixture genericCalls(R"zom(
+fn identity<T>(value: T) -> T { return value; }
+fn exercise() {
+  identity(42);
+  identity<i32>(43);
+}
+)zom"_zc);
+  const auto& hir = genericCalls.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(hir.calls().size() == 2);
+  ZC_EXPECT(hir.calls()[0].callee == hir.calls()[1].callee);
+  ZC_EXPECT(hir.calls()[0].substitution != zc::none);
+  ZC_EXPECT(hir.calls()[1].substitution != zc::none);
+  ZC_EXPECT(genericCalls.builtMir().functions().size() == 2);
+
+  const zc::StringPtr methodName[] = {"Empty"_zc};
+  expectSurfaceRejection("enum Choice { Empty } fn exercise() { Choice::Empty(); }"_zc,
+                         DiagID::MethodCallSemanticsUnavailable, 1, zc::arrayPtr(methodName));
 }
 
 ZC_TEST("Void return admission respects the callable signature and module surface") {
+  const mir::MirPipelineFixture unitCallables(R"zom(
+alias Finished = ();
+fn observe() {}
+fn finish<T>(value: T) -> () {
+  observe();
+  return;
+}
+fn exercise() {
+  let close = fn() -> Finished { return; };
+  finish(42);
+  close();
+}
+)zom"_zc);
+  ZC_EXPECT(unitCallables.builtMir().functions().size() == 4);
+
   constexpr auto voidReturn = DiagID::VoidReturnSemanticsUnavailable;
   expectSurfaceRejection("fn exercise(value: i32 | bool) { return; }"_zc, voidReturn);
   expectSurfaceRejection("fn exercise(enabled: bool) { while (enabled) { return 1; } }"_zc,
@@ -499,6 +533,59 @@ ZC_TEST("Void return admission respects the callable signature and module surfac
   ZC_EXPECT(module.hirModuleCount() == 0);
   ZC_EXPECT(module.diagnosticCount(voidReturn) == 1);
   ZC_EXPECT(module.diagnosticCount(DiagID::ExpressionStatementSemanticsUnavailable) == 1);
+}
+
+ZC_TEST("Non-Unit function and closure fallthrough diagnose the missing value") {
+  constexpr auto mismatch = DiagID::TypeCheckerTypeMismatch;
+  const zc::StringPtr expected[] = {"i32"_zc, "unit"_zc};
+  expectSurfaceRejection("fn answer() -> i32 {}"_zc, mismatch, 1, zc::arrayPtr(expected));
+  expectSurfaceRejection("fn answer(flag: bool) -> i32 { if (flag) { return 42; } }"_zc, mismatch,
+                         1, zc::arrayPtr(expected));
+  expectSurfaceRejection("fn answer() { let missing = fn() -> i32 {}; }"_zc, mismatch, 1,
+                         zc::arrayPtr(expected));
+  expectSurfaceRejection(R"zom(
+fn answer(flag: bool) -> i32 {
+  match (flag) {
+    when true => return 42;
+    when false => {}
+  }
+}
+)zom"_zc,
+                         mismatch, 1, zc::arrayPtr(expected));
+}
+
+ZC_TEST("Non-Unit return reachability follows initializers and loop exits") {
+  const mir::MirPipelineFixture returns(R"zom(
+fn answer(flag: bool) -> i32 {
+  do { if (flag) { return 40; } else { return 42; } } while (flag);
+}
+fn inLoop() -> i32 {
+  while (true) { return 42; }
+}
+fn inInitializer() -> i32 {
+  let value = scope { return 42; };
+}
+fn inOperand() -> i32 {
+  1 + scope { return 42; 0 };
+}
+)zom"_zc);
+  ZC_EXPECT(returns.builtMir().functions().size() == 4);
+
+  constexpr auto mismatch = DiagID::TypeCheckerTypeMismatch;
+  expectSurfaceRejection(R"zom(
+fn answer(flag: bool) -> i32 {
+  do { if (flag) { continue; } return 42; } while (flag);
+}
+)zom"_zc,
+                         mismatch);
+  expectSurfaceRejection(R"zom(
+fn answer(flag: bool) -> i32 {
+  outer: for (;;) {
+    for (;;) { if (flag) { break outer; } else { return 42; } }
+  }
+}
+)zom"_zc,
+                         mismatch);
 }
 
 }  // namespace

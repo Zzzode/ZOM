@@ -71,6 +71,7 @@ private:
 
   bool statement(HirNodeId node);
   bool statementList(zc::ArrayPtr<const HirNodeId> statements);
+  bool discard(const hir::HirDiscardStatement& statement);
   bool binding(const hir::HirLocalBinding& binding);
   bool dereferenceWrite(const hir::HirDereferenceWriteStatement& write);
   bool scoped(zc::ArrayPtr<const HirNodeId> statements, CompactSpan source,
@@ -136,7 +137,6 @@ private:
   bool unwrap(const hir::HirReturnStatement& value);
   bool directCall(const hir::HirDirectCallExpression& call, MirPlace destination);
   bool receiverCall(const hir::HirReceiverCallExpression& call, MirPlace destination);
-  bool indirectCall(const hir::HirIndirectCallExpression& call, MirPlace destination);
   bool functionValueCall(const hir::HirFunctionValueCallExpression& call, MirPlace destination);
   bool enterClosureEnvironment();
   bool closureEnvironment(const hir::HirClosureEnvironmentExpression& environment,
@@ -167,7 +167,6 @@ private:
   zc::HashMap<uint32_t, MirPlace> guardAliases;
   zc::Maybe<CompactSpan> guardSpan;
   zc::HashMap<uint32_t, bool> expressionEffects;
-  zc::HashSet<uint32_t> closureCarriers;
   zc::HashSet<uint32_t> closureEnvironmentLocals;
   zc::Maybe<MirPlace> ownedClosureEnvironment;
   bool closureBody = false;

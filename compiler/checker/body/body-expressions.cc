@@ -223,6 +223,8 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
                                              TypeHint& producedType) {
   if (site.production == BodyProductionKind::Unsupported)
     return checkUnsupported(site, producedType);
+  if (site.production == BodyProductionKind::ScalarLiteral)
+    return checkLiteral(site, expectedType, producedType);
   switch (syntaxTree.node(site.node).kind) {
     case ast::SyntaxKind::IdentExpr:
       return checkIdentifierReference(site, producedType);
@@ -312,9 +314,6 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
     case ast::SyntaxKind::ScopeExpression:
       return checkScopeValue(site, producedType);
     default:
-      if (isScalarLiteral(syntaxTree.node(site.node).kind)) {
-        return checkLiteral(site, expectedType, producedType);
-      }
       return rejectUnsupported(site);
   }
 }

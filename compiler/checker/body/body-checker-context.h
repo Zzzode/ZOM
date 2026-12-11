@@ -1482,6 +1482,7 @@ private:
   CheckOutcome checkLiteral(const BodyProductionSite& site, TypeHint expectedType,
                             TypeHint& producedType);
   CheckOutcome checkReturn(const BodyProductionSite& site, const TypeHint& producedType);
+  CheckOutcome checkReturnPaths();
   CheckOutcome checkWrite(const BodyProductionSite& site, const TypeHint& producedType);
   zc::Maybe<CheckOutcome> checkDynErase(const BodyProductionSite& diagnosticSite,
                                         ast::NodeId source, identity::SemanticTypeId concrete,

@@ -9,7 +9,6 @@
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-graph.h"
 #include "compiler/type/semantic-type-data.h"
-#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::hir::detail {
 
@@ -94,8 +93,8 @@ HirFactCollection HirBuildContext::RecursiveBodyBuilder::build() {
   const auto declaration = output.allocNode(function.sourceNode);
   HirNodeId body;
   if (supportsValueType(function.resultType) && prepareClosure()) {
-    body = function.closureExpressionBody ? closureExpressionBody(function.closureExpressionBody)
-                                          : block(function.bodyNode);
+    const auto expression = function.shape.get<PendingRecursiveBody>().expression;
+    body = expression ? closureExpressionBody(expression) : block(function.bodyNode);
   }
   if (!body.isValid()) {
     return rejectHirCapability<HirModuleCandidate>(
@@ -176,11 +175,15 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
     return kind != PrimitiveKind::Never && kind != PrimitiveKind::Any &&
            kind != PrimitiveKind::Null;
   }
+  if (data.is<type::semantic::TypeParameterTypeData>()) {
+    return context.registries.genericParameter(
+               data.get<type::semantic::TypeParameterTypeData>().parameter) != zc::none;
+  }
   if (data.is<type::semantic::NominalTypeData>()) {
     const auto& nominal = data.get<type::semantic::NominalTypeData>();
-    return !type::semantic::containsOpenType(context.checkedTypes, type) &&
-           (hasDefinitionKind(nominal.definition, identity::DefinitionKind::Struct) ||
-            hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum));
+    return hasDefinitionKind(nominal.definition, identity::DefinitionKind::Struct) ||
+           hasDefinitionKind(nominal.definition, identity::DefinitionKind::Class) ||
+           hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum);
   }
   if (data.is<type::semantic::TupleTypeData>()) {
     for (const auto element : data.get<type::semantic::TupleTypeData>().elements) {
@@ -279,13 +282,16 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
   for (const auto declarator : tree.list(declarators)) {
     const auto pattern = child(declarator, ast::kVariableDeclaratorPatternWord);
     const auto initializer = child(declarator, ast::kVariableDeclaratorInitWord);
-    if (!tree.contains(pattern) || tree.node(pattern).kind != SyntaxKind::IdentifierPattern) {
-      return false;
-    }
-    const auto binding = ownerLocalBindingForPattern(context.bound.definitions(), pattern, tree);
-    if (binding == zc::none) return false;
+    if (!tree.contains(pattern)) return false;
     const bool mutableBinding =
         forInitializer || declarationKind == ast::BindingDeclarationKind::Mut;
+    if (tree.node(pattern).kind == SyntaxKind::TuplePattern) {
+      if (!tupleBindings(pattern, initializer, mutableBinding, statements)) return false;
+      continue;
+    }
+    if (tree.node(pattern).kind != SyntaxKind::IdentifierPattern) return false;
+    const auto binding = ownerLocalBindingForPattern(context.bound.definitions(), pattern, tree);
+    if (binding == zc::none) return false;
     if (initializer && context.closureEnvironments.size() != 0) {
       ZC_IF_SOME(lowered, appendCapturingBinding(ZC_ASSERT_NONNULL(binding), pattern, initializer,
                                                  mutableBinding, statements)) {
@@ -302,7 +308,8 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
       ZC_IF_SOME(referenced, types.find(ZC_ASSERT_NONNULL(binding).index())) { type = referenced; }
     }
     if (!supportsValueType(type) ||
-        (!initializer && declarationKind != ast::BindingDeclarationKind::Mut) ||
+        (!initializer && declarationKind != ast::BindingDeclarationKind::Mut &&
+         declarationKind != ast::BindingDeclarationKind::Let) ||
         (initializer && (nodeType(initializer) != type ||
                          checked.coercions().entryFor(initializer) != zc::none))) {
       return false;
@@ -318,7 +325,7 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
       valueSpan = span(initializer);
     }
     const auto id = ZC_ASSERT_NONNULL(binding);
-    locals.insert(id.index(), Local{localId, type, mutableBinding});
+    locals.insert(id.index(), Local{localId, type, mutableBinding, declarator});
     const auto& moved = ZC_ASSERT_NONNULL(context.recursiveBodyIndex).moveCapturedBindings;
     output.add(HirLocalBinding{node,
                                localId,
@@ -401,6 +408,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::loop(ast::NodeId source) {
       ZC_IF_SOME(value, literal.value.literal.booleanValue()) { unconditional = value; }
     }
   }
+  ++loopDepth;
   const auto condition = unconditional ? HirNodeId{} : expression(parts.condition);
   if (!unconditional && !condition.isValid()) return {};
   activeControlTargets.add(source);
@@ -408,11 +416,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::loop(ast::NodeId source) {
   activeControlTargets.removeLast();
   if (!body.isValid()) return {};
   HirNodeId update;
-  if (parts.update) {
-    update = tree.node(parts.update).kind == SyntaxKind::CallExpression
-                 ? call(parts.update, nodeType(parts.update))
-                 : write(parts.update);
-  }
+  if (parts.update) update = effect(parts.update);
+  --loopDepth;
   if (parts.update && !update.isValid()) return {};
   StatementList bodyStatements;
   bodyStatements.add(body);
@@ -491,20 +496,43 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::returnStatement(ast::NodeId sou
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::effect(ast::NodeId source) {
   if (!tree.contains(source)) return {};
-  switch (tree.node(source).kind) {
+  const auto& syntax = tree.node(source);
+  switch (syntax.kind) {
     case SyntaxKind::AssignmentExpr:
-    case SyntaxKind::UnaryExpression:
     case SyntaxKind::PostfixExpression:
       return write(source);
-    case SyntaxKind::ScopeExpression:
-      return scopeStatement(source, child(source, ast::kScopeExpressionBodyWord));
-    case SyntaxKind::UnsafeBlockExpr:
-      return unsafeStatement(source);
+    case SyntaxKind::UnaryExpression: {
+      const auto op =
+          static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
+      if (op == ast::UnaryOperatorKind::PreIncrement ||
+          op == ast::UnaryOperatorKind::PreDecrement) {
+        return write(source);
+      }
+      break;
+    }
+    case SyntaxKind::ScopeExpression: {
+      const auto body = child(source, ast::kScopeExpressionBodyWord);
+      if (!tree.blockTailExpression(body)) return scopeStatement(source, body);
+      break;
+    }
+    case SyntaxKind::UnsafeBlockExpr: {
+      const auto body = child(source, ast::kUnsafeBlockExprBodyWord);
+      if (!tree.blockTailExpression(body)) return unsafeStatement(source);
+      break;
+    }
     case SyntaxKind::CallExpression:
-      return call(source, nodeType(source));
+      if (primitiveKindOf(context.checkedTypes, nodeType(source)) == PrimitiveKind::Unit) {
+        return call(source, nodeType(source));
+      }
+      break;
     default:
-      return {};
+      break;
   }
+  const auto node = output.allocNode(source);
+  const auto value = expression(source);
+  if (!value.isValid()) return {};
+  output.add(HirDiscardStatement{node, value, span(source)});
+  return node;
 }
 
 }  // namespace zomlang::compiler::hir::detail

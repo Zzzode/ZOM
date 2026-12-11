@@ -25,6 +25,7 @@ private:
     HirLocalId id;
     identity::SemanticTypeId type;
     bool mutableBinding;
+    ast::NodeId declarator{};
   };
 
   // The checked projections this HIR can name directly are a field on a local
@@ -60,6 +61,8 @@ private:
 
   bool appendStatement(ast::NodeId source, StatementList& statements);
   bool bindings(ast::NodeId source, StatementList& statements);
+  bool tupleBindings(ast::NodeId pattern, ast::NodeId initializer, bool mutableBinding,
+                     StatementList& statements);
   HirNodeId block(ast::NodeId source);
   HirNodeId scopeStatement(ast::NodeId source, ast::NodeId body);
   HirNodeId ifStatement(ast::NodeId source);
@@ -82,10 +85,12 @@ private:
   HirNodeId closureExpressionBody(ast::NodeId source);
   HirNodeId effect(ast::NodeId source);
   HirNodeId write(ast::NodeId source);
+  HirNodeId updateValue(ast::NodeId source, identity::SemanticTypeId type);
   zc::Maybe<IndirectWriteTarget> indirectWriteTarget(ast::NodeId source) const;
 
   HirNodeId expression(ast::NodeId source);
   HirNodeId literal(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId staticLength(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId constant(ast::NodeId source, identity::SemanticTypeId type,
                      checker::checked::CanonicalConstValue value, ir::CompactSpan span);
   HirNodeId binary(ast::NodeId source, identity::SemanticTypeId type);
@@ -130,7 +135,7 @@ private:
   zc::Maybe<const HirParameter&> parameter(identity::CallableParameterId id) const;
   zc::Maybe<Place> place(ast::NodeId source) const;
   HirNodeId readPlace(ast::NodeId source, const Place& place, HirNodeId loweredIndex = {});
-  HirNodeId cachedIndex(const Local& cache, ir::CompactSpan sourceSpan);
+  HirNodeId temporaryReference(const Local& temporary, ir::CompactSpan sourceSpan);
   bool appendArguments(const checker::checked::CheckedCallEnvelope& invocation,
                        const checker::dispatch::DispatchFact& plan,
                        zc::Vector<HirDirectCallArgument>& arguments);
@@ -142,6 +147,8 @@ private:
   const binder::ImmutableBindingMetadata& bindingsMetadata;
   const checker::checked::VerifiedCheckedFacts& checked;
   zc::HashMap<uint32_t, Local> locals;
+  zc::HashSet<uint32_t> writtenLocals;
+  zc::HashMap<uint32_t, zc::HashSet<identity::DefId>> writtenFields;
   struct ClosureLocal final {
     identity::DefId closure;
     HirLocalId environment;
@@ -151,6 +158,7 @@ private:
   zc::Maybe<const ClosureEnvironment&> environment;
   zc::Maybe<identity::DefId> closureDispatchOwner;
   zc::Vector<ast::NodeId> activeControlTargets;
+  size_t loopDepth = 0;
   uint32_t nextLocal = 1;
 };
 

@@ -23,14 +23,14 @@ namespace zomlang::compiler::checker::body::detail {
 
 /// \brief Carrier set admitted by the RFC 0056 monomorphization slices.
 ///
-/// i32 and bool are the stage-4 direct-return/initializer scalar carriers;
-/// i64 joins for the same emitted shapes because the LIR and LLVM rails derive
-/// every integer width from the semantic carrier.
-bool isMonoSliceCarrier(const type::semantic::TypeData& data) {
+/// Arguments use the admitted integer and Boolean carriers. A Unit result
+/// carries no value through the return convention.
+bool isMonoSliceCarrier(const type::semantic::TypeData& data, bool unitResult = false) {
   if (!data.is<type::semantic::PrimitiveTypeData>()) return false;
   const auto kind = data.get<type::semantic::PrimitiveTypeData>().kind;
   return kind == type::semantic::PrimitiveKind::I32 || kind == type::semantic::PrimitiveKind::I64 ||
-         kind == type::semantic::PrimitiveKind::Bool;
+         kind == type::semantic::PrimitiveKind::Bool ||
+         (unitResult && kind == type::semantic::PrimitiveKind::Unit);
 }
 
 zc::Maybe<const signature::CallableSignature&> sameModuleCallable(const BodyCheckingInput& input,
@@ -41,20 +41,6 @@ zc::Maybe<const signature::CallableSignature&> sameModuleCallable(const BodyChec
     return semanticSignature.payload.variant().get<signature::CallableSignature>();
   }
   return zc::none;
-}
-
-zc::Maybe<identity::DefId> returnValueOwner(const CheckerBoundModuleView& boundModule,
-                                            ast::NodeId value) {
-  const auto& tree = boundModule.tree();
-  const auto parent = tree.parentOf(value);
-  if (!tree.contains(parent)) { return zc::none; }
-  const auto& syntax = tree.node(parent);
-  if (syntax.kind != ast::SyntaxKind::ReturnStmt ||
-      ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]) != value) {
-    return zc::none;
-  }
-
-  return enclosingBodyOwner(boundModule, value);
 }
 
 zc::Maybe<identity::SemanticTypeId> callableParameterReferenceType(const BodyCheckingInput& input,
@@ -276,7 +262,8 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
   {
     const auto successData = lookupTypeData(input, successId);
     if (successData == zc::none) { return zc::none; }
-    if (!isMonoSliceCarrier(ZC_ASSERT_NONNULL(successData))) { carrierAdmitted = false; }
+    carrierAdmitted =
+        isMonoSliceCarrier(ZC_ASSERT_NONNULL(successData), /*unitResult=*/true) && carrierAdmitted;
   }
   zc::Maybe<identity::SemanticTypeId> substitutedRaises;
   ZC_IF_SOME(raisesType, callable.raises) {

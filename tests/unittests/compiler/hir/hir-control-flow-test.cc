@@ -11,6 +11,31 @@
 namespace zomlang::compiler::hir {
 namespace {
 
+ZC_TEST("Recursive HIR retains empty callable bodies and empty branch blocks") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn empty() -> unit {}
+fn branch(flag: bool) {
+  if (flag) {} else {}
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_EXPECT(module.returns().size() == 0);
+  size_t emptyBodies = 0;
+  for (const auto& function : module.functions()) {
+    const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+    if (body.statements.empty()) ++emptyBodies;
+  }
+  ZC_EXPECT(emptyBodies == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& branch = module.ifStatements()[0];
+  const auto& thenBlock = ZC_REQUIRE_NONNULL(module.blocks(branch.thenBlock));
+  const auto& elseBlock = ZC_REQUIRE_NONNULL(module.blocks(branch.elseBlock));
+  ZC_EXPECT(thenBlock.node != elseBlock.node);
+  ZC_EXPECT(thenBlock.statements.empty() && elseBlock.statements.empty());
+  ZC_EXPECT(thenBlock.sourceSpan != elseBlock.sourceSpan);
+}
+
 ZC_TEST("Recursive HIR retains lexical if arms, labeled jumps, and a Unit return") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn probe(keepGoing: bool, stop: bool) {

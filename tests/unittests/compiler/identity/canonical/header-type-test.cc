@@ -211,6 +211,13 @@ ZC_TEST("CanonicalHeaderTypeSyntax rejects invalid enums depth empty sets and em
                                                 zc::mv(emptyRaises)) == zc::none);
 }
 
+ZC_TEST("An empty tuple header has the predefined Unit encoding") {
+  auto unit = CanonicalHeaderTypeSyntax::tuple(zc::Vector<CanonicalHeaderTypeSyntax>{});
+  ZC_EXPECT(hasPredefinedKind(unit, PredefinedTypeKind::Unit));
+  expectRoundTrip(unit);
+  ZC_EXPECT(unit.encode().asPtr() == predefined(PredefinedTypeKind::Unit).encode().asPtr());
+}
+
 ZC_TEST("CanonicalHeaderTypeSyntax decoder rejects hostile tags counts booleans and depth") {
   const auto expectRejected = [](zc::StringPtr hex) {
     auto bytes = decodedBytes(hex);
@@ -219,6 +226,7 @@ ZC_TEST("CanonicalHeaderTypeSyntax decoder rejects hostile tags counts booleans 
   };
   expectRejected("ff"_zc);
   expectRejected("02ff"_zc);
+  expectRejected("0e0000000000000000"_zc);
   expectRejected("090201ff"_zc);
   expectRejected("0aff0201"_zc);
   expectRejected("0bff0201"_zc);

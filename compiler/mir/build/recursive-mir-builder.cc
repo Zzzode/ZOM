@@ -168,6 +168,8 @@ bool FunctionBuilder::statement(HirNodeId node) {
   switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
     case HirNodeKind::LocalBinding:
       return binding(ZC_ASSERT_NONNULL(module.locals(node)));
+    case HirNodeKind::DiscardStatement:
+      return discard(ZC_ASSERT_NONNULL(module.discards(node)));
     case HirNodeKind::PlaceWrite:
       return placeWrite(ZC_ASSERT_NONNULL(module.placeWrites(node)));
     case HirNodeKind::LocalWrite: {
@@ -198,21 +200,6 @@ bool FunctionBuilder::statement(HirNodeId node) {
       const auto& local = ZC_ASSERT_NONNULL(found);
       return into(write.value, field(localPlace(local.id, local.type), write.field, write.type),
                   MirInitializationKind::Overwrite, write.sourceSpan);
-    }
-    case HirNodeKind::RawPointerWrite: {
-      const auto& write = ZC_ASSERT_NONNULL(module.rawPointerWrites(node));
-      const auto found = parameter(write.parameter);
-      if (found == zc::none || declaration.writeUnsafeBlock == zc::none) return false;
-      const auto& local = ZC_ASSERT_NONNULL(found);
-      const auto& region =
-          ZC_ASSERT_NONNULL(module.unsafeBlocks(ZC_ASSERT_NONNULL(declaration.writeUnsafeBlock)));
-      const auto previous = enterUnsafe(region.sourceSpan);
-      auto step = MirProjection::dereference(local.type, write.type);
-      if (!into(write.value, project(localPlace(local.id, local.type), zc::mv(step)),
-                MirInitializationKind::Overwrite, write.sourceSpan))
-        return false;
-      leaveUnsafe(previous);
-      return true;
     }
     case HirNodeKind::DereferenceWrite:
       return dereferenceWrite(ZC_ASSERT_NONNULL(module.dereferenceWrites(node)));
@@ -284,6 +271,24 @@ bool FunctionBuilder::statementList(zc::ArrayPtr<const HirNodeId> statements) {
   for (auto child : statements) {
     if (!fallsThrough) break;
     if (!statement(child)) return false;
+  }
+  return true;
+}
+
+bool FunctionBuilder::discard(const hir::HirDiscardStatement& statement) {
+  const auto type = expressionType(statement.value);
+  if (!type.isValid()) return unsupported(statement.sourceSpan);
+  // The result belongs to this evaluation, including on each loop iteration.
+  const auto id = ctx.declareLocal(MirLocalKind::Temporary, type, scope, statement.sourceSpan);
+  ctx.appendStatement(MirStatement::storageLive(id, statement.sourceSpan));
+  auto destination = localPlace(id, type);
+  if (!into(statement.value, destination.clone(), MirInitializationKind::Initialize,
+            statement.sourceSpan)) {
+    return false;
+  }
+  if (fallsThrough) {
+    ctx.appendStatement(MirStatement::deinitialize(zc::mv(destination), statement.sourceSpan));
+    ctx.appendStatement(MirStatement::storageDead(id, statement.sourceSpan));
   }
   return true;
 }
@@ -557,12 +562,6 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::UnsafeBlock: {
       auto value = operand(node, type);
       if (value == zc::none) return !fallsThrough;
-      const auto& source = ZC_ASSERT_NONNULL(value);
-      if (source.kind() != MirOperandKind::Constant && source.place().projections().size() == 0 &&
-          destination.projections().size() == 0 &&
-          closureCarriers.contains(source.place().local().ordinal())) {
-        closureCarriers.insert(destination.local().ordinal());
-      }
       assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(value))), initialization,
              span);
       return true;
@@ -653,15 +652,6 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
              initialization, span);
       return true;
     }
-    case HirNodeKind::LocalBorrow: {
-      const auto& value = ZC_ASSERT_NONNULL(module.localBorrows(node));
-      auto local = localReference(value.local);
-      if (local == zc::none) return false;
-      return borrow(zc::mv(destination), zc::mv(ZC_ASSERT_NONNULL(local)),
-                    value.mutability == type::semantic::Mutability::Const ? MirBorrowKind::Shared
-                                                                          : MirBorrowKind::Mutable,
-                    span);
-    }
     case HirNodeKind::Borrow: {
       const auto& value = ZC_ASSERT_NONNULL(module.borrows(node));
       auto source = place(value.place);
@@ -678,25 +668,6 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
       auto reference = read(zc::mv(fresh));
       if (reference == zc::none) return false;
       assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(reference))),
-             initialization, span);
-      return true;
-    }
-    case HirNodeKind::ParameterReborrow: {
-      const auto& value = ZC_ASSERT_NONNULL(module.parameterReborrows(node));
-      auto local = parameter(value.parameter);
-      ZC_IF_SOME(alias, value.sourceAlias) { local = locals.find(alias.ordinal()); }
-      if (local == zc::none) return false;
-      auto source = localPlace(ZC_ASSERT_NONNULL(local).id, value.sourceType);
-      return borrow(zc::mv(destination),
-                    project(source, MirProjection::dereference(value.sourceType, value.type)),
-                    value.mutability == type::semantic::Mutability::Const ? MirBorrowKind::Shared
-                                                                          : MirBorrowKind::Mutable,
-                    span);
-    }
-    case HirNodeKind::ClosureAddress: {
-      const auto& value = ZC_ASSERT_NONNULL(module.closureAddresses(node));
-      closureCarriers.insert(destination.local().ordinal());
-      assign(zc::mv(destination), MirRvalue::functionAddress(value.closure, value.functionType),
              initialization, span);
       return true;
     }
@@ -730,8 +701,6 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
       }
       return receiverCall(ZC_ASSERT_NONNULL(module.receiverCalls(node)), zc::mv(destination));
     }
-    case HirNodeKind::IndirectCall:
-      return indirectCall(ZC_ASSERT_NONNULL(module.indirectCalls(node)), zc::mv(destination));
     case HirNodeKind::TaskSpawn: {
       const auto& spawn = ZC_ASSERT_NONNULL(module.taskSpawns(node));
       auto argument = operand(spawn.argument);

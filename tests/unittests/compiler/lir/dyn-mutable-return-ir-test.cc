@@ -353,14 +353,6 @@ impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
   return drawn.draw();
 }
 )zom"_zc,
-      R"zom(fn replace(first: First, replacement: Second) -> i32 {
-  let other = First { tag: 1 };
-  mut drawn: dyn Drawable = first;
-  other.draw();
-  drawn = replacement;
-  return drawn.draw();
-}
-)zom"_zc,
       R"zom(fn replace(replacement: Second) -> i32 {
   mut state: i32 = 5;
   mut drawn: dyn Drawable = First { tag: 13 };
@@ -375,15 +367,40 @@ impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
   return drawn.draw();
 }
 )zom"_zc,
-      R"zom(fn replace(current: First, replacement: Second) {
-  mut drawn: dyn Drawable = current;
-  drawn = replacement;
-}
-)zom"_zc,
   };
   for (const auto body : bodies) {
     expectRejected(zc::str(declarations, body), DiagID::FunctionBodySemanticsUnavailable);
   }
+}
+
+ZC_TEST("Discarded concrete calls and Unit fallthrough compose with dyn writes") {
+  const MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct First { tag: i32, }
+struct Second { tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return 17; } }
+impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
+fn replace(first: First, replacement: Second) {
+  let other = First { tag: 1 };
+  mut drawn: dyn Drawable = first;
+  other.draw();
+  drawn = replacement;
+}
+)zom"_zc);
+  const auto hir = fixture.sessionRef().getVerifiedHirModules();
+  ZC_REQUIRE(hir.size() == 1);
+  ZC_EXPECT(hir[0].discards().size() == 1);
+  const auto& built = builtFunction(fixture, "replace"_zc);
+  const auto counts = erasures(built);
+  ZC_EXPECT(counts.initializations == 1 && counts.overwrites == 1);
+  const auto module = lowerVerified(fixture);
+  const auto& function = loweredFunction(module, built);
+  const auto& call = terminator(function, TerminatorKind::Call);
+  const auto& after = targetBlock(function, call.callNormalTarget());
+  ZC_EXPECT(after.terminator().kind() == TerminatorKind::ReturnVoid);
+  ErasureSlots replacement;
+  collectErasureSlots(replacement, after);
+  ZC_EXPECT(replacement.tables.size() == 1);
 }
 
 ZC_TEST("Mutable existential writes handle closed generic, associated, and marker constraints") {

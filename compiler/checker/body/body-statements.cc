@@ -21,6 +21,20 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
+zc::Maybe<identity::DefId> returnValueOwner(const CheckerBoundModuleView& boundModule,
+                                            ast::NodeId value) {
+  const auto& tree = boundModule.tree();
+  const auto parent = tree.parentOf(value);
+  if (!tree.contains(parent)) { return zc::none; }
+  const auto& syntax = tree.node(parent);
+  if (syntax.kind != ast::SyntaxKind::ReturnStmt ||
+      ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]) != value) {
+    return zc::none;
+  }
+
+  return enclosingBodyOwner(boundModule, value);
+}
+
 CheckOutcome BodyCheckingContext::checkNode(ast::NodeId node) {
   if (!syntaxTree.contains(node) || checkedNodes.contains(node.value)) return {};
   if (isExpression(syntaxTree.node(node).kind)) { return checkExpr(node, expectedChild(node)); }

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
-#include "zc/core/debug.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/header-type.h"
+#include "zc/core/debug.h"
 
 namespace zomlang::compiler::identity {
 namespace {
@@ -153,7 +153,7 @@ zc::Maybe<CanonicalHeaderTypeSyntax> decodeObject(CanonicalDecoder& decoder,
 zc::Maybe<CanonicalHeaderTypeSyntax> decodeTuple(CanonicalDecoder& decoder,
                                                  uint32_t remainingDepth) {
   auto elements = decodeTypes(decoder, remainingDepth);
-  if (elements == zc::none) { return zc::none; }
+  if (elements == zc::none || ZC_ASSERT_NONNULL(elements).empty()) { return zc::none; }
   return CanonicalHeaderTypeSyntax::tuple(zc::mv(ZC_ASSERT_NONNULL(elements)));
 }
 

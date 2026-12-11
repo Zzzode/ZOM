@@ -1,9 +1,10 @@
 // RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_capture_capability_neg_01.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// A capturing closure requires an explicit return type. Report the first unannotated closure.
+// A block-bodied closure without a result annotation returns unit. The first
+// closure tries to return an integer.
 
-// CHECK: Error [ZOM4099]
-// CHECK-LITERAL:   --> conformance/06-declarations/functions/closure-function-definitions/closure_capture_capability_neg_01.zom:3:18
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected unit, got i32
+// CHECK-LITERAL:   --> conformance/06-declarations/functions/closure-function-definitions/closure_capture_capability_neg_01.zom:4:12
 
 // CHECK-NOT: internal compiler error

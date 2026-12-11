@@ -1,0 +1,23 @@
+fn exercise(seed: i32) -> i32 {
+  mut total: i32 = seed;
+  {
+    let record = fn(value: i32) {
+      if (value < 0) {} else { total += value + 10; }
+    };
+    for (let item in [1, 2, 3, 4]) {
+      do {
+        match (item) {
+          when 1 => {}
+          when 2 => record(item);
+          default => {
+            while (item < 0) {}
+            record(item);
+          }
+        }
+      } while (false);
+    }
+  }
+  return total;
+}
+
+fn entry() -> i32 { return exercise(5); }

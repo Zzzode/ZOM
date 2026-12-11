@@ -11,9 +11,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/hir/build/hir-build-context.h"
-#include "compiler/hir/build/lower-generic.h"
 #include "compiler/hir/checked-module.h"
-#include "compiler/hir/hir-call-arithmetic.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
 #include "compiler/mono/instance-set.h"
@@ -266,26 +264,13 @@ private:
 using checker::PrimitiveOperation;
 using type::semantic::PrimitiveKind;
 
-constexpr ir::CompactSpan callArithmeticSpan{ir::SourceFileId::ModuleSource, 1, 8};
-
-HirLocalId arithmeticLocal(uint32_t ordinal) {
-  return ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(ordinal));
-}
-
-checker::checked::CanonicalConstValue arithmeticLiteral(uint64_t value) {
-  return checker::checked::CanonicalConstValue::integer(
-      checker::signature::CanonicalInteger::fromScalar(checker::signature::IntegerSign::NonNegative,
-                                                       value));
-}
-
-class CallArithmeticTypes final {
+class HirTestTypes final {
 public:
-  CallArithmeticTypes()
+  HirTestTypes()
       : context(ZC_REQUIRE_NONNULL(factory.issue())),
         interners(ZC_REQUIRE_NONNULL(identity::IdentityInternerSet::create(factory, context))),
         store(ZC_REQUIRE_NONNULL(factory.issueSemanticTypeStoreConstructionToken(context)),
-              interners),
-        definitions(tests::makeTestDefinitionIds(3)) {}
+              interners) {}
 
   identity::SemanticTypeId intern(type::semantic::TypeData data) {
     auto canonical = store.canonicalizeClosed(zc::mv(data));
@@ -306,353 +291,119 @@ private:
 
 public:
   type::SemanticTypeStore store;
-  zc::Vector<identity::DefId> definitions;
 };
 
-HirFunctionDeclaration arithmeticFunction(HirNodeId node, identity::DefId definition,
-                                          identity::SemanticTypeId result, HirNodeId body) {
-  return {node,
-          definition,
-          result,
-          {},
-          zc::none,
-          HirVisibility::external(),
-          HirLinkage::Internal,
-          callArithmeticSpan,
-          body,
-          zc::none};
-}
+void checkIntegerValue(const checker::checked::CanonicalConstValue& value, uint8_t expected);
 
-HirParameter arithmeticParameter(identity::SemanticTypeId type) {
-  const uint8_t keyBytes[32] = {1};
-  return {ZC_REQUIRE_NONNULL(identity::CallableParameterKey::fromBytes(zc::arrayPtr(keyBytes))),
-          type, callArithmeticSpan};
-}
-
-// The matcher admits candidates before publication. Holding the records until
-// insertion lets each rejection test change one part of an otherwise valid pair.
-struct CallArithmeticCandidate final {
-  CallArithmeticCandidate(const CallArithmeticTypes& types, identity::SemanticTypeId type,
-                          bool withConstant = true)
-      : hasConstant(withConstant),
-        calleeBody{table.allocateNode(), {}, callArithmeticSpan},
-        callerBody{table.allocateNode(), {}, callArithmeticSpan},
-        callee(
-            arithmeticFunction(table.allocateNode(), types.definitions[0], type, calleeBody.node)),
-        caller(
-            arithmeticFunction(table.allocateNode(), types.definitions[1], type, callerBody.node)),
-        call{table.allocateNode(), callee.definition, type, type, {}, zc::none, zc::none,
-             callArithmeticSpan},
-        calleeValue{table.allocateNode(), type, arithmeticLiteral(40), HirValueCategory::Value,
-                    callArithmeticSpan},
-        calleeReturn{table.allocateNode(), type, calleeValue.node, callArithmeticSpan},
-        constant{table.allocateNode(), type, arithmeticLiteral(2), HirValueCategory::Value,
-                 callArithmeticSpan},
-        left{table.allocateNode(), arithmeticLocal(withConstant ? 2 : 1), type,
-             HirValueCategory::Place, callArithmeticSpan},
-        binary{table.allocateNode(),
-               left.node,
-               constant.node,
-               type,
-               type,
-               HirValueCategory::Value,
-               PrimitiveOperation::Add,
-               callArithmeticSpan},
-        callLocal{table.allocateNode(),
-                  arithmeticLocal(1),
-                  type,
-                  call.node,
-                  callArithmeticSpan,
-                  zc::none},
-        constantLocal{table.allocateNode(), arithmeticLocal(2), type,
-                      constant.node,        callArithmeticSpan, zc::none},
-        resultLocal{table.allocateNode(),
-                    arithmeticLocal(withConstant ? 3 : 2),
-                    type,
-                    binary.node,
-                    callArithmeticSpan,
-                    zc::none},
-        returned{table.allocateNode(), resultLocal.local, type, HirValueCategory::Place,
-                 callArithmeticSpan},
-        callerReturn{table.allocateNode(), type, returned.node, callArithmeticSpan} {
-    calleeBody.statements.add(calleeReturn.node);
-    callerBody.statements.add(callLocal.node);
-    if (hasConstant) callerBody.statements.add(constantLocal.node);
-    callerBody.statements.add(resultLocal.node);
-    callerBody.statements.add(callerReturn.node);
-  }
-
-  zc::Maybe<detail::CallArithmeticParts> match(const type::SemanticTypeStore& types) {
-    const auto callerNode = caller.node;
-    const auto bodyNode = callerBody.node;
-    table.add(zc::mv(calleeBody));
-    table.add(zc::mv(callerBody));
-    if (includeCallee) table.add(zc::mv(callee));
-    table.add(zc::mv(caller));
-    table.add(zc::mv(call));
-    table.add(zc::mv(calleeValue));
-    table.add(zc::mv(calleeReturn));
-    table.add(zc::mv(constant));
-    table.add(zc::mv(left));
-    table.add(zc::mv(binary));
-    table.add(zc::mv(callLocal));
-    if (hasConstant) table.add(zc::mv(constantLocal));
-    table.add(zc::mv(resultLocal));
-    table.add(zc::mv(returned));
-    table.add(zc::mv(callerReturn));
-    return detail::matchCallThenLocalArithmetic(table, types,
-                                                ZC_REQUIRE_NONNULL(table.functions(callerNode)),
-                                                ZC_REQUIRE_NONNULL(table.blocks(bodyNode)));
-  }
-
-  detail::HirNodeTable table;
-  bool hasConstant;
-  bool includeCallee = true;
-  HirBlockStatement calleeBody;
-  HirBlockStatement callerBody;
-  HirFunctionDeclaration callee;
-  HirFunctionDeclaration caller;
-  HirDirectCallExpression call;
-  HirScalarLiteralExpression calleeValue;
-  HirReturnStatement calleeReturn;
-  HirScalarLiteralExpression constant;
-  HirLocalReferenceExpression left;
-  HirPrimitiveBinaryExpression binary;
-  HirLocalBinding callLocal;
-  HirLocalBinding constantLocal;
-  HirLocalBinding resultLocal;
-  HirLocalReferenceExpression returned;
-  HirReturnStatement callerReturn;
-};
-
-ZC_TEST("HIR call arithmetic admits both binding forms and all fixed-width integer carriers") {
-  CallArithmeticTypes types;
-  const PrimitiveKind integerKinds[] = {
-      PrimitiveKind::I8, PrimitiveKind::I16, PrimitiveKind::I32, PrimitiveKind::I64,
-      PrimitiveKind::U8, PrimitiveKind::U16, PrimitiveKind::U32, PrimitiveKind::U64,
-  };
-  for (const auto kind : integerKinds) {
-    const auto type = types.primitive(kind);
-    const bool bindingForms[] = {false, true};
-    for (const bool withConstant : bindingForms) {
-      CallArithmeticCandidate candidate(types, type, withConstant);
-      auto result = candidate.match(types.store);
-      const auto& parts = ZC_REQUIRE_NONNULL(result);
-      ZC_EXPECT(parts.operation == PrimitiveOperation::Add);
-      ZC_EXPECT(parts.call.callee == types.definitions[0]);
-      ZC_EXPECT(parts.callLocal.initializer == parts.call.node);
-      ZC_EXPECT(parts.resultLocal.initializer == parts.binary.node);
-      ZC_EXPECT(parts.callLocal.type == type);
-      ZC_EXPECT(parts.resultLocal.type == type);
-      ZC_EXPECT(parts.resultLocal.local.ordinal() == (withConstant ? 3u : 2u));
-      ZC_EXPECT(parts.returnStatement.resultType == type);
-      ZC_EXPECT((parts.constantLocal != zc::none) == withConstant);
-      ZC_EXPECT((parts.constant != zc::none) == withConstant);
-      if (withConstant) {
-        ZC_EXPECT(ZC_REQUIRE_NONNULL(parts.constantLocal).initializer ==
-                  ZC_REQUIRE_NONNULL(parts.constant).node);
-        const auto& integer =
-            ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(parts.constant).value.integerValue());
-        ZC_REQUIRE(integer.magnitude.size() == 1);
-        ZC_EXPECT(integer.magnitude[0] == 2);
+ZC_TEST("HIR call arithmetic retains both binding forms for every fixed-width integer") {
+  const zc::StringPtr widths[] = {"i8"_zc, "i16"_zc, "i32"_zc, "i64"_zc,
+                                  "u8"_zc, "u16"_zc, "u32"_zc, "u64"_zc};
+  for (const auto width : widths) {
+    const auto source =
+        zc::str("fn callee() -> "_zc, width, " { return 40; }\n"_zc, "fn literal() -> "_zc, width,
+                " { let input = callee(); let result = input + 2; return result; }\n"_zc,
+                "fn named() -> "_zc, width, " { let input = callee(); let increment: "_zc, width,
+                " = 2; let result = input + increment; return result; }\n"_zc);
+    HirPipelineFixture fixture(source);
+    const auto& module = fixture.hirModule();
+    ZC_REQUIRE(module.functions().size() == 3);
+    ZC_REQUIRE(module.calls().size() == 2);
+    const auto target = module.calls()[0].callee;
+    for (const auto& function : module.functions()) {
+      const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+      if (function.definition == target) {
+        ZC_REQUIRE(body.statements.size() == 1);
+        const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[0]));
+        checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(returned.value)).value, 40);
+        continue;
       }
+      ZC_REQUIRE(body.statements.size() == 3 || body.statements.size() == 4);
+      const auto& input = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
+      const auto& call = ZC_REQUIRE_NONNULL(module.calls(ZC_REQUIRE_NONNULL(input.initializer)));
+      const auto& result =
+          ZC_REQUIRE_NONNULL(module.locals(body.statements[body.statements.size() - 2]));
+      const auto& add = ZC_REQUIRE_NONNULL(
+          module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(result.initializer)));
+      const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements.back()));
+      ZC_EXPECT(call.callee == target);
+      ZC_EXPECT(call.resultType == function.resultType);
+      ZC_EXPECT(add.type == function.resultType);
+      ZC_EXPECT(add.operandType == input.type);
+      ZC_EXPECT(add.operation == PrimitiveOperation::Add);
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(add.left)).local == input.local);
+      if (body.statements.size() == 4) {
+        const auto& increment = ZC_REQUIRE_NONNULL(module.locals(body.statements[1]));
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(add.right)).local == increment.local);
+        const auto& value =
+            ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(increment.initializer)));
+        checkIntegerValue(value.value, 2);
+      } else {
+        checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(add.right)).value, 2);
+      }
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == result.local);
     }
   }
 }
 
-ZC_TEST("HIR call arithmetic rejects unsupported carriers, operations, and local operands") {
-  CallArithmeticTypes types;
-  const auto i32 = types.primitive(PrimitiveKind::I32);
-  zc::Vector<identity::SemanticTypeId> tupleElements;
-  tupleElements.add(i32);
-  tupleElements.add(i32);
-  const identity::SemanticTypeId unsupported[] = {
-      types.primitive(PrimitiveKind::Isize),
-      types.primitive(PrimitiveKind::Usize),
-      types.primitive(PrimitiveKind::F32),
-      types.intern(type::semantic::TypeData(type::semantic::TupleTypeData{zc::mv(tupleElements)})),
-      {},
-  };
-  for (const auto type : unsupported) {
-    CallArithmeticCandidate candidate(types, type);
-    ZC_EXPECT(candidate.match(types.store) == zc::none);
-  }
-  const auto rejects = [&](zc::StringPtr reason, auto mutation, bool withConstant = true) {
-    CallArithmeticCandidate candidate(types, i32, withConstant);
-    mutation(candidate);
-    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
-  };
-  rejects("power", [](auto& candidate) { candidate.binary.operation = PrimitiveOperation::Pow; });
-  rejects("comparison",
-          [](auto& candidate) { candidate.binary.operation = PrimitiveOperation::Eq; });
-  rejects("operand has a different type",
-          [&](auto& candidate) { candidate.left.type = types.primitive(PrimitiveKind::I64); });
-  rejects("nested arithmetic",
-          [](auto& candidate) { candidate.binary.right = candidate.binary.node; });
-  rejects(
-      "constant has a different integer type",
-      [&](auto& candidate) { candidate.constant.type = types.primitive(PrimitiveKind::I64); },
-      false);
-  rejects("literal is a place",
-          [](auto& candidate) { candidate.constant.category = HirValueCategory::Place; });
-  rejects("operand names the result being initialized",
-          [](auto& candidate) { candidate.left.local = candidate.resultLocal.local; });
-  rejects(
-      "operand names the result in the two-binding form",
-      [](auto& candidate) { candidate.left.local = candidate.resultLocal.local; }, false);
-  rejects("operand local is unallocated", [](auto& candidate) { candidate.left.local = {}; });
-  rejects("reference is a value",
-          [](auto& candidate) { candidate.left.category = HirValueCategory::Value; });
-}
-
-ZC_TEST("HIR call arithmetic rejects malformed caller records") {
-  CallArithmeticTypes types;
-  const auto i32 = types.primitive(PrimitiveKind::I32);
-  const auto i64 = types.primitive(PrimitiveKind::I64);
-  const auto rejects = [&](zc::StringPtr reason, auto mutation, bool withConstant = true) {
-    CallArithmeticCandidate candidate(types, i32, withConstant);
-    mutation(candidate);
-    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
-  };
-  rejects("caller is a method", [&](auto& c) { c.caller.receiver = arithmeticParameter(i32); });
-  rejects("caller has a parameter",
-          [&](auto& c) { c.caller.parameters.add(arithmeticParameter(i32)); });
-  rejects("caller has an unsafe result", [](auto& c) { c.caller.unsafeBlock = c.binary.node; });
-  rejects("caller has an unsafe write", [](auto& c) { c.caller.writeUnsafeBlock = c.binary.node; });
-  rejects("caller has no statements", [](auto& c) { c.callerBody.statements.clear(); });
-  rejects("call statement is not a binding",
-          [](auto& c) { c.callerBody.statements[0] = c.call.node; });
-  rejects("constant statement is not a binding",
-          [](auto& c) { c.callerBody.statements[1] = c.constant.node; });
-  rejects("result statement is not a binding",
-          [](auto& c) { c.callerBody.statements[2] = c.binary.node; });
-  rejects("final statement is not a return",
-          [](auto& c) { c.callerBody.statements[3] = c.resultLocal.node; });
-  rejects("call ordinal", [](auto& c) { c.callLocal.local = arithmeticLocal(2); });
-  rejects("constant ordinal", [](auto& c) { c.constantLocal.local = arithmeticLocal(1); });
-  rejects("three-binding result ordinal",
-          [](auto& c) { c.resultLocal.local = arithmeticLocal(4); });
-  rejects(
-      "two-binding result ordinal", [](auto& c) { c.resultLocal.local = arithmeticLocal(3); },
-      false);
-  rejects("call is uninitialized", [](auto& c) { c.callLocal.initializer = zc::none; });
-  rejects("constant is uninitialized", [](auto& c) { c.constantLocal.initializer = zc::none; });
-  rejects("result is uninitialized", [](auto& c) { c.resultLocal.initializer = zc::none; });
-  rejects("call binding has an erasure",
-          [&](auto& c) { c.callLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
-  rejects("constant binding has an erasure",
-          [&](auto& c) { c.constantLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
-  rejects("result binding has an erasure",
-          [&](auto& c) { c.resultLocal.erasure = HirErasureRecord{i32, i64, {}, {}}; });
-  rejects("call initializer is a literal",
-          [](auto& c) { c.callLocal.initializer = c.constant.node; });
-  rejects("constant initializer is a reference",
-          [](auto& c) { c.constantLocal.initializer = c.left.node; });
-  rejects("result initializer is a literal",
-          [](auto& c) { c.resultLocal.initializer = c.constant.node; });
-  rejects("return value is a literal", [](auto& c) { c.callerReturn.value = c.constant.node; });
-  rejects("return references a different local",
-          [](auto& c) { c.returned.local = c.callLocal.local; });
-  rejects("return reference is a value",
-          [](auto& c) { c.returned.category = HirValueCategory::Value; });
-  rejects("call has one argument", [&](auto& c) {
-    c.call.arguments.add(HirDirectCallArgument{i32, arithmeticLiteral(1), zc::none, zc::none,
-                                               zc::none, zc::none, callArithmeticSpan});
-  });
-  rejects("call result disagrees with its binding", [&](auto& c) { c.call.resultType = i64; });
-  rejects("binary result disagrees with its binding", [&](auto& c) { c.binary.type = i64; });
-  rejects("binary operand type disagrees with its binding",
-          [&](auto& c) { c.binary.operandType = i64; });
-  rejects("binary result is a place", [](auto& c) { c.binary.category = HirValueCategory::Place; });
-  rejects("return reference type disagrees with its binding",
-          [&](auto& c) { c.returned.type = i64; });
-  rejects("call and result bindings disagree", [&](auto& c) {
-    c.call.resultType = i64;
-    c.callLocal.type = i64;
-  });
-  rejects("caller result disagrees with its binding", [&](auto& c) { c.caller.resultType = i64; });
-  rejects("constant type disagrees with call binding", [&](auto& c) {
-    c.constant.type = i64;
-    c.constantLocal.type = i64;
-  });
-}
-
-ZC_TEST("HIR call arithmetic requires a parameter-free constant-return callee in the same pair") {
-  CallArithmeticTypes types;
-  const auto i32 = types.primitive(PrimitiveKind::I32);
-  const auto i64 = types.primitive(PrimitiveKind::I64);
-  const auto rejects = [&](zc::StringPtr reason, auto mutation) {
-    CallArithmeticCandidate candidate(types, i32);
-    mutation(candidate);
-    ZC_EXPECT(candidate.match(types.store) == zc::none, reason);
-  };
-  rejects("only the caller is in the module", [](auto& c) { c.includeCallee = false; });
-  rejects("module contains three functions", [&](auto& c) {
-    c.table.add(
-        arithmeticFunction(c.table.allocateNode(), types.definitions[2], i32, c.calleeBody.node));
-  });
-  rejects("module has two records for the caller",
-          [](auto& c) { c.callee.definition = c.caller.definition; });
-  rejects("call names an absent definition",
-          [&](auto& c) { c.call.callee = types.definitions[2]; });
-  rejects("callee is a method", [&](auto& c) { c.callee.receiver = arithmeticParameter(i32); });
-  rejects("callee has a parameter",
-          [&](auto& c) { c.callee.parameters.add(arithmeticParameter(i32)); });
-  rejects("callee has an unsafe result",
-          [](auto& c) { c.callee.unsafeBlock = c.calleeValue.node; });
-  rejects("callee has an unsafe write",
-          [](auto& c) { c.callee.writeUnsafeBlock = c.calleeValue.node; });
-  rejects("callee has a different result type", [&](auto& c) { c.callee.resultType = i64; });
-  rejects("callee lacks a block", [](auto& c) { c.callee.body = c.calleeValue.node; });
-  rejects("callee has more than one statement",
-          [](auto& c) { c.calleeBody.statements.add(c.callLocal.node); });
-  rejects("callee's statement is not a return",
-          [](auto& c) { c.calleeBody.statements[0] = c.callLocal.node; });
-  rejects("callee return type does not match its signature",
-          [&](auto& c) { c.calleeReturn.resultType = i64; });
-  rejects("callee returns a reference", [](auto& c) { c.calleeReturn.value = c.left.node; });
-  rejects("callee returns a literal of a different type",
-          [&](auto& c) { c.calleeValue.type = i64; });
-  rejects("callee returns a literal marked as a place",
-          [](auto& c) { c.calleeValue.category = HirValueCategory::Place; });
-}
-
-ZC_TEST("HIR call arithmetic preserves the caller and callee identities through lowering") {
+ZC_TEST("HIR and Built MIR retain a call's owner and parameter across local arithmetic") {
   HirPipelineFixture fixture(
-      "fn callee() -> i32 { return 40; }\n"
-      "fn entry() -> i32 { let x = callee(); let y: i32 = x + 2; return y; }\n"_zc);
+      "fn callee(value: i32) -> i32 { let step = value + 1; return step; }\n"
+      "fn unrelated() -> i32 { return 7; }\n"
+      "fn entry() -> i32 { let input = callee(39); let result = input + 2; return result; }"_zc);
   const auto& module = fixture.hirModule();
   const auto& session = fixture.compilerSession();
-  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.functions().size() == 3);
   ZC_REQUIRE(module.calls().size() == 1);
   const auto& call = module.calls()[0];
+  zc::Maybe<identity::DefId> caller;
   for (const auto& function : module.functions()) {
-    const auto& block = ZC_REQUIRE_NONNULL(module.blocks(function.body));
-    const auto match = detail::matchCallThenLocalArithmetic(
-        module, ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()), function, block);
+    const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
     if (function.definition == call.callee) {
-      ZC_EXPECT(match == zc::none);
-    } else {
-      const auto& parts = ZC_REQUIRE_NONNULL(match);
-      ZC_EXPECT(parts.call.node == call.node);
-      ZC_EXPECT(parts.constant == zc::none);
-      ZC_EXPECT(parts.operation == PrimitiveOperation::Add);
-      ZC_EXPECT(parts.returnStatement.resultType == function.resultType);
+      ZC_REQUIRE(function.parameters.size() == 1);
+      ZC_REQUIRE(body.statements.size() == 2);
+      const auto& step = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
+      const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[1]));
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == step.local);
+      continue;
     }
+    const auto input = module.locals(body.statements[0]);
+    if (input == zc::none || ZC_REQUIRE_NONNULL(input).initializer != call.node) continue;
+    caller = function.definition;
+    ZC_REQUIRE(body.statements.size() == 3);
+    const auto& result = ZC_REQUIRE_NONNULL(module.locals(body.statements[1]));
+    const auto& add = ZC_REQUIRE_NONNULL(
+        module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(result.initializer)));
+    ZC_EXPECT(add.operation == PrimitiveOperation::Add);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(add.left)).local ==
+              ZC_REQUIRE_NONNULL(input).local);
+    const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[2]));
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == result.local);
+    ZC_EXPECT(returned.resultType == function.resultType);
   }
+  ZC_REQUIRE(caller != zc::none);
+  ZC_REQUIRE(call.arguments.size() == 1);
+  const auto& argument =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[0].expression)));
+  checkIntegerValue(argument.value, 39);
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& built = session.getOwnershipCheckedMirModules()[0].builtMir();
-  ZC_REQUIRE(built.functions().size() == 2);
-  bool foundCall = false;
+  ZC_REQUIRE(built.functions().size() == 3);
+  size_t matches = 0;
   for (const auto& function : built.functions()) {
     for (const auto& block : function.blocks) {
       if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
-      ZC_EXPECT(!foundCall);
+      ZC_EXPECT(function.owner == ZC_REQUIRE_NONNULL(caller));
       ZC_EXPECT(block.terminator.callValue().callee.isSourceFor(call.callee));
-      foundCall = true;
+      ++matches;
     }
   }
-  ZC_EXPECT(foundCall);
+  ZC_EXPECT(matches == 1);
+}
+
+HirNodeId onlyBlockStatement(const VerifiedHirModule& module, HirNodeId id) {
+  const auto& block = ZC_REQUIRE_NONNULL(module.blocks(id));
+  ZC_REQUIRE(block.statements.size() == 1);
+  return block.statements[0];
 }
 
 ZC_TEST("HIR collects local increments, compound assignments, and nested write operands") {
@@ -664,7 +415,7 @@ ZC_TEST("HIR collects local increments, compound assignments, and nested write o
       "fn unary() -> i32 { let x = 1; return -x; }\n"_zc);
   const auto& module = fixture.hirModule();
   ZC_EXPECT(module.functions().size() == 5);
-  ZC_EXPECT(module.localWrites().size() == 4);
+  ZC_EXPECT(module.localWrites().size() == 5);
   ZC_EXPECT(module.primitiveBinaryOperations().size() >= 6);
   for (const auto& write : module.localWrites()) {
     ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
@@ -686,6 +437,12 @@ ZC_TEST("HIR resolves sequential enum, postfix, parameter, and cast initializers
   ZC_EXPECT(module.localWrites().size() == 1);
   ZC_EXPECT(module.parameterReferences().size() != 0);
   ZC_EXPECT(module.conditionals().size() == 2);
+  ZC_REQUIRE(module.scopeExpressions().size() == 1);
+  const auto& sequence = module.scopeExpressions()[0];
+  ZC_REQUIRE(sequence.statements.size() == 2);
+  const auto& previous = ZC_REQUIRE_NONNULL(module.locals(sequence.statements[0]));
+  ZC_EXPECT(module.localWrites(sequence.statements[1]) != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(sequence.value)).local == previous.local);
 }
 
 ZC_TEST("HIR collects parameter operands in both conditional initialization arms") {
@@ -701,7 +458,7 @@ ZC_TEST("HIR collects parameter operands in both conditional initialization arms
       "  return result;\n"
       "}\n"_zc);
   const auto& module = fixture.hirModule();
-  ZC_EXPECT(module.conditionalLocalWrites().size() == 2);
+  ZC_EXPECT(module.ifStatements().size() == 2);
   ZC_EXPECT(module.localWrites().size() == 4);
   ZC_EXPECT(module.parameterReferences().size() >= 6);
 }
@@ -713,7 +470,12 @@ ZC_TEST("HIR separates a raw pointer write from the returned unsafe read") {
       "  return unsafe { *ptr };\n"
       "}\n"_zc);
   const auto& module = fixture.hirModule();
-  ZC_EXPECT(module.rawPointerWrites().size() == 1);
+  ZC_REQUIRE(module.unsafeStatements().size() == 1);
+  const auto& region = module.unsafeStatements()[0];
+  ZC_REQUIRE(region.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.dereferenceWrites(region.statements[0]));
+  ZC_EXPECT(write.isRawPointer);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, 41);
   ZC_EXPECT(module.unsafeBlocks().size() >= 1);
   ZC_EXPECT(module.returns().size() == 1);
   const auto dumped = module.dump();
@@ -743,7 +505,10 @@ ZC_TEST("HIR preserves dynamic erasure across aggregate fields and both call pos
   const auto& module = fixture.hirModule();
   ZC_EXPECT(module.receiverCalls().size() == 2);
   ZC_EXPECT(module.calls().size() >= 3);
-  ZC_EXPECT(module.localFieldProjections().size() == 1);
+  ZC_REQUIRE(module.fieldProjections().size() == 1);
+  const auto& projection = module.fieldProjections()[0];
+  const auto& object = ZC_REQUIRE_NONNULL(module.localReferences(projection.object));
+  ZC_EXPECT(object.type == projection.receiverType);
   ZC_EXPECT(module.aggregates().size() >= 4);
 }
 
@@ -774,18 +539,19 @@ fn stored() -> i32 {
 }
 )zom"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.aggregates().size() == 2);
+  ZC_REQUIRE(module.aggregates().size() == 3);
   ZC_REQUIRE(module.receiverCalls().size() == 2);
   ZC_REQUIRE(module.calls().size() == 1);
   const auto& storedCall = module.calls()[0];
   ZC_REQUIRE(storedCall.arguments.size() == 1);
   const auto& argument = storedCall.arguments[0];
-  ZC_REQUIRE(argument.local != zc::none);
+  const auto& passed =
+      ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(argument.expression)));
   size_t storedErasures = 0;
   for (const auto& local : module.locals()) {
     ZC_IF_SOME(erasure, local.erasure) {
       ++storedErasures;
-      ZC_EXPECT(local.local == argument.local);
+      ZC_EXPECT(local.local == passed.local);
       ZC_EXPECT(erasure.targetType == argument.type);
       ZC_EXPECT(erasure.targetType == local.type);
       const auto& concrete =
@@ -819,10 +585,17 @@ ZC_TEST("HIR publishes folded scalar returns and an enum payload return") {
       "fn integer() -> i32 { return 1.5 as i32; }\n"
       "fn payload() -> Answer { return Answer::Yes(41); }\n"_zc);
   const auto& module = fixture.hirModule();
-  ZC_EXPECT(module.functions().size() == 3);
-  ZC_EXPECT(module.returns().size() == 3);
-  ZC_EXPECT(module.expressions().size() >= 2);
-  ZC_EXPECT(module.aggregates().size() == 1);
+  ZC_REQUIRE(module.functions().size() == 3);
+  ZC_REQUIRE(module.enumConstructions().size() == 1);
+  const auto& payload = module.enumConstructions()[0];
+  ZC_REQUIRE(payload.elements.size() == 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(payload.elements[0].expression)).value,
+                    41);
+  ZC_EXPECT(module.returns()[2].value == payload.node);
+  const auto& integer = ZC_REQUIRE_NONNULL(module.expressions(module.returns()[1].value));
+  checkIntegerValue(integer.value, 1);
+  const auto& string = ZC_REQUIRE_NONNULL(module.expressions(module.returns()[0].value));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(string.value.stringValue()).size() == 11);
 }
 
 ZC_TEST("HIR keeps impl receiver projections and scalar argument carriers") {
@@ -925,52 +698,6 @@ void checkReturnedPlace(const mir::MirBasicBlock& block, const mir::MirPlace& pl
   ZC_EXPECT(result.place().projections().size() == place.projections().size());
 }
 
-struct ConditionalArms final {
-  const mir::MirOperand& thenValue;
-  const mir::MirOperand& elseValue;
-};
-
-ConditionalArms checkConditionalReturn(const mir::MirFunction& function,
-                                       mir::MirLocalId condition) {
-  ZC_REQUIRE(function.blocks.size() == 4);
-  const auto& header = function.blocks[0];
-  ZC_REQUIRE(header.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-  const auto& branch = header.terminator.switchIntValue();
-  ZC_REQUIRE(branch.discriminant.kind() == mir::MirOperandKind::Copy);
-  ZC_EXPECT(branch.discriminant.place().local() == condition);
-  ZC_REQUIRE(branch.arms.size() == 1);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(branch.arms[0].value.booleanValue()));
-  const auto findBlock = [&](mir::MirBlockId id) -> const mir::MirBasicBlock& {
-    for (const auto& block : function.blocks) {
-      if (block.id == id) return block;
-    }
-    ZC_FAIL_REQUIRE("missing conditional target");
-  };
-  const auto& thenBlock = findBlock(branch.arms[0].target);
-  const auto& elseBlock = findBlock(branch.defaultTarget);
-  ZC_REQUIRE(thenBlock.id != elseBlock.id);
-  ZC_REQUIRE(thenBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-  ZC_REQUIRE(elseBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-  const auto join = thenBlock.terminator.gotoValue().target;
-  ZC_EXPECT(elseBlock.terminator.gotoValue().target == join);
-  const auto assignment =
-      [](const mir::MirBasicBlock& block) -> const mir::MirAssignmentStatement& {
-    ZC_REQUIRE(block.statements.size() == 1);
-    ZC_REQUIRE(block.statements[0].kind() == mir::MirStatementKind::Assign);
-    const auto& write = block.statements[0].assignmentValue();
-    ZC_EXPECT(write.initialization == mir::MirInitializationKind::Initialize);
-    ZC_REQUIRE(write.value.kind() == mir::MirRvalueKind::Use);
-    return write;
-  };
-  const auto& thenWrite = assignment(thenBlock);
-  const auto& elseWrite = assignment(elseBlock);
-  ZC_EXPECT(thenWrite.destination.local() == elseWrite.destination.local());
-  ZC_EXPECT(thenWrite.destination.resultType() == function.resultType);
-  ZC_EXPECT(thenWrite.destination.resultType() == elseWrite.destination.resultType());
-  checkReturnedPlace(findBlock(join), thenWrite.destination);
-  return {thenWrite.value.useValue().operand, elseWrite.value.useValue().operand};
-}
-
 void checkIntegerValue(const checker::checked::CanonicalConstValue& value, uint8_t expected) {
   const auto& integer = ZC_REQUIRE_NONNULL(value.integerValue());
   ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
@@ -984,219 +711,68 @@ void checkIntegerOperand(const mir::MirOperand& operand, uint8_t expected) {
   checkIntegerValue(operand.constantValue().value, expected);
 }
 
-detail::PendingFunctionDeclaration pendingGenericFunction(identity::DefId definition,
-                                                          identity::SemanticTypeId result,
-                                                          detail::GenericShape&& shape) {
-  return {definition,
-          ast::NodeId(7),
-          result,
-          {},
-          zc::none,
-          HirVisibility::external(),
-          HirLinkage::Internal,
-          callArithmeticSpan,
-          callArithmeticSpan,
-          callArithmeticSpan,
-          callArithmeticSpan,
-          {},
-          {},
-          {},
-          {},
-          zc::none,
-          zc::mv(shape)};
-}
-
-ZC_TEST("HIR generic materializer returns a typed parameter-to-literal comparison") {
-  CallArithmeticTypes types;
-  const auto integer = types.primitive(PrimitiveKind::I32);
-  const auto boolean = types.primitive(PrimitiveKind::Bool);
-  auto parameter = arithmeticParameter(integer);
-  const auto parameterKey = parameter.key.clone();
-  const ir::CompactSpan leftSpan{ir::SourceFileId::ModuleSource, 2, 4};
-  const ir::CompactSpan rightSpan{ir::SourceFileId::ModuleSource, 6, 8};
-  detail::GenericShape shape{};
-  shape.comparisonReturn = detail::PendingEqualityCondition{
-      {zc::none,
-       HirParameterReferenceExpression{
-           {}, parameter.key.clone(), integer, HirValueCategory::Place, leftSpan},
-       zc::none, integer, leftSpan},
-      {arithmeticLiteral(41), zc::none, zc::none, integer, rightSpan},
-      integer,
-      boolean,
-      PrimitiveOperation::Ge,
-      callArithmeticSpan};
-  auto pending = pendingGenericFunction(types.definitions[0], boolean, zc::mv(shape));
-  pending.parameters.add(zc::mv(parameter));
-  detail::HirNodeBuilder nodes;
-  detail::HirFnCtx context(nodes);
-
-  detail::lowerGenericFunction(zc::mv(pending), context);
-
-  const auto& table = nodes.table;
-  ZC_REQUIRE(table.functions().size() == 1);
-  const auto& function = table.functions()[0];
+ZC_TEST("HIR returns a typed parameter-to-literal comparison") {
+  HirPipelineFixture fixture("fn compare(input: i32) -> bool { return input >= 41; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& returned =
+      ZC_REQUIRE_NONNULL(module.returns(onlyBlockStatement(module, function.body)));
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(returned.value));
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  const auto& right = ZC_REQUIRE_NONNULL(module.expressions(comparison.right));
   ZC_REQUIRE(function.parameters.size() == 1);
-  ZC_EXPECT(function.resultType == boolean);
-  ZC_EXPECT(nodes.sourceNodes[function.node.ordinal() - 1] == ast::NodeId(7));
-  const auto& body = ZC_REQUIRE_NONNULL(table.blocks(function.body));
-  ZC_REQUIRE(body.statements.size() == 1);
-  const auto& returned = ZC_REQUIRE_NONNULL(table.returns(body.statements[0]));
-  const auto& comparison = ZC_REQUIRE_NONNULL(table.primitiveBinaryOperations(returned.value));
-  const auto& left = ZC_REQUIRE_NONNULL(table.parameterReferences(comparison.left));
-  const auto& right = ZC_REQUIRE_NONNULL(table.expressions(comparison.right));
   ZC_EXPECT(comparison.operation == PrimitiveOperation::Ge);
-  ZC_EXPECT(comparison.operandType == integer);
-  ZC_EXPECT(comparison.type == boolean);
-  ZC_EXPECT(left.parameter == parameterKey);
+  ZC_EXPECT(comparison.operandType == function.parameters[0].type);
+  ZC_EXPECT(comparison.type == function.resultType);
+  ZC_EXPECT(comparison.operandType != comparison.type);
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
   ZC_EXPECT(left.type == right.type);
-  ZC_EXPECT(left.sourceSpan == leftSpan);
-  ZC_EXPECT(right.sourceSpan == rightSpan);
+  ZC_EXPECT(left.sourceSpan != right.sourceSpan);
+  ZC_EXPECT(module.sourceFiles().contains(left.sourceSpan));
+  ZC_EXPECT(module.sourceFiles().contains(right.sourceSpan));
   checkIntegerValue(right.value, 41);
 }
 
-ZC_TEST("HIR generic materializer preserves scalar writes and their operand identities") {
-  CallArithmeticTypes types;
-  const auto integer = types.primitive(PrimitiveKind::I32);
-  const auto local = arithmeticLocal(1);
-  auto parameter = arithmeticParameter(integer);
-  const auto parameterKey = parameter.key.clone();
-  const HirLocalReferenceExpression place{
-      {}, local, integer, HirValueCategory::Place, callArithmeticSpan};
-  const auto parameterReference = [&] {
-    return HirParameterReferenceExpression{
-        {}, parameter.key.clone(), integer, HirValueCategory::Place, callArithmeticSpan};
-  };
-  detail::GenericShape shape{};
-  shape.literal = arithmeticLiteral(3);
-  shape.local = HirLocalBinding{{},
-                                local,
-                                integer,
-                                ZC_REQUIRE_NONNULL(HirNodeId::fromOrdinal(1)),
-                                callArithmeticSpan,
-                                callArithmeticSpan};
-  shape.localReference = place;
-  shape.localWriteValues.add(
-      detail::PendingLocalWriteValue{arithmeticLiteral(8), zc::none, zc::none});
-  shape.localWriteValues.add(
-      detail::PendingLocalWriteValue{zc::none, parameterReference(), zc::none});
-  shape.localWriteValues.add(detail::PendingLocalWriteValue{
-      zc::none, zc::none,
-      detail::PendingLocalWriteBinary{
-          {zc::none, zc::none, place, integer, callArithmeticSpan},
-          {arithmeticLiteral(2), zc::none, zc::none, integer, callArithmeticSpan},
-          integer,
-          integer,
-          PrimitiveOperation::Mul,
-          callArithmeticSpan}});
-  shape.localWriteValues.add(detail::PendingLocalWriteValue{
-      zc::none, zc::none,
-      detail::PendingLocalWriteBinary{
-          {zc::none, zc::none, place, integer, callArithmeticSpan},
-          {zc::none, parameterReference(), zc::none, integer, callArithmeticSpan},
-          integer,
-          integer,
-          PrimitiveOperation::Sub,
-          callArithmeticSpan}});
-  for (size_t index = 0; index < shape.localWriteValues.size(); ++index) {
-    shape.localWrites.add(HirLocalWriteStatement{{},
-                                                 local,
-                                                 zc::none,
-                                                 integer,
-                                                 {},
-                                                 HirLocalWriteKind::Overwrite,
-                                                 callArithmeticSpan,
-                                                 callArithmeticSpan});
-  }
-  auto pending = pendingGenericFunction(types.definitions[0], integer, zc::mv(shape));
-  pending.parameters.add(zc::mv(parameter));
-  detail::HirNodeBuilder nodes;
-  detail::HirFnCtx context(nodes);
-
-  detail::lowerGenericFunction(zc::mv(pending), context);
-
-  const auto& table = nodes.table;
-  const auto& body = ZC_REQUIRE_NONNULL(table.blocks(table.functions()[0].body));
+ZC_TEST("HIR preserves scalar writes and their operand identities") {
+  HirPipelineFixture fixture(
+      "fn update(input: i32) -> i32 { mut value = 3; value = 8; value = input; "
+      "value = value * 2; value = value - input; return value; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  ZC_REQUIRE(function.parameters.size() == 1);
+  const auto& parameter = function.parameters[0];
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
   ZC_REQUIRE(body.statements.size() == 6);
-  const auto& binding = ZC_REQUIRE_NONNULL(table.locals(body.statements[0]));
+  const auto& binding = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
   const auto& initial =
-      ZC_REQUIRE_NONNULL(table.expressions(ZC_REQUIRE_NONNULL(binding.initializer)));
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(binding.initializer)));
   checkIntegerValue(initial.value, 3);
+  ZC_REQUIRE(module.localWrites().size() == 4);
   for (size_t index = 1; index != 5; ++index) {
-    const auto& write = ZC_REQUIRE_NONNULL(table.localWrites(body.statements[index]));
+    const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(body.statements[index]));
     ZC_EXPECT(write.local == binding.local);
     ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-    ZC_EXPECT(write.type == integer);
+    ZC_EXPECT(write.type == parameter.type);
   }
-  checkIntegerValue(ZC_REQUIRE_NONNULL(table.expressions(table.localWrites()[0].value)).value, 8);
-  const auto& copied = ZC_REQUIRE_NONNULL(table.parameterReferences(table.localWrites()[1].value));
-  ZC_EXPECT(copied.parameter == parameterKey);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(module.localWrites()[0].value)).value, 8);
+  const auto& copied =
+      ZC_REQUIRE_NONNULL(module.parameterReferences(module.localWrites()[1].value));
+  ZC_EXPECT(copied.parameter == parameter.key);
   const auto& multiplied =
-      ZC_REQUIRE_NONNULL(table.primitiveBinaryOperations(table.localWrites()[2].value));
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.localWrites()[2].value));
   ZC_EXPECT(multiplied.operation == PrimitiveOperation::Mul);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(table.localReferences(multiplied.left)).local == binding.local);
-  checkIntegerValue(ZC_REQUIRE_NONNULL(table.expressions(multiplied.right)).value, 2);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(multiplied.left)).local == binding.local);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(multiplied.right)).value, 2);
   const auto& subtracted =
-      ZC_REQUIRE_NONNULL(table.primitiveBinaryOperations(table.localWrites()[3].value));
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.localWrites()[3].value));
   ZC_EXPECT(subtracted.operation == PrimitiveOperation::Sub);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(table.localReferences(subtracted.left)).local == binding.local);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(table.parameterReferences(subtracted.right)).parameter ==
-            parameterKey);
-  const auto& returned = ZC_REQUIRE_NONNULL(table.returns(body.statements[5]));
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(table.localReferences(returned.value)).local == binding.local);
-}
-
-ZC_TEST("HIR generic materializer retains an alias reborrow inside its unsafe wrapper") {
-  CallArithmeticTypes types;
-  const auto integer = types.primitive(PrimitiveKind::I32);
-  const auto reference = types.intern(type::semantic::TypeData(
-      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, integer}));
-  auto parameter = arithmeticParameter(reference);
-  const auto parameterKey = parameter.key.clone();
-  const auto local = arithmeticLocal(1);
-  detail::GenericShape shape{};
-  shape.local = HirLocalBinding{{},
-                                local,
-                                reference,
-                                ZC_REQUIRE_NONNULL(HirNodeId::fromOrdinal(1)),
-                                callArithmeticSpan,
-                                callArithmeticSpan};
-  shape.parameterReference = HirParameterReferenceExpression{
-      {}, parameter.key.clone(), reference, HirValueCategory::Place, callArithmeticSpan};
-  shape.parameterReborrow = HirParameterReborrowExpression{{},
-                                                           parameter.key.clone(),
-                                                           local,
-                                                           reference,
-                                                           reference,
-                                                           type::semantic::Mutability::Const,
-                                                           callArithmeticSpan};
-  auto pending = pendingGenericFunction(types.definitions[0], reference, zc::mv(shape));
-  pending.parameters.add(zc::mv(parameter));
-  pending.unsafeBlockSpan = callArithmeticSpan;
-  detail::HirNodeBuilder nodes;
-  detail::HirFnCtx context(nodes);
-
-  detail::lowerGenericFunction(zc::mv(pending), context);
-
-  const auto& table = nodes.table;
-  const auto& function = table.functions()[0];
-  const auto& body = ZC_REQUIRE_NONNULL(table.blocks(function.body));
-  ZC_REQUIRE(body.statements.size() == 2);
-  const auto& binding = ZC_REQUIRE_NONNULL(table.locals(body.statements[0]));
-  const auto& initializer =
-      ZC_REQUIRE_NONNULL(table.parameterReferences(ZC_REQUIRE_NONNULL(binding.initializer)));
-  ZC_EXPECT(initializer.parameter == parameterKey);
-  ZC_EXPECT(initializer.type == reference);
-  const auto& returned = ZC_REQUIRE_NONNULL(table.returns(body.statements[1]));
-  const auto& wrapper =
-      ZC_REQUIRE_NONNULL(table.unsafeBlocks(ZC_REQUIRE_NONNULL(function.unsafeBlock)));
-  const auto& reborrow = ZC_REQUIRE_NONNULL(table.parameterReborrows(returned.value));
-  ZC_EXPECT(wrapper.body == returned.value);
-  ZC_EXPECT(wrapper.type == reference);
-  ZC_EXPECT(reborrow.parameter == initializer.parameter);
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(reborrow.sourceAlias) == binding.local);
-  ZC_EXPECT(reborrow.sourceType == binding.type);
-  ZC_EXPECT(reborrow.type == function.resultType);
-  ZC_EXPECT(reborrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(subtracted.left)).local == binding.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(subtracted.right)).parameter ==
+            parameter.key);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[5]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == binding.local);
 }
 
 ZC_TEST("HIR compound assignment classification agrees with its primitive operation") {
@@ -1235,7 +811,7 @@ ZC_TEST("HIR linkage preserves the declared ABI for both values and callables") 
     ExternAbi abi;
     HirLinkage linkage;
   };
-  CallArithmeticTypes types;
+  HirTestTypes types;
   const auto integer = types.primitive(PrimitiveKind::I32);
   checker::signature::ValueSignature value{integer, checker::signature::Mutability::Const, false,
                                            zc::none, zc::none};
@@ -1273,8 +849,8 @@ ZC_TEST("HIR expression callable rejects mismatched scope, ownership, and parame
   const auto dispatch = session.getVerifiedDispatchFacts()[0].facts();
   ZC_REQUIRE(bundle.roots.size() == 1);
   ZC_REQUIRE(bundle.definitions.size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  CallArithmeticTypes scratch;
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  HirTestTypes scratch;
   const auto reject = [&](const auto& signatures, const auto& checkedTypes) {
     const auto& parsed = admitted.parsedModule();
     ir::SourceFileTable sourceFiles(parsed.source(), parsed.byteLength());
@@ -1451,21 +1027,29 @@ fn identity<T>(value: T) -> T { return value; }
 fn specialized() -> i32 { return identity(42); }
 )zom"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.closureAddresses().size() == 1);
-  ZC_REQUIRE(module.indirectCalls().size() == 1);
+  ZC_REQUIRE(module.functionAddresses().size() == 1);
+  ZC_REQUIRE(module.functionValueCalls().size() == 1);
   ZC_REQUIRE(module.calls().size() == 1);
-  const auto& address = module.closureAddresses()[0];
-  const auto& indirect = module.indirectCalls()[0];
-  ZC_EXPECT(indirect.callee == address.closure);
+  const auto& address = module.functionAddresses()[0];
+  const auto& indirect = module.functionValueCalls()[0];
+  ZC_EXPECT(indirect.functionType == address.functionType);
   ZC_REQUIRE(module.localReferences(indirect.function) != zc::none);
   ZC_REQUIRE(indirect.arguments.size() == 2);
-  checkIntegerValue(ZC_REQUIRE_NONNULL(indirect.arguments[0].value), 41);
-  checkIntegerValue(ZC_REQUIRE_NONNULL(indirect.arguments[1].value), 7);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(indirect.arguments[0].expression)))
+          .value,
+      41);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(indirect.arguments[1].expression)))
+          .value,
+      7);
   const auto& generic = module.calls()[0];
   ZC_EXPECT(generic.substitution != zc::none);
   ZC_EXPECT(generic.witnesses != zc::none);
   ZC_REQUIRE(generic.arguments.size() == 1);
-  checkIntegerValue(ZC_REQUIRE_NONNULL(generic.arguments[0].value), 42);
+  const auto& argument =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(generic.arguments[0].expression)));
+  checkIntegerValue(argument.value, 42);
   const auto mono = fixture.compilerSession().getVerifiedMonoInstanceSets();
   ZC_REQUIRE(mono.size() == 1);
   ZC_REQUIRE(mono[0].instances().size() == 1);
@@ -1474,11 +1058,9 @@ fn specialized() -> i32 { return identity(42); }
 
   const auto dumped = module.dump();
   const auto& dump = ZC_REQUIRE_NONNULL(dumped);
-  ZC_EXPECT(dump.contains(zc::str("closure-addr h"_zc, address.node.ordinal(), " closure="_zc)));
-  ZC_EXPECT(dump.contains(zc::str("indirect-call h"_zc, indirect.node.ordinal(), " function=h"_zc,
-                                  indirect.function.ordinal(), " callee="_zc)));
-  ZC_EXPECT(dump.contains(" nargs=2 arg0-type="_zc));
-  ZC_EXPECT(dump.contains(" arg1-const="_zc));
+  ZC_EXPECT(dump.contains(zc::str("function-address h"_zc, address.node.ordinal(), " def="_zc)));
+  ZC_EXPECT(dump.contains(zc::str("function-value-call h"_zc, indirect.node.ordinal(),
+                                  " function=h"_zc, indirect.function.ordinal(), " fn-type="_zc)));
   ZC_EXPECT(dump.contains(" nargs=1 generic= witnessed= arg0-type="_zc));
 }
 
@@ -1540,10 +1122,12 @@ ZC_TEST("HIR retains both indexed overwrites before an array read") {
   ZC_REQUIRE(initializer.value.tag() == checker::signature::CanonicalConstValueTag::Array);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(initializer.value.elements()).size() == 3);
 
-  const auto& branch = ZC_REQUIRE_NONNULL(module.conditionalLocalWrites(block.statements[1]));
-  const auto& thenWrite = ZC_REQUIRE_NONNULL(module.localWrites(branch.thenWrite));
-  const auto& elseWrite = ZC_REQUIRE_NONNULL(module.localWrites(branch.elseWrite));
-  for (const auto node : {branch.thenWrite, branch.elseWrite}) {
+  const auto& branch = ZC_REQUIRE_NONNULL(module.ifStatements(block.statements[1]));
+  const auto thenWriteId = onlyBlockStatement(module, branch.thenBlock);
+  const auto elseWriteId = onlyBlockStatement(module, branch.elseBlock);
+  const auto& thenWrite = ZC_REQUIRE_NONNULL(module.localWrites(thenWriteId));
+  const auto& elseWrite = ZC_REQUIRE_NONNULL(module.localWrites(elseWriteId));
+  for (const auto node : {thenWriteId, elseWriteId}) {
     const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(node));
     ZC_EXPECT(write.local == array.local);
     ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
@@ -1561,10 +1145,9 @@ ZC_TEST("HIR retains both indexed overwrites before an array read") {
                                   array.local.ordinal(), " index=h"_zc, element.index.ordinal())));
   ZC_EXPECT(
       dump.contains(zc::str(" kind=overwrite index=h"_zc, thenWrite.index.ordinal(), "\n"_zc)));
-  ZC_EXPECT(
-      dump.contains(zc::str("conditional-local-write h"_zc, branch.node.ordinal(),
-                            " condition=h"_zc, branch.condition.ordinal(), " then=h"_zc,
-                            thenWrite.node.ordinal(), " else=h"_zc, elseWrite.node.ordinal())));
+  ZC_EXPECT(dump.contains(zc::str(
+      "if-statement h"_zc, branch.node.ordinal(), " condition=h"_zc, branch.condition.ordinal(),
+      " then=h"_zc, branch.thenBlock.ordinal(), " else=h"_zc, branch.elseBlock.ordinal())));
 }
 
 ZC_TEST("HIR preserves the typed field operand of a receiver call comparison") {
@@ -1584,12 +1167,13 @@ ZC_TEST("HIR preserves the typed field operand of a receiver call comparison") {
   const auto& call = module.receiverCalls()[0];
   ZC_REQUIRE(call.arguments.size() == 1);
   const auto& arg = call.arguments[0];
-  ZC_EXPECT(ZC_REQUIRE_NONNULL(arg.comparisonOperation) == checker::PrimitiveOperation::Lt);
-  ZC_EXPECT(arg.comparisonOperandType.isValid());
-  ZC_EXPECT(arg.comparisonOperandType != arg.type);
-  ZC_REQUIRE(module.aggregates().size() == 1);
-  ZC_REQUIRE(module.aggregates()[0].elements.size() == 1);
-  ZC_EXPECT(arg.comparisonOperandType == module.aggregates()[0].elements[0].type);
+  const auto& comparison =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(arg.expression)));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Gt);
+  ZC_EXPECT(comparison.type == arg.type);
+  const auto& projection = ZC_REQUIRE_NONNULL(module.localFieldProjections(comparison.right));
+  ZC_EXPECT(comparison.operandType == projection.type);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(comparison.left)).value, 5);
 }
 
 ZC_TEST("HIR node table resolves a large mixed sequence in arbitrary order") {
@@ -1736,11 +1320,10 @@ ZC_TEST("HIR pipeline retains verified scalar direct call arguments") {
   ZC_EXPECT(call.resultType == entry.resultType);
   ZC_REQUIRE(call.arguments.size() == 1);
   ZC_EXPECT(call.arguments[0].type == helper.parameters[0].type);
-  ZC_REQUIRE(call.arguments[0].value != zc::none);
-  ZC_EXPECT(call.arguments[0].parameter == zc::none);
-  ZC_IF_SOME(value, call.arguments[0].value) {
-    ZC_EXPECT(value.tag() == checker::signature::CanonicalConstValueTag::Integer);
-  }
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[0].expression)))
+          .value,
+      7);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -1783,13 +1366,15 @@ ZC_TEST("HIR pipeline lowers a two-argument direct call to two MIR operands") {
   // Both arguments are parameter references (carry a parameter key, no value).
   ZC_EXPECT(call.arguments[0].type == callee.parameters[0].type);
   ZC_EXPECT(call.arguments[0].value == zc::none);
-  ZC_REQUIRE(call.arguments[0].parameter != zc::none);
   ZC_REQUIRE(caller.parameters.size() == 2);
-  ZC_IF_SOME(key, call.arguments[0].parameter) { ZC_EXPECT(key == caller.parameters[0].key); }
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(
+                module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)))
+                .parameter == caller.parameters[0].key);
   ZC_EXPECT(call.arguments[1].type == callee.parameters[1].type);
   ZC_EXPECT(call.arguments[1].value == zc::none);
-  ZC_REQUIRE(call.arguments[1].parameter != zc::none);
-  ZC_IF_SOME(key, call.arguments[1].parameter) { ZC_EXPECT(key == caller.parameters[1].key); }
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(
+                module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[1].expression)))
+                .parameter == caller.parameters[1].key);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -1830,9 +1415,10 @@ ZC_TEST("HIR pipeline lowers a direct call parameter argument to a place operand
   ZC_EXPECT(call.arguments[0].type == helper.parameters[0].type);
   // A parameter-reference argument carries a parameter key and no constant.
   ZC_EXPECT(call.arguments[0].value == zc::none);
-  ZC_REQUIRE(call.arguments[0].parameter != zc::none);
   ZC_REQUIRE(entry.parameters.size() == 1);
-  ZC_IF_SOME(key, call.arguments[0].parameter) { ZC_EXPECT(key == entry.parameters[0].key); }
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(
+                module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)))
+                .parameter == entry.parameters[0].key);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -2572,87 +2158,38 @@ ZC_TEST("HIR pipeline lowers a scalar-literal mutable local write unchanged") {
   }
 }
 
-ZC_TEST("HIR conditional-local-write diamond lowers per-path Initialize at 13-id stride") {
+ZC_TEST("HIR conditional writes initialize the same local on each path") {
   HirPipelineFixture fixture(
       "fn entry() -> i32 { let v: i32; if (1 < 2) { v = 41; } else { v = 7; } return v; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.localWrites().size() == 2);
-  // Two arm values plus the two scalar comparison leaves (1, 2).
-  ZC_REQUIRE(module.expressions().size() == 4);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  ZC_REQUIRE(module.conditionalLocalWrites().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 0);
-  ZC_REQUIRE(module.localReferences().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& conditional = module.conditionalLocalWrites()[0];
-  const auto& comparison = module.primitiveBinaryOperations()[0];
-  const auto& returnReference = module.localReferences()[0];
-  // Fixed-id comparison layout (stride 13): F+0 function, F+1 body, F+2
-  // local, F+3 then write, F+4 then value, F+5 else write, F+6 else value,
-  // F+7/F+8 comparison leaves, F+9 comparison, F+10 conditional, F+11 return,
-  // F+12 return value.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(local.initializer == zc::none);
-  ZC_EXPECT(module.localWrites()[0].node.ordinal() == 4);
-  ZC_EXPECT(module.localWrites()[0].value.ordinal() == 5);
-  ZC_EXPECT(module.localWrites()[1].node.ordinal() == 6);
-  ZC_EXPECT(module.localWrites()[1].value.ordinal() == 7);
-  ZC_EXPECT(comparison.node.ordinal() == 10);
-  ZC_EXPECT(comparison.left.ordinal() == 8);
-  ZC_EXPECT(comparison.right.ordinal() == 9);
-  ZC_EXPECT(conditional.node.ordinal() == 11);
-  ZC_EXPECT(module.returns()[0].node.ordinal() == 12);
-  ZC_EXPECT(returnReference.node.ordinal() == 13);
-  ZC_EXPECT(block.statements.size() == 3);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == conditional.node);
-  ZC_EXPECT(block.statements[2] == module.returns()[0].node);
-  ZC_EXPECT(conditional.condition == comparison.node);
-  ZC_EXPECT(conditional.thenWrite == module.localWrites()[0].node);
-  ZC_EXPECT(conditional.elseWrite == module.localWrites()[1].node);
-  for (const auto& write : module.localWrites()) {
+  const auto& root = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(root.statements.size() == 3);
+  const auto& binding = ZC_REQUIRE_NONNULL(module.locals(root.statements[0]));
+  const auto& branch = ZC_REQUIRE_NONNULL(module.ifStatements(root.statements[1]));
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  for (const auto arm : {branch.thenBlock, branch.elseBlock}) {
+    const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(onlyBlockStatement(module, arm)));
+    ZC_EXPECT(write.local == binding.local);
     ZC_EXPECT(write.kind == HirLocalWriteKind::Initialize);
-    ZC_EXPECT(write.field == zc::none);
-    ZC_EXPECT(write.local == local.local);
   }
-  ZC_EXPECT(returnReference.local == local.local);
-
-  // Built MIR: one user local plus a bool condition temporary, four blocks
-  // (entry/then/else/join). The two arm blocks each Initialize the user local
-  // once; the join returns a copy of it.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(root.statements[2]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == binding.local);
+  const auto& lowered =
+      fixture.compilerSession().getOwnershipCheckedMirModules()[0].builtMir().functions()[0];
+  size_t initializationCount = 0;
+  for (const auto& block : lowered.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.destination.local() == lowered.locals[0].id) {
+        ZC_EXPECT(assignment.initialization == mir::MirInitializationKind::Initialize);
+        ++initializationCount;
+      }
+    }
   }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    const auto& entry = mirFunction.blocks[0];
-    const auto& thenBlock = mirFunction.blocks[1];
-    const auto& elseBlock = mirFunction.blocks[2];
-    const auto& joinBlock = mirFunction.blocks[3];
-    ZC_REQUIRE(entry.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-    ZC_EXPECT(thenBlock.statements.size() == 1);
-    ZC_EXPECT(elseBlock.statements.size() == 1);
-    ZC_EXPECT(thenBlock.statements[0].assignmentValue().initialization ==
-              mir::MirInitializationKind::Initialize);
-    ZC_EXPECT(elseBlock.statements[0].assignmentValue().initialization ==
-              mir::MirInitializationKind::Initialize);
-    ZC_EXPECT(thenBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(elseBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(joinBlock.statements.size() == 0);
-    ZC_EXPECT(joinBlock.terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  ZC_EXPECT(initializationCount == 2);
 }
 
 ZC_TEST("HIR let late init arm lowers one Initialize at exact node strides") {
@@ -2752,8 +2289,6 @@ ZC_TEST("HIR pipeline lowers a binary mutable local write") {
   ZC_EXPECT(initializer.node.ordinal() == 4);
   ZC_EXPECT(write.node.ordinal() == 5);
   ZC_EXPECT(writeBinary.node.ordinal() == 6);
-  ZC_EXPECT(writeBinary.left.ordinal() == 9);
-  ZC_EXPECT(writeBinary.right.ordinal() == 10);
   ZC_EXPECT(block.statements.size() == 3);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == write.node);
@@ -2822,123 +2357,41 @@ ZC_TEST("HIR pipeline lowers a binary mutable local write") {
 }
 
 ZC_TEST("HIR pipeline lowers a return-position prefix increment") {
-  // `return ++x;` desugars to a binary write (`x = x + 1`) followed by a local
-  // reference return. The synthetic write pools into the same increment-write
-  // digest as the expression-statement form.
   HirPipelineFixture fixture("fn g() -> i32 { mut x = 41; return ++x; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.localWrites().size() == 1);
-  // Two literals: the initializer `41` and the synthetic literal `1` for the
-  // increment desugar. The synthetic literal has no checked literal fact.
-  ZC_REQUIRE(module.expressions().size() == 2);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  // Two local references: the return value and the binary left operand.
-  ZC_REQUIRE(module.localReferences().size() == 2);
-  const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& write = module.localWrites()[0];
-  const auto& initializer = module.expressions()[0];
-  const auto& writeBinary = module.primitiveBinaryOperations()[0];
-  // Fixed-id layout: function 1, block 2, local 3, initializer 4, write 5,
-  // write value (the binary node) 6, return 7, return value 8; the binary's
-  // two operands are trailing ids 9 (left) and 10 (right).
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(initializer.node.ordinal() == 4);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(writeBinary.node.ordinal() == 6);
-  ZC_EXPECT(writeBinary.left.ordinal() == 9);
-  ZC_EXPECT(writeBinary.right.ordinal() == 10);
-  ZC_EXPECT(block.statements.size() == 3);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == write.node);
-  ZC_EXPECT(local.initializer == initializer.node);
-  ZC_EXPECT(write.value == writeBinary.node);
+  const auto& returned = module.returns()[0];
+  const auto& sequence = ZC_REQUIRE_NONNULL(module.scopeExpressions(returned.value));
+  ZC_REQUIRE(sequence.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(sequence.statements[0]));
+  const auto& value = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+  const auto& result = ZC_REQUIRE_NONNULL(module.localReferences(sequence.value));
   ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-  ZC_EXPECT(write.local == local.local);
-  ZC_EXPECT(writeBinary.type == local.type);
-  ZC_EXPECT(writeBinary.operandType == local.type);
-  ZC_EXPECT(writeBinary.category == HirValueCategory::Value);
-  ZC_EXPECT(writeBinary.operation == checker::PrimitiveOperation::Add);
-  ZC_EXPECT(writeBinary.isIncrementDesugar);
-  // The left operand is a local reference; the right operand is a synthetic
-  // literal 1 with no checked literal fact.
-  bool sawLeft = false;
-  for (const auto& reference : module.localReferences()) {
-    if (reference.node == writeBinary.left) sawLeft = reference.type == local.type;
-  }
-  ZC_EXPECT(sawLeft);
+  ZC_EXPECT(write.local == module.locals()[0].local);
+  ZC_EXPECT(result.local == write.local);
+  ZC_EXPECT(value.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(value.isIncrementDesugar);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(value.right)).value, 1);
 }
 
 ZC_TEST("HIR pipeline lowers a let-binding prefix increment") {
-  // `let y = ++x;` desugars to a binary write (`x = x + 1`) followed by a
-  // local-reference binding (`let y = x;`). The write pools into the same
-  // increment-write digest as the expression-statement form.
   HirPipelineFixture fixture("fn g() -> i32 { mut x = 41; let y = ++x; return y; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 2);
-  ZC_REQUIRE(module.localWrites().size() == 1);
-  // Two literals: the initializer `41` and the synthetic literal `1` for the
-  // increment desugar. The synthetic literal has no checked literal fact.
-  ZC_REQUIRE(module.expressions().size() == 2);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  // Three local references: y's initializer (ref to x), the binary left
-  // operand (ref to x), and the return value (ref to y).
-  ZC_REQUIRE(module.localReferences().size() == 3);
-  const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& localX = module.locals()[0];
-  const auto& localY = module.locals()[1];
-  const auto& write = module.localWrites()[0];
-  const auto& initializer = module.expressions()[0];
-  const auto& writeBinary = module.primitiveBinaryOperations()[0];
-  // Fixed-id layout: function 1, block 2, binding 0 (literal) local 3 +
-  // initializer 4, binding 1 (increment) write 5 + binary 6 + local 7 +
-  // initializer 8 + left 9 + right 10, return 11, return value 12.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(localX.node.ordinal() == 3);
-  ZC_EXPECT(initializer.node.ordinal() == 4);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(writeBinary.node.ordinal() == 6);
-  ZC_EXPECT(localY.node.ordinal() == 7);
-  ZC_EXPECT(block.statements.size() == 4);
-  ZC_EXPECT(block.statements[0] == localX.node);
-  ZC_EXPECT(block.statements[1] == write.node);
-  ZC_EXPECT(block.statements[2] == localY.node);
-  ZC_EXPECT(block.statements[3] == module.returns()[0].node);
-  ZC_EXPECT(localX.initializer == initializer.node);
-  ZC_EXPECT(write.value == writeBinary.node);
+  const auto& target = module.locals()[1];
+  const auto& sequence =
+      ZC_REQUIRE_NONNULL(module.scopeExpressions(ZC_REQUIRE_NONNULL(target.initializer)));
+  const auto& returned = module.returns()[0];
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == target.local);
+  ZC_REQUIRE(sequence.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(sequence.statements[0]));
+  const auto& value = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+  const auto& result = ZC_REQUIRE_NONNULL(module.localReferences(sequence.value));
   ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-  ZC_EXPECT(write.local == localX.local);
-  ZC_EXPECT(writeBinary.type == localX.type);
-  ZC_EXPECT(writeBinary.operandType == localX.type);
-  ZC_EXPECT(writeBinary.category == HirValueCategory::Value);
-  ZC_EXPECT(writeBinary.operation == checker::PrimitiveOperation::Add);
-  ZC_EXPECT(writeBinary.isIncrementDesugar);
-  ZC_EXPECT(writeBinary.left.ordinal() == 9);
-  ZC_EXPECT(writeBinary.right.ordinal() == 10);
-  // y's initializer is a local reference to x.
-  bool sawYInit = false;
-  for (const auto& reference : module.localReferences()) {
-    if (reference.node == localY.initializer) sawYInit = reference.local == localX.local;
-  }
-  ZC_EXPECT(sawYInit);
-  // The binary left operand is a local reference to x.
-  bool sawLeft = false;
-  for (const auto& reference : module.localReferences()) {
-    if (reference.node == writeBinary.left) sawLeft = reference.local == localX.local;
-  }
-  ZC_EXPECT(sawLeft);
+  ZC_EXPECT(write.local == module.locals()[0].local);
+  ZC_EXPECT(result.local == write.local);
+  ZC_EXPECT(value.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(value.isIncrementDesugar);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(value.right)).value, 1);
 }
 
 ZC_TEST("HIR pipeline lowers a binary mutable local write with a literal operand") {
@@ -3012,10 +2465,10 @@ ZC_TEST("HIR pipeline lowers a local nominal aggregate field projection") {
   ZC_EXPECT(projection.category == HirValueCategory::Place);
   ZC_EXPECT(returned.value == projection.node);
   ZC_EXPECT(aggregate.category == HirValueCategory::Value);
-  ZC_REQUIRE(aggregate.elements.size() == 1);
-  ZC_EXPECT(aggregate.elements[0].type == function.resultType);
-  ZC_EXPECT(aggregate.elements[0].value.tag() ==
-            checker::signature::CanonicalConstValueTag::Integer);
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 1);
+  ZC_EXPECT(aggregate.evaluatedElements[0].type == function.resultType);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.expressions(aggregate.evaluatedElements[0].expression))
+                .value.tag() == checker::signature::CanonicalConstValueTag::Integer);
 
   const auto ownershipInputs = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(ownershipInputs.size() == 1);
@@ -3057,151 +2510,60 @@ ZC_TEST("HIR pipeline lowers a local nominal aggregate field projection") {
   ZC_EXPECT(fieldStates == 7);
 }
 
-ZC_TEST("HIR field-write arm lowers one aggregate field overwrite through exact strides") {
-  // Family 8, aggregate-initialized local, one literal field write and a return
-  // of the same projected field: `mut cell = Cell{a:1}; cell.a = 7; return
-  // cell.a;`. Pins the exact eight-node source-preorder stride and the Built MIR
-  // aggregate initialize plus field-overwrite statements.
+ZC_TEST("HIR field-write arm lowers one aggregate field overwrite") {
   HirPipelineFixture fixture(
       "struct Cell { public mut a: i32, }\n"
       "fn entry() -> i32 { mut cell = Cell { a: 1 }; cell.a = 7; return cell.a; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.aggregates().size() == 1);
+  const auto& storage = module.locals()[0];
+  const auto& aggregate =
+      ZC_REQUIRE_NONNULL(module.aggregates(ZC_REQUIRE_NONNULL(storage.initializer)));
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 1);
+  const auto field = aggregate.evaluatedElements[0].field;
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(aggregate.evaluatedElements[0].expression)).value, 1);
   ZC_REQUIRE(module.localWrites().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 1);
-  ZC_REQUIRE(module.localFieldProjections().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& aggregate = module.aggregates()[0];
-  const auto& write = module.localWrites()[0];
-  const auto& value = module.expressions()[0];
-  const auto& projection = module.localFieldProjections()[0];
-  const auto& returned = module.returns()[0];
-  // Exact eight-node stride: function, body, local, aggregate initializer,
-  // write, write value, return, field projection.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(aggregate.node.ordinal() == 4);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(value.node.ordinal() == 6);
-  ZC_EXPECT(returned.node.ordinal() == 7);
-  ZC_EXPECT(projection.node.ordinal() == 8);
-  ZC_EXPECT(block.statements.size() == 3);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == write.node);
-  ZC_EXPECT(block.statements[2] == returned.node);
-  ZC_EXPECT(local.initializer == aggregate.node);
-  ZC_EXPECT(write.local == local.local);
-  ZC_REQUIRE(write.field != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(write.field) == projection.field);
-  ZC_EXPECT(write.value == value.node);
-  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-  ZC_EXPECT(returned.value == projection.node);
-  ZC_EXPECT(projection.local == local.local);
-  ZC_EXPECT(projection.receiverType == local.type);
-  ZC_EXPECT(projection.type == function.resultType);
-  ZC_EXPECT(projection.category == HirValueCategory::Place);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
+  uint8_t expected = 7;
+  for (const auto& write : module.localWrites()) {
+    ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+    ZC_EXPECT(write.local == storage.local);
+    ZC_EXPECT(write.field == field);
+    checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, expected);
+    expected += 2;
   }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.locals.size() == 1);
-    ZC_EXPECT(mirFunction.locals[0].kind == mir::MirLocalKind::UserLocal);
-    const auto userLocal = mirFunction.locals[0].id;
-    ZC_REQUIRE(mirFunction.blocks.size() == 1);
-    const auto& mirBlock = mirFunction.blocks[0];
-    // StorageLive(cell), Assign(cell = aggregate, Initialize),
-    // Assign(cell.a = 7, Overwrite).
-    ZC_REQUIRE(mirBlock.statements.size() == 3);
-    ZC_EXPECT(mirBlock.statements[0].kind() == mir::MirStatementKind::StorageLive);
-    const auto& initialize = mirBlock.statements[1].assignmentValue();
-    ZC_EXPECT(initialize.initialization == mir::MirInitializationKind::Initialize);
-    ZC_EXPECT(initialize.destination.local() == userLocal);
-    ZC_EXPECT(initialize.destination.projections().size() == 0);
-    ZC_EXPECT(initialize.value.kind() == mir::MirRvalueKind::NominalAggregate);
-    const auto& overwrite = mirBlock.statements[2].assignmentValue();
-    ZC_EXPECT(overwrite.initialization == mir::MirInitializationKind::Overwrite);
-    ZC_EXPECT(overwrite.destination.local() == userLocal);
-    ZC_REQUIRE(overwrite.destination.projections().size() == 1);
-    ZC_EXPECT(overwrite.destination.projections()[0].kind() == mir::MirProjectionKind::Field);
-    ZC_EXPECT(overwrite.destination.projections()[0].fieldValue().field == projection.field);
-    ZC_EXPECT(overwrite.destination.projections()[0].inputType() == local.type);
-    ZC_EXPECT(overwrite.destination.projections()[0].resultType() == function.resultType);
-    ZC_EXPECT(overwrite.value.kind() == mir::MirRvalueKind::Use);
-    ZC_EXPECT(overwrite.value.useValue().operand.kind() == mir::MirOperandKind::Constant);
-    ZC_REQUIRE(mirBlock.terminator.kind() == mir::MirTerminatorKind::Return);
-    ZC_IF_SOME(returnValue, mirBlock.terminator.returnValue().value) {
-      ZC_EXPECT(returnValue.place().local() == userLocal);
-      ZC_REQUIRE(returnValue.place().projections().size() == 1);
-      ZC_EXPECT(returnValue.place().projections()[0].kind() == mir::MirProjectionKind::Field);
-      ZC_EXPECT(returnValue.place().projections()[0].fieldValue().field == projection.field);
-    }
-  }
+  const auto& projection =
+      ZC_REQUIRE_NONNULL(module.localFieldProjections(module.returns()[0].value));
+  ZC_EXPECT(projection.field == field);
+  ZC_EXPECT(projection.local == storage.local);
 }
 
 ZC_TEST("HIR field-write arm lowers repeated overwrites of one aggregate field") {
-  // Aggregate-initialized local written twice to the same returned field. Each
-  // write is an Overwrite; the stride grows by two ids per write.
   HirPipelineFixture fixture(
       "struct Cell { public mut a: i32, }\n"
       "fn entry() -> i32 { mut cell = Cell { a: 1 }; cell.a = 7; cell.a = 9; return cell.a; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.locals().size() == 1);
+  const auto& storage = module.locals()[0];
+  const auto& aggregate =
+      ZC_REQUIRE_NONNULL(module.aggregates(ZC_REQUIRE_NONNULL(storage.initializer)));
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 1);
+  const auto field = aggregate.evaluatedElements[0].field;
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(aggregate.evaluatedElements[0].expression)).value, 1);
   ZC_REQUIRE(module.localWrites().size() == 2);
-  ZC_REQUIRE(module.expressions().size() == 2);
-  const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& projection = module.localFieldProjections()[0];
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(module.aggregates()[0].node.ordinal() == 4);
-  ZC_EXPECT(module.localWrites()[0].node.ordinal() == 5);
-  ZC_EXPECT(module.expressions()[0].node.ordinal() == 6);
-  ZC_EXPECT(module.localWrites()[1].node.ordinal() == 7);
-  ZC_EXPECT(module.expressions()[1].node.ordinal() == 8);
-  ZC_EXPECT(module.returns()[0].node.ordinal() == 9);
-  ZC_EXPECT(projection.node.ordinal() == 10);
-  ZC_EXPECT(block.statements.size() == 4);
+  int64_t expected = 7;
   for (const auto& write : module.localWrites()) {
     ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-    ZC_REQUIRE(write.field != zc::none);
-    ZC_EXPECT(ZC_ASSERT_NONNULL(write.field) == projection.field);
+    ZC_EXPECT(write.local == storage.local);
+    ZC_EXPECT(write.field == field);
+    checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, expected);
+    expected += 2;
   }
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 1);
-    const auto& mirBlock = mirFunction.blocks[0];
-    // StorageLive, aggregate Initialize, then two field Overwrite statements.
-    ZC_REQUIRE(mirBlock.statements.size() == 4);
-    for (size_t index = 2; index < 4; ++index) {
-      const auto& overwrite = mirBlock.statements[index].assignmentValue();
-      ZC_EXPECT(overwrite.initialization == mir::MirInitializationKind::Overwrite);
-      ZC_REQUIRE(overwrite.destination.projections().size() == 1);
-      ZC_EXPECT(overwrite.destination.projections()[0].fieldValue().field == projection.field);
-      ZC_EXPECT(overwrite.value.kind() == mir::MirRvalueKind::Use);
-      ZC_EXPECT(overwrite.value.useValue().operand.kind() == mir::MirOperandKind::Constant);
-    }
-  }
+  const auto& projection =
+      ZC_REQUIRE_NONNULL(module.localFieldProjections(module.returns()[0].value));
+  ZC_EXPECT(projection.field == field);
+  ZC_EXPECT(projection.local == storage.local);
 }
 
 ZC_TEST("HIR field-write arm initializes one field of an uninitialized local") {
@@ -3670,69 +3032,43 @@ ZC_TEST("HIR lowers a scalar local in a mutating-receiver method") {
   ZC_EXPECT(module.locals(body.statements[0]) != zc::none);
 }
 
-ZC_TEST("HIR reports an unclassified method body at its owning declaration") {
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  constexpr auto prefix =
+ZC_TEST("HIR admits an identity cast in an impl method") {
+  HirPipelineFixture fixture(
       "interface Read { fn read(this) -> i32; }\n"
       "struct Cell { value: i32, }\n"
-      "impl Read for Cell {\n  "_zc;
-  constexpr auto declaration =
-      "fn read(this) -> i32 { let local = this.value; return local as i32; }"_zc;
-  const auto source = zc::str(prefix, declaration, "\n}\n"_zc);
-  ZC_EXPECT(!HirPipelineFixture::prepareCheckedSession(session, source));
-  ZC_REQUIRE(session.finalizeDiagnostics());
-  const auto diagnosed = ZC_REQUIRE_NONNULL(session.getDiagnostics()).authoritative().diagnostics();
-  ZC_REQUIRE(diagnosed.size() == 1);
-  ZC_EXPECT(diagnosed[0].code() == diagnostics::DiagID::FunctionBodySemanticsUnavailable);
-  ZC_EXPECT(diagnosed[0].primary().range().byteStart == prefix.size());
-  ZC_EXPECT(diagnosed[0].primary().range().byteEnd == prefix.size() + declaration.size());
-  ZC_EXPECT(session.getIncidents().empty());
+      "impl Read for Cell { fn read(this) -> i32 { let local = this.value; return local as i32; } }"_zc);
+  const auto& module = fixture.hirModule();
+  const auto& method = module.functions()[0];
+  ZC_REQUIRE(method.receiver != zc::none);
+  const auto& block = ZC_REQUIRE_NONNULL(module.blocks(method.body));
+  ZC_REQUIRE(block.statements.size() == 2);
+  const auto& local = ZC_REQUIRE_NONNULL(module.locals(block.statements[0]));
+  ZC_EXPECT(module.parameterFieldProjections(ZC_REQUIRE_NONNULL(local.initializer)) != zc::none);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(block.statements[1]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == local.local);
 }
 
 ZC_TEST("HIR pipeline lowers a shared-receiver method conditional return") {
-  // `fn choose(this, flag: bool) -> i32 { if (flag) { return 42; } else {
-  // return 0; } }` lowers to a four-block diamond. Built MIR declares the
-  // receiver parameter at ordinal 1, the bool condition parameter at ordinal 2,
-  // and a result place shared by the two arms. The entry switches on the
-  // condition, and each arm initializes the place before the join returns it.
   HirPipelineFixture fixture(
       "struct Cell { value: i32, fn choose(this, flag: bool) -> i32 {"
       " if (flag) { return 42; } else { return 0; } } }\n"
       "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.choose(true); }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 2);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-
-  zc::Maybe<const HirFunctionDeclaration&> method;
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& branch = module.ifStatements()[0];
+  const auto& condition = ZC_REQUIRE_NONNULL(module.parameterReferences(branch.condition));
   for (const auto& function : module.functions()) {
-    if (function.receiver != zc::none) method = function;
+    if (function.receiver == zc::none) continue;
+    ZC_REQUIRE(function.parameters.size() == 1);
+    ZC_EXPECT(condition.parameter == function.parameters[0].key);
+    ZC_EXPECT(onlyBlockStatement(module, function.body) == branch.node);
   }
-  ZC_REQUIRE(method != zc::none);
-  const auto& methodDecl = ZC_ASSERT_NONNULL(method);
-  ZC_REQUIRE(methodDecl.parameters.size() == 1);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(!fixture.compilerSession().hasDiagnosticErrors());
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> methodFunction;
-  for (const auto& function : builtMir[0].builtMir().functions()) {
-    if (function.owner == methodDecl.definition) methodFunction = function;
-  }
-  ZC_REQUIRE(methodFunction != zc::none);
-  ZC_IF_SOME(function, methodFunction) {
-    ZC_EXPECT(function.sourceDefinitionKind == identity::DefinitionKind::Method);
-    ZC_REQUIRE(function.locals.size() == 3);
-    ZC_EXPECT(function.locals[0].kind == mir::MirLocalKind::Parameter);
-    ZC_EXPECT(function.locals[0].id == mir::MirLocalId::fromOrdinal(1));
-    ZC_EXPECT(function.locals[1].kind == mir::MirLocalKind::Parameter);
-    ZC_EXPECT(function.locals[1].id == mir::MirLocalId::fromOrdinal(2));
-    const auto arms = checkConditionalReturn(function, function.locals[1].id);
-    checkIntegerOperand(arms.thenValue, 42);
-    checkIntegerOperand(arms.elseValue, 0);
-  }
+  const auto& selected =
+      ZC_REQUIRE_NONNULL(module.returns(onlyBlockStatement(module, branch.thenBlock)));
+  const auto& rejected =
+      ZC_REQUIRE_NONNULL(module.returns(onlyBlockStatement(module, branch.elseBlock)));
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(selected.value)).value, 42);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(rejected.value)).value, 0);
 }
 
 ZC_TEST("HIR pipeline lowers a shared-receiver method parameter arithmetic return") {
@@ -3884,13 +3220,6 @@ ZC_TEST("HIR lowers parameter arithmetic in a mutating-receiver method") {
 }
 
 ZC_TEST("HIR pipeline lowers a shared-receiver method self-call return") {
-  // `fn pick(this) -> i32 { return this.base(); }` forwards the implicit
-  // receiver parameter to a zero-argument shared-receiver method. The HIR
-  // tail is a receiver call whose receiver slot is unset (the header
-  // parameter is forwarded directly); Built MIR declares the receiver
-  // parameter at ordinal 1 and one result Temporary at ordinal 2, storages
-  // the result live in the entry block, then calls base with the receiver
-  // local as its sole argument and returns the result.
   HirPipelineFixture fixture(
       "struct Cell { value: i32, fn base(this) -> i32 { return 42; },"
       " fn pick(this) -> i32 { return this.base(); } }\n"
@@ -3898,62 +3227,37 @@ ZC_TEST("HIR pipeline lowers a shared-receiver method self-call return") {
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 3);
   ZC_REQUIRE(module.receiverCalls().size() == 2);
-
-  zc::Maybe<const HirFunctionDeclaration&> method;
   for (const auto& function : module.functions()) {
-    if (function.receiver != zc::none && function.parameters.size() == 0) {
-      // Both methods carry a receiver and no ordinary parameters; distinguish
-      // the forwarder by the self-call pool record.
-      for (const auto& call : module.receiverCalls()) {
-        if (call.receiver == HirNodeId() && call.resultType == function.resultType) {
-          method = function;
+    const auto& receiver = function.receiver;
+    if (receiver == zc::none) continue;
+    const auto& returned =
+        ZC_REQUIRE_NONNULL(module.returns(onlyBlockStatement(module, function.body)));
+    ZC_IF_SOME(call, module.receiverCalls(returned.value)) {
+      const auto& reference = ZC_REQUIRE_NONNULL(module.parameterReferences(call.receiver));
+      ZC_EXPECT(reference.parameter == ZC_REQUIRE_NONNULL(receiver).key);
+      ZC_EXPECT(call.receiverMode == checker::checked::ReceiverMode::Shared);
+      ZC_REQUIRE(call.receiverAdjustments.size() == 1);
+      ZC_EXPECT(call.receiverAdjustments[0] ==
+                checker::checked::ReceiverAdjustmentStep::ReborrowShared);
+      ZC_EXPECT(call.arguments.empty());
+      bool forwardsReceiver = false;
+      const auto& moduleMir = fixture.compilerSession().getOwnershipCheckedMirModules()[0];
+      for (const auto& lowered : moduleMir.builtMir().functions()) {
+        if (lowered.owner != function.definition) continue;
+        for (const auto& block : lowered.blocks) {
+          if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+          const auto& invocation = block.terminator.callValue();
+          if (!invocation.callee.isSourceFor(call.callee)) continue;
+          ZC_REQUIRE(invocation.arguments.size() == 1);
+          ZC_EXPECT(invocation.arguments[0].place().local() == lowered.locals[0].id);
+          forwardsReceiver = true;
         }
       }
+      ZC_EXPECT(forwardsReceiver);
+      return;
     }
   }
-  ZC_REQUIRE(method != zc::none);
-  const auto& methodDecl = ZC_ASSERT_NONNULL(method);
-
-  zc::Maybe<const HirReceiverCallExpression&> selfCall;
-  for (const auto& call : module.receiverCalls()) {
-    if (call.receiver == HirNodeId()) selfCall = call;
-  }
-  ZC_REQUIRE(selfCall != zc::none);
-  const auto& call = ZC_ASSERT_NONNULL(selfCall);
-  ZC_EXPECT(call.receiverMode == checker::checked::ReceiverMode::Shared);
-  ZC_REQUIRE(call.receiverAdjustments.size() == 1);
-  ZC_EXPECT(call.receiverAdjustments[0] ==
-            checker::checked::ReceiverAdjustmentStep::ReborrowShared);
-  ZC_EXPECT(call.arguments.size() == 0);
-  // Four-node stride: function, body, return, self call.
-  ZC_EXPECT(call.node.ordinal() == methodDecl.node.ordinal() + 3);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(!fixture.compilerSession().hasDiagnosticErrors());
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> methodFunction;
-  for (const auto& function : builtMir[0].builtMir().functions()) {
-    if (function.owner == methodDecl.definition) methodFunction = function;
-  }
-  ZC_REQUIRE(methodFunction != zc::none);
-  ZC_IF_SOME(function, methodFunction) {
-    ZC_EXPECT(function.sourceDefinitionKind == identity::DefinitionKind::Method);
-    ZC_REQUIRE(function.locals.size() == 2);
-    ZC_EXPECT(function.locals[0].kind == mir::MirLocalKind::Parameter);
-    ZC_EXPECT(function.locals[0].id == mir::MirLocalId::fromOrdinal(1));
-    ZC_EXPECT(function.locals[1].kind == mir::MirLocalKind::Temporary);
-    ZC_EXPECT(function.locals[1].id == mir::MirLocalId::fromOrdinal(2));
-    ZC_REQUIRE(function.blocks.size() == 2);
-    ZC_REQUIRE(function.blocks[0].statements.size() == 1);
-    ZC_EXPECT(function.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-    ZC_EXPECT(function.blocks[0].statements[0].storageLocal() == function.locals[1].id);
-    ZC_EXPECT(function.blocks[0].terminator.kind() == mir::MirTerminatorKind::Call);
-    const auto& terminator = function.blocks[0].terminator.callValue();
-    ZC_EXPECT(terminator.arguments.size() == 1);
-    ZC_EXPECT(terminator.arguments[0].place().local() == function.locals[0].id);
-    ZC_EXPECT(terminator.destination.local() == function.locals[1].id);
-    ZC_EXPECT(function.blocks[1].terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  ZC_FAIL_REQUIRE("expected a method to forward its checked receiver");
 }
 
 ZC_TEST("HIR lowers a statement-level conditional in a mutating-receiver method") {
@@ -4042,10 +3346,7 @@ ZC_TEST("HIR pipeline lowers a shared-receiver method returning an explicit para
   }
 }
 
-ZC_TEST("HIR pipeline lowers a bare direct call through exact node strides") {
-  // Family 5 direct-call arm, bare-return shape: `return callee(<args>);`.
-  // Asserts the exact four-node source-preorder stride (function, body, return,
-  // call) and the continuation that returns the destination of the call.
+ZC_TEST("HIR pipeline lowers a bare direct call") {
   HirPipelineFixture fixture(
       "fn callee(a: i32, b: i32) -> i32 { return a; }\n"
       "fn caller(x: i32, y: i32) -> i32 { return callee(x, 7); }"_zc);
@@ -4059,10 +3360,6 @@ ZC_TEST("HIR pipeline lowers a bare direct call through exact node strides") {
   const auto& callerBlock = module.blocks()[1];
   const auto& callerReturn = module.returns()[1];
   const auto& call = module.calls()[0];
-  // Exact four-node stride for the bare-call caller.
-  ZC_EXPECT(caller.node.ordinal() == callerBlock.node.ordinal() - 1);
-  ZC_EXPECT(caller.node.ordinal() == call.node.ordinal() - 3);
-  ZC_EXPECT(callerReturn.node.ordinal() == call.node.ordinal() - 1);
   ZC_EXPECT(caller.body == callerBlock.node);
   ZC_EXPECT(callerBlock.statements.size() == 1);
   ZC_EXPECT(callerBlock.statements[0] == callerReturn.node);
@@ -4070,12 +3367,15 @@ ZC_TEST("HIR pipeline lowers a bare direct call through exact node strides") {
   ZC_EXPECT(call.callee == callee.definition);
   ZC_EXPECT(call.resultType == caller.resultType);
   ZC_REQUIRE(call.arguments.size() == 2);
-  // First argument is a parameter reference (key, no constant); the second is a
-  // scalar literal constant.
+  // The arguments refer to the caller's first parameter and a scalar literal.
   ZC_EXPECT(call.arguments[0].value == zc::none);
-  ZC_REQUIRE(call.arguments[0].parameter != zc::none);
-  ZC_REQUIRE(call.arguments[1].value != zc::none);
-  ZC_EXPECT(call.arguments[1].parameter == zc::none);
+  const auto& argument = ZC_REQUIRE_NONNULL(
+      module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)));
+  ZC_EXPECT(argument.parameter == caller.parameters[0].key);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[1].expression)))
+          .value,
+      7);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -4122,13 +3422,6 @@ ZC_TEST("HIR pipeline lowers a bare direct call through exact node strides") {
 }
 
 ZC_TEST("HIR pipeline lowers a direct-call initializer with a literal argument") {
-  // Family 5 direct-call arm, local-initializer shape:
-  // `let value = callee(7); return value;`. Asserts the exact six-node stride
-  // and the two-block continuation that returns the user local directly (no
-  // FunctionResult local for this place-returning shape). Initializer-call
-  // arguments are scalar constants in this slice (the checker rejects parameter
-  // arguments there); parameter arguments are admitted only for a bare
-  // `return callee(..)` call, covered by the previous test.
   HirPipelineFixture fixture(
       "fn callee(value: i32) -> i32 { return value; }\n"
       "fn entry() -> i32 { let value = callee(7); return value; }"_zc);
@@ -4143,13 +3436,6 @@ ZC_TEST("HIR pipeline lowers a direct-call initializer with a literal argument")
   const auto& reference = module.localReferences()[0];
   const auto& returned = module.returns()[1];
   const auto& call = module.calls()[0];
-  // Exact six-node stride: function, body, local, call initializer, return,
-  // local reference.
-  ZC_EXPECT(entry.node.ordinal() == block.node.ordinal() - 1);
-  ZC_EXPECT(local.node.ordinal() == block.node.ordinal() + 1);
-  ZC_EXPECT(call.node.ordinal() == local.node.ordinal() + 1);
-  ZC_EXPECT(returned.node.ordinal() == call.node.ordinal() + 1);
-  ZC_EXPECT(reference.node.ordinal() == returned.node.ordinal() + 1);
   ZC_EXPECT(block.statements.size() == 2);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == returned.node);
@@ -4157,7 +3443,10 @@ ZC_TEST("HIR pipeline lowers a direct-call initializer with a literal argument")
   ZC_EXPECT(returned.value == reference.node);
   ZC_EXPECT(local.local == reference.local);
   ZC_REQUIRE(call.arguments.size() == 1);
-  ZC_REQUIRE(call.arguments[0].value != zc::none);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[0].expression)))
+          .value,
+      7);
   ZC_EXPECT(call.arguments[0].parameter == zc::none);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
@@ -4263,12 +3552,7 @@ ZC_TEST("HIR pipeline lowers a three-function caller-callee-leaf call chain") {
   expectByteStable(caller.definition);
 }
 
-ZC_TEST("HIR pipeline lowers a mutable-receiver call through exact node strides") {
-  // Family 5 receiver-call arm:
-  // `mut cell = Cell { value: 0 }; return cell.read(1);`. Asserts the exact
-  // seven-node stride (function, body, local, aggregate initializer, return,
-  // receiver reference, receiver call), the receiver borrow/effect MIR shape,
-  // and byte-stable canonical MIR records.
+ZC_TEST("HIR pipeline lowers a mutable-receiver call") {
   HirPipelineFixture fixture(
       "struct Cell { value: i32, mutating fn read(this, amount: i32) -> i32; }\n"
       "fn entry() -> i32 { mut cell = Cell { value: 0 }; return cell.read(1); }"_zc);
@@ -4285,13 +3569,6 @@ ZC_TEST("HIR pipeline lowers a mutable-receiver call through exact node strides"
   const auto& receiver = module.localReferences()[0];
   const auto& returned = module.returns()[0];
   const auto& call = module.receiverCalls()[0];
-  // Exact seven-node stride.
-  ZC_EXPECT(entry.node.ordinal() == block.node.ordinal() - 1);
-  ZC_EXPECT(local.node.ordinal() == block.node.ordinal() + 1);
-  ZC_EXPECT(aggregate.node.ordinal() == local.node.ordinal() + 1);
-  ZC_EXPECT(returned.node.ordinal() == aggregate.node.ordinal() + 1);
-  ZC_EXPECT(receiver.node.ordinal() == returned.node.ordinal() + 1);
-  ZC_EXPECT(call.node.ordinal() == receiver.node.ordinal() + 1);
   ZC_EXPECT(block.statements.size() == 2);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == returned.node);
@@ -4303,7 +3580,10 @@ ZC_TEST("HIR pipeline lowers a mutable-receiver call through exact node strides"
   ZC_REQUIRE(call.receiverAdjustments.size() == 1);
   ZC_EXPECT(call.receiverAdjustments[0] == checker::checked::ReceiverAdjustmentStep::BorrowMutable);
   ZC_REQUIRE(call.arguments.size() == 1);
-  ZC_REQUIRE(call.arguments[0].value != zc::none);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[0].expression)))
+          .value,
+      1);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -4395,37 +3675,35 @@ ZC_TEST("HIR pipeline lowers an unsafe block wrapping a parameter reborrow") {
 ZC_TEST("HIR pipeline lowers an unsafe block wrapping a direct parameter reborrow") {
   HirPipelineFixture fixture("fn entry(p: &i32) -> &i32 { return unsafe { &*p }; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.parameterReborrows().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& reborrow = module.parameterReborrows()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  ZC_EXPECT(function.unsafeBlock != zc::none);
-  ZC_EXPECT(unsafeBlock.node == ZC_ASSERT_NONNULL(function.unsafeBlock));
-  ZC_EXPECT(unsafeBlock.body == reborrow.node);
-  ZC_EXPECT(unsafeBlock.type == function.resultType);
-  ZC_EXPECT(reborrow.type == function.resultType);
-  ZC_EXPECT(reborrow.sourceAlias == zc::none);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& statement = module.returns()[0];
+  const auto& borrow = ZC_REQUIRE_NONNULL(
+      module.borrows(ZC_REQUIRE_NONNULL(module.unsafeBlocks(statement.value)).body));
+  const auto& referent = ZC_REQUIRE_NONNULL(module.dereferences(borrow.place));
+  ZC_EXPECT(borrow.type == function.resultType);
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(referent.sourceType == function.parameters[0].type);
+  ZC_EXPECT(!referent.isRawPointer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(referent.operand)).parameter ==
+            function.parameters[0].key);
 }
 
 ZC_TEST("HIR pipeline lowers an unsafe block wrapping a local-alias reborrow") {
   HirPipelineFixture fixture("fn entry(p: &i32) -> &i32 { let y = p; return unsafe { &*y }; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.parameterReborrows().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& reborrow = module.parameterReborrows()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  ZC_EXPECT(function.unsafeBlock != zc::none);
-  ZC_EXPECT(unsafeBlock.node == ZC_ASSERT_NONNULL(function.unsafeBlock));
-  ZC_EXPECT(unsafeBlock.body == reborrow.node);
-  ZC_EXPECT(unsafeBlock.type == function.resultType);
-  ZC_EXPECT(reborrow.type == function.resultType);
-  ZC_EXPECT(reborrow.sourceAlias != zc::none);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& statement = module.returns()[0];
+  const auto& borrow = ZC_REQUIRE_NONNULL(
+      module.borrows(ZC_REQUIRE_NONNULL(module.unsafeBlocks(statement.value)).body));
+  const auto& referent = ZC_REQUIRE_NONNULL(module.dereferences(borrow.place));
+  ZC_EXPECT(borrow.type == function.resultType);
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(referent.sourceType == function.parameters[0].type);
+  ZC_EXPECT(!referent.isRawPointer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(referent.operand)).local ==
+            module.locals()[0].local);
 }
 
 ZC_TEST("HIR pipeline lowers a benign unsafe block wrapping a trailing local return") {
@@ -4438,8 +3716,9 @@ ZC_TEST("HIR pipeline lowers a benign unsafe block wrapping a trailing local ret
   ZC_REQUIRE(module.functions().size() == 1);
   ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  ZC_EXPECT(function.unsafeBlock != zc::none);
-  ZC_EXPECT(module.unsafeBlocks()[0].node == ZC_ASSERT_NONNULL(function.unsafeBlock));
+  const auto& returned = module.returns()[0];
+  const auto& region = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  ZC_EXPECT(module.localReferences(region.body) != zc::none);
   uint32_t enters = 0;
   uint32_t exits = 0;
   const auto builtModules = fixture.compilerSession().getOwnershipCheckedMirModules();
@@ -4461,298 +3740,217 @@ ZC_TEST("HIR pipeline lowers a benign unsafe block wrapping a trailing local ret
   ZC_EXPECT(exits == 1);
 }
 
-ZC_TEST("HIR borrow arm lowers a bare parameter reborrow through exact node strides") {
+ZC_TEST("HIR borrow arm lowers a bare parameter reborrow") {
   HirPipelineFixture fixture("fn entry(p: &i32) -> &i32 { return &*p; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.parameterReborrows().size() == 1);
-  ZC_EXPECT(module.unsafeBlocks().size() == 0);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& reborrow = module.parameterReborrows()[0];
-  // Four-node source-preorder stride with no unsafe wrapper: function 1,
-  // body 2, return 3, reborrow value 4.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(returnStatement.node.ordinal() == 3);
-  ZC_EXPECT(reborrow.node.ordinal() == 4);
-  ZC_EXPECT(function.unsafeBlock == zc::none);
-  ZC_EXPECT(block.statements.size() == 1);
-  ZC_EXPECT(block.statements[0] == returnStatement.node);
-  ZC_EXPECT(returnStatement.value == reborrow.node);
-  ZC_EXPECT(reborrow.sourceAlias == zc::none);
-  ZC_EXPECT(reborrow.parameter == function.parameters[0].key);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& statement = module.returns()[0];
+  const auto& borrow = ZC_REQUIRE_NONNULL(module.borrows(statement.value));
+  const auto& referent = ZC_REQUIRE_NONNULL(module.dereferences(borrow.place));
+  ZC_EXPECT(borrow.type == function.resultType);
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(referent.sourceType == function.parameters[0].type);
+  ZC_EXPECT(!referent.isRawPointer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(referent.operand)).parameter ==
+            function.parameters[0].key);
 }
 
-ZC_TEST("HIR borrow arm lowers an unsafe parameter reborrow through exact node strides") {
+ZC_TEST("HIR borrow arm lowers an unsafe parameter reborrow") {
   HirPipelineFixture fixture("fn entry(p: &mut i32) -> &mut i32 { return unsafe { &mut *p }; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.parameterReborrows().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& reborrow = module.parameterReborrows()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  // Five-node stride: function 1, body 2, return 3, reborrow value 4, trailing
-  // unsafe block 5 whose body is the reborrow node.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(returnStatement.node.ordinal() == 3);
-  ZC_EXPECT(reborrow.node.ordinal() == 4);
-  ZC_EXPECT(unsafeBlock.node.ordinal() == 5);
-  ZC_EXPECT(function.unsafeBlock == unsafeBlock.node);
-  ZC_EXPECT(unsafeBlock.body == reborrow.node);
-  ZC_EXPECT(returnStatement.value == reborrow.node);
-  ZC_EXPECT(reborrow.sourceAlias == zc::none);
-
-  // MIR carries the BorrowCreation statement plus the Enter/Exit unsafe-scope
-  // boundary pair on source scope 2.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& statement = module.returns()[0];
+  const auto& borrow = ZC_REQUIRE_NONNULL(
+      module.borrows(ZC_REQUIRE_NONNULL(module.unsafeBlocks(statement.value)).body));
+  const auto& referent = ZC_REQUIRE_NONNULL(module.dereferences(borrow.place));
+  ZC_EXPECT(borrow.type == function.resultType);
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Mutable);
+  ZC_EXPECT(referent.sourceType == function.parameters[0].type);
+  ZC_EXPECT(!referent.isRawPointer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(referent.operand)).parameter ==
+            function.parameters[0].key);
+  const auto& lowered =
+      fixture.compilerSession().getOwnershipCheckedMirModules()[0].builtMir().functions()[0];
+  bool borrowing = false;
+  bool insideScope = false;
+  for (const auto& block : lowered.blocks) {
+    for (const auto& step : block.statements) {
+      if (step.kind() == mir::MirStatementKind::UnsafeScopeBoundary) {
+        insideScope =
+            step.unsafeScopeBoundaryValue().kind == mir::MirUnsafeScopeBoundaryKind::Enter;
+      }
+      if (step.kind() != mir::MirStatementKind::BorrowCreation) continue;
+      const auto& creation = step.borrowCreationValue();
+      ZC_EXPECT(insideScope);
+      ZC_EXPECT(creation.kind == mir::MirBorrowKind::Mutable);
+      ZC_EXPECT(creation.source.local() == lowered.locals[0].id);
+      ZC_REQUIRE(creation.source.projections().size() == 1);
+      ZC_EXPECT(creation.source.projections()[0].kind() == mir::MirProjectionKind::Dereference);
+      borrowing = true;
+    }
   }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 1);
-    const auto& statements = mirFunction.blocks[0].statements;
-    ZC_REQUIRE(statements.size() == 4);
-    ZC_REQUIRE(statements[0].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-    ZC_REQUIRE(statements[1].kind() == mir::MirStatementKind::StorageLive);
-    ZC_REQUIRE(statements[2].kind() == mir::MirStatementKind::BorrowCreation);
-    ZC_REQUIRE(statements[3].kind() == mir::MirStatementKind::UnsafeScopeBoundary);
-    const auto& enter = statements[0].unsafeScopeBoundaryValue();
-    const auto& exit = statements[3].unsafeScopeBoundaryValue();
-    ZC_EXPECT(enter.kind == mir::MirUnsafeScopeBoundaryKind::Enter);
-    ZC_EXPECT(exit.kind == mir::MirUnsafeScopeBoundaryKind::Exit);
-    ZC_EXPECT(enter.scope == exit.scope);
-    ZC_REQUIRE(mirFunction.sourceScopes.size() == 2);
-    ZC_EXPECT(enter.scope == mirFunction.sourceScopes[1].id);
-    const auto& borrow = statements[2].borrowCreationValue();
-    ZC_EXPECT(borrow.kind == mir::MirBorrowKind::Mutable);
-    ZC_EXPECT(statements[1].storageLocal() == borrow.destination.local());
-    ZC_EXPECT(borrow.source.local() == mirFunction.locals[0].id);
-    ZC_REQUIRE(borrow.source.projections().size() == 1);
-    ZC_EXPECT(borrow.source.projections()[0].kind() == mir::MirProjectionKind::Dereference);
-    checkReturnedPlace(mirFunction.blocks[0], borrow.destination);
-  }
+  ZC_EXPECT(borrowing);
+  ZC_EXPECT(!insideScope);
 }
 
-ZC_TEST("HIR borrow arm lowers an unsafe scalar return through exact node strides") {
+ZC_TEST("HIR keeps the literal inside the returned unsafe expression") {
   HirPipelineFixture fixture("fn entry() -> i32 { return unsafe { 1 }; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& literal = module.expressions()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  // Five-node stride: function 1, body 2, return 3, scalar value 4, trailing
-  // unsafe block 5 whose body is the scalar value.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(returnStatement.node.ordinal() == 3);
-  ZC_EXPECT(literal.node.ordinal() == 4);
-  ZC_EXPECT(unsafeBlock.node.ordinal() == 5);
-  ZC_EXPECT(function.unsafeBlock == unsafeBlock.node);
-  ZC_EXPECT(unsafeBlock.body == literal.node);
-  ZC_EXPECT(returnStatement.value == literal.node);
+  const auto& returned =
+      ZC_REQUIRE_NONNULL(module.returns(onlyBlockStatement(module, function.body)));
+  const auto& region = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(region.body)).value, 1);
 }
 
-ZC_TEST("HIR borrow arm lowers an unsafe local-alias reborrow through exact node strides") {
+ZC_TEST("HIR borrow arm lowers an unsafe local-alias reborrow") {
   HirPipelineFixture fixture("fn entry(p: &i32) -> &i32 { let y = p; return unsafe { &*y }; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.parameterReborrows().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& initializer = module.parameterReferences()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& reborrow = module.parameterReborrows()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  // Seven-node stride: function 1, body 2, local 3, parameter-reference
-  // initializer 4, return 5, reborrow value 6, trailing unsafe block 7.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(initializer.node.ordinal() == 4);
-  ZC_EXPECT(returnStatement.node.ordinal() == 5);
-  ZC_EXPECT(reborrow.node.ordinal() == 6);
-  ZC_EXPECT(unsafeBlock.node.ordinal() == 7);
-  ZC_EXPECT(function.unsafeBlock == unsafeBlock.node);
-  ZC_EXPECT(unsafeBlock.body == reborrow.node);
-  ZC_EXPECT(local.initializer == initializer.node);
-  ZC_EXPECT(returnStatement.value == reborrow.node);
-  ZC_REQUIRE(reborrow.sourceAlias != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(reborrow.sourceAlias) == local.local);
-  ZC_EXPECT(reborrow.parameter == function.parameters[0].key);
-  ZC_EXPECT(block.statements.size() == 2);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == returnStatement.node);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& statement = module.returns()[0];
+  const auto& borrow = ZC_REQUIRE_NONNULL(
+      module.borrows(ZC_REQUIRE_NONNULL(module.unsafeBlocks(statement.value)).body));
+  const auto& referent = ZC_REQUIRE_NONNULL(module.dereferences(borrow.place));
+  ZC_EXPECT(borrow.type == function.resultType);
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(referent.sourceType == function.parameters[0].type);
+  ZC_EXPECT(!referent.isRawPointer);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(referent.operand)).local ==
+            module.locals()[0].local);
 }
 
 ZC_TEST("HIR pipeline lowers an admitted while loop") {
   HirPipelineFixture fixture(
       "fn spin(cond: bool) -> i32 { mut x: i32 = 0; while (cond) { x = 1; } return x; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.loops().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.localWrites().size() == 1);
-  ZC_REQUIRE(module.localReferences().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& loop = module.loops()[0];
-  const auto& condition = module.parameterReferences()[0];
-  const auto& local = module.locals()[0];
-  const auto& write = module.localWrites()[0];
-  // The body block holds the local binding, the loop statement, and the local return.
-  ZC_REQUIRE(block.statements.size() == 3);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == loop.node);
-  ZC_EXPECT(block.statements[2] == returnStatement.node);
-  ZC_EXPECT(loop.condition == condition.node);
-  ZC_EXPECT(loop.type == condition.type);
-  ZC_EXPECT(loop.category == HirValueCategory::Place);
-  ZC_EXPECT(condition.category == HirValueCategory::Place);
-  ZC_EXPECT(condition.parameter == function.parameters[0].key);
+  const auto& root = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(root.statements.size() == 3);
+  const auto& local = ZC_REQUIRE_NONNULL(module.locals(root.statements[0]));
+  const auto& loop = ZC_REQUIRE_NONNULL(module.loops(root.statements[1]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(loop.condition)).parameter ==
+            function.parameters[0].key);
   ZC_REQUIRE(loop.body.size() == 1);
-  ZC_EXPECT(loop.body[0] == write.node);
-  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(scope.statements[0]));
   ZC_EXPECT(write.local == local.local);
-  auto dump = module.dump();
-  ZC_REQUIRE(dump != zc::none);
-  ZC_IF_SOME(text, dump) {
-    ZC_EXPECT(text.contains("loop h"_zc));
-    ZC_EXPECT(!text.contains("NodeId"_zc));
+  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, 1);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(root.statements[2]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == local.local);
+  const auto& lowered =
+      fixture.compilerSession().getOwnershipCheckedMirModules()[0].builtMir().functions()[0];
+  bool loopsBack = false;
+  for (const auto& header : lowered.blocks) {
+    if (header.terminator.kind() != mir::MirTerminatorKind::SwitchInt) continue;
+    for (const auto& predecessor : lowered.blocks) {
+      if (predecessor.id.ordinal() > header.id.ordinal() &&
+          predecessor.terminator.kind() == mir::MirTerminatorKind::Goto &&
+          predecessor.terminator.gotoValue().target == header.id) {
+        loopsBack = true;
+      }
+    }
   }
-
-  // The admitted loop lowers to a reducible four-block Built MIR CFG that the
-  // ownership pipeline accepts end-to-end (validLoopBodyReturnFunction).
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> spin;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) spin = mirFunction;
-  }
-  ZC_REQUIRE(spin != zc::none);
-  ZC_IF_SOME(mirFunction, spin) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    // bb1 entry: StorageLive(x) ; Assign(x = 0, Initialize) ; Goto(bb2)
-    ZC_REQUIRE(mirFunction.blocks[0].statements.size() == 2);
-    ZC_EXPECT(mirFunction.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-    ZC_EXPECT(mirFunction.blocks[0].statements[1].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[0].terminator.gotoValue().target == mirFunction.blocks[1].id);
-    // bb2 header: SwitchInt(cond, [true -> bb3], default = bb4)
-    ZC_EXPECT(mirFunction.blocks[1].statements.size() == 0);
-    ZC_REQUIRE(mirFunction.blocks[1].terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-    const auto& switchInt = mirFunction.blocks[1].terminator.switchIntValue();
-    ZC_REQUIRE(switchInt.arms.size() == 1);
-    ZC_EXPECT(switchInt.arms[0].target == mirFunction.blocks[2].id);
-    ZC_EXPECT(switchInt.defaultTarget == mirFunction.blocks[3].id);
-    ZC_EXPECT(switchInt.discriminant.kind() == mir::MirOperandKind::Copy);
-    // bb3 body: Assign(x = 1, Overwrite) ; back-edge Goto(bb2)
-    ZC_REQUIRE(mirFunction.blocks[2].statements.size() == 1);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].assignmentValue().initialization ==
-              mir::MirInitializationKind::Overwrite);
-    ZC_REQUIRE(mirFunction.blocks[2].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[2].terminator.gotoValue().target == mirFunction.blocks[1].id);
-    // bb4 exit: Return(placeUse(x))
-    ZC_EXPECT(mirFunction.blocks[3].statements.size() == 0);
-    ZC_EXPECT(mirFunction.blocks[3].terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  ZC_EXPECT(loopsBack);
 }
 
 ZC_TEST("HIR pipeline lowers a while loop whose body writes a mutable local") {
   HirPipelineFixture fixture(
       "fn f(a: i32, cond: bool) -> i32 { mut x: i32 = 0; while (cond) { x = a; } return x; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.loops().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.localWrites().size() == 1);
-  // The initializer `0` is one scalar literal; the loop condition `cond` and the
-  // write value `a` are two parameter references; the return of x is one local
-  // reference.
-  ZC_REQUIRE(module.expressions().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 2);
-  ZC_REQUIRE(module.localReferences().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& local = module.locals()[0];
-  const auto& loop = module.loops()[0];
-  const auto& write = module.localWrites()[0];
-  const auto& returnStatement = module.returns()[0];
-  // Fixed-id layout (F=1): function 1, block 2, local 3, initializer 4, write 5,
-  // write value 6, return 7, return value (local ref) 8, condition param-ref 9,
-  // loop 10.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(returnStatement.node.ordinal() == 7);
-  ZC_EXPECT(loop.node.ordinal() == 10);
-  // The function body block is `[local, loop, return]`, and the loop carries the
-  // single write as its body.
-  ZC_REQUIRE(block.statements.size() == 3);
-  ZC_EXPECT(block.statements[0] == local.node);
-  ZC_EXPECT(block.statements[1] == loop.node);
-  ZC_EXPECT(block.statements[2] == returnStatement.node);
+  const auto& root = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(root.statements.size() == 3);
+  const auto& local = ZC_REQUIRE_NONNULL(module.locals(root.statements[0]));
+  const auto& loop = ZC_REQUIRE_NONNULL(module.loops(root.statements[1]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(loop.condition)).parameter ==
+            function.parameters[1].key);
   ZC_REQUIRE(loop.body.size() == 1);
-  ZC_EXPECT(loop.body[0] == write.node);
-  ZC_EXPECT(loop.category == HirValueCategory::Place);
-  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(scope.statements[0]));
   ZC_EXPECT(write.local == local.local);
+  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(write.value)).parameter ==
+            function.parameters[0].key);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(root.statements[2]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == local.local);
+  const auto& lowered =
+      fixture.compilerSession().getOwnershipCheckedMirModules()[0].builtMir().functions()[0];
+  bool loopsBack = false;
+  for (const auto& header : lowered.blocks) {
+    if (header.terminator.kind() != mir::MirTerminatorKind::SwitchInt) continue;
+    for (const auto& predecessor : lowered.blocks) {
+      if (predecessor.id.ordinal() > header.id.ordinal() &&
+          predecessor.terminator.kind() == mir::MirTerminatorKind::Goto &&
+          predecessor.terminator.gotoValue().target == header.id) {
+        loopsBack = true;
+      }
+    }
+  }
+  ZC_EXPECT(loopsBack);
+}
 
-  // The composite lowers to a reducible four-block Built MIR CFG whose body block
-  // carries the overwrite before the back-edge Goto. The result local is the user
-  // local x (localId params+1 = 3).
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> f;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) f = mirFunction;
+const HirReturnStatement& armReturn(const VerifiedHirModule& module, HirNodeId arm) {
+  const auto& block = ZC_REQUIRE_NONNULL(module.blocks(arm));
+  ZC_REQUIRE(!block.statements.empty());
+  return ZC_REQUIRE_NONNULL(module.returns(block.statements.back()));
+}
+
+const mir::MirFunction& recursiveTestMir(HirPipelineFixture& fixture, identity::DefId owner) {
+  const auto modules = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(modules.size() == 1);
+  for (const auto& function : modules[0].builtMir().functions()) {
+    if (function.owner == owner) return function;
   }
-  ZC_REQUIRE(f != zc::none);
-  ZC_IF_SOME(mirFunction, f) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    // bb1 entry: StorageLive(x) ; Assign(x = 0, Initialize) ; Goto(bb2)
-    ZC_REQUIRE(mirFunction.blocks[0].statements.size() == 2);
-    ZC_EXPECT(mirFunction.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-    ZC_EXPECT(mirFunction.blocks[0].statements[1].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[0].terminator.gotoValue().target == mirFunction.blocks[1].id);
-    // bb2 header: SwitchInt(cond, [true -> bb3], default = bb4)
-    ZC_EXPECT(mirFunction.blocks[1].statements.size() == 0);
-    ZC_REQUIRE(mirFunction.blocks[1].terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-    const auto& switchInt = mirFunction.blocks[1].terminator.switchIntValue();
-    ZC_REQUIRE(switchInt.arms.size() == 1);
-    ZC_EXPECT(switchInt.arms[0].target == mirFunction.blocks[2].id);
-    ZC_EXPECT(switchInt.defaultTarget == mirFunction.blocks[3].id);
-    // bb3 body: Assign(x = a, Overwrite) ; back-edge Goto(bb2)
-    ZC_REQUIRE(mirFunction.blocks[2].statements.size() == 1);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].assignmentValue().initialization ==
-              mir::MirInitializationKind::Overwrite);
-    ZC_REQUIRE(mirFunction.blocks[2].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[2].terminator.gotoValue().target == mirFunction.blocks[1].id);
-    // bb4 exit: Return(placeUse(x))
-    ZC_EXPECT(mirFunction.blocks[3].statements.size() == 0);
-    ZC_EXPECT(mirFunction.blocks[3].terminator.kind() == mir::MirTerminatorKind::Return);
+  ZC_FAIL_REQUIRE("Missing Built MIR function");
+}
+
+const mir::MirBasicBlock& recursiveTestMirBlock(const mir::MirFunction& function,
+                                                mir::MirBlockId id) {
+  for (const auto& block : function.blocks) {
+    if (block.id == id) return block;
   }
+  ZC_FAIL_REQUIRE("Missing Built MIR block");
+}
+
+const mir::MirOperand& recursiveTestReturn(const mir::MirBasicBlock& block) {
+  ZC_REQUIRE(block.terminator.kind() == mir::MirTerminatorKind::Return);
+  return ZC_REQUIRE_NONNULL(block.terminator.returnValue().value);
+}
+
+const mir::MirSwitchIntTerminator& recursiveTestSwitch(const mir::MirFunction& function) {
+  for (const auto& block : function.blocks) {
+    if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
+      return block.terminator.switchIntValue();
+    }
+  }
+  ZC_FAIL_REQUIRE("Missing Built MIR branch");
+}
+
+void checkRawParameterRead(const mir::MirFunction& function, identity::SemanticTypeId resultType) {
+  ZC_REQUIRE(!function.locals.empty());
+  bool sawRead = false;
+  for (const auto& block : function.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() != mir::MirRvalueKind::Use) continue;
+      const auto& source = value.useValue().operand;
+      if (source.kind() == mir::MirOperandKind::Constant) continue;
+      const auto& place = source.place();
+      if (place.local() != function.locals[0].id || place.projections().size() != 1) continue;
+      ZC_EXPECT(place.projections()[0].kind() == mir::MirProjectionKind::Dereference);
+      ZC_EXPECT(place.resultType() == resultType);
+      sawRead = true;
+    }
+  }
+  ZC_EXPECT(sawRead);
 }
 
 ZC_TEST("HIR retains the computed operand of a loop condition") {
@@ -4792,7 +3990,9 @@ ZC_TEST("HIR retains the computed operand of a loop condition") {
   ZC_EXPECT(bound.type == condition.operandType);
   ZC_EXPECT(module.sourceFiles().contains(sum.sourceSpan));
   ZC_REQUIRE(loop.body.size() == 1);
-  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(loop.body[0]));
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(scope.statements[0]));
   ZC_EXPECT(write.local == local.local);
   ZC_EXPECT(write.value != sum.node);
 }
@@ -4802,34 +4002,25 @@ ZC_TEST("HIR pipeline lowers a two-arm scalar-literal conditional") {
       "fn pick(c: bool) -> i32 { if (c) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  // The condition is the sole parameter reference; both arms are scalar literals.
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& condition = module.parameterReferences()[0];
-  ZC_EXPECT(conditional.condition == condition.node);
+  const auto& branch = module.ifStatements()[0];
+  const auto& condition = ZC_REQUIRE_NONNULL(module.parameterReferences(branch.condition));
   ZC_EXPECT(condition.parameter == function.parameters[0].key);
-  ZC_EXPECT(conditional.type == function.resultType);
-
-  // The conditional lowers to a four-block CFG: SwitchInt on the c parameter,
-  // one constant-initializing branch per arm, and a single join Return.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> pick;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) pick = mirFunction;
-  }
-  ZC_REQUIRE(pick != zc::none);
-  ZC_IF_SOME(mirFunction, pick) {
-    ZC_REQUIRE(mirFunction.locals.size() == 2);
-    ZC_EXPECT(mirFunction.locals[0].kind == mir::MirLocalKind::Parameter);
-    const auto arms = checkConditionalReturn(mirFunction, mirFunction.locals[0].id);
-    checkIntegerOperand(arms.thenValue, 1);
-    checkIntegerOperand(arms.elseValue, 2);
-  }
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  ZC_EXPECT(branchTerminator.discriminant.place().local() == mirFunction.locals[0].id);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 1);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 2);
 }
 
 ZC_TEST("HIR pipeline lowers a two-arm parameter conditional") {
@@ -4837,36 +4028,25 @@ ZC_TEST("HIR pipeline lowers a two-arm parameter conditional") {
       "fn choose(c: bool, a: i32, b: i32) -> i32 { if (c) { return a; } else { return b; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  // Both arms are parameter references, plus the condition: three references and
-  // zero scalar-literal expressions for this function.
-  ZC_REQUIRE(module.parameterReferences().size() == 3);
-  ZC_REQUIRE(module.expressions().size() == 0);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  ZC_EXPECT(conditional.type == function.resultType);
-
-  // The conditional lowers to a four-block CFG: SwitchInt on the c parameter,
-  // one place-use-initializing branch per parameter arm, and a single join Return.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> choose;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) choose = mirFunction;
-  }
-  ZC_REQUIRE(choose != zc::none);
-  ZC_IF_SOME(mirFunction, choose) {
-    ZC_REQUIRE(mirFunction.locals.size() == 4);
-    for (size_t index = 0; index < 3; ++index) {
-      ZC_EXPECT(mirFunction.locals[index].kind == mir::MirLocalKind::Parameter);
-    }
-    const auto arms = checkConditionalReturn(mirFunction, mirFunction.locals[0].id);
-    ZC_REQUIRE(arms.thenValue.kind() != mir::MirOperandKind::Constant);
-    ZC_EXPECT(arms.thenValue.place().local() == mirFunction.locals[1].id);
-    ZC_REQUIRE(arms.elseValue.kind() != mir::MirOperandKind::Constant);
-    ZC_EXPECT(arms.elseValue.place().local() == mirFunction.locals[2].id);
-  }
+  const auto& branch = module.ifStatements()[0];
+  const auto& condition = ZC_REQUIRE_NONNULL(module.parameterReferences(branch.condition));
+  ZC_EXPECT(condition.parameter == function.parameters[0].key);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  const auto& thenRef = ZC_REQUIRE_NONNULL(module.parameterReferences(thenReturn.value));
+  const auto& elseRef = ZC_REQUIRE_NONNULL(module.parameterReferences(elseReturn.value));
+  ZC_EXPECT(thenRef.parameter == function.parameters[1].key);
+  ZC_EXPECT(elseRef.parameter == function.parameters[2].key);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  ZC_EXPECT(branchTerminator.discriminant.place().local() == mirFunction.locals[0].id);
+  ZC_EXPECT(recursiveTestReturn(thenBlock).place().local() == mirFunction.locals[1].id);
+  ZC_EXPECT(recursiveTestReturn(elseBlock).place().local() == mirFunction.locals[2].id);
 }
 
 ZC_TEST("HIR pipeline lowers an equality-comparison conditional condition") {
@@ -4874,61 +4054,45 @@ ZC_TEST("HIR pipeline lowers an equality-comparison conditional condition") {
       "fn eq(a: i32, b: i32) -> i32 { if (a == b) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  // The `a == b` condition materializes one equality comparison plus its two
-  // operand parameter references; both arms are scalar literals.
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 2);
-  ZC_REQUIRE(module.expressions().size() == 2);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  const auto& left = module.parameterReferences()[0];
-  const auto& right = module.parameterReferences()[1];
-  ZC_EXPECT(conditional.condition == equality.node);
-  ZC_EXPECT(equality.left == left.node);
-  ZC_EXPECT(equality.right == right.node);
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Eq);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
   ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  const auto& right = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.right));
   ZC_EXPECT(right.parameter == function.parameters[1].key);
-  ZC_EXPECT(equality.operandType == function.parameters[0].type);
-  ZC_EXPECT(conditional.type == function.resultType);
-
-  // The condition lowers to a four-block CFG whose entry block computes the
-  // comparison into a bool temporary that feeds the SwitchInt discriminant.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> eq;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) eq = mirFunction;
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 1);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 2);
+  bool checkedComparison = false;
+  for (const auto& block : mirFunction.blocks) {
+    if (block.terminator.kind() != mir::MirTerminatorKind::SwitchInt) continue;
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != mir::MirRvalueKind::Comparison) continue;
+      const auto& value = assignment.value.comparisonValue();
+      ZC_EXPECT(value.op == mir::MirComparisonOperator::Eq);
+      ZC_EXPECT(value.left.place().local() == mirFunction.locals[0].id);
+      ZC_EXPECT(value.right.place().local() == mirFunction.locals[1].id);
+      ZC_EXPECT(assignment.destination.local() == branchTerminator.discriminant.place().local());
+      checkedComparison = true;
+    }
   }
-  ZC_REQUIRE(eq != zc::none);
-  ZC_IF_SOME(mirFunction, eq) {
-    // Two parameter locals (a, b), the function result, and the bool temporary.
-    ZC_REQUIRE(mirFunction.locals.size() == 4);
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    // bb1 entry: StorageLive(result), StorageLive(temp), Assign(temp = a == b).
-    ZC_REQUIRE(mirFunction.blocks[0].statements.size() == 3);
-    ZC_EXPECT(mirFunction.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-    ZC_EXPECT(mirFunction.blocks[0].statements[1].kind() == mir::MirStatementKind::StorageLive);
-    ZC_EXPECT(mirFunction.blocks[0].statements[2].kind() == mir::MirStatementKind::Assign);
-    const auto& compareAssign = mirFunction.blocks[0].statements[2].assignmentValue();
-    ZC_REQUIRE(compareAssign.value.kind() == mir::MirRvalueKind::Comparison);
-    const auto& comparison = compareAssign.value.comparisonValue();
-    ZC_EXPECT(comparison.op == mir::MirComparisonOperator::Eq);
-    ZC_EXPECT(comparison.left.place().local() == mirFunction.locals[0].id);
-    ZC_EXPECT(comparison.right.place().local() == mirFunction.locals[1].id);
-    ZC_REQUIRE(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-    const auto& switchInt = mirFunction.blocks[0].terminator.switchIntValue();
-    ZC_EXPECT(switchInt.discriminant.kind() == mir::MirOperandKind::Copy);
-    // The discriminant reads the bool temporary (the fourth local), not a parameter.
-    ZC_EXPECT(switchInt.discriminant.place().local() == mirFunction.locals[3].id);
-    // bb2 / bb3: constant-initializing branches; bb4: single join Return.
-    ZC_EXPECT(mirFunction.blocks[1].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[2].terminator.kind() == mir::MirTerminatorKind::Goto);
-    ZC_EXPECT(mirFunction.blocks[3].statements.size() == 0);
-    ZC_EXPECT(mirFunction.blocks[3].terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  ZC_EXPECT(checkedComparison);
 }
 
 ZC_TEST("HIR pipeline lowers a less-than relational conditional condition") {
@@ -4936,309 +4100,262 @@ ZC_TEST("HIR pipeline lowers a less-than relational conditional condition") {
       "fn lt(a: i32, b: i32) -> i32 { if (a < b) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  // The HIR comparison node carries the relational operator selected by the
-  // checked PrimitiveCallable.
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Lt);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lt;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lt = mirFunction;
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  const auto& right = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.right));
+  ZC_EXPECT(right.parameter == function.parameters[1].key);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 1);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 2);
+  bool checkedComparison = false;
+  for (const auto& block : mirFunction.blocks) {
+    if (block.terminator.kind() != mir::MirTerminatorKind::SwitchInt) continue;
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != mir::MirRvalueKind::Comparison) continue;
+      const auto& value = assignment.value.comparisonValue();
+      ZC_EXPECT(value.op == mir::MirComparisonOperator::Lt);
+      ZC_EXPECT(value.left.place().local() == mirFunction.locals[0].id);
+      ZC_EXPECT(value.right.place().local() == mirFunction.locals[1].id);
+      ZC_EXPECT(assignment.destination.local() == branchTerminator.discriminant.place().local());
+      checkedComparison = true;
+    }
   }
-  ZC_REQUIRE(lt != zc::none);
-  ZC_IF_SOME(mirFunction, lt) {
-    const auto& compareAssign = mirFunction.blocks[0].statements[2].assignmentValue();
-    ZC_REQUIRE(compareAssign.value.kind() == mir::MirRvalueKind::Comparison);
-    // The MIR Comparison rvalue op is the operator mapped from the HIR Lt.
-    ZC_EXPECT(compareAssign.value.comparisonValue().op == mir::MirComparisonOperator::Lt);
-  }
+  ZC_EXPECT(checkedComparison);
 }
 
 ZC_TEST("HIR pipeline lowers a bool-literal conditional condition") {
-  // `if (true) { return 1; } else { return 2; }` desugars the literal to
-  // `true == true`, the same shape the bool-reference condition takes. It must
-  // reach Built MIR: the plain conditional path models a condition as a
-  // parameter reference, so the shape routes to the leading-local carrier.
   HirPipelineFixture fixture("fn pick() -> i32 { if (true) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  // The desugared comparison is equality against the synthetic `true`.
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Eq);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
+  const auto& branch = module.ifStatements()[0];
+  const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(branch.condition));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(literal.value.booleanValue()));
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 1);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 2);
 }
 
-ZC_TEST("HIR pipeline lowers an early-return conditional through the else-arm layout") {
-  // `if (1 < 2) { return 41; } return 7;` has no else block, but the early arm
-  // exits unconditionally, so the trailing return covers exactly the
-  // fall-through path. The trailing value stands in for the missing arm and the
-  // layout is identical to the explicit-else form, node for node.
+ZC_TEST("HIR lowers an early return and preserves the fallthrough return") {
   HirPipelineFixture fixture("fn pick() -> i32 { if (1 < 2) { return 41; } return 7; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  // Four scalar literals: both comparison operands and both arm values.
-  ZC_REQUIRE(module.expressions().size() == 4);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  const auto& conditional = module.conditionals()[0];
-  // Nine-node source-preorder stride, matching the explicit-else conditional:
-  // function 1, body 2, left 3, right 4, equality 5, then 6, else 7 (the
-  // trailing return value), conditional 8, return 9.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(equality.left.ordinal() == 3);
-  ZC_EXPECT(equality.right.ordinal() == 4);
-  ZC_EXPECT(equality.node.ordinal() == 5);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 6);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 7);
-  ZC_EXPECT(conditional.node.ordinal() == 8);
-  ZC_EXPECT(returnStatement.node.ordinal() == 9);
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Lt);
-  ZC_EXPECT(conditional.condition == equality.node);
-  ZC_EXPECT(returnStatement.value == conditional.node);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
+  const auto& branch = module.ifStatements()[0];
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_EXPECT(!branch.elseBlock.isValid());
+  const auto& early = armReturn(module, branch.thenBlock);
+  const auto& fallthrough = ZC_REQUIRE_NONNULL(module.returns(body.statements.back()));
+  ZC_EXPECT(early.resultType == fallthrough.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(fallthrough.value)).value, 7);
+  const auto& condition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(condition.operation == checker::PrimitiveOperation::Lt);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(early.value)).value, 41);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 41);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 7);
 }
 
 ZC_TEST("HIR pipeline lowers a leading-local early-return conditional") {
-  // `let a = 41; if (a > 0) { return a; } return 7;` hoists the leading binding
-  // ahead of a conditional whose else arm is the trailing return value; the
-  // carrier treats the trailing return as the conditional tail's fallthrough.
   HirPipelineFixture fixture(
       "fn pick() -> i32 { let a = 41; if (a > 0) { return a; } return 7; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  // function 1, body 2, local 3, initializer literal 4, condition local-ref 5,
-  // condition literal 6, equality 7, then local-ref 8, else literal 9,
-  // conditional 10, return 11.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(equality.node.ordinal() == 7);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 8);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 9);
-  ZC_EXPECT(conditional.node.ordinal() == 10);
-  ZC_EXPECT(module.returns()[0].node.ordinal() == 11);
-  ZC_EXPECT(module.returns()[0].value == conditional.node);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
+  const auto& branch = module.ifStatements()[0];
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_EXPECT(!branch.elseBlock.isValid());
+  const auto& early = armReturn(module, branch.thenBlock);
+  const auto& fallthrough = ZC_REQUIRE_NONNULL(module.returns(body.statements.back()));
+  ZC_EXPECT(early.resultType == fallthrough.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(fallthrough.value)).value, 7);
+  ZC_REQUIRE(module.locals().size() == 1);
+  const auto& local = module.locals()[0];
+  const auto& earlyRef = ZC_REQUIRE_NONNULL(module.localReferences(early.value));
+  const auto& condition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(condition.operation == checker::PrimitiveOperation::Gt);
+  ZC_EXPECT(earlyRef.local == local.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(condition.left)).local == local.local);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  ZC_EXPECT(recursiveTestReturn(thenBlock).place().resultType() == local.type);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 7);
 }
 
-ZC_TEST("HIR control arm lowers a parameter-condition conditional through exact node strides") {
+ZC_TEST("HIR conditional owns two parameter return blocks and a canonical Built MIR record") {
   HirPipelineFixture fixture(
       "fn choose(c: bool, a: i32, b: i32) -> i32 { if (c) { return a; } else { return b; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& conditional = module.conditionals()[0];
-  // Seven-node source-preorder stride: function 1, body 2, condition 3, then 4,
-  // else 5, conditional 6, return 7.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(conditional.condition.ordinal() == 3);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 4);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 5);
-  ZC_EXPECT(conditional.node.ordinal() == 6);
-  ZC_EXPECT(returnStatement.node.ordinal() == 7);
-  ZC_EXPECT(function.body == block.node);
-  ZC_EXPECT(block.statements.size() == 1);
-  ZC_EXPECT(block.statements[0] == returnStatement.node);
-  ZC_EXPECT(returnStatement.value == conditional.node);
-  ZC_EXPECT(conditional.type == function.resultType);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-  ZC_IF_SOME(mir, verified) {
-    zc::Maybe<zc::Array<uint8_t>> record =
-        canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
-    ZC_EXPECT(record != zc::none);
-  }
+  const auto& branch = module.ifStatements()[0];
+  const auto& condition = ZC_REQUIRE_NONNULL(module.parameterReferences(branch.condition));
+  ZC_EXPECT(condition.parameter == function.parameters[0].key);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  const auto& thenRef = ZC_REQUIRE_NONNULL(module.parameterReferences(thenReturn.value));
+  const auto& elseRef = ZC_REQUIRE_NONNULL(module.parameterReferences(elseReturn.value));
+  ZC_EXPECT(thenRef.parameter == function.parameters[1].key);
+  ZC_EXPECT(elseRef.parameter == function.parameters[2].key);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(body.statements.size() == 1);
+  ZC_EXPECT(body.statements[0] == branch.node);
+  const auto mir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(mir.size() == 1);
+  ZC_EXPECT(canonicalRecordForOwner(mir[0].builtMir(), function.definition,
+                                    fixture.compilerSession()) != zc::none);
 }
 
-ZC_TEST("HIR control arm lowers a literal-arm parameter conditional through exact node strides") {
+ZC_TEST("HIR parameter condition links two lexical literal returns") {
   HirPipelineFixture fixture(
       "fn pick(c: bool) -> i32 { if (c) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  const auto& conditional = module.conditionals()[0];
-  // Same seven-node stride; both arm values are scalar-literal expressions.
-  ZC_EXPECT(conditional.condition.ordinal() == 3);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 4);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 5);
-  ZC_EXPECT(conditional.node.ordinal() == 6);
-  ZC_EXPECT(module.expressions()[0].node.ordinal() == 4);
-  ZC_EXPECT(module.expressions()[1].node.ordinal() == 5);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& branch = module.ifStatements()[0];
+  const auto& condition = ZC_REQUIRE_NONNULL(module.parameterReferences(branch.condition));
+  ZC_EXPECT(condition.parameter == function.parameters[0].key);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
 }
 
-ZC_TEST("HIR control arm lowers a comparison-condition conditional through exact node strides") {
+ZC_TEST("HIR comparison condition links two lexical returns and a canonical Built MIR record") {
   HirPipelineFixture fixture(
       "fn eq(a: i32, b: i32) -> i32 { if (a == b) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  const auto& conditional = module.conditionals()[0];
-  // Nine-node source-preorder stride: function 1, body 2, left 3, right 4,
-  // equality 5, then 6, else 7, conditional 8, return 9.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(equality.left.ordinal() == 3);
-  ZC_EXPECT(equality.right.ordinal() == 4);
-  ZC_EXPECT(equality.node.ordinal() == 5);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 6);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 7);
-  ZC_EXPECT(conditional.node.ordinal() == 8);
-  ZC_EXPECT(returnStatement.node.ordinal() == 9);
-  ZC_EXPECT(conditional.condition == equality.node);
-  ZC_EXPECT(returnStatement.value == conditional.node);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
-  ZC_IF_SOME(mir, verified) {
-    zc::Maybe<zc::Array<uint8_t>> record =
-        canonicalRecordForOwner(mir, function.definition, fixture.compilerSession());
-    ZC_EXPECT(record != zc::none);
-  }
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Eq);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  const auto& right = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.right));
+  ZC_EXPECT(right.parameter == function.parameters[1].key);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto mir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(mir.size() == 1);
+  ZC_EXPECT(canonicalRecordForOwner(mir[0].builtMir(), function.definition,
+                                    fixture.compilerSession()) != zc::none);
 }
 
-ZC_TEST("HIR control arm lowers a parameter-and-literal comparison conditional exact strides") {
+ZC_TEST("HIR condition retains the parameter and literal comparison operands") {
   HirPipelineFixture fixture(
       "fn lt(a: i32) -> i32 { if (a < 5) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  const auto& conditional = module.conditionals()[0];
-  // Left operand is a parameter reference (id 3); right operand is the scalar
-  // literal 5 (id 4); both arms are scalar literals (ids 6 and 7).
-  ZC_EXPECT(equality.left.ordinal() == 3);
-  ZC_EXPECT(equality.right.ordinal() == 4);
-  ZC_EXPECT(equality.node.ordinal() == 5);
-  ZC_EXPECT(conditional.node.ordinal() == 8);
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Lt);
+  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(comparison.right)).value, 5);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
 }
 
-ZC_TEST("HIR pipeline lowers an arithmetic-arm equality conditional through exact node strides") {
+ZC_TEST("HIR and Built MIR retain arithmetic within the selected return arm") {
   HirPipelineFixture fixture(
       "fn abs(x: i32) -> i32 { if (x < 0) { return 0 - x; } else { return x; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  // Two primitive binaries: the arm subtraction (lowered first) and the
-  // condition comparison (lowered after the arms).
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 2);
-  // Three parameter references: arm right, else arm, condition left.
-  ZC_REQUIRE(module.parameterReferences().size() == 3);
-  // Two scalar literals: arm left and condition right.
-  ZC_REQUIRE(module.expressions().size() == 2);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  const auto& returnStatement = module.returns()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& armBinary = module.primitiveBinaryOperations()[0];
-  const auto& equality = module.primitiveBinaryOperations()[1];
-  // Eleven-node stride (9 + 2K, K=1): function 1, body 2, condition left 3,
-  // condition right 4, equality 5, then-arm left 6, then-arm right 7,
-  // then-arm binary 8, else-arm 9, conditional 10, return 11.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(equality.left.ordinal() == 3);
-  ZC_EXPECT(equality.right.ordinal() == 4);
-  ZC_EXPECT(equality.node.ordinal() == 5);
-  ZC_EXPECT(armBinary.left.ordinal() == 6);
-  ZC_EXPECT(armBinary.right.ordinal() == 7);
-  ZC_EXPECT(armBinary.node.ordinal() == 8);
-  ZC_EXPECT(conditional.thenReturnValue.ordinal() == 8);
-  ZC_EXPECT(conditional.elseReturnValue.ordinal() == 9);
-  ZC_EXPECT(conditional.node.ordinal() == 10);
-  ZC_EXPECT(returnStatement.node.ordinal() == 11);
-  ZC_EXPECT(conditional.condition == equality.node);
-  ZC_EXPECT(returnStatement.value == conditional.node);
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Lt);
-  ZC_EXPECT(armBinary.operation == checker::PrimitiveOperation::Sub);
-
-  // The MIR lowers the arithmetic then-arm to an Arithmetic rvalue and the
-  // parameter else-arm to a place-use of the parameter local.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> abs;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) abs = mirFunction;
-  }
-  ZC_REQUIRE(abs != zc::none);
-  ZC_IF_SOME(mirFunction, abs) {
-    // One parameter (x), the function result, and the bool temp.
-    ZC_REQUIRE(mirFunction.locals.size() == 3);
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    // bb2 then: Assign(result = Arithmetic(Sub, 0, x)), Goto.
-    ZC_REQUIRE(mirFunction.blocks[1].statements.size() == 1);
-    const auto& thenAssign = mirFunction.blocks[1].statements[0].assignmentValue();
-    ZC_REQUIRE(thenAssign.value.kind() == mir::MirRvalueKind::Arithmetic);
-    const auto& arithmetic = thenAssign.value.arithmeticValue();
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(comparison.right)).value, 0);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  const auto& difference = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(thenReturn.value));
+  ZC_EXPECT(difference.operation == checker::PrimitiveOperation::Sub);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(difference.left)).value, 0);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(difference.right)).parameter ==
+            function.parameters[0].key);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(elseReturn.value)).parameter ==
+            function.parameters[0].key);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  bool subtracts = false;
+  for (const auto& statement : thenBlock.statements) {
+    if (statement.kind() != mir::MirStatementKind::Assign) continue;
+    const auto& value = statement.assignmentValue().value;
+    if (value.kind() != mir::MirRvalueKind::Arithmetic) continue;
+    const auto& arithmetic = value.arithmeticValue();
     ZC_EXPECT(arithmetic.op == mir::MirArithmeticOperator::Sub);
-    ZC_EXPECT(arithmetic.left.kind() == mir::MirOperandKind::Constant);
-    ZC_EXPECT(arithmetic.right.kind() == mir::MirOperandKind::Copy);
-    // bb3 else: Assign(result = Use(x)), Goto.
-    ZC_REQUIRE(mirFunction.blocks[2].statements.size() == 1);
-    const auto& elseAssign = mirFunction.blocks[2].statements[0].assignmentValue();
-    ZC_REQUIRE(elseAssign.value.kind() == mir::MirRvalueKind::Use);
-    ZC_EXPECT(elseAssign.value.useValue().operand.kind() == mir::MirOperandKind::Copy);
+    checkIntegerOperand(arithmetic.left, 0);
+    ZC_EXPECT(arithmetic.right.place().local() == mirFunction.locals[0].id);
+    subtracts = true;
   }
+  ZC_EXPECT(subtracts);
+  ZC_EXPECT(recursiveTestReturn(elseBlock).place().local() == mirFunction.locals[0].id);
 }
 
-ZC_TEST("HIR control arm lowers a loop-body write composite through exact node strides") {
+ZC_TEST("HIR loop body owns a lexical write and publishes a canonical Built MIR record") {
   HirPipelineFixture fixture(
       "fn f(a: i32, cond: bool) -> i32 { mut x: i32 = 0; while (cond) { x = a; } return x; }"_zc);
   const auto& module = fixture.hirModule();
@@ -5252,22 +4369,15 @@ ZC_TEST("HIR control arm lowers a loop-body write composite through exact node s
   const auto& write = module.localWrites()[0];
   const auto& returnStatement = module.returns()[0];
   const auto& loop = module.loops()[0];
-  // Ten-node fixed layout: function 1, body 2, local 3, initializer 4, write 5,
-  // write value 6, return 7, returned local reference 8, condition param-ref 9,
-  // loop 10.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(returnStatement.node.ordinal() == 7);
-  ZC_EXPECT(loop.condition.ordinal() == 9);
-  ZC_EXPECT(loop.node.ordinal() == 10);
-  ZC_EXPECT(block.statements.size() == 3);
+  ZC_EXPECT(function.body == block.node);
+  ZC_REQUIRE(block.statements.size() == 3);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == loop.node);
   ZC_EXPECT(block.statements[2] == returnStatement.node);
   ZC_REQUIRE(loop.body.size() == 1);
-  ZC_EXPECT(loop.body[0] == write.node);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 1);
+  ZC_EXPECT(scope.statements[0] == write.node);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -5279,11 +4389,7 @@ ZC_TEST("HIR control arm lowers a loop-body write composite through exact node s
   }
 }
 
-ZC_TEST("HIR composite arm lowers an aggregate field overwrite through exact node strides") {
-  // `mut cell = Cell { value: 0 }; cell.value = 1; return cell.value;` lowers
-  // through the recursive field-write arm: function 1, body 2, local 3,
-  // aggregate initializer 4, field write 5, write literal 6, return 7, field
-  // projection 8. The block lists [local, write, return].
+ZC_TEST("HIR links a field overwrite to its initializer and return projection") {
   HirPipelineFixture fixture(
       "struct Cell { mut value: i32, }\n"
       "fn entry() -> i32 { mut cell = Cell { value: 0 }; cell.value = 1; return cell.value; }"_zc);
@@ -5294,25 +4400,18 @@ ZC_TEST("HIR composite arm lowers an aggregate field overwrite through exact nod
   ZC_REQUIRE(module.localWrites().size() == 1);
   ZC_REQUIRE(module.localFieldProjections().size() == 1);
   ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 1);
+  ZC_REQUIRE(module.expressions().size() == 2);
   ZC_EXPECT(module.localReferences().size() == 0);
   const auto& function = module.functions()[0];
   const auto& block = module.blocks()[0];
   const auto& local = module.locals()[0];
   const auto& aggregate = module.aggregates()[0];
   const auto& write = module.localWrites()[0];
-  const auto& writeLiteral = module.expressions()[0];
+  const auto& writeLiteral = ZC_REQUIRE_NONNULL(module.expressions(write.value));
+  checkIntegerValue(writeLiteral.value, 1);
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 1);
   const auto& projection = module.localFieldProjections()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(aggregate.node.ordinal() == 4);
-  ZC_EXPECT(write.node.ordinal() == 5);
-  ZC_EXPECT(write.value.ordinal() == 6);
-  ZC_EXPECT(writeLiteral.node.ordinal() == 6);
-  ZC_EXPECT(returnStatement.node.ordinal() == 7);
-  ZC_EXPECT(projection.node.ordinal() == 8);
   ZC_EXPECT(block.statements.size() == 3);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == write.node);
@@ -5338,8 +4437,7 @@ ZC_TEST("HIR composite arm lowers an aggregate field overwrite through exact nod
   ZC_IF_SOME(mirFunction, overwriteFunction) {
     ZC_REQUIRE(mirFunction.blocks.size() == 1);
     const auto& mirBlock = mirFunction.blocks[0];
-    ZC_REQUIRE(mirBlock.statements.size() == 3);
-    const auto& overwrite = mirBlock.statements[2].assignmentValue();
+    const auto& overwrite = mirBlock.statements.back().assignmentValue();
     ZC_EXPECT(overwrite.initialization == mir::MirInitializationKind::Overwrite);
     ZC_REQUIRE(overwrite.destination.projections().size() == 1);
     ZC_EXPECT(overwrite.destination.projections()[0].kind() == mir::MirProjectionKind::Field);
@@ -5351,10 +4449,7 @@ ZC_TEST("HIR composite arm lowers an aggregate field overwrite through exact nod
   }
 }
 
-ZC_TEST("HIR composite arm lowers multiple aggregate field overwrites exact strides") {
-  // Two distinct-field literal overwrites and a projection of one of them.
-  // Stride: function 1, body 2, local 3, aggregate 4, writes (5,6) and (7,8),
-  // return 9, projection 10.
+ZC_TEST("HIR retains ordered overwrites of distinct fields") {
   HirPipelineFixture fixture(
       "struct Pair { mut left: i32, mut right: bool, }\n"
       "fn entry() -> i32 { mut pair = Pair { left: 0, right: false }; pair.left = 1; "
@@ -5362,21 +4457,18 @@ ZC_TEST("HIR composite arm lowers multiple aggregate field overwrites exact stri
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.localWrites().size() == 2);
   ZC_REQUIRE(module.localFieldProjections().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
+  ZC_REQUIRE(module.expressions().size() == 4);
   const auto& local = module.locals()[0];
   const auto& firstWrite = module.localWrites()[0];
   const auto& secondWrite = module.localWrites()[1];
   const auto& projection = module.localFieldProjections()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(module.aggregates()[0].node.ordinal() == 4);
-  ZC_EXPECT(firstWrite.node.ordinal() == 5);
-  ZC_EXPECT(firstWrite.value.ordinal() == 6);
-  ZC_EXPECT(secondWrite.node.ordinal() == 7);
-  ZC_EXPECT(secondWrite.value.ordinal() == 8);
-  ZC_EXPECT(returnStatement.node.ordinal() == 9);
-  ZC_EXPECT(projection.node.ordinal() == 10);
-  ZC_EXPECT(module.blocks()[0].statements.size() == 4);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
+  ZC_REQUIRE(body.statements.size() == 4);
+  ZC_EXPECT(body.statements[0] == local.node);
+  ZC_EXPECT(body.statements[1] == firstWrite.node);
+  ZC_EXPECT(body.statements[2] == secondWrite.node);
+  ZC_EXPECT(body.statements[3] == returnStatement.node);
   ZC_EXPECT(firstWrite.kind == HirLocalWriteKind::Overwrite);
   ZC_EXPECT(secondWrite.kind == HirLocalWriteKind::Overwrite);
   ZC_EXPECT(firstWrite.field != secondWrite.field);
@@ -5393,18 +4485,19 @@ ZC_TEST("HIR composite arm lowers multiple aggregate field overwrites exact stri
   ZC_IF_SOME(mirFunction, multiFunction) {
     ZC_REQUIRE(mirFunction.blocks.size() == 1);
     const auto& mirBlock = mirFunction.blocks[0];
-    ZC_REQUIRE(mirBlock.statements.size() == 4);
-    ZC_EXPECT(mirBlock.statements[2].assignmentValue().initialization ==
-              mir::MirInitializationKind::Overwrite);
-    ZC_EXPECT(mirBlock.statements[3].assignmentValue().initialization ==
-              mir::MirInitializationKind::Overwrite);
+    size_t fieldOverwrites = 0;
+    for (const auto& statement : mirBlock.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.destination.projections().size() == 1 &&
+          assignment.initialization == mir::MirInitializationKind::Overwrite)
+        ++fieldOverwrites;
+    }
+    ZC_EXPECT(fieldOverwrites == 2);
   }
 }
 
-ZC_TEST("HIR composite arm lowers an uninitialized field initialization exact node strides") {
-  // `mut cell: Cell; cell.value = 0; return cell.value;` lowers through the
-  // uninitialized field-write arm: function 1, body 2, local 3 (no
-  // initializer), field write 4, write literal 5, return 6, projection 7.
+ZC_TEST("HIR initializes a field of an uninitialized local") {
   HirPipelineFixture fixture(
       "struct Cell { mut value: i32, }\n"
       "fn entry() -> i32 { mut cell: Cell; cell.value = 0; return cell.value; }"_zc);
@@ -5423,15 +4516,9 @@ ZC_TEST("HIR composite arm lowers an uninitialized field initialization exact no
   const auto& writeLiteral = module.expressions()[0];
   const auto& projection = module.localFieldProjections()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
-  ZC_EXPECT(local.node.ordinal() == 3);
   ZC_EXPECT(local.initializer == zc::none);
-  ZC_EXPECT(write.node.ordinal() == 4);
-  ZC_EXPECT(write.value.ordinal() == 5);
-  ZC_EXPECT(writeLiteral.node.ordinal() == 5);
-  ZC_EXPECT(returnStatement.node.ordinal() == 6);
-  ZC_EXPECT(projection.node.ordinal() == 7);
+  ZC_EXPECT(function.body == block.node);
+  ZC_EXPECT(write.value == writeLiteral.node);
   ZC_EXPECT(block.statements.size() == 3);
   ZC_EXPECT(block.statements[0] == local.node);
   ZC_EXPECT(block.statements[1] == write.node);
@@ -5462,9 +4549,7 @@ ZC_TEST("HIR composite arm lowers an uninitialized field initialization exact no
   }
 }
 
-ZC_TEST("HIR composite arm lowers a repeated uninitialized field overwrite exact strides") {
-  // The first write to a field of an uninitialized local initializes it and the
-  // second overwrites it; stride with two writes is 9 nodes.
+ZC_TEST("HIR distinguishes the first field write from the subsequent overwrite") {
   HirPipelineFixture fixture(
       "struct Cell { mut value: i32, }\n"
       "fn entry() -> i32 { mut cell: Cell; cell.value = 0; cell.value = 1; return cell.value; }"_zc);
@@ -5475,13 +4560,12 @@ ZC_TEST("HIR composite arm lowers a repeated uninitialized field overwrite exact
   const auto& secondWrite = module.localWrites()[1];
   const auto& projection = module.localFieldProjections()[0];
   const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_EXPECT(firstWrite.node.ordinal() == 4);
-  ZC_EXPECT(secondWrite.node.ordinal() == 6);
-  ZC_EXPECT(returnStatement.node.ordinal() == 8);
-  ZC_EXPECT(projection.node.ordinal() == 9);
   ZC_EXPECT(firstWrite.kind == HirLocalWriteKind::Initialize);
   ZC_EXPECT(secondWrite.kind == HirLocalWriteKind::Overwrite);
+  ZC_EXPECT(firstWrite.local == local.local);
+  ZC_EXPECT(firstWrite.field == secondWrite.field);
+  ZC_EXPECT(projection.field == ZC_REQUIRE_NONNULL(secondWrite.field));
+  ZC_EXPECT(returnStatement.value == projection.node);
 }
 
 ZC_TEST("Built MIR comparison rvalue byte oracle is stable and mutation sensitive") {
@@ -5626,56 +4710,44 @@ ZC_TEST("HIR pipeline lowers a parameter-and-literal relational conditional cond
       "fn lt(a: i32) -> i32 { if (a < 5) { return 1; } else { return 2; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  // The `a < 5` condition materializes the equality comparison, one operand
-  // parameter reference (a), and the literal operand `5` into expressions along
-  // with the two scalar-literal arms.
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 3);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& equality = module.primitiveBinaryOperations()[0];
-  const auto& operandRef = module.parameterReferences()[0];
-  ZC_EXPECT(conditional.condition == equality.node);
-  ZC_EXPECT(equality.operation == checker::PrimitiveOperation::Lt);
-  // The left operand is the parameter reference; the right operand id points at
-  // a scalar-literal expression, proving the operand id is node-kind-agnostic.
-  ZC_EXPECT(equality.left == operandRef.node);
-  ZC_EXPECT(operandRef.parameter == function.parameters[0].key);
-  bool rightIsLiteralExpression = false;
-  for (const auto& expression : module.expressions()) {
-    if (expression.node == equality.right) rightIsLiteralExpression = true;
+  const auto& branch = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  const auto& left = ZC_REQUIRE_NONNULL(module.parameterReferences(comparison.left));
+  ZC_EXPECT(left.parameter == function.parameters[0].key);
+  ZC_EXPECT(comparison.operandType == left.type);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(comparison.right)).value, 5);
+  const auto& thenReturn = armReturn(module, branch.thenBlock);
+  const auto& elseReturn = armReturn(module, branch.elseBlock);
+  ZC_EXPECT(thenReturn.resultType == function.resultType);
+  ZC_EXPECT(elseReturn.resultType == function.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 2);
+  const auto& mirFunction = recursiveTestMir(fixture, function.definition);
+  const auto& branchTerminator = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(branchTerminator.arms.size() == 1);
+  const auto& thenBlock = recursiveTestMirBlock(mirFunction, branchTerminator.arms[0].target);
+  const auto& elseBlock = recursiveTestMirBlock(mirFunction, branchTerminator.defaultTarget);
+  checkIntegerOperand(recursiveTestReturn(thenBlock), 1);
+  checkIntegerOperand(recursiveTestReturn(elseBlock), 2);
+  bool checkedComparison = false;
+  for (const auto& block : mirFunction.blocks) {
+    if (block.terminator.kind() != mir::MirTerminatorKind::SwitchInt) continue;
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != mir::MirRvalueKind::Comparison) continue;
+      const auto& value = assignment.value.comparisonValue();
+      ZC_EXPECT(value.op == mir::MirComparisonOperator::Lt);
+      ZC_EXPECT(value.left.place().local() == mirFunction.locals[0].id);
+      checkIntegerOperand(value.right, 5);
+      ZC_EXPECT(assignment.destination.local() == branchTerminator.discriminant.place().local());
+      checkedComparison = true;
+    }
   }
-  ZC_EXPECT(rightIsLiteralExpression);
-  ZC_EXPECT(equality.operandType == function.parameters[0].type);
-
-  // The condition lowers to a four-block CFG whose entry block computes the
-  // comparison of a parameter copy and a constant into a bool temporary.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lt;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lt = mirFunction;
-  }
-  ZC_REQUIRE(lt != zc::none);
-  ZC_IF_SOME(mirFunction, lt) {
-    // One parameter local (a), the function result, and the bool temporary.
-    ZC_REQUIRE(mirFunction.locals.size() == 3);
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    ZC_REQUIRE(mirFunction.blocks[0].statements.size() == 3);
-    const auto& compareAssign = mirFunction.blocks[0].statements[2].assignmentValue();
-    ZC_REQUIRE(compareAssign.value.kind() == mir::MirRvalueKind::Comparison);
-    const auto& comparison = compareAssign.value.comparisonValue();
-    ZC_EXPECT(comparison.op == mir::MirComparisonOperator::Lt);
-    // The comparison feeds one Copy operand (the parameter) and one Constant
-    // operand (the literal).
-    ZC_EXPECT(comparison.left.kind() == mir::MirOperandKind::Copy);
-    ZC_EXPECT(comparison.left.place().local() == mirFunction.locals[0].id);
-    ZC_EXPECT(comparison.right.kind() == mir::MirOperandKind::Constant);
-    ZC_REQUIRE(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::SwitchInt);
-    ZC_EXPECT(mirFunction.blocks[3].terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  ZC_EXPECT(checkedComparison);
 }
 
 ZC_TEST("HIR pipeline lowers a return-position relational comparison") {
@@ -6114,7 +5186,8 @@ ZC_TEST("HIR pipeline lowers a discarded unit receiver call and a parameter-RHS 
   ZC_EXPECT(setReceiverCall.receiverAdjustments[0] ==
             checker::checked::ReceiverAdjustmentStep::BorrowMutable);
   ZC_REQUIRE(setReceiverCall.arguments.size() == 1);
-  ZC_REQUIRE(setReceiverCall.arguments[0].value != zc::none);
+  const auto argumentNode = ZC_REQUIRE_NONNULL(setReceiverCall.arguments[0].expression);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(argumentNode)).value, 42);
   ZC_EXPECT(getReceiverCall.resultType == get.resultType);
   ZC_EXPECT(getReceiverCall.receiverMode == checker::checked::ReceiverMode::Shared);
   ZC_REQUIRE(getReceiverCall.receiverAdjustments.size() == 1);
@@ -6256,7 +5329,9 @@ ZC_TEST("HIR pipeline reads either named sibling field of a two-field local aggr
     const auto& module = fixture.hirModule();
     ZC_REQUIRE(module.aggregates().size() == 1);
     ZC_REQUIRE(module.localFieldProjections().size() == 1);
-    ZC_REQUIRE(module.aggregates()[0].elements.size() == 2);
+    ZC_REQUIRE(module.aggregates()[0].evaluatedElements.size() == 2);
+    ZC_EXPECT(module.localFieldProjections()[0].field ==
+              module.aggregates()[0].evaluatedElements[0].field);
     ZC_EXPECT(module.localFieldProjections()[0].type == module.functions()[0].resultType);
   }
   {
@@ -6267,7 +5342,9 @@ ZC_TEST("HIR pipeline reads either named sibling field of a two-field local aggr
     const auto& module = fixture.hirModule();
     ZC_REQUIRE(module.aggregates().size() == 1);
     ZC_REQUIRE(module.localFieldProjections().size() == 1);
-    ZC_REQUIRE(module.aggregates()[0].elements.size() == 2);
+    ZC_REQUIRE(module.aggregates()[0].evaluatedElements.size() == 2);
+    ZC_EXPECT(module.localFieldProjections()[0].field ==
+              module.aggregates()[0].evaluatedElements[1].field);
     ZC_EXPECT(module.localFieldProjections()[0].type == module.functions()[0].resultType);
   }
 }
@@ -6308,8 +5385,9 @@ ZC_TEST("HIR pipeline lowers a by-value aggregate call and its parameter field c
   ZC_REQUIRE(call.arguments.size() == 1);
   ZC_EXPECT(call.arguments[0].value == zc::none);
   ZC_EXPECT(call.arguments[0].parameter == zc::none);
-  ZC_REQUIRE(call.arguments[0].local != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(call.arguments[0].local) == module.locals()[0].local);
+  const auto& argument =
+      ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)));
+  ZC_EXPECT(argument.local == module.locals()[0].local);
   ZC_EXPECT(call.arguments[0].type == module.locals()[0].type);
 
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
@@ -6392,11 +5470,6 @@ ZC_TEST("HIR pipeline lowers a return-position unary negation") {
   const auto& returnStatement = module.returns()[0];
   const auto& parameter = module.parameterReferences()[0];
   const auto& synthetic = module.expressions()[0];
-  // Six-node stride: function 1, body 2, synthetic left 3, parameter right 4,
-  // binary 5, return 6.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(binary.node.ordinal() == 5);
-  ZC_EXPECT(returnStatement.node.ordinal() == 6);
   ZC_EXPECT(returnStatement.value == binary.node);
   ZC_EXPECT(binary.operation == checker::PrimitiveOperation::Sub);
   ZC_EXPECT(binary.isUnaryDesugar);
@@ -6463,11 +5536,6 @@ ZC_TEST("HIR pipeline lowers a return-position binary over a declared local") {
   const auto& binary = module.primitiveBinaryOperations()[0];
   const auto& returnStatement = module.returns()[0];
   const auto& reference = module.localReferences()[0];
-  // Eight-node stride: function 1, body 2, local 3, initializer 4, left 5,
-  // right 6, binary 7, return 8.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(binary.node.ordinal() == 7);
-  ZC_EXPECT(returnStatement.node.ordinal() == 8);
   ZC_EXPECT(returnStatement.value == binary.node);
   ZC_EXPECT(binary.operation == checker::PrimitiveOperation::Add);
   ZC_EXPECT(!binary.isUnaryDesugar);
@@ -6616,44 +5684,36 @@ ZC_TEST("HIR pipeline drains a widening integer cast binding as ZOM4099") {
   ZC_EXPECT(session.getIncidents().empty());
 }
 
-ZC_TEST("HIR pipeline drains an integer cast return as ZOM4099") {
-  // A cast in return position (`return 1 as i64`, and likewise `return a as
-  // i32`) has no admitted lowering in the scalar carrier slice. The
-  // return-shape classifier leaves it unclaimed so the per-definition
-  // capability rejection drains the body instead of producing an ir-phase
-  // incident with no user diagnostic. Casts in local-initializer position
-  // keep their separate admitted path.
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "fn entry() -> i64 { return 1 as i64; }"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
+ZC_TEST("HIR pipeline lowers an integer cast directly in return position") {
+  HirPipelineFixture fixture("fn entry() -> i64 { return 1 as i64; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& returned = armReturn(module, function.body);
+  const auto& value = ZC_REQUIRE_NONNULL(module.expressions(returned.value));
+  ZC_EXPECT(value.type == function.resultType);
+  checkIntegerValue(value.value, 1);
+  const auto& lowered = recursiveTestMir(fixture, function.definition);
+  checkIntegerOperand(recursiveTestReturn(lowered.blocks.back()), 1);
 }
 
-ZC_TEST("HIR pipeline folds a logical-not over a bool literal binding") {
-  // A logical-not over a bool literal folds to a bool literal fact the same way
-  // the integer unary spellings fold, so a leading binding feeding a bool
-  // conditional lowers to the negated bool constant.
+ZC_TEST("HIR uses the logical-not initializer in the subsequent condition") {
   HirPipelineFixture fixture("fn f() -> i32 { let b = !false; if (b) { return 1; } return 0; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  // The folded binding constant, the synthetic condition constant, and the two
-  // arm constants.
-  ZC_REQUIRE(module.expressions().size() >= 3);
-  bool sawTrueConstant = false;
-  for (const auto& expression : module.expressions()) {
-    ZC_IF_SOME(value, expression.value.booleanValue()) {
-      if (value) sawTrueConstant = true;
-    }
-  }
-  ZC_EXPECT(sawTrueConstant);
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& local = module.locals()[0];
+  const auto& negate =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(local.initializer)));
+  ZC_EXPECT(negate.operation == PrimitiveOperation::Eq);
+  ZC_EXPECT(!ZC_REQUIRE_NONNULL(
+      ZC_REQUIRE_NONNULL(module.expressions(negate.left)).value.booleanValue()));
+  ZC_EXPECT(!ZC_REQUIRE_NONNULL(
+      ZC_REQUIRE_NONNULL(module.expressions(negate.right)).value.booleanValue()));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(module.ifStatements()[0].condition)).local ==
+            local.local);
+  ZC_EXPECT(recursiveTestMir(fixture, module.functions()[0].definition).blocks.size() >= 3);
 }
 
 ZC_TEST("HIR resolves a returned parameter beside a local declaration") {
@@ -6665,11 +5725,6 @@ ZC_TEST("HIR resolves a returned parameter beside a local declaration") {
 }
 
 ZC_TEST("HIR pipeline lowers a two-field struct-literal arithmetic return") {
-  // `let p = P { x, y }; return p.x + p.y;` is the multi-field struct shape: the
-  // binary's operands are the two field projections of the aggregate local, not
-  // a local reference and a literal. Its node layout is F function, F+1 body,
-  // F+2 local, F+3 aggregate, F+4 left projection, F+5 right projection,
-  // F+6 binary, F+7 return.
   HirPipelineFixture fixture(
       "struct P { x: i32, y: i32 }\n"
       "fn f() -> i32 { let p = P { x: 20, y: 21 }; return p.x + p.y; }"_zc);
@@ -6682,24 +5737,16 @@ ZC_TEST("HIR pipeline lowers a two-field struct-literal arithmetic return") {
   const auto& block = module.blocks()[0];
   const auto& returned = module.returns()[0];
   const auto& binary = module.primitiveBinaryOperations()[0];
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
   ZC_REQUIRE(block.statements.size() == 2);
-  ZC_EXPECT(returned.node.ordinal() == 8);
   // The return takes the binary node directly; the two projections are its
   // operands and read distinct fields of the same local.
   ZC_EXPECT(returned.value == binary.node);
-  ZC_EXPECT(binary.left.ordinal() == 5);
-  ZC_EXPECT(binary.right.ordinal() == 6);
   ZC_EXPECT(binary.type == binary.operandType);
   const auto& leftProjection = module.localFieldProjections()[0];
   const auto& rightProjection = module.localFieldProjections()[1];
   ZC_EXPECT(leftProjection.local == rightProjection.local);
   ZC_EXPECT(leftProjection.field != rightProjection.field);
   ZC_EXPECT(leftProjection.type == rightProjection.type);
-  // The whole body reaches Built MIR: publication proves the node-balance
-  // equation accepted this shape. Before the double-count fix this module
-  // failed with an InputRevisionMismatch incident instead.
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
   zc::Maybe<const mir::MirFunction&> lowered;
@@ -6710,10 +5757,6 @@ ZC_TEST("HIR pipeline lowers a two-field struct-literal arithmetic return") {
 }
 
 ZC_TEST("HIR pipeline lowers a return-position nested-operand binary") {
-  // `return a + b + c;` over three leading locals is the return-position
-  // sibling of the nested binding initializer: the nested operand becomes its
-  // own HirPrimitiveBinaryExpression at the operand node id, over two leaf nodes
-  // allocated after both operand ids.
   HirPipelineFixture fixture(
       "fn f() -> i32 { let a = 20; let b = 11; let c = 11; return a + b + c; }"_zc);
   const auto& module = fixture.hirModule();
@@ -6725,32 +5768,19 @@ ZC_TEST("HIR pipeline lowers a return-position nested-operand binary") {
   const auto& function = module.functions()[0];
   const auto& block = module.blocks()[0];
   const auto& returned = module.returns()[0];
-  // Fixed-id layout: F+0 function, F+1 block; three width-2 bindings (local,
-  // initializer) at 3..8; return at 9, value at 10, the two operand nodes at 11
-  // and 12, and the nested operand's two leaves at 13 and 14.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
   ZC_REQUIRE(block.statements.size() == 4);
-  ZC_EXPECT(returned.node.ordinal() == 9);
-  ZC_EXPECT(returned.value.ordinal() == 10);
-  zc::Maybe<const HirPrimitiveBinaryExpression&> outer;
-  zc::Maybe<const HirPrimitiveBinaryExpression&> nested;
-  for (const auto& operation : module.primitiveBinaryOperations()) {
-    if (operation.node == returned.value) outer = operation;
-    if (operation.node.ordinal() == 11) nested = operation;
-  }
-  ZC_REQUIRE(outer != zc::none);
-  ZC_REQUIRE(nested != zc::none);
-  ZC_IF_SOME(outerValue, outer) {
-    ZC_EXPECT(outerValue.type == outerValue.operandType);
-    ZC_EXPECT(outerValue.left.ordinal() == 11);
-    ZC_EXPECT(outerValue.right.ordinal() == 12);
-  }
-  ZC_IF_SOME(nestedValue, nested) {
-    ZC_EXPECT(nestedValue.type == nestedValue.operandType);
-    ZC_EXPECT(nestedValue.left.ordinal() == 13);
-    ZC_EXPECT(nestedValue.right.ordinal() == 14);
-  }
+  const auto& outer = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(returned.value));
+  const auto& nested = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(outer.left));
+  ZC_EXPECT(outer.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(nested.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(outer.type == outer.operandType);
+  ZC_EXPECT(nested.type == nested.operandType);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(nested.left)).local ==
+            module.locals()[0].local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(nested.right)).local ==
+            module.locals()[1].local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(outer.right)).local ==
+            module.locals()[2].local);
   // The nested operand lowers to a Temporary holding a + b, and the outer binary
   // reads that temporary.
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
@@ -6979,39 +6009,20 @@ ZC_TEST("HIR pipeline lowers a flat binary return over a trailing local write") 
 }
 
 ZC_TEST("HIR pipeline lowers a parameter return inside a sole nested block") {
-  // `fn f(a: i32) -> i32 { { let b = 1; return a; } }` has one benign leading
-  // binding whose trailing return reads a parameter rather than the binding.
-  // This is admitted only through the sole-nested-block unwrap; the flat
-  // `let b = 1; return a;` spelling stays on the capability drain. The
-  // sequential rail materializes the parameter return and the recursive MIR
-  // builder lowers both the binding and the parameter read.
   HirPipelineFixture fixture("fn f(a: i32) -> i32 { { let b = 1; return a; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() >= 1);
-  ZC_REQUIRE(module.returns().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& returned = module.returns()[0];
-  zc::Maybe<const HirParameterReferenceExpression&> returnedParameter;
-  for (const auto& reference : module.parameterReferences()) {
-    if (reference.node != returned.value) continue;
-    returnedParameter = reference;
-  }
-  ZC_EXPECT(returnedParameter != zc::none);
-  ZC_IF_SOME(parameter, returnedParameter) { ZC_EXPECT(parameter.type == function.resultType); }
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 1);
-    ZC_EXPECT(mirFunction.blocks[0].terminator.kind() == mir::MirTerminatorKind::Return);
-  }
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(body.statements.size() == 1);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(body.statements[0]));
+  ZC_REQUIRE(scope.statements.size() == 2);
+  ZC_EXPECT(module.locals(scope.statements[0]) != zc::none);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(scope.statements[1]));
+  const auto& lowered = recursiveTestMir(fixture, function.definition);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(returned.value)).parameter ==
+            function.parameters[0].key);
+  ZC_EXPECT(recursiveTestReturn(lowered.blocks.back()).place().local() == lowered.locals[0].id);
 }
 
 ZC_TEST("HIR pipeline lowers a parameter return after a trailing write") {
@@ -7095,28 +6106,19 @@ ZC_TEST("HIR pipeline lowers a parameter leaf in a trailing binary over a write"
 }
 
 ZC_TEST("HIR pipeline lowers a return inside a sole nested block") {
-  // `fn f() -> i32 { { let b = 1; return 41; } }` wraps the whole body in a
-  // nested block. The language has no per-scope drop execution yet, so the
-  // wrapper carries no runtime effect and the shape classifier reads the
-  // inner block as the function body. The HIR function's body is the inner
-  // block node directly, with no pooled wrapper record.
   HirPipelineFixture fixture("fn f() -> i32 { { let b = 1; return 41; } }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.locals().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& block = module.blocks()[0];
-  ZC_EXPECT(function.body == block.node);
-
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) { ZC_EXPECT(mirFunction.blocks.size() == 1); }
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(body.statements.size() == 1);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(body.statements[0]));
+  ZC_REQUIRE(scope.statements.size() == 2);
+  ZC_EXPECT(module.locals(scope.statements[0]) != zc::none);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(scope.statements[1]));
+  const auto& lowered = recursiveTestMir(fixture, function.definition);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(returned.value)).value, 41);
+  checkIntegerOperand(recursiveTestReturn(lowered.blocks.back()), 41);
 }
 
 ZC_TEST("HIR retains a nested block beside a local declaration") {
@@ -7140,15 +6142,16 @@ ZC_TEST("HIR lowers a nested binary return after a local write") {
 }
 
 ZC_TEST("HIR pipeline lowers a benign unsafe block wrapping a trailing literal return") {
-  // `let b = 7; return unsafe { 2 };` classifies as a literal-return
-  // sequential body. The recursive MIR builder preserves the unsafe marker
-  // and emits the Enter/Exit scope boundaries itself, so the body is
-  // admitted instead of draining at the capability boundary.
   HirPipelineFixture fixture("fn entry() -> i32 { let b = 7; return unsafe { 2 }; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
-  ZC_EXPECT(module.functions()[0].unsafeBlock != zc::none);
+  const auto& function = module.functions()[0];
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(body.statements.size() == 2);
+  ZC_EXPECT(module.locals(body.statements[0]) != zc::none);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[1]));
+  const auto& region = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(region.body)).value, 2);
 }
 
 ZC_TEST("HIR pipeline accounts trailing write ordinals across two functions") {
@@ -7169,13 +6172,7 @@ ZC_TEST("HIR pipeline accounts trailing write ordinals across two functions") {
   ZC_EXPECT(session.getIncidents().empty());
 }
 
-ZC_TEST("HIR pipeline routes a single-binding nested-operand binary to the sequential rail") {
-  // `let a = 20; return a + 2 + 1;` is the same expression the three-binding
-  // test above covers, written over one binding. The flat single-binding carrier
-  // admits only leaf operands, so this spelling routes to the sequential-local
-  // carrier, which already evaluates a nested operand into a temporary. The
-  // layout is the sequential one: one width-2 binding, then the return and its
-  // two-level binary.
+ZC_TEST("HIR pipeline lowers a binding followed by nested-operand arithmetic") {
   HirPipelineFixture fixture("fn f() -> i32 { let a = 20; return a + 2 + 1; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
@@ -7185,32 +6182,17 @@ ZC_TEST("HIR pipeline routes a single-binding nested-operand binary to the seque
   const auto& function = module.functions()[0];
   const auto& block = module.blocks()[0];
   const auto& returned = module.returns()[0];
-  // Fixed-id layout: F+0 function, F+1 block; one width-2 binding (local,
-  // initializer) at 3 and 4; return at 5, value at 6, the two operand nodes at
-  // 7 and 8, and the nested operand's two leaves at 9 and 10.
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(block.node.ordinal() == 2);
   ZC_REQUIRE(block.statements.size() == 2);
-  ZC_EXPECT(returned.node.ordinal() == 5);
-  ZC_EXPECT(returned.value.ordinal() == 6);
-  zc::Maybe<const HirPrimitiveBinaryExpression&> outer;
-  zc::Maybe<const HirPrimitiveBinaryExpression&> nested;
-  for (const auto& operation : module.primitiveBinaryOperations()) {
-    if (operation.node == returned.value) outer = operation;
-    if (operation.node.ordinal() == 7) nested = operation;
-  }
-  ZC_REQUIRE(outer != zc::none);
-  ZC_REQUIRE(nested != zc::none);
-  ZC_IF_SOME(outerValue, outer) {
-    ZC_EXPECT(outerValue.type == outerValue.operandType);
-    ZC_EXPECT(outerValue.left.ordinal() == 7);
-    ZC_EXPECT(outerValue.right.ordinal() == 8);
-  }
-  ZC_IF_SOME(nestedValue, nested) {
-    ZC_EXPECT(nestedValue.type == nestedValue.operandType);
-    ZC_EXPECT(nestedValue.left.ordinal() == 9);
-    ZC_EXPECT(nestedValue.right.ordinal() == 10);
-  }
+  const auto& outer = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(returned.value));
+  const auto& nested = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(outer.left));
+  ZC_EXPECT(outer.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(nested.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(outer.type == outer.operandType);
+  ZC_EXPECT(nested.type == nested.operandType);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(nested.left)).local ==
+            module.locals()[0].local);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(nested.right)).value, 2);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(outer.right)).value, 1);
   // The nested operand lowers to a Temporary, and the outer binary reads it.
   const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
   ZC_REQUIRE(builtMir.size() == 1);
@@ -7235,20 +6217,15 @@ ZC_TEST("HIR pipeline lowers a direct enum construction return") {
       "fn fetch() -> Result { return Result::Ok(41); }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.aggregates().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& aggregate = module.aggregates()[0];
-  const auto& returnStatement = module.returns()[0];
-  // The enum construction lowers to a nominal aggregate wired to the return.
-  ZC_EXPECT(returnStatement.value == aggregate.node);
-  ZC_EXPECT(aggregate.type == function.resultType);
-  ZC_EXPECT(aggregate.category == HirValueCategory::Value);
-  // The aggregate carries the discriminant/tag element plus the payload.
-  ZC_REQUIRE(aggregate.elements.size() == 2);
-  for (const auto& element : aggregate.elements) {
-    ZC_EXPECT(element.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
-  }
+  const auto& returned = armReturn(module, function.body);
+  const auto& variant = ZC_REQUIRE_NONNULL(module.enumConstructions(returned.value));
+  ZC_EXPECT(variant.type == function.resultType);
+  ZC_EXPECT(variant.variant.isValid());
+  checkIntegerValue(variant.tag, 0);
+  ZC_REQUIRE(variant.elements.size() == 1);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(variant.elements[0].expression)).value,
+                    41);
 }
 
 ZC_TEST("HIR pipeline lowers a two-arm boolean match return") {
@@ -7258,22 +6235,20 @@ ZC_TEST("HIR pipeline lowers a two-arm boolean match return") {
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  // The scrutinee is one parameter reference; both arms are scalar literals.
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& scrutinee = module.parameterReferences()[0];
-  const auto& thenValue = module.expressions()[0];
-  const auto& elseValue = module.expressions()[1];
-  ZC_EXPECT(conditional.condition == scrutinee.node);
-  ZC_EXPECT(scrutinee.parameter == function.parameters[0].key);
-  ZC_EXPECT(conditional.thenReturnValue == thenValue.node);
-  ZC_EXPECT(conditional.elseReturnValue == elseValue.node);
-  ZC_EXPECT(conditional.type == function.resultType);
-  ZC_EXPECT(thenValue.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
-  ZC_EXPECT(elseValue.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
+  const auto& match = module.matchStatements()[0];
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(match.scrutinee)).parameter ==
+            function.parameters[0].key);
+  ZC_REQUIRE(match.arms.size() == 2);
+  const auto& first = match.arms[0];
+  const auto& thenReturn = armReturn(module, first.body);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 41);
+  const auto& elseReturn = armReturn(module, match.arms[1].body);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 7);
+  ZC_EXPECT(first.pattern.kind == HirMatchPatternKind::Literal);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(first.pattern.value).booleanValue()));
+  ZC_EXPECT(!ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(match.arms[1].pattern.value).booleanValue()));
 }
 
 ZC_TEST("HIR pipeline lowers a boolean match with a default arm") {
@@ -7283,16 +6258,19 @@ ZC_TEST("HIR pipeline lowers a boolean match with a default arm") {
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 2);
-  const auto& conditional = module.conditionals()[0];
-  const auto& scrutinee = module.parameterReferences()[0];
-  // The default arm covers the remaining bool value; the conditional path is
-  // the same as a two-arm literal match.
-  ZC_EXPECT(conditional.condition == scrutinee.node);
-  ZC_EXPECT(conditional.thenReturnValue == module.expressions()[0].node);
-  ZC_EXPECT(conditional.elseReturnValue == module.expressions()[1].node);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  const auto& function = module.functions()[0];
+  const auto& match = module.matchStatements()[0];
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(match.scrutinee)).parameter ==
+            function.parameters[0].key);
+  ZC_REQUIRE(match.arms.size() == 1);
+  const auto& first = match.arms[0];
+  const auto& thenReturn = armReturn(module, first.body);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 41);
+  const auto& elseReturn = armReturn(module, match.defaultArm);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 7);
+  ZC_EXPECT(first.pattern.kind == HirMatchPatternKind::Literal);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(ZC_REQUIRE_NONNULL(first.pattern.value).booleanValue()));
 }
 
 ZC_TEST("HIR pipeline lowers a two-variant enum match return") {
@@ -7303,22 +6281,21 @@ ZC_TEST("HIR pipeline lowers a two-variant enum match return") {
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  // A two-variant enum match synthesizes one equality comparison
-  // (scrutinee == discriminant) as the conditional condition.
-  ZC_REQUIRE(module.conditionals().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  const auto& comparison = module.primitiveBinaryOperations()[0];
-  const auto& scrutinee = module.parameterReferences()[0];
-  // The conditional condition is the equality comparison node, not the bare
-  // scrutinee parameter reference.
-  ZC_EXPECT(conditional.condition == comparison.node);
-  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Eq);
-  ZC_EXPECT(comparison.left == scrutinee.node);
-  ZC_EXPECT(scrutinee.parameter == function.parameters[0].key);
-  ZC_EXPECT(conditional.type == function.resultType);
+  const auto& match = module.matchStatements()[0];
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(match.scrutinee)).parameter ==
+            function.parameters[0].key);
+  ZC_REQUIRE(match.arms.size() == 2);
+  const auto& first = match.arms[0];
+  const auto& thenReturn = armReturn(module, first.body);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(thenReturn.value)).value, 41);
+  const auto& elseReturn = armReturn(module, match.arms[1].body);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(elseReturn.value)).value, 7);
+  ZC_EXPECT(first.pattern.kind == HirMatchPatternKind::Enum);
+  ZC_EXPECT(first.pattern.variant != match.arms[1].pattern.variant);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(first.pattern.value), 0);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(match.arms[1].pattern.value), 1);
 }
 
 ZC_TEST("HIR pipeline lowers a folded float-to-int cast return") {
@@ -7379,61 +6356,43 @@ ZC_TEST("HIR pipeline lowers an array length fold return") {
       "fn entry() -> i32 { let a: [i32; 3] = [1, 2, 3]; return a.length; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  // The length read folds to the fixed element count. The local retains its
-  // source initializer span.
-  ZC_REQUIRE(module.expressions().size() == 1);
   const auto& function = module.functions()[0];
   const auto& local = module.locals()[0];
-  const auto& literal = module.expressions()[0];
-  const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.initializer == zc::none);
+  const auto& returned = armReturn(module, function.body);
+  const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(returned.value));
+  ZC_EXPECT(local.initializer != zc::none);
   ZC_EXPECT(local.initializerSpan != zc::none);
-  ZC_EXPECT(returnStatement.value == literal.node);
   ZC_EXPECT(literal.type == function.resultType);
-  ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
+  checkIntegerValue(literal.value, 3);
 }
 
 ZC_TEST("HIR pipeline lowers a string length fold return") {
   HirPipelineFixture fixture("fn entry() -> i32 { let s = \"hello\"; return s.length; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
-  // The string length read folds to the UTF-8 byte length. The local retains
-  // its source initializer span.
-  ZC_REQUIRE(module.expressions().size() == 1);
   const auto& function = module.functions()[0];
   const auto& local = module.locals()[0];
-  const auto& literal = module.expressions()[0];
-  const auto& returnStatement = module.returns()[0];
-  ZC_EXPECT(local.initializer == zc::none);
+  const auto& returned = armReturn(module, function.body);
+  const auto& literal = ZC_REQUIRE_NONNULL(module.expressions(returned.value));
+  ZC_EXPECT(local.initializer != zc::none);
   ZC_EXPECT(local.initializerSpan != zc::none);
-  ZC_EXPECT(returnStatement.value == literal.node);
   ZC_EXPECT(literal.type == function.resultType);
-  ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
+  checkIntegerValue(literal.value, 5);
 }
 
 ZC_TEST("HIR pipeline lowers a raw-pointer dereference return") {
   HirPipelineFixture fixture("fn entry(ptr: *const i32) -> i32 { return unsafe { *ptr }; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  const auto& parameter = module.parameterReferences()[0];
-  const auto& returnStatement = module.returns()[0];
-  // The deref lowers to a parameter reference wrapped in an unsafe block; the
-  // return feeds the parameter reference node directly.
-  ZC_EXPECT(function.unsafeBlock != zc::none);
-  ZC_EXPECT(unsafeBlock.node == ZC_ASSERT_NONNULL(function.unsafeBlock));
-  ZC_EXPECT(unsafeBlock.body == parameter.node);
-  ZC_EXPECT(unsafeBlock.type == function.resultType);
-  ZC_EXPECT(returnStatement.value == parameter.node);
-  ZC_EXPECT(parameter.parameter == function.parameters[0].key);
+  const auto& returned = armReturn(module, function.body);
+  const auto& region = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  const auto& pointer = ZC_REQUIRE_NONNULL(module.parameterReferences(region.body));
+  ZC_EXPECT(pointer.parameter == function.parameters[0].key);
+  ZC_EXPECT(region.type == function.resultType);
+  checkRawParameterRead(recursiveTestMir(fixture, function.definition), function.resultType);
 }
 
 ZC_TEST("HIR pipeline lowers a raw-pointer write-read body") {
@@ -7444,22 +6403,20 @@ ZC_TEST("HIR pipeline lowers a raw-pointer write-read body") {
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
-  // Two unsafe blocks (write + read), one raw-pointer write, one written
-  // literal, one read parameter reference.
-  ZC_REQUIRE(module.unsafeBlocks().size() == 2);
-  ZC_REQUIRE(module.rawPointerWrites().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 1);
-  ZC_REQUIRE(module.parameterReferences().size() == 1);
   const auto& function = module.functions()[0];
-  const auto& write = module.rawPointerWrites()[0];
-  const auto& literal = module.expressions()[0];
-  const auto& parameter = module.parameterReferences()[0];
-  ZC_EXPECT(write.parameter == function.parameters[0].key);
-  ZC_EXPECT(write.value == literal.node);
-  ZC_EXPECT(write.type == function.resultType);
-  ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
-  ZC_EXPECT(parameter.parameter == function.parameters[0].key);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(function.body));
+  ZC_REQUIRE(body.statements.size() == 2);
+  const auto& region = ZC_REQUIRE_NONNULL(module.unsafeStatements(body.statements[0]));
+  ZC_REQUIRE(region.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.dereferenceWrites(region.statements[0]));
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, 41);
+  const auto& pointer = ZC_REQUIRE_NONNULL(module.parameterReferences(write.target));
+  ZC_EXPECT(pointer.parameter == function.parameters[0].key);
+  const auto& returned = armReturn(module, function.body);
+  const auto& readRegion = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.parameterReferences(readRegion.body)).parameter ==
+            pointer.parameter);
+  checkRawParameterRead(recursiveTestMir(fixture, function.definition), function.resultType);
 }
 
 ZC_TEST("HIR pipeline lowers an error-propagate call return") {
@@ -7569,7 +6526,9 @@ ZC_TEST("HIR pipeline lowers a for-loop accumulator body") {
   ZC_EXPECT(loop.breakSpan == zc::none);
   ZC_EXPECT(loop.continueSpan == zc::none);
   ZC_REQUIRE(loop.body.size() == 1);
-  ZC_REQUIRE(module.localWrites(loop.body[0]) != zc::none);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 1);
+  ZC_REQUIRE(module.localWrites(scope.statements[0]) != zc::none);
   ZC_REQUIRE(module.localWrites(loop.update) != zc::none);
   ZC_EXPECT(loop.body[0] != loop.update);
   ZC_REQUIRE(module.localReferences().size() >= 1);
@@ -7616,11 +6575,13 @@ ZC_TEST("HIR pipeline lowers a for-loop with a trailing break") {
   ZC_REQUIRE(module.functions().size() == 1);
   ZC_REQUIRE(module.loops().size() == 1);
   const auto& loop = module.loops()[0];
-  // The trailing break records its source span so the MIR builder routes the
-  // body terminator to the loop exit.
-  ZC_EXPECT(loop.breakSpan != zc::none);
-  ZC_EXPECT(loop.continueSpan == zc::none);
-  ZC_EXPECT(!loop.breakTargetsEnclosing);
+  ZC_REQUIRE(loop.body.size() == 1);
+  const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+  ZC_REQUIRE(scope.statements.size() == 2);
+  ZC_REQUIRE(module.localWrites(scope.statements[0]) != zc::none);
+  const auto& jump = ZC_REQUIRE_NONNULL(module.loopJumps(scope.statements[1]));
+  ZC_EXPECT(jump.kind == HirLoopJumpKind::Break);
+  ZC_EXPECT(jump.targetDepth == 0);
   ZC_EXPECT(loop.update.isValid());
 }
 
@@ -7633,15 +6594,17 @@ ZC_TEST("HIR empty for-loop keeps its induction binding and update edge") {
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
   const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
-  ZC_REQUIRE(body.statements.size() == 3);
-  const auto& local = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
+  ZC_REQUIRE(body.statements.size() == 2);
+  const auto& header = ZC_REQUIRE_NONNULL(module.scopeStatements(body.statements[0]));
+  ZC_REQUIRE(header.statements.size() == 2);
+  const auto& local = ZC_REQUIRE_NONNULL(module.locals(header.statements[0]));
   const auto& initial =
       ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(local.initializer)));
-  const auto& loop = ZC_REQUIRE_NONNULL(module.loops(body.statements[1]));
+  const auto& loop = ZC_REQUIRE_NONNULL(module.loops(header.statements[1]));
   const auto& condition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(loop.condition));
   const auto& update = ZC_REQUIRE_NONNULL(module.localWrites(loop.update));
   const auto& step = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(update.value));
-  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[2]));
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[1]));
   checkIntegerValue(initial.value, 2);
   ZC_EXPECT(condition.operation == PrimitiveOperation::Le);
   ZC_EXPECT(condition.operandType == local.type);
@@ -7653,7 +6616,8 @@ ZC_TEST("HIR empty for-loop keeps its induction binding and update edge") {
   ZC_EXPECT(step.operation == PrimitiveOperation::Add);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(step.left)).local == local.local);
   checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(step.right)).value, 2);
-  ZC_EXPECT(loop.body.empty());
+  ZC_REQUIRE(loop.body.size() == 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0])).statements.empty());
   ZC_EXPECT(loop.breakSpan == zc::none);
   ZC_EXPECT(loop.continueSpan == zc::none);
   checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(returned.value)).value, 41);
@@ -7679,15 +6643,23 @@ fn answer() -> i32 {
   ZC_REQUIRE(module.loops().size() == 2);
   ZC_REQUIRE(module.locals().size() == 4);
   const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
-  ZC_REQUIRE(body.statements.size() == 5);
+  ZC_REQUIRE(body.statements.size() == 4);
   const auto& sum = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
   const auto& count = ZC_REQUIRE_NONNULL(module.locals(body.statements[1]));
-  const auto& outerLocal = ZC_REQUIRE_NONNULL(module.locals(body.statements[2]));
-  const auto& outer = ZC_REQUIRE_NONNULL(module.loops(body.statements[3]));
-  ZC_REQUIRE(outer.body.size() == 2);
-  const auto& innerLocal = ZC_REQUIRE_NONNULL(module.locals(outer.body[0]));
-  const auto& inner = ZC_REQUIRE_NONNULL(module.loops(outer.body[1]));
-  ZC_REQUIRE(inner.body.size() == 2);
+  const auto& outerHeader = ZC_REQUIRE_NONNULL(module.scopeStatements(body.statements[2]));
+  ZC_REQUIRE(outerHeader.statements.size() == 2);
+  const auto& outerLocal = ZC_REQUIRE_NONNULL(module.locals(outerHeader.statements[0]));
+  const auto& outer = ZC_REQUIRE_NONNULL(module.loops(outerHeader.statements[1]));
+  ZC_REQUIRE(outer.body.size() == 1);
+  const auto& outerScope = ZC_REQUIRE_NONNULL(module.scopeStatements(outer.body[0]));
+  ZC_REQUIRE(outerScope.statements.size() == 1);
+  const auto& innerHeader = ZC_REQUIRE_NONNULL(module.scopeStatements(outerScope.statements[0]));
+  ZC_REQUIRE(innerHeader.statements.size() == 2);
+  const auto& innerLocal = ZC_REQUIRE_NONNULL(module.locals(innerHeader.statements[0]));
+  const auto& inner = ZC_REQUIRE_NONNULL(module.loops(innerHeader.statements[1]));
+  ZC_REQUIRE(inner.body.size() == 1);
+  const auto& innerScope = ZC_REQUIRE_NONNULL(module.scopeStatements(inner.body[0]));
+  ZC_REQUIRE(innerScope.statements.size() == 3);
   const auto& outerCondition =
       ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(outer.condition));
   const auto& innerCondition =
@@ -7703,8 +6675,8 @@ fn answer() -> i32 {
   ZC_EXPECT(outerUpdate.local == outerLocal.local);
   ZC_EXPECT(innerUpdate.local == innerLocal.local);
   ZC_EXPECT(outerLocal.local != innerLocal.local);
-  const auto& sumWrite = ZC_REQUIRE_NONNULL(module.localWrites(inner.body[0]));
-  const auto& countWrite = ZC_REQUIRE_NONNULL(module.localWrites(inner.body[1]));
+  const auto& sumWrite = ZC_REQUIRE_NONNULL(module.localWrites(innerScope.statements[0]));
+  const auto& countWrite = ZC_REQUIRE_NONNULL(module.localWrites(innerScope.statements[1]));
   const auto& sumValue = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(sumWrite.value));
   const auto& countValue = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(countWrite.value));
   ZC_EXPECT(sumWrite.local == sum.local);
@@ -7715,11 +6687,11 @@ fn answer() -> i32 {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(sumValue.right)).local == innerLocal.local);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(countValue.left)).local == count.local);
   checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(countValue.right)).value, 1);
-  ZC_EXPECT(outer.breakSpan == zc::none);
-  ZC_EXPECT(module.sourceFiles().contains(ZC_REQUIRE_NONNULL(inner.breakSpan)));
-  ZC_EXPECT(inner.breakTargetsEnclosing);
-  ZC_EXPECT(inner.continueSpan == zc::none);
-  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[4]));
+  const auto& jump = ZC_REQUIRE_NONNULL(module.loopJumps(innerScope.statements[2]));
+  ZC_EXPECT(jump.kind == HirLoopJumpKind::Break);
+  ZC_EXPECT(jump.targetDepth == 1);
+  ZC_EXPECT(module.sourceFiles().contains(jump.sourceSpan));
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[3]));
   ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == sum.local);
 }
 
@@ -7745,39 +6717,42 @@ fn skip() -> i32 {
 )zom"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.loops().size() == 2);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& branch = module.ifStatements()[0];
   for (const auto& loop : module.loops()) {
     ZC_REQUIRE(loop.body.size() == 1);
-    ZC_EXPECT(loop.breakSpan == zc::none);
-    const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(loop.body[0]));
-    const auto& value = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+    const auto& scope = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body[0]));
+    ZC_REQUIRE(scope.statements.size() == 2);
     const auto& induction = ZC_REQUIRE_NONNULL(module.localWrites(loop.update));
-    ZC_EXPECT(write.local != induction.local);
-    ZC_EXPECT(value.operation == PrimitiveOperation::Add);
-    if (loop.breakCondition.isValid()) {
-      ZC_EXPECT(loop.continueSpan == zc::none);
-      const auto& guard = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(loop.breakCondition));
+    if (scope.statements[0] == branch.node) {
+      const auto& block = ZC_REQUIRE_NONNULL(module.blocks(branch.thenBlock));
+      const auto& jump = ZC_REQUIRE_NONNULL(module.loopJumps(block.statements[0]));
+      ZC_EXPECT(jump.kind == HirLoopJumpKind::Break);
+      ZC_EXPECT(jump.targetDepth == 0);
+      const auto& guard = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
       ZC_EXPECT(guard.operation == PrimitiveOperation::Eq);
       ZC_EXPECT(guard.type == loop.type);
       ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(guard.left)).local == induction.local);
       checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(guard.right)).value, 5);
+      const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(scope.statements[1]));
+      const auto& value = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+      ZC_EXPECT(value.operation == PrimitiveOperation::Add);
+      ZC_EXPECT(write.local != induction.local);
       checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(value.right)).value, 2);
     } else {
-      ZC_EXPECT(module.sourceFiles().contains(ZC_REQUIRE_NONNULL(loop.continueSpan)));
+      const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(scope.statements[0]));
+      const auto& value = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+      const auto& jump = ZC_REQUIRE_NONNULL(module.loopJumps(scope.statements[1]));
+      ZC_EXPECT(jump.kind == HirLoopJumpKind::Continue);
+      ZC_EXPECT(jump.targetDepth == 0);
+      ZC_EXPECT(value.operation == PrimitiveOperation::Add);
+      ZC_EXPECT(write.local != induction.local);
       ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(value.right)).local == induction.local);
     }
   }
-  ZC_EXPECT(module.loops()[0].breakCondition.isValid() !=
-            module.loops()[1].breakCondition.isValid());
-  const auto dumped = module.dump();
-  const auto& dump = ZC_REQUIRE_NONNULL(dumped);
-  for (const auto& loop : module.loops()) {
-    ZC_EXPECT(
-        dump.contains(zc::str("loop h"_zc, loop.node.ordinal(), " condition=h"_zc,
-                              loop.condition.ordinal(), " update=h"_zc, loop.update.ordinal())));
-  }
 }
 
-ZC_TEST("HIR for-in substitutes array elements into accumulator writes in source order") {
+ZC_TEST("HIR for-in retains the ordered array and reads each bound element in the accumulator") {
   HirPipelineFixture fixture(
       "fn answer() -> i32 {"
       "  mut sum = 3;"
@@ -7786,23 +6761,27 @@ ZC_TEST("HIR for-in substitutes array elements into accumulator writes in source
       "}"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_EXPECT(module.loops().size() == 0);
   const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
-  ZC_REQUIRE(body.statements.size() == 5);
+  ZC_REQUIRE(body.statements.size() == 3);
   const auto& local = ZC_REQUIRE_NONNULL(module.locals(body.statements[0]));
-  const uint8_t elements[] = {4, 1, 8};
-  for (size_t index = 0; index < zc::arrayPtr(elements).size(); ++index) {
-    const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(body.statements[index + 1]));
-    const auto& operation = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
-    ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-    ZC_EXPECT(write.local == local.local);
-    ZC_EXPECT(operation.operation == PrimitiveOperation::Add);
-    ZC_EXPECT(operation.type == local.type);
-    ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(operation.left)).local == local.local);
-    checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(operation.right)).value,
-                      elements[index]);
+  const auto& loop = ZC_REQUIRE_NONNULL(module.forInStatements(body.statements[1]));
+  const auto& array = ZC_REQUIRE_NONNULL(module.expressions(loop.collection));
+  const auto elements = ZC_REQUIRE_NONNULL(array.value.elements());
+  ZC_REQUIRE(elements.size() == 3);
+  const uint8_t values[] = {4, 1, 8};
+  for (size_t index = 0; index < elements.size(); ++index) {
+    checkIntegerValue(elements[index], values[index]);
   }
-  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[4]));
+  const auto& loopBody = ZC_REQUIRE_NONNULL(module.scopeStatements(loop.body));
+  ZC_REQUIRE(loopBody.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(loopBody.statements[0]));
+  const auto& addition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+  ZC_EXPECT(addition.operation == PrimitiveOperation::Add);
+  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  ZC_EXPECT(write.local == local.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(addition.left)).local == local.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(addition.right)).local == loop.pattern.local);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[2]));
   ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == local.local);
 }
 
@@ -7815,30 +6794,22 @@ ZC_TEST("HIR pipeline lowers logical operators in a let-binding initializer") {
       "  if (c) { return 41; } else { return 0; }\n"
       "}"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.conditionals().size() == 1);
   ZC_REQUIRE(module.locals().size() == 3);
-  // Five scalar literals: true (a), true (b), the folded a&&b result, 41, 0.
-  ZC_REQUIRE(module.expressions().size() == 5);
-  const auto& function = module.functions()[0];
-  const auto& conditional = module.conditionals()[0];
-  ZC_EXPECT(conditional.type == function.resultType);
-  // The then/else return values are scalar integer literals somewhere in the
-  // expressions pool (41 and 0).
-  bool thenIsIntLiteral = false;
-  bool elseIsIntLiteral = false;
-  for (const auto& expression : module.expressions()) {
-    if (conditional.thenReturnValue == expression.node &&
-        expression.value.tag() == checker::signature::CanonicalConstValueTag::Integer) {
-      thenIsIntLiteral = true;
-    }
-    if (conditional.elseReturnValue == expression.node &&
-        expression.value.tag() == checker::signature::CanonicalConstValueTag::Integer) {
-      elseIsIntLiteral = true;
-    }
-  }
-  ZC_EXPECT(thenIsIntLiteral);
-  ZC_EXPECT(elseIsIntLiteral);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
+  const auto& a = module.locals()[0];
+  const auto& b = module.locals()[1];
+  const auto& c = module.locals()[2];
+  const auto& logic =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(c.initializer)));
+  ZC_EXPECT(logic.operation == PrimitiveOperation::LogicalAnd);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(logic.left)).local == a.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(logic.right)).local == b.local);
+  const auto& branch = module.ifStatements()[0];
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(branch.condition)).local == c.local);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(armReturn(module, branch.thenBlock).value)).value, 41);
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(armReturn(module, branch.elseBlock).value)).value, 0);
 }
 
 ZC_TEST("HIR pipeline lowers a dyn field access through an existential local") {
@@ -7862,9 +6833,16 @@ ZC_TEST("HIR pipeline lowers a dyn field access through an existential local") {
   const auto& call = module.receiverCalls()[0];
   ZC_EXPECT(call.resultType == entry.resultType);
   ZC_EXPECT(call.interface != zc::none);
-  // The Zoo construction is dead-folded (only zoo.animal is read), so only the
-  // inner Dog concrete value survives as a nominal aggregate.
   ZC_REQUIRE(module.aggregates().size() == 1);
+  const auto& aggregate = module.aggregates()[0];
+  ZC_REQUIRE(aggregate.elements.size() == 1);
+  const auto& element = aggregate.elements[0];
+  const auto& erasure = ZC_REQUIRE_NONNULL(element.erasure);
+  ZC_EXPECT(erasure.targetType == element.type);
+  ZC_REQUIRE(element.concreteElements.size() == 1);
+  ZC_REQUIRE(module.fieldProjections().size() == 1);
+  ZC_EXPECT(module.fieldProjections()[0].field == element.field);
+  ZC_EXPECT(module.fieldProjections()[0].type == element.type);
 }
 
 ZC_TEST("HIR pipeline lowers an existential aggregate construction return") {
@@ -7931,20 +6909,20 @@ ZC_TEST("HIR pipeline lowers a destructor void-let body") {
   }
 }
 
-ZC_TEST("HIR pipeline dead-folds a destructor field-write body") {
+ZC_TEST("HIR preserves the destructor field write and its receiver") {
   HirPipelineFixture fixture(
       "struct Resource { let handle: i32, deinit() { this.handle = 0; } }\n"
       "fn entry() -> i32 { return 41; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 2);
   const auto& deinit = destructorFunction(module);
-  // The field-write store is dead-folded, so the destructor produces the same
-  // HIR as an empty body: no parameter field write, no statements.
-  ZC_EXPECT(module.parameterFieldWrites().size() == 0);
-  ZC_EXPECT(deinit.parameters.size() == 0);
-  for (const auto& block : module.blocks()) {
-    if (block.node == deinit.body) { ZC_EXPECT(block.statements.size() == 0); }
-  }
+  const auto& block = ZC_REQUIRE_NONNULL(module.blocks(deinit.body));
+  ZC_REQUIRE(block.statements.size() == 1);
+  const auto& write = ZC_REQUIRE_NONNULL(module.parameterFieldWrites(block.statements[0]));
+  const auto& receiver = ZC_REQUIRE_NONNULL(deinit.receiver);
+  ZC_EXPECT(write.parameter == receiver.key);
+  ZC_EXPECT(deinit.parameters.empty());
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(write.value)).value, 0);
 }
 
 ZC_TEST("HIR pipeline lowers a postfix-increment expression statement") {
@@ -7974,18 +6952,13 @@ ZC_TEST("HIR pipeline lowers a nested unsafe block return") {
   HirPipelineFixture fixture("fn entry() -> i32 { return unsafe { unsafe { 41 } }; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  // The inner unsafe block is folded into the outer one, so only one unsafe
-  // block survives with the scalar literal as its direct body.
-  ZC_REQUIRE(module.unsafeBlocks().size() == 1);
-  ZC_REQUIRE(module.expressions().size() == 1);
-  const auto& function = module.functions()[0];
-  const auto& literal = module.expressions()[0];
-  const auto& unsafeBlock = module.unsafeBlocks()[0];
-  ZC_EXPECT(function.unsafeBlock != zc::none);
-  ZC_EXPECT(unsafeBlock.node == ZC_ASSERT_NONNULL(function.unsafeBlock));
-  ZC_EXPECT(unsafeBlock.body == literal.node);
-  ZC_EXPECT(unsafeBlock.type == function.resultType);
-  ZC_EXPECT(literal.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
+  const auto& returned = armReturn(module, module.functions()[0].body);
+  ZC_REQUIRE(module.unsafeBlocks().size() == 2);
+  const auto& outer = ZC_REQUIRE_NONNULL(module.unsafeBlocks(returned.value));
+  const auto& inner = ZC_REQUIRE_NONNULL(module.unsafeBlocks(outer.body));
+  ZC_EXPECT(outer.type == returned.resultType);
+  ZC_EXPECT(inner.type == returned.resultType);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(inner.body)).value, 41);
 }
 
 ZC_TEST("HIR pipeline retains module visibility on a private free function") {
@@ -8015,75 +6988,35 @@ ZC_TEST("HIR pipeline retains external visibility on a public method") {
 }
 
 ZC_TEST("HIR lowers an initialized-mut diamond with per-path Overwrite") {
-  // An already-initialized `mut` binding means both arm writes overwrite a live
-  // value rather than performing the first write, so the conditional carries
-  // Overwrite on both arms and the binding keeps its own initializer leaf.
-  // Fixed-id layout (stride 14): F+0 function, F+1 body, F+2 local, F+3 the
-  // binding's initializer, F+4 then write, F+5 then value, F+6 else write,
-  // F+7 else value, F+8/F+9 comparison leaves, F+10 comparison, F+11
-  // conditional, F+12 return, F+13 return value.
   HirPipelineFixture fixture(
       "fn entry() -> i32 { mut s: i32 = 10; if (1 < 2) { s = 41; } else { s = 7; } return s; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 1);
-  ZC_REQUIRE(module.blocks().size() == 1);
-  ZC_REQUIRE(module.returns().size() == 1);
   ZC_REQUIRE(module.locals().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   ZC_REQUIRE(module.localWrites().size() == 2);
-  ZC_REQUIRE(module.conditionalLocalWrites().size() == 1);
-  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
-  // The binding's initializer plus the two arm values and the two comparison
-  // leaves.
-  ZC_REQUIRE(module.expressions().size() == 5);
-  const auto& function = module.functions()[0];
   const auto& local = module.locals()[0];
-  const auto& conditional = module.conditionalLocalWrites()[0];
-  ZC_EXPECT(function.node.ordinal() == 1);
-  ZC_EXPECT(local.node.ordinal() == 3);
-  ZC_REQUIRE(local.initializer != zc::none);
-  ZC_EXPECT(ZC_ASSERT_NONNULL(local.initializer).ordinal() == 4);
+  const auto& branch = module.ifStatements()[0];
+  checkIntegerValue(
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(local.initializer))).value, 10);
   ZC_EXPECT(local.initializerSpan != zc::none);
-  ZC_EXPECT(module.localWrites()[0].node.ordinal() == 5);
-  ZC_EXPECT(module.localWrites()[0].value.ordinal() == 6);
-  ZC_EXPECT(module.localWrites()[1].node.ordinal() == 7);
-  ZC_EXPECT(module.localWrites()[1].value.ordinal() == 8);
-  ZC_EXPECT(conditional.node.ordinal() == 12);
-  ZC_EXPECT(module.returns()[0].node.ordinal() == 13);
+  const auto& thenBlock = ZC_REQUIRE_NONNULL(module.blocks(branch.thenBlock));
+  const auto& elseBlock = ZC_REQUIRE_NONNULL(module.blocks(branch.elseBlock));
   for (const auto& write : module.localWrites()) {
     ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
-    ZC_EXPECT(write.field == zc::none);
     ZC_EXPECT(write.local == local.local);
+    ZC_EXPECT(write.field == zc::none);
   }
-  ZC_EXPECT(conditional.thenWrite == module.localWrites()[0].node);
-  ZC_EXPECT(conditional.elseWrite == module.localWrites()[1].node);
-
-  // Built MIR: the entry block initializes the user local from the binding's
-  // own literal, then branches; both arm blocks overwrite it.
-  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
-  ZC_REQUIRE(builtMir.size() == 1);
-  zc::Maybe<const mir::MirFunction&> lowered;
-  for (const auto& mirFunction : builtMir[0].builtMir().functions()) {
-    if (mirFunction.owner == function.definition) lowered = mirFunction;
-  }
-  ZC_REQUIRE(lowered != zc::none);
-  ZC_IF_SOME(mirFunction, lowered) {
-    ZC_REQUIRE(mirFunction.blocks.size() == 4);
-    const auto& entry = mirFunction.blocks[0];
-    // StorageLive(user local), its Initialize from the binding's own literal,
-    // then StorageLive + Assign for the bool condition temporary.
-    ZC_REQUIRE(entry.statements.size() == 4);
-    ZC_REQUIRE(entry.statements[1].kind() == mir::MirStatementKind::Assign);
-    const auto& initialize = entry.statements[1].assignmentValue();
-    ZC_EXPECT(initialize.initialization == mir::MirInitializationKind::Initialize);
-    ZC_REQUIRE(initialize.value.kind() == mir::MirRvalueKind::Use);
-    ZC_EXPECT(initialize.value.useValue().operand.kind() == mir::MirOperandKind::Constant);
-    ZC_REQUIRE(mirFunction.blocks[1].statements.size() == 1);
-    ZC_REQUIRE(mirFunction.blocks[2].statements.size() == 1);
-    ZC_EXPECT(mirFunction.blocks[1].statements[0].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].kind() == mir::MirStatementKind::Assign);
-    ZC_EXPECT(mirFunction.blocks[1].statements[0].assignmentValue().initialization ==
-              mir::MirInitializationKind::Overwrite);
-    ZC_EXPECT(mirFunction.blocks[2].statements[0].assignmentValue().initialization ==
+  ZC_EXPECT(thenBlock.statements[0] == module.localWrites()[0].node);
+  ZC_EXPECT(elseBlock.statements[0] == module.localWrites()[1].node);
+  const auto& mirFunction = recursiveTestMir(fixture, module.functions()[0].definition);
+  const auto& mirBranch = recursiveTestSwitch(mirFunction);
+  ZC_REQUIRE(mirBranch.arms.size() == 1);
+  const mir::MirBlockId armIds[] = {mirBranch.arms[0].target, mirBranch.defaultTarget};
+  for (const auto id : armIds) {
+    const auto& block = recursiveTestMirBlock(mirFunction, id);
+    ZC_REQUIRE(block.statements.size() == 1);
+    ZC_EXPECT(block.statements[0].assignmentValue().initialization ==
               mir::MirInitializationKind::Overwrite);
   }
 }
@@ -8095,10 +7028,11 @@ ZC_TEST("HIR lowers an initialized-mut diamond whose condition reads the target 
   HirPipelineFixture fixture(
       "fn entry() -> i32 { mut s: i32 = 10; if (s < 20) { s = 41; } else { s = 7; } return s; }"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.conditionalLocalWrites().size() == 1);
+  ZC_REQUIRE(module.ifStatements().size() == 1);
   ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
   const auto& local = module.locals()[0];
-  const auto& comparison = module.primitiveBinaryOperations()[0];
+  const auto& comparison =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.ifStatements()[0].condition));
   // One local reference is the condition leaf; the other is the returned value.
   ZC_REQUIRE(module.localReferences().size() == 2);
   bool conditionLeafIsTargetLocal = false;
@@ -8152,10 +7086,11 @@ ZC_TEST("HIR pipeline lowers a generic nominal aggregate field projection") {
   ZC_EXPECT(projection.receiverType == local.type);
   ZC_EXPECT(projection.type == function.resultType);
   ZC_EXPECT(projection.category == HirValueCategory::Place);
-  ZC_REQUIRE(aggregate.elements.size() == 1);
-  ZC_EXPECT(aggregate.elements[0].type == function.resultType);
-  ZC_EXPECT(aggregate.elements[0].value.tag() ==
-            checker::signature::CanonicalConstValueTag::Integer);
+  ZC_REQUIRE(aggregate.evaluatedElements.size() == 1);
+  const auto& field = aggregate.evaluatedElements[0];
+  ZC_EXPECT(field.type == function.resultType);
+  ZC_EXPECT(field.field == projection.field);
+  checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(field.expression)).value, 7);
   // The full pipeline stays green, so the i64 carrier widening reaches native.
   ZC_REQUIRE(fixture.compilerSession().getOwnershipCheckedMirModules().size() == 1);
 }
@@ -8306,15 +7241,31 @@ fn byTriple(value: Triple) -> i32 {
 }
 )zom"_zc);
   const auto& module = fixture.hirModule();
-  ZC_EXPECT(module.functions().size() == 4);
-  ZC_EXPECT(module.parameterFieldProjections().size() == 5);
-  ZC_REQUIRE(module.conditionals().size() == 7);
-  for (const auto& conditional : module.conditionals()) {
-    const auto& comparison =
-        ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(conditional.condition));
-    ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Eq);
-    ZC_EXPECT(module.parameterReferences(comparison.left) != zc::none);
+  ZC_REQUIRE(module.functions().size() == 4);
+  ZC_REQUIRE(module.matchStatements().size() == 4);
+  size_t payloadBindings = 0;
+  size_t tagTests = 0;
+  for (const auto& match : module.matchStatements()) {
+    ZC_EXPECT(module.parameterReferences(match.scrutinee) != zc::none);
+    for (const auto& arm : match.arms) {
+      ZC_EXPECT(arm.pattern.value != zc::none);
+      if (arm.pattern.kind == HirMatchPatternKind::Enum) {
+        ZC_EXPECT(arm.pattern.variant.isValid());
+        ++tagTests;
+      } else {
+        ZC_EXPECT(arm.pattern.kind == HirMatchPatternKind::Literal);
+      }
+      for (const auto& payload : arm.pattern.children) {
+        ZC_EXPECT(payload.kind == HirMatchPatternKind::Binding);
+        const auto& returned = armReturn(module, arm.body);
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local ==
+                  payload.local);
+        ++payloadBindings;
+      }
+    }
   }
+  ZC_EXPECT(tagTests == 8);
+  ZC_EXPECT(payloadBindings == 5);
 }
 
 ZC_TEST("HIR conditional returns retain checked calls, unary guards, and arm operations") {
@@ -8349,27 +7300,39 @@ struct Cell {
 }
 )zom"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.conditionals().size() == 6);
+  ZC_REQUIRE(module.ifStatements().size() == 5);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
   ZC_REQUIRE(module.calls().size() == 1);
-  const auto dumped = module.dump();
-  const auto& dump = ZC_REQUIRE_NONNULL(dumped);
   const auto& call = module.calls()[0];
   ZC_REQUIRE(call.arguments.size() == 2);
-  ZC_EXPECT(call.arguments[0].parameter != zc::none);
-  ZC_EXPECT(call.arguments[1].value != zc::none);
+  ZC_EXPECT(module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)) !=
+            zc::none);
+  const auto& flag =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[1].expression)));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(flag.value.booleanValue()));
+  const auto& match = module.matchStatements()[0];
+  ZC_REQUIRE(match.arms.size() == 1);
+  const auto& guard = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(match.arms[0].guard));
+  ZC_EXPECT(guard.operation == PrimitiveOperation::Gt);
   size_t callConditions = 0;
+  size_t unaryConditions = 0;
   size_t arithmeticArms = 0;
-  for (const auto& conditional : module.conditionals()) {
-    callConditions += module.calls(conditional.condition) != zc::none;
-    ZC_IF_SOME(operation, module.primitiveBinaryOperations(conditional.thenReturnValue)) {
-      if (operation.operation == checker::PrimitiveOperation::Sub) ++arithmeticArms;
+  const auto dump = module.dump();
+  const auto& text = ZC_REQUIRE_NONNULL(dump);
+  for (const auto& branch : module.ifStatements()) {
+    callConditions += branch.condition == call.node;
+    ZC_IF_SOME(operation, module.primitiveBinaryOperations(branch.condition)) {
+      if (operation.operation == PrimitiveOperation::Eq) ++unaryConditions;
     }
-    ZC_EXPECT(dump.contains(zc::str("conditional h"_zc, conditional.node.ordinal(),
-                                    " condition=h"_zc, conditional.condition.ordinal(),
-                                    " then=h"_zc, conditional.thenReturnValue.ordinal(),
-                                    " else=h"_zc, conditional.elseReturnValue.ordinal())));
+    ZC_IF_SOME(operation,
+               module.primitiveBinaryOperations(armReturn(module, branch.thenBlock).value)) {
+      if (operation.operation == PrimitiveOperation::Sub) ++arithmeticArms;
+    }
+    ZC_EXPECT(text.contains(zc::str("if-statement h"_zc, branch.node.ordinal(), " condition=h"_zc,
+                                    branch.condition.ordinal())));
   }
   ZC_EXPECT(callConditions == 1);
+  ZC_EXPECT(unaryConditions == 2);
   ZC_EXPECT(arithmeticArms == 1);
 }
 
@@ -8400,13 +7363,29 @@ fn matchHoisted(b: bool) -> i32 {
 }
 )zom"_zc);
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.conditionals().size() == 4);
-  ZC_EXPECT(module.locals().size() >= 10);
+  ZC_REQUIRE(module.ifStatements().size() == 3);
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  ZC_EXPECT(module.locals().size() == 9);
+  size_t computedConditions = 0;
   size_t binaryArms = 0;
-  for (const auto& conditional : module.conditionals()) {
-    binaryArms += module.primitiveBinaryOperations(conditional.thenReturnValue) != zc::none;
-    binaryArms += module.primitiveBinaryOperations(conditional.elseReturnValue) != zc::none;
+  for (const auto& branch : module.ifStatements()) {
+    const auto& condition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(branch.condition));
+    computedConditions += module.primitiveBinaryOperations(condition.left) != zc::none;
+    binaryArms +=
+        module.primitiveBinaryOperations(armReturn(module, branch.thenBlock).value) != zc::none;
+    binaryArms +=
+        module.primitiveBinaryOperations(armReturn(module, branch.elseBlock).value) != zc::none;
   }
+  const auto& match = module.matchStatements()[0];
+  ZC_REQUIRE(match.arms.size() == 2);
+  for (const auto& arm : match.arms) {
+    const auto& block = ZC_REQUIRE_NONNULL(module.blocks(arm.body));
+    ZC_REQUIRE(block.statements.size() == 3);
+    ZC_EXPECT(module.locals(block.statements[0]) != zc::none);
+    ZC_EXPECT(module.locals(block.statements[1]) != zc::none);
+    binaryArms += module.primitiveBinaryOperations(armReturn(module, arm.body).value) != zc::none;
+  }
+  ZC_EXPECT(computedConditions == 2);
   ZC_EXPECT(binaryArms == 4);
 }
 

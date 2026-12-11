@@ -18,6 +18,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-function-values.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-places.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-requirements.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-return-paths.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-types.cc

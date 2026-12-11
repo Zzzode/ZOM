@@ -53,6 +53,9 @@ using FactEmissionResult = zc::OneOf<EmittedFacts, checked::CheckedFactsSourceRe
 /// checker simply has no semantic contract for yet.
 ZC_NODISCARD bool isEmittableScalarLiteral(ast::SyntaxKind kind) noexcept;
 
+/// \brief Whether the expression spells the Unit value.
+ZC_NODISCARD bool isUnitValueLiteral(const ast::Node& syntax) noexcept;
+
 /// \brief The primitive kind a scalar literal contributes as a binary operand,
 /// or none for literals that do not name a primitive operand type (string,
 /// unit, null).

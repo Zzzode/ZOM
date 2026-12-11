@@ -1,0 +1,33 @@
+import core::marker::{Copy};
+
+fn empty() -> () {}
+
+interface Inspect {
+  fn inspect(this);
+}
+
+struct Resource {
+  handle: i32,
+
+  fn acknowledge(this) {}
+  deinit() {}
+}
+impl !Copy for Resource;
+
+impl Inspect for Resource {
+  fn inspect(this) {}
+}
+
+fn entry() -> i32 {
+  empty();
+  let noCapture = fn() -> () {};
+  noCapture();
+  let lambda = () -> unit => {};
+  lambda();
+  let resource = Resource { handle: 41 };
+  let capture = fn() use [&resource] -> unit {};
+  capture();
+  resource.acknowledge();
+  resource.inspect();
+  return resource.handle;
+}

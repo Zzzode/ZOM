@@ -189,6 +189,11 @@ zc::Maybe<BuiltSourceType> SourceTypeBuilder::buildTuple(const ast::Node& syntax
   const ast::NodeList elements{syntax.payload.words[ast::kTupleTypeExprElemsFirstWord],
                                syntax.payload.words[ast::kTupleTypeExprElemsSizeWord]};
   if (!tree.contains(elements)) return zc::none;
+  if (elements.empty()) {
+    constexpr auto unit = type::semantic::PrimitiveKind::Unit;
+    return intern(type::semantic::TypeData(type::semantic::PrimitiveTypeData{unit}),
+                  TypeKeyPattern::primitive(unit));
+  }
   zc::Vector<identity::SemanticTypeId> elementTypes(elements.size);
   zc::Vector<TypeKeyPattern> elementPatterns(elements.size);
   for (const auto element : tree.list(elements)) {

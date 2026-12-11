@@ -7,7 +7,6 @@
 
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
-#include "compiler/hir/hir-shape.h"
 #include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::hir {
@@ -535,28 +534,6 @@ bool isMaterializedEraseInitializer(const ast::Tree& tree,
   return false;
 }
 
-bool isEnumConstructionCall(const ast::Tree& tree, ast::NodeId node) {
-  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::CallExpression) {
-    return false;
-  }
-  const ast::NodeId callee(tree.node(node).payload.words[ast::kCallExpressionCalleeWord]);
-  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
-    return false;
-  }
-  if (static_cast<ast::MemberAccessKind>(
-          tree.node(callee).payload.words[ast::kMemberExpressionAccessWord]) !=
-      ast::MemberAccessKind::Qualified) {
-    return false;
-  }
-  const ast::NodeId object(tree.node(callee).payload.words[ast::kMemberExpressionObjectWord]);
-  return tree.contains(object) && tree.node(object).kind == ast::SyntaxKind::IdentExpr;
-}
-
-// Returns the innermost executable definition whose AST subtree contains
-// `node`, or none. Innermost is the definition with the deepest owner chain
-// (nested function declarations nest their ranges), mirroring the body
-// checker's enclosingBodyOwner; an equal-depth tie is ambiguous and yields
-// none instead of attributing the failure to the outermost function.
 zc::Maybe<identity::DefId> enclosingExecutableDefinition(
     const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
     ast::NodeId node) {
@@ -582,85 +559,6 @@ zc::Maybe<identity::DefId> enclosingExecutableDefinition(
     }
   }
   return result;
-}
-
-zc::Maybe<ast::NodeId> letPatternForInitializer(const ast::Tree& tree, ast::NodeId blockNode,
-                                                ast::NodeId initializerNode) {
-  if (!tree.contains(blockNode) || tree.node(blockNode).kind != ast::SyntaxKind::BlockStmt) {
-    return zc::none;
-  }
-  const ast::NodeList statements{tree.node(blockNode).payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 tree.node(blockNode).payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements)) { return zc::none; }
-  for (const auto statementNode : tree.list(statements)) {
-    const auto statementMaybe = statementItem(tree, statementNode);
-    if (statementMaybe == zc::none) { continue; }
-    ast::NodeId letStatement;
-    ZC_IF_SOME(item, statementMaybe) { letStatement = item; }
-    if (tree.node(letStatement).kind != ast::SyntaxKind::LetStmt) { continue; }
-    const ast::NodeId declarations(
-        tree.node(letStatement).payload.words[ast::kLetStmtDeclarationsWord]);
-    if (!tree.contains(declarations) ||
-        tree.node(declarations).kind != ast::SyntaxKind::VariableDeclaratorList) {
-      continue;
-    }
-    const ast::NodeList declarators{
-        tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsFirstWord],
-        tree.node(declarations).payload.words[ast::kVariableDeclaratorListDeclsSizeWord]};
-    if (!tree.contains(declarators) || declarators.size != 1) { continue; }
-    const auto declarator = tree.list(declarators)[0];
-    if (!tree.contains(declarator) ||
-        tree.node(declarator).kind != ast::SyntaxKind::VariableDeclarator) {
-      continue;
-    }
-    const ast::NodeId init(tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
-    if (init != initializerNode) { continue; }
-    const ast::NodeId pattern(
-        tree.node(declarator).payload.words[ast::kVariableDeclaratorPatternWord]);
-    if (tree.contains(pattern) && tree.node(pattern).kind == ast::SyntaxKind::IdentifierPattern) {
-      return pattern;
-    }
-  }
-  return zc::none;
-}
-
-ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
-                              const binder::ImmutableDefinitionInventory& definitions,
-                              const checker::checked::VerifiedCheckedFacts& facts,
-                              identity::DefId owner) {
-  for (const auto& entry : facts.taskJoins().entries()) {
-    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
-      return entry.value.node;
-    }
-  }
-  for (const auto& entry : facts.taskSpawns().entries()) {
-    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
-      return entry.value.node;
-    }
-  }
-  return ast::NodeId{};
-}
-
-zc::Maybe<CombinedTaskCallNodes> ownedCombinedTaskCallNodes(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const checker::checked::VerifiedCheckedFacts& facts, identity::DefId owner) {
-  ast::NodeId spawn;
-  ast::NodeId join;
-  for (const auto& entry : facts.taskSpawns().entries()) {
-    if (enclosingExecutableDefinition(tree, definitions, entry.value.node) == owner) {
-      if (spawn) { return zc::none; }
-      spawn = entry.value.node;
-    }
-  }
-  for (const auto& entry : facts.taskJoins().entries()) {
-    const auto joinOwner = enclosingExecutableDefinition(tree, definitions, entry.value.node);
-    if (joinOwner == owner) {
-      if (join) { return zc::none; }
-      join = entry.value.node;
-    }
-  }
-  if (!spawn || !join) { return zc::none; }
-  return CombinedTaskCallNodes{spawn, join};
 }
 
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
@@ -752,45 +650,6 @@ zc::Maybe<binder::OwnerLocalBindingId> ownerLocalBindingForPattern(
     result = local.binding;
   }
   return result;
-}
-
-zc::Maybe<identity::DefId> resolveClosureAliasCallee(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const binder::ImmutableBindingMetadata& bindings, ast::NodeId calleeNode) {
-  if (!tree.contains(calleeNode) || tree.node(calleeNode).kind != ast::SyntaxKind::IdentExpr) {
-    return zc::none;
-  }
-  const auto local = resolvedOwnerLocal(bindings, calleeNode);
-  if (local == zc::none) { return zc::none; }
-  ast::NodeId initializer;
-  bool found = false;
-  for (const auto& candidate : definitions.ownerLocalBindings()) {
-    if (candidate.binding != ZC_ASSERT_NONNULL(local) ||
-        !candidate.site.value().is<binder::PatternBindingSite>()) {
-      continue;
-    }
-    const auto& site = candidate.site.value().get<binder::PatternBindingSite>();
-    if (!tree.contains(site.introducer) ||
-        tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
-      return zc::none;
-    }
-    const ast::NodeId candidateInitializer(
-        tree.node(site.introducer).payload.words[ast::kVariableDeclaratorInitWord]);
-    if (!tree.contains(candidateInitializer)) { return zc::none; }
-    if (found) { return zc::none; }
-    initializer = candidateInitializer;
-    found = true;
-  }
-  if (!found) { return zc::none; }
-  const auto initializerKind = tree.node(initializer).kind;
-  if (initializerKind != ast::SyntaxKind::FunctionExpression &&
-      initializerKind != ast::SyntaxKind::LambdaExpression) {
-    return zc::none;
-  }
-  // RFC 0058: the closure is not a skeleton definition; its content-addressed
-  // DefId is on the separate closure-definition rail keyed at its expression
-  // node (the local's initializer).
-  return definitions.closureDefinitionAt(initializer);
 }
 
 bool definitionBelongsToModule(const binder::MaterializedDefinitionInventoryEntry& definition,

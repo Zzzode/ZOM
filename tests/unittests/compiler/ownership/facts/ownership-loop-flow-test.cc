@@ -463,7 +463,7 @@ bool flowHasEdgePoint(const facts::FlowFunction& flow, mir::MirBlockId from, uin
   return false;
 }
 
-// The conditional-return source lowers to a four-block Goto-joined SwitchInt
+// The conditional-write source lowers to a four-block Goto-joined SwitchInt
 // diamond: bb1 switches to bb2 (true arm) or bb3 (false arm / default); each
 // branch initializes the result local and jumps to the bb4 join, which
 // performs the single return. The flow builder must emit the switch edge
@@ -471,9 +471,14 @@ bool flowHasEdgePoint(const facts::FlowFunction& flow, mir::MirBlockId from, uin
 // reconstruct the same graph. This is the acyclic fan-out/fan-in path shared
 // with loop back-edge handling.
 
-ZC_TEST("Flow builder derives the edge points of a conditional-return diamond") {
-  LoopPipelineFixture fixture(
-      "fn choose(cond: bool) -> i32 { if (cond) { return 1; } else { return 2; } }"_zc);
+ZC_TEST("Flow builder derives the edge points of a conditional write diamond") {
+  LoopPipelineFixture fixture(R"zom(
+fn choose(cond: bool) -> i32 {
+  mut result: i32;
+  if (cond) { result = 1; } else { result = 2; }
+  return result;
+}
+)zom"_zc);
   const auto& builtMir = fixture.builtMir();
   const auto& overlay = fixture.overlay();
   ZC_REQUIRE(builtMir.functions().size() == 1);

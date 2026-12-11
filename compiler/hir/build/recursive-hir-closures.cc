@@ -44,6 +44,14 @@ zc::Maybe<const HirBuildContext::ClosureEnvironment&> HirBuildContext::closureEn
   return zc::none;
 }
 
+HirFactCollection HirBuildContext::collectClosureBodies() {
+  for (const auto& closure : bound.definitions().closureDefinitions()) {
+    auto collected = collectRecursiveClosure(closure);
+    if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+  }
+  return CollectedHirFacts{};
+}
+
 HirFactCollection HirBuildContext::collectRecursiveClosure(
     const binder::MaterializedClosureDefinitionEntry& closure) {
   const auto signature = lookupSignature(closure.definition);
@@ -80,10 +88,7 @@ HirFactCollection HirBuildContext::collectRecursiveClosure(
   }
   const auto bodySyntax = expression ? expression : body;
   if (!tree.contains(bodySyntax) || (body && expression)) return unsupported();
-  if (body && (tree.node(body).kind != SyntaxKind::BlockStmt ||
-               tree.node(body).payload.words[ast::kBlockStmtStmtsSizeWord] == 0)) {
-    return unsupported();
-  }
+  if (body && tree.node(body).kind != SyntaxKind::BlockStmt) { return unsupported(); }
   const auto sourceSpan = compactSpan(closure.source);
   const auto bodySpan = compactRange(tree.node(bodySyntax).range).orDefault(sourceSpan);
   zc::Vector<HirParameter> parameters;
@@ -136,16 +141,11 @@ HirFactCollection HirBuildContext::collectRecursiveClosure(
                                                   sourceSpan,
                                                   bodySpan,
                                                   bodySpan,
-                                                  bodySpan,
                                                   closure.key.encode(),
                                                   body,
                                                   {},
                                                   {},
-                                                  zc::none,
-                                                  PendingFunctionShape{},
-                                                  true,
-                                                  zc::none,
-                                                  expression});
+                                                  PendingRecursiveBody{expression}});
   return CollectedHirFacts{};
 }
 

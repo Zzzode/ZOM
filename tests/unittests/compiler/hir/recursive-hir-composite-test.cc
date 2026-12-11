@@ -7,11 +7,85 @@
 #include "compiler/hir/hir-graph.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
-#include "compiler/hir/hir-shape-internal.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 
 namespace zomlang::compiler::hir {
 namespace {
+
+ZC_TEST("Recursive HIR preserves open template values and a closed call instance") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn choose<T>(flag: bool, left: T, right: T) -> T {
+  if (flag) { return left; } else { return right; }
+}
+fn identity<T>(value: T) -> T {
+  let local = value;
+  return local;
+}
+fn run() -> i32 {
+  let value = identity(42);
+  return value;
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 3);
+  const auto& generic = module.functions()[0];
+  const auto& typeStore = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  ZC_EXPECT(detail::hirType<type::semantic::TypeParameterTypeData>(typeStore, generic.resultType) !=
+            zc::none);
+  const auto& root = ZC_REQUIRE_NONNULL(module.blocks(generic.body));
+  ZC_REQUIRE(root.statements.size() == 1);
+  const auto& branch = ZC_REQUIRE_NONNULL(module.ifStatements(root.statements[0]));
+  size_t index = 1;
+  for (auto arm : {branch.thenBlock, branch.elseBlock}) {
+    const auto& block = ZC_REQUIRE_NONNULL(module.blocks(arm));
+    ZC_REQUIRE(block.statements.size() == 1);
+    const auto& returned = ZC_REQUIRE_NONNULL(module.returns(block.statements[0]));
+    const auto& parameter = ZC_REQUIRE_NONNULL(module.parameterReferences(returned.value));
+    ZC_EXPECT(parameter.parameter == generic.parameters[index].key);
+    ZC_EXPECT(parameter.type == generic.resultType);
+    ++index;
+  }
+  ZC_REQUIRE(module.calls().size() == 1);
+  const auto& call = module.calls()[0];
+  ZC_EXPECT(call.callee == module.functions()[1].definition);
+  ZC_EXPECT(call.substitution != zc::none);
+  ZC_EXPECT(call.witnesses != zc::none);
+  ZC_REQUIRE(call.arguments.size() == 1);
+  ZC_EXPECT(module.expressions(ZC_REQUIRE_NONNULL(call.arguments[0].expression)) != zc::none);
+  const auto instances = session.getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(instances.size() == 1);
+  ZC_REQUIRE(instances[0].instances().size() == 1);
+  ZC_EXPECT(instances[0].instances()[0].body.resultType == call.resultType);
+}
+
+ZC_TEST("Recursive HIR preserves an open Move receiver and its concrete call") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Cell<T> {
+  value: T,
+  fn take(#[zom::param::move] this) -> T { return this.value; }
+}
+fn run() -> i64 {
+  let cell = Cell<i64> { value: 42 };
+  return cell.take();
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  const auto& method = module.functions()[0];
+  const auto& receiver = ZC_REQUIRE_NONNULL(method.receiver);
+  ZC_REQUIRE(module.parameterFieldProjections().size() == 1);
+  const auto& field = module.parameterFieldProjections()[0];
+  ZC_EXPECT(field.parameter == receiver.key);
+  ZC_EXPECT(field.receiverType == receiver.type);
+  ZC_EXPECT(field.type == method.resultType);
+  ZC_REQUIRE(module.receiverCalls().size() == 1);
+  const auto& call = module.receiverCalls()[0];
+  ZC_EXPECT(call.callee == method.definition);
+  ZC_EXPECT(call.receiverMode == checker::checked::ReceiverMode::Move);
+  ZC_REQUIRE(call.receiverAdjustments.size() == 1);
+  ZC_EXPECT(call.receiverAdjustments[0] == checker::checked::ReceiverAdjustmentStep::MoveValue);
+  ZC_EXPECT(call.resultType == module.functions()[1].resultType);
+}
 
 ZC_TEST("Recursive HIR keeps structural tuple construction and projection") {
   const mir::MirPipelineFixture fixture(R"zom(
@@ -41,6 +115,30 @@ fn use(pair: (i32, (bool, i32))) -> i32 {
   auto dump = module.dump();
   ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("tuple-aggregate h"_zc));
   ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("tuple-projection h"_zc));
+}
+
+ZC_TEST("Recursive HIR resolves each binding of a tuple destructure") {
+  const mir::MirPipelineFixture fixture(
+      "fn select() -> i32 { let (left, right) = (41, 1); return left + right; }"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.locals().size() == 2);
+  const auto& left = module.locals()[0];
+  const auto& right = module.locals()[1];
+  const auto& result =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(module.returns()[0].value));
+  ZC_EXPECT(result.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(result.left)).local == left.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(result.right)).local == right.local);
+  const auto& leftValue =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(left.initializer)));
+  const auto& rightValue =
+      ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(right.initializer)));
+  const auto& leftInteger = ZC_REQUIRE_NONNULL(leftValue.value.integerValue());
+  const auto& rightInteger = ZC_REQUIRE_NONNULL(rightValue.value.integerValue());
+  ZC_REQUIRE(leftInteger.magnitude.size() == 1);
+  ZC_REQUIRE(rightInteger.magnitude.size() == 1);
+  ZC_EXPECT(leftInteger.magnitude[0] == 41);
+  ZC_EXPECT(rightInteger.magnitude[0] == 1);
 }
 
 ZC_TEST("HIR verification enforces the tuple index and its exact element type") {
@@ -269,6 +367,37 @@ fn score(ready: bool) -> i32 {
   ZC_EXPECT(module.expressions(conditional.thenReturnValue) != zc::none);
   ZC_EXPECT(module.expressions(conditional.elseReturnValue) != zc::none);
   ZC_EXPECT(module.expressions().size() == 2);
+}
+
+ZC_TEST("Recursive HIR resolves labeled jumps after empty match arms inside nested loops") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn count(flag: bool) -> i32 {
+  mut total = 0;
+  outer: for (let i = 0; i < 3; i = i + 1) {
+    for (let j = 0; j < 3; j = j + 1) {
+      match (flag) {
+        when true => {}
+        when false => {}
+      }
+      total += 1;
+      break outer;
+    }
+  }
+  return total;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.loops().size() == 2);
+  ZC_EXPECT(module.loops()[0].update.isValid());
+  ZC_EXPECT(module.loops()[1].update.isValid());
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  ZC_REQUIRE(module.matchStatements()[0].arms.size() == 2);
+  for (const auto& arm : module.matchStatements()[0].arms) {
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(module.blocks(arm.body)).statements.empty());
+  }
+  ZC_REQUIRE(module.loopJumps().size() == 1);
+  ZC_EXPECT(module.loopJumps()[0].kind == HirLoopJumpKind::Break);
+  ZC_EXPECT(module.loopJumps()[0].targetDepth == 1);
 }
 
 ZC_TEST("Recursive HIR recovers checked tags for compact unit-variant match facts") {
@@ -740,7 +869,7 @@ fn run(seed: i32) -> i32 {
   }
 }
 
-ZC_TEST("HIR scalar closure shapes retain capture and copy provenance") {
+ZC_TEST("Recursive HIR reuses capture environments across closure aliases") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn directAlias() -> i32 {
   let seed: i32 = 40;
@@ -786,74 +915,39 @@ fn runtimeCapture(input: i32) -> i32 {
   return g();
 }
 )zom"_zc);
-  const auto& session = fixture.sessionRef();
-  const auto& module = session.getVerifiedHirModules()[0];
-  auto authority = session.materializeCheckerIdentityAuthority();
-  const auto& identities = ZC_REQUIRE_NONNULL(authority);
-  const auto& tree = ZC_REQUIRE_NONNULL(identities.boundModule(module.module())).tree();
-  const auto& source = tree.node(tree.root());
-  const auto declarations = tree.list({source.payload.words[ast::kSourceFileStatementsFirstWord],
-                                       source.payload.words[ast::kSourceFileStatementsSizeWord]});
-
-  struct ExpectedShape final {
-    size_t captures;
-    size_t copies;
-    size_t arguments;
-    bool directAlias = false;
-  };
-  const ExpectedShape expectedShapes[] = {
-      {1, 0, 0, true}, {2, 2, 0}, {1, 1, 1}, {1, 0, 1}, {}, {}, {},
-  };
-  const auto expectations = zc::ArrayPtr<const ExpectedShape>(expectedShapes);
-  ZC_REQUIRE(declarations.size() == expectations.size());
-  for (size_t index = 0; index < declarations.size(); ++index) {
-    const auto declaration = ZC_REQUIRE_NONNULL(detail::statementItem(tree, declarations[index]));
-    const auto& function = tree.node(declaration);
-    ZC_REQUIRE(function.kind == ast::SyntaxKind::FunctionDecl);
-    const ast::NodeId body(function.payload.words[ast::kFunctionDeclBodyWord]);
-    const auto& block = tree.node(body);
-    const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                   block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-    const auto items = tree.list(statements);
-    const auto returned = ZC_REQUIRE_NONNULL(detail::statementItem(tree, items.back()));
-    const ast::NodeId call(tree.node(returned).payload.words[ast::kReturnStmtValueWord]);
-    const auto result = detail::closureCallReturnShape({tree, body, statements, returned, call});
-    const auto& expected = expectations[index];
-    if (expected.captures == 0) {
-      ZC_EXPECT(result == zc::none);
-      continue;
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.closureEnvironments().size() == 7);
+  ZC_REQUIRE(module.closureCalls().size() == 7);
+  size_t captureCount = 0;
+  size_t literalArguments = 0;
+  size_t parameterArguments = 0;
+  for (const auto& environment : module.closureEnvironments()) {
+    captureCount += environment.captures.size();
+    size_t matchedCalls = 0;
+    for (const auto& call : module.closureCalls()) {
+      if (call.closure != environment.closure) continue;
+      ++matchedCalls;
+      ZC_EXPECT(!call.consumesEnvironment);
+      ZC_EXPECT(call.environmentType == environment.type);
+      const auto& reference = ZC_REQUIRE_NONNULL(module.localReferences(call.environment));
+      bool usesOriginal = false;
+      for (const auto& binding : module.locals()) {
+        if (binding.initializer == environment.node && binding.local == reference.local) {
+          usesOriginal = true;
+        }
+      }
+      ZC_EXPECT(usesOriginal);
+      for (const auto& argument : call.arguments) {
+        const auto value = ZC_REQUIRE_NONNULL(argument.expression);
+        literalArguments += module.expressions(value) != zc::none;
+        parameterArguments += module.parameterReferences(value) != zc::none;
+      }
     }
-
-    const auto& shape = ZC_REQUIRE_NONNULL(result);
-    ZC_EXPECT(shape.returnsCapturingClosureAliasCall == expected.directAlias);
-    ZC_EXPECT(shape.returnsCapturingClosureValueCall == !expected.directAlias);
-    ZC_EXPECT(shape.body == body);
-    ZC_EXPECT(shape.returnStatement == returned);
-    ZC_EXPECT(shape.value == call);
-    ZC_REQUIRE(shape.capturedLocals.size() == expected.captures);
-    ZC_REQUIRE(shape.closureValueCopies.size() == expected.copies);
-    ZC_REQUIRE(shape.closureValueCallArguments.size() == expected.arguments);
-    for (size_t capture = 0; capture < expected.captures; ++capture) {
-      ZC_EXPECT(shape.capturedLocals[capture].let ==
-                ZC_REQUIRE_NONNULL(detail::statementItem(tree, items[capture])));
-    }
-    ZC_EXPECT(shape.closureAliasLet ==
-              ZC_REQUIRE_NONNULL(detail::statementItem(tree, items[expected.captures])));
-    auto previousPattern = shape.closureAliasPattern;
-    for (size_t index = 0; index < expected.copies; ++index) {
-      const auto& copy = shape.closureValueCopies[index];
-      ZC_EXPECT(copy.let == ZC_REQUIRE_NONNULL(
-                                detail::statementItem(tree, items[expected.captures + index + 1])));
-      ZC_EXPECT(detail::matchesLocalReference(tree, previousPattern, copy.initializer));
-      previousPattern = copy.pattern;
-    }
-    const auto& words = tree.node(call).payload.words;
-    ZC_EXPECT(detail::matchesLocalReference(tree, previousPattern,
-                                            ast::NodeId(words[ast::kCallExpressionCalleeWord])));
-    const auto arguments = tree.list(
-        {words[ast::kCallExpressionArgsFirstWord], words[ast::kCallExpressionArgsSizeWord]});
-    ZC_EXPECT(shape.closureValueCallArguments.asPtr() == arguments);
+    ZC_EXPECT(matchedCalls == 1);
   }
+  ZC_EXPECT(captureCount == 8);
+  ZC_EXPECT(literalArguments == 2);
+  ZC_EXPECT(parameterArguments == 1);
 }
 
 ZC_TEST("HIR verifies frame-local closure environment transport and mutable places") {

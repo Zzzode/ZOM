@@ -16,7 +16,6 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
-#include "compiler/ast/tuple-projection.h"
 #include "compiler/checker/operator-kind.h"
 
 namespace zomlang::compiler::ownership {
@@ -139,118 +138,33 @@ ast::NodeId callableResult(const ast::Node& callable) {
   }
 }
 
-bool insideCallableBody(const ast::Tree& tree, ast::NodeId node) {
+ast::NodeId enclosingCallable(const ast::Tree& tree, ast::NodeId node) {
   for (auto parent = tree.parentOf(node); tree.contains(parent); parent = tree.parentOf(parent)) {
     switch (tree.node(parent).kind) {
       case ast::SyntaxKind::FunctionDecl:
       case ast::SyntaxKind::MethodDecl:
-        return !hasBlockAncestor(tree, parent);
+      case ast::SyntaxKind::DestructorDecl:
       case ast::SyntaxKind::FunctionExpression:
       case ast::SyntaxKind::LambdaExpression:
-        return tree.contains(callableResult(tree.node(parent)));
+        return parent;
+      case ast::SyntaxKind::ConstructorDecl:
+        return {};
       default:
         break;
     }
   }
-  return false;
+  return {};
 }
 
-bool isLocalPayloadConstructor(const checker::CheckerBoundModuleView& boundModule,
-                               ast::NodeId receiver, ast::IdentId property) {
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
-  for (const auto& resolution : boundModule.bindings().nodeBindings()) {
-    if (resolution.node != receiver || !resolution.value.is<binder::BoundNameResolution>()) {
-      continue;
-    }
-    const auto& target =
-        resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
-    if (!target.is<binder::DefinitionBindingTarget>()) return false;
-    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
-    for (const auto& candidate : boundModule.definitions().definitions()) {
-      if (candidate.definition != definition) continue;
-      const auto& declaration = tree.node(candidate.node);
-      if (declaration.kind != ast::SyntaxKind::EnumDeclaration) return false;
-      const ast::NodeId variants(declaration.payload.words[ast::kEnumDeclarationVariantsIdWord]);
-      if (!tree.contains(variants)) return false;
-      const auto& list = tree.node(variants);
-      const ast::NodeList entries{list.payload.words[ast::kEnumVariantListVariantsFirstWord],
-                                  list.payload.words[ast::kEnumVariantListVariantsSizeWord]};
-      for (const auto variant : tree.list(entries)) {
-        const auto& syntax = tree.node(variant);
-        if (syntax.kind == ast::SyntaxKind::TupleVariant &&
-            ast::IdentId(syntax.payload.words[ast::kTupleVariantNameWord]) == property) {
-          return true;
-        }
-      }
-      return false;
-    }
-  }
-  return false;
+bool insideCallableBody(const ast::Tree& tree, ast::NodeId node) {
+  const auto callable = enclosingCallable(tree, node);
+  if (!tree.contains(callable)) return false;
+  const auto kind = tree.node(callable).kind;
+  return kind == ast::SyntaxKind::FunctionExpression || kind == ast::SyntaxKind::LambdaExpression ||
+         !hasBlockAncestor(tree, callable);
 }
 
-bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
-                             ast::NodeId callId) {
-  const auto& tree = boundModule.tree();
-  const auto& call = tree.node(callId);
-  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
-  if (!tree.contains(callee) || call.payload.words[ast::kCallExpressionTypeArgsSizeWord] != 0) {
-    return false;
-  }
-  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
-                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
-  if (!tree.contains(arguments)) return false;
-  const auto& syntax = tree.node(callee);
-  if (syntax.kind == ast::SyntaxKind::CallExpression || ast::tupleProjectionIndex(tree, callee) ||
-      syntax.kind == ast::SyntaxKind::ConditionalExpr ||
-      syntax.kind == ast::SyntaxKind::FunctionExpression ||
-      syntax.kind == ast::SyntaxKind::LambdaExpression) {
-    return insideCallableBody(tree, callId);
-  }
-  if (syntax.kind == ast::SyntaxKind::MemberExpression) {
-    const ast::NodeId receiver(syntax.payload.words[ast::kMemberExpressionObjectWord]);
-    const auto access =
-        static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]);
-    if (access == ast::MemberAccessKind::Qualified) {
-      return insideCallableBody(tree, callId) &&
-             isLocalPayloadConstructor(
-                 boundModule, receiver,
-                 ast::IdentId(syntax.payload.words[ast::kMemberExpressionPropertyWord]));
-    }
-    return access == ast::MemberAccessKind::Dot && tree.contains(receiver) &&
-           (tree.node(receiver).kind == ast::SyntaxKind::IdentExpr ||
-            tree.node(receiver).kind == ast::SyntaxKind::ThisExpr);
-  }
-  if (syntax.kind != ast::SyntaxKind::IdentExpr || !insideCallableBody(tree, callId)) return false;
-  for (const auto& resolution : boundModule.bindings().nodeBindings()) {
-    if (resolution.node != callee || !resolution.value.is<binder::BoundNameResolution>()) {
-      continue;
-    }
-    const auto& target =
-        resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
-    if (target.is<binder::OwnerLocalBindingTarget>() ||
-        target.is<binder::CallableParameterBindingTarget>()) {
-      return true;
-    }
-    if (!target.is<binder::DefinitionBindingTarget>()) continue;
-    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
-    for (const auto& candidate : boundModule.definitions().definitions()) {
-      if (candidate.definition != definition) continue;
-      const auto& declaration = tree.node(candidate.node);
-      return declaration.kind == ast::SyntaxKind::FunctionDecl &&
-             !hasBlockAncestor(tree, candidate.node) &&
-             !tree.contains(
-                 ast::NodeId(declaration.payload.words[ast::kFunctionDeclTypeParamsIdWord]));
-    }
-  }
-  return false;
-}
-
-bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundModule,
-                                   ast::NodeId statement) {
-  const auto& tree = boundModule.tree();
+bool isAdmittedExpressionStatement(const ast::Tree& tree, ast::NodeId statement) {
   const ast::NodeId expression(
       tree.node(statement).payload.words[ast::kExpressionStatementExpressionWord]);
   if (!tree.contains(expression)) return false;
@@ -272,14 +186,14 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
     const auto parent = tree.parentOf(statement);
     // Spawn expressions own the syntax of their contained call statement.
     return !(tree.contains(parent) && tree.node(parent).kind == ast::SyntaxKind::SpawnExpression) &&
-           isAdmittedDiscardedCall(boundModule, expression);
+           insideCallableBody(tree, statement);
   }
   if (tree.node(expression).kind == ast::SyntaxKind::PostfixExpression) {
     const auto postfixOp = static_cast<ast::PostfixOperatorKind>(
         tree.node(expression).payload.words[ast::kPostfixExpressionOpWord]);
     if (postfixOp != ast::PostfixOperatorKind::Increment &&
         postfixOp != ast::PostfixOperatorKind::Decrement) {
-      return false;
+      return insideCallableBody(tree, statement);
     }
     const ast::NodeId operand(
         tree.node(expression).payload.words[ast::kPostfixExpressionOperandWord]);
@@ -290,13 +204,15 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
         tree.node(expression).payload.words[ast::kUnaryExpressionOpWord]);
     if (unaryOp != ast::UnaryOperatorKind::PreIncrement &&
         unaryOp != ast::UnaryOperatorKind::PreDecrement) {
-      return false;
+      return insideCallableBody(tree, statement);
     }
     const ast::NodeId operand(
         tree.node(expression).payload.words[ast::kUnaryExpressionOperandWord]);
     return isAdmittedWriteTarget(tree, operand);
   }
-  if (tree.node(expression).kind != ast::SyntaxKind::AssignmentExpr) return false;
+  if (tree.node(expression).kind != ast::SyntaxKind::AssignmentExpr) {
+    return insideCallableBody(tree, statement);
+  }
   const auto& assignment = tree.node(expression);
   const auto assignmentOp = static_cast<ast::AssignmentOperatorKind>(
       assignment.payload.words[ast::kAssignmentExprOpWord]);
@@ -331,55 +247,31 @@ bool isUnitType(const ast::Tree& tree, ast::NodeId type) {
   if (!tree.contains(type)) return true;
   constexpr uint32_t unitTypeCode = 14;  // PredefinedTypeExpr schema.
   const auto& syntax = tree.node(type);
+  if (syntax.kind == ast::SyntaxKind::TupleTypeExpr) {
+    return syntax.payload.words[ast::kTupleTypeExprElemsSizeWord] == 0;
+  }
   return syntax.kind == ast::SyntaxKind::PredefinedTypeExpr &&
          syntax.payload.words[ast::kPredefinedTypeExprKindWord] == unitTypeCode;
-}
-
-ast::NodeId enclosingCallable(const ast::Tree& tree, ast::NodeId node) {
-  for (auto parent = tree.parentOf(node); tree.contains(parent); parent = tree.parentOf(parent)) {
-    switch (tree.node(parent).kind) {
-      case ast::SyntaxKind::FunctionDecl:
-      case ast::SyntaxKind::MethodDecl:
-      case ast::SyntaxKind::FunctionExpression:
-      case ast::SyntaxKind::LambdaExpression:
-        return parent;
-      case ast::SyntaxKind::DestructorDecl:
-      case ast::SyntaxKind::ConstructorDecl:
-        return {};
-      default:
-        break;
-    }
-  }
-  return {};
 }
 
 bool isCallableBodyReturn(const ast::Tree& tree, ast::NodeId node) {
   const auto callable = enclosingCallable(tree, node);
   if (!tree.contains(callable)) return false;
   const auto& declaration = tree.node(callable);
-  if (declaration.kind == ast::SyntaxKind::FunctionExpression ||
-      declaration.kind == ast::SyntaxKind::LambdaExpression) {
-    return isUnitType(tree, callableResult(declaration));
-  }
-  if (hasBlockAncestor(tree, callable)) return false;
-
-  for (auto parent = tree.parentOf(node); parent != callable; parent = tree.parentOf(parent)) {
-    if (tree.node(parent).kind == ast::SyntaxKind::MatchStmt) return false;
-  }
-  for (auto parent = tree.parentOf(callable); tree.contains(parent);
-       parent = tree.parentOf(parent)) {
-    if (tree.node(parent).kind == ast::SyntaxKind::ClassDecl) return false;
-  }
+  if (declaration.kind == ast::SyntaxKind::DestructorDecl) return true;
   const auto result = callableResult(declaration);
   if (!isUnitType(tree, result) && tree.node(result).kind != ast::SyntaxKind::NamedTypeExpr) {
     return false;
   }
-  const bool method = declaration.kind == ast::SyntaxKind::MethodDecl;
-  const auto genericsWord =
-      method ? ast::kMethodDeclTypeParamsIdWord : ast::kFunctionDeclTypeParamsIdWord;
-  const auto parametersWord =
-      method ? ast::kMethodDeclParamsIdWord : ast::kFunctionDeclParamsIdWord;
-  if (tree.contains(ast::NodeId(declaration.payload.words[genericsWord]))) return false;
+  if (declaration.kind == ast::SyntaxKind::FunctionExpression ||
+      declaration.kind == ast::SyntaxKind::LambdaExpression) {
+    return true;
+  }
+  if (hasBlockAncestor(tree, callable)) return false;
+
+  const auto parametersWord = declaration.kind == ast::SyntaxKind::MethodDecl
+                                  ? ast::kMethodDeclParamsIdWord
+                                  : ast::kFunctionDeclParamsIdWord;
   const ast::NodeId params(declaration.payload.words[parametersWord]);
   if (!tree.contains(params)) return true;
   const auto& list = tree.node(params);
@@ -456,19 +348,24 @@ bool isAdmittedLoopStatement(const checker::CheckerBoundModuleView& boundModule,
     const ast::NodeId init(words[ast::kForStmtInitWord]);
     if (tree.contains(init) && tree.node(init).kind != ast::SyntaxKind::LetStmt &&
         (tree.node(init).kind != ast::SyntaxKind::ExpressionStatement ||
-         !isAdmittedExpressionStatement(boundModule, init))) {
+         !isAdmittedExpressionStatement(tree, init))) {
       return false;
     }
   }
   const auto owner = enclosingCallable(tree, loop);
   const bool returnsUnit =
-      tree.contains(owner) && isUnitType(tree, callableResult(tree.node(owner)));
+      tree.contains(owner) && (tree.node(owner).kind == ast::SyntaxKind::DestructorDecl ||
+                               isUnitType(tree, callableResult(tree.node(owner))));
   const ast::NodeId update = forLoop ? ast::NodeId(words[ast::kForStmtUpdateWord]) : ast::NodeId{};
   const bool updateEffect =
       tree.contains(update) && tree.node(update).kind != ast::SyntaxKind::AssignmentExpr;
   const bool checkWriteTargets = updateEffect || tree.node(body).kind != ast::SyntaxKind::BlockStmt;
   const auto unsupported = [&](ast::NodeId node, auto&& self) -> bool {
     const auto& item = tree.node(node);
+    if (item.kind == ast::SyntaxKind::FunctionExpression ||
+        item.kind == ast::SyntaxKind::LambdaExpression) {
+      return false;
+    }
     if (returnsUnit && item.kind == ast::SyntaxKind::ReturnStmt) {
       const ast::NodeId value(item.payload.words[ast::kReturnStmtValueWord]);
       if (tree.contains(value) && isScalarLiteral(tree.node(value).kind) &&
@@ -648,7 +545,7 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
       deferredVoidReturn = isCallableBodyReturn(tree, nodeId);
       rejected = !deferredVoidReturn;
     } else if (syntax.kind == ast::SyntaxKind::ExpressionStatement &&
-               !isAdmittedExpressionStatement(boundModule, nodeId)) {
+               !isAdmittedExpressionStatement(tree, nodeId)) {
       kind = SurfaceSyntaxKind::ExpressionStatement;
       rejected = true;
       hasUnadmittedModuleExpression |= !hasBlockAncestor(tree, nodeId);

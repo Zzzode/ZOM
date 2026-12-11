@@ -9,7 +9,6 @@
 #include "compiler/hir/build/hir-pending.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
-#include "compiler/hir/hir-shape.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -34,8 +33,6 @@ struct DefinitionPosition final {
 
 using HirBuildResult = ir::IrOperationResult<HirModuleCandidate>;
 
-bool isUnsupportedBody(const HirBuildResult& result);
-
 struct CollectedHirFacts {};
 struct InapplicableHirShape {};
 
@@ -45,20 +42,11 @@ using SpecializedHirFactCollection =
 
 struct CallableSite final {
   const binder::MaterializedDefinitionInventoryEntry& definition;
-  const FunctionReturnShape& shape;
+  ast::NodeId body;
   zc::Maybe<const checker::signature::SemanticSignature&> signature;
   uint32_t ordinal;
   size_t rootSlot;
   bool isMethod;
-};
-
-struct LoopFacts final {
-  zc::Maybe<PendingLoopBodyReturn> loopBodyReturn;
-  zc::Maybe<PendingComparisonLoopBodyReturn> comparisonLoopBodyReturn;
-  zc::Maybe<PendingForLoopReturn> forLoopReturn;
-  zc::Maybe<PendingForLoopAccumulatorReturn> forLoopAccumulatorReturn;
-  zc::Maybe<PendingForInLoopAccumulatorReturn> forInLoopAccumulatorReturn;
-  zc::Maybe<PendingNestedForLoopAccumulatorReturn> nestedForLoopAccumulatorReturn;
 };
 
 struct PrimitiveUnaryDesugar final {
@@ -67,7 +55,6 @@ struct PrimitiveUnaryDesugar final {
   checker::checked::CanonicalConstValue syntheticValue;
 };
 
-bool isExistentialSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 zc::Maybe<PrimitiveUnaryDesugar> desugarPrimitiveUnary(checker::PrimitiveOperation unaryOperation,
                                                        type::semantic::PrimitiveKind kind);
 zc::Maybe<identity::SemanticTypeId> parametricSelfType(
@@ -123,9 +110,6 @@ private:
   bool supportsNativeDynUpcast(const checker::checked::CheckedCastFact& cast) const;
   bool isExtendedDynType(identity::SemanticTypeId type) const;
 
-  HirFactCollection collectCallable(const CallableSite& site);
-  struct ScalarClosureShape;
-  HirFactCollection collectScalarClosure(const binder::MaterializedClosureDefinitionEntry& closure);
   HirFactCollection collectRecursiveClosure(
       const binder::MaterializedClosureDefinitionEntry& closure);
   struct ClosureCaptureSlot final {
@@ -140,19 +124,15 @@ private:
   };
   zc::Maybe<const ClosureEnvironment&> closureEnvironment(identity::DefId closure);
   zc::HashMap<identity::DefId, ClosureEnvironment> closureEnvironments;
-  using CapturedDropTypes = zc::HashMap<identity::DefId, identity::SemanticTypeId>;
-  CapturedDropTypes capturedDropTypes() const;
-  zc::Maybe<identity::SemanticTypeId> capturedDropSelf(
-      const binder::MaterializedDefinitionInventoryEntry& definition,
-      const CapturedDropTypes& types) const;
-  zc::Maybe<HirParameter> capturedDestructorReceiver(
+  using ScopedDropTypes = zc::HashMap<identity::DefId, identity::SemanticTypeId>;
+  ScopedDropTypes scopedDropTypes() const;
+  zc::Maybe<identity::SemanticTypeId> scopedDropSelf(
+      const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
+      const ScopedDropTypes& types) const;
+  zc::Maybe<HirParameter> scopedDestructorReceiver(
       const binder::MaterializedDefinitionInventoryEntry& definition,
       identity::SemanticTypeId selfType);
   HirFactCollection collectRecursiveBody(const CallableSite& site);
-  zc::HashSet<identity::DefId> collectCompositeBodyOwners();
-  bool isRecursiveBodyEligible(
-      const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
-      zc::Maybe<const checker::signature::SemanticSignature&> signature) const;
   HirFactCollection lowerRecursiveBody(PendingFunctionDeclaration& function, HirFnCtx& ctx);
   class RecursiveBodyBuilder;
   struct RecursiveBodyIndex final {
@@ -160,33 +140,18 @@ private:
     zc::HashMap<uint32_t, size_t> controlTransfers;
     zc::HashSet<uint32_t> moveCapturedBindings;
   };
-  zc::Maybe<FunctionReturnShape> dynCarrierReturnShape(ast::NodeId declaration,
-                                                       bool isMethod) const;
-  HirFactCollection collectDynCarrierBody(
+  struct DynBodyCollector;
+  HirFactCollection collectDynCarrierBody(const CallableSite& site);
+  ast::NodeId dynCarrierReturnValue(ast::NodeId body) const;
+  zc::OneOf<PendingFunctionDeclaration, HirBuildResult> collectCallableHeader(
+      const CallableSite& site);
+  HirFactCollection collectErrorReturn(const CallableSite& site);
+  bool hasReceiverlessTaskBody(
+      const binder::MaterializedDefinitionInventoryEntry& definition) const;
+  SpecializedHirFactCollection collectTaskBody(
       const binder::MaterializedDefinitionInventoryEntry& definition,
       zc::Maybe<const checker::signature::SemanticSignature&> signature, uint32_t ordinal,
-      size_t rootSlot, bool isMethod);
-  class CallableBodyCollector;
-  SpecializedHirFactCollection collectTaskInvocation(const CallableSite& site);
-  SpecializedHirFactCollection collectClosureInvocation(const CallableSite& site);
-  SpecializedHirFactCollection collectExpressionReturn(const CallableSite& site);
-  struct ConditionalReturnState;
-  SpecializedHirFactCollection collectConditionalReturn(const CallableSite& site);
-  SpecializedHirFactCollection collectLeadingLocalReturn(const CallableSite& site,
-                                                         ConditionalReturnState& state);
-  SpecializedHirFactCollection collectChainedMatchReturn(const CallableSite& site,
-                                                         ConditionalReturnState& state);
-  SpecializedHirFactCollection collectConditionAndArms(const CallableSite& site,
-                                                       ConditionalReturnState& state);
-  SpecializedHirFactCollection collectPrimitiveBinaryReturn(const CallableSite& site);
-  SpecializedHirFactCollection collectPrimitiveUnaryReturn(const CallableSite& site);
-  zc::OneOf<LoopFacts, HirBuildResult> collectLoopFacts(
-      const CallableSite& site, identity::SemanticTypeId resultType,
-      zc::ArrayPtr<const HirParameter> parameters);
-  zc::OneOf<PendingScopedBody, HirBuildResult> collectScopedBody(const SequentialLocalShape& shape,
-                                                                 uint32_t ordinal);
-  HirFactCollection lowerFixedArrayBody(PendingFunctionDeclaration& function, HirFnCtx& ctx);
-
+      size_t rootSlot);
   const ownership::AdmittedBoundModule& bound;
   const checker::CheckerIdentityAuthority& registries;
   const checker::checked::VerifiedCheckedFacts& facts;
@@ -209,7 +174,6 @@ private:
   zc::Vector<ast::NodeId> devirtualizedEraseInitializers;
   zc::Vector<ast::NodeId> materializedEraseInitializers;
   zc::Vector<ast::NodeId> loweredTaskCalls;
-  zc::Vector<identity::DefId> sequentialCallDefinitions;
   zc::Vector<PendingValueDeclaration> pending;
   zc::Vector<PendingFunctionDeclaration> pendingFunctions;
   zc::Maybe<RecursiveBodyIndex> recursiveBodyIndex;
