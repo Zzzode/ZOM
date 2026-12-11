@@ -127,6 +127,74 @@ fn choose(value: i8) -> i32 {
                          DiagID::BodyLiteralOutOfRange);
 }
 
+ZC_TEST("Enum pattern qualifiers distinguish structures from type aliases") {
+  expectSurfaceRejection(R"zom(
+struct Paint { code: i32 }
+enum Color { Red, Green }
+
+fn classify(color: Color) -> i32 {
+  return match (color) {
+    when Paint::Red => 10;
+    default => 20;
+  };
+}
+)zom"_zc,
+                         DiagID::MemberNotFound);
+
+  expectSurfaceRejection(R"zom(
+struct Unrelated { code: i32 }
+enum Color { Red, Green }
+alias Palette = Color;
+
+fn classify(color: Color) -> i32 {
+  return match (color) {
+    when Palette::Red => 10;
+    default => 20;
+  };
+}
+)zom"_zc,
+                         DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Enum patterns distinguish equally named variants of distinct enum types") {
+  expectSurfaceRejection(R"zom(
+enum Local { Common, Other }
+enum Foreign { Common, Other }
+
+fn classify(color: Local) -> i32 {
+  return match (color) {
+    when Foreign::Common => 10;
+    default => 20;
+  };
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch);
+}
+
+ZC_TEST("Enum patterns specialize generic payloads before checking nested bindings") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Choice<T> { Missing, Pair((T, bool), T) }
+
+fn classify(input: Choice<i32>) -> i32 {
+  return match (input) {
+    when Choice::Missing => 0;
+    when Choice::Pair((value, true), other) if value > 2 => value + other;
+    when Choice::Pair(_, value) => value;
+  };
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.matchExpressions().size() == 1);
+  const auto& match = module.matchExpressions()[0];
+  ZC_REQUIRE(match.arms.size() == 3);
+  const auto& payload = match.arms[1].pattern.children;
+  ZC_REQUIRE(payload.size() == 2);
+  ZC_EXPECT(payload[0].kind == hir::HirMatchPatternKind::Tuple);
+  ZC_REQUIRE(payload[0].children.size() == 2);
+  ZC_EXPECT(payload[0].children[0].type == match.type);
+  ZC_EXPECT(payload[1].type == match.type);
+}
+
 ZC_TEST("Structured control flow preserves each compound assignment operation") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn exercise(seed: i32) -> i32 {

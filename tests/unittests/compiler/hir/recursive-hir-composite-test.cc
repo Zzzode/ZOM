@@ -358,5 +358,120 @@ ZC_TEST("HIR rejects a non-boolean guard, wrong tuple field, and escaped pattern
   verify(Mutation::EscapedBinding);
 }
 
+ZC_TEST("HIR verifies fixed-array evaluation order and the for-in header contract") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn sum(seed: i32) -> i32 {
+  let input = [seed, seed + 1];
+  mut result: i32 = 0;
+  for (let value in input) {
+    result += value;
+  }
+  return result;
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  const auto& source = module.functions()[0];
+  ZC_REQUIRE(module.forInStatements().size() == 1);
+  const auto& sourceLoop = module.forInStatements()[0];
+  const auto arrayType = sourceLoop.arrayType;
+  const auto indexType = sourceLoop.indexType;
+  const auto boolType = sourceLoop.boolType;
+  const auto elementType = source.resultType;
+  const auto span = source.sourceSpan;
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+
+  enum class Mutation { None, Length, Order, ElementType, IndexType, ConditionType, PatternType };
+  const auto verify = [&](Mutation mutation) {
+    detail::HirNodeBuilder candidate;
+    const auto function = candidate.allocateNode({});
+    const auto block = candidate.allocateNode({});
+    const auto loop = candidate.allocateNode({});
+    const auto array = candidate.allocateNode({});
+    const auto first = candidate.allocateNode({});
+    const auto second = candidate.allocateNode({});
+    const auto loopBody = candidate.allocateNode({});
+    const auto leaveLoop = candidate.allocateNode({});
+    const auto returned = candidate.allocateNode({});
+    const auto resultValue = candidate.allocateNode({});
+
+    candidate.table.add(HirFunctionDeclaration{function,
+                                               source.definition,
+                                               source.resultType,
+                                               {},
+                                               zc::none,
+                                               source.visibility.clone(),
+                                               source.linkage,
+                                               span,
+                                               block,
+                                               zc::none});
+    zc::Vector<HirNodeId> statements;
+    statements.add(loop);
+    statements.add(returned);
+    candidate.table.add(HirBlockStatement{block, zc::mv(statements), span});
+    zc::Vector<HirNodeId> loopStatements;
+    loopStatements.add(leaveLoop);
+    candidate.table.add(HirScopeStatement{loopBody, zc::mv(loopStatements), span});
+    candidate.table.add(HirLoopJumpStatement{leaveLoop, HirLoopJumpKind::Break, 0, span});
+    candidate.table.add(HirReturnStatement{returned, elementType, resultValue, span});
+
+    zc::Vector<HirNodeId> elements;
+    elements.add(mutation == Mutation::Order ? second : first);
+    if (mutation != Mutation::Length) elements.add(mutation == Mutation::Order ? first : second);
+    candidate.table.add(HirArrayAggregateExpression{array, arrayType, zc::mv(elements), span});
+    const auto addInteger = [&](HirNodeId node, uint64_t value) {
+      auto integer = checker::signature::CanonicalInteger::fromScalar(
+          checker::signature::IntegerSign::NonNegative, value);
+      candidate.table.add(HirScalarLiteralExpression{
+          node, elementType, checker::checked::CanonicalConstValue::integer(zc::mv(integer)),
+          HirValueCategory::Value, span});
+    };
+    addInteger(first, 4);
+    if (mutation == Mutation::ElementType) {
+      candidate.table.add(HirScalarLiteralExpression{
+          second, boolType, checker::checked::CanonicalConstValue::boolean(false),
+          HirValueCategory::Value, span});
+    } else {
+      addInteger(second, 5);
+    }
+    addInteger(resultValue, 0);
+    HirMatchPattern pattern{.kind = HirMatchPatternKind::Wildcard,
+                            .type = mutation == Mutation::PatternType ? boolType : elementType,
+                            .sourceSpan = span};
+    candidate.table.add(HirForInStatement{
+        loop, array, arrayType, mutation == Mutation::IndexType ? elementType : indexType,
+        mutation == Mutation::ConditionType ? elementType : boolType, zc::mv(pattern), loopBody,
+        span});
+
+    const auto result = detail::verifyHirStructure(candidate, module.sourceFiles(), bound.tree(),
+                                                   module.module(), identities, types);
+    switch (mutation) {
+      case Mutation::None:
+        ZC_EXPECT(result == zc::none);
+        break;
+      case Mutation::Length:
+      case Mutation::Order:
+      case Mutation::ElementType:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == array.ordinal());
+        break;
+      case Mutation::IndexType:
+      case Mutation::ConditionType:
+      case Mutation::PatternType:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == loop.ordinal());
+        break;
+    }
+  };
+  verify(Mutation::None);
+  verify(Mutation::Length);
+  verify(Mutation::Order);
+  verify(Mutation::ElementType);
+  verify(Mutation::IndexType);
+  verify(Mutation::ConditionType);
+  verify(Mutation::PatternType);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::hir
