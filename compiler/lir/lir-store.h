@@ -36,13 +36,6 @@ enum class ValueTypeKind : uint8_t {
   Aggregate = 0x05,
 };
 
-/// \brief Upper bound on the field count of an aggregate SSA carrier.
-///
-/// An aggregate carrier packs its fields into a literal struct. This first
-/// slice caps the field count so the carrier cannot describe an unbounded
-/// struct; a wider bound is a later step.
-inline constexpr uint32_t kMaxAggregateFields = 64;
-
 /// \brief Closed integer carrier width in bits (RFC 0021 `IntegerBitWidth`).
 enum class IntegerBitWidth : uint8_t {
   Bit1 = 1,
@@ -136,7 +129,7 @@ public:
   AggregateTypeTable& operator=(AggregateTypeTable&&) = default;
   ZC_DISALLOW_COPY(AggregateTypeTable);
 
-  /// \brief Interns a layout with at most `kMaxAggregateFields` fields.
+  /// \brief Interns a structural layout with addressable field ordinals.
   /// Any nested aggregate carrier must already name a layout in this table.
   ZC_NODISCARD zc::Maybe<ValueType> intern(zc::Vector<AggregateField>&& fields);
 

@@ -1,11 +1,4 @@
-// Fail-closed fixture: a four-parameter closure exceeds the scalar closure
-// parameter cap (three declared parameters) even for a flat two-identifier
-// arithmetic body. Object emission rejects the owning function with ZOM4099
-// instead of publishing an object; a wider closure has no admitted lowering
-// path. This is the new over-bound boundary after RFC 0059 raised the cap from
-// two to three.
-fn entry() -> i32 {
-    let f = (a: i32, b: i32, c: i32, d: i32) -> i32 => a + b;
-    let g = f;
-    return g(41, 42, 43, 44);
+// A closure that captures a local cannot return as a bare function pointer.
+fn escape(value: i32) -> fn() -> i32 {
+    return () -> i32 => value + 2;
 }

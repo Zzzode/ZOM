@@ -162,7 +162,9 @@ CheckOutcome BodyCheckingContext::checkReturn(const BodyProductionSite& site,
                                               const TypeHint& producedType) {
   auto callable = returnValueOwner(input.boundModule, site.node);
   ZC_IF_SOME(owner, callable) {
-    auto expected = callableSuccess(input.signatureFacts, owner);
+    const auto closure = enclosingClosure(input, site.node);
+    auto expected = callableSuccess(input.signatureFacts,
+                                    closure != zc::none ? ZC_ASSERT_NONNULL(closure) : owner);
     auto ownerPreorder = definitionPreorder(input.boundModule, owner);
     if (expected == zc::none || ownerPreorder == zc::none) {
       return BodyCheckingResult(rejectInvariant(

@@ -135,8 +135,8 @@ enum class FunctionLinkage : uint8_t {
 /// terminator cannot describe an unbounded struct; a wider bound is a later step.
 inline constexpr uint32_t kMaxAggregateReturnSlots = 64;
 
-/// \brief Upper bound on physical arguments in one LIR call.
-inline constexpr uint32_t kMaxCallArguments = 64;
+/// \brief Upper bound on physical arguments in a native external declaration.
+inline constexpr uint32_t kMaxExternCallArguments = 64;
 
 /// \brief Closed relational comparison operator for a LIR compare statement.
 ///
@@ -521,9 +521,8 @@ public:
   /// index), store its integer result into `destinationOrdinal`, then branch to
   /// `normalTarget`. Each argument is an `Operand`: an integer constant or a use
   /// of a declared parameter/body-local slot. An empty vector is a zero-argument
-  /// call. The vector is capped at `kMaxCallArguments` so a call cannot describe
-  /// an unbounded argument list.
-  /// \return The terminator, or none when the vector is over the cap.
+  /// call.
+  /// \return The terminator, or none when the argument count cannot be indexed.
   ZC_NODISCARD static zc::Maybe<Terminator> callFunction(uint32_t calleeIndex,
                                                          uint32_t destinationOrdinal,
                                                          zc::Vector<Operand>&& arguments,
@@ -531,7 +530,7 @@ public:
   /// \brief Builds a void call terminator: call a unit-returning module-local
   /// function (by zero-based index) with no result destination, then branch to
   /// `normalTarget`. The discarded call result is not stored.
-  /// \return The terminator, or none when the vector is over the cap.
+  /// \return The terminator, or none when the argument count cannot be indexed.
   ZC_NODISCARD static zc::Maybe<Terminator> callVoidFunction(uint32_t calleeIndex,
                                                              zc::Vector<Operand>&& arguments,
                                                              LirBlockId normalTarget) noexcept;
@@ -561,7 +560,7 @@ public:
   /// of a declared parameter/body-local slot. The return and parameter
   /// carriers supply the callee signature since there is no module-local
   /// function to resolve it from.
-  /// \return The terminator, or none when the vector is over the cap.
+  /// \return The terminator, or none when the argument count cannot be indexed.
   ZC_NODISCARD static zc::Maybe<Terminator> indirectCall(uint32_t functionPointerOrdinal,
                                                          uint32_t destinationOrdinal,
                                                          zc::Vector<Operand>&& arguments,

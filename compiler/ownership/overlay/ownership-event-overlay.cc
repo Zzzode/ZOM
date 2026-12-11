@@ -916,8 +916,9 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
   zc::HashSet<MirEventKey> dropEvents;
   for (const auto& plan : overlay.logicalDropPlans) {
     const auto rootType = plan.root.resultType();
-    if (!hasRole(plan.initialization, EventRole::DestinationWrite) ||
-        dropEvents.contains(plan.initialization) ||
+    const bool entry = plan.initialization.location.point.kind() == MirPointKind::Entry;
+    const auto initializeRole = entry ? EventRole::EntryRoot : EventRole::DestinationWrite;
+    if (!hasRole(plan.initialization, initializeRole) || dropEvents.contains(plan.initialization) ||
         !isOwnershipPlaceInFunction(plan.root, body, types) ||
         markers.find(MarkerKey{plan.initialization, copyMarker, rootType}) == zc::none ||
         markers.find(MarkerKey{plan.initialization, linearMarker, rootType}) == zc::none) {

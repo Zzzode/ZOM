@@ -218,6 +218,9 @@ public:
   }
 
   const ast::Tree& tree() const { return boundModule().tree(); }
+  zc::ArrayPtr<const binder::MaterializedClosureDefinitionEntry> closureDefinitions() const {
+    return boundModule().definitions().closureDefinitions();
+  }
 
   zc::String render(const checked::CheckerDisplayArgument& argument) {
     return renderCheckerDisplayArgument(argument, ZC_REQUIRE_NONNULL(identityAuthority),

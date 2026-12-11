@@ -9,6 +9,7 @@
 
 #include "compiler/hir/hir-module.h"
 #include "compiler/type/semantic-type-data.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {
 
@@ -94,6 +95,9 @@ enum HirPool : uint64_t {
   MatchStatement = poolBit(HirNodeKind::MatchStatement),
   MatchExpression = poolBit(HirNodeKind::MatchExpression),
   ForInStatement = poolBit(HirNodeKind::ForInStatement),
+  ClosureEnvironment = poolBit(HirNodeKind::ClosureEnvironment),
+  ClosureCall = poolBit(HirNodeKind::ClosureCall),
+  PlaceWrite = poolBit(HirNodeKind::PlaceWrite),
 };
 
 constexpr uint64_t kExpression =
@@ -102,14 +106,15 @@ constexpr uint64_t kExpression =
     TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex |
     DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection | TupleAggregate |
     TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall | ArrayAggregate |
-    MatchExpression;
+    MatchExpression | ClosureEnvironment | ClosureCall;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
-                            LocalIndex | Dereference | FieldProjection | IndexProjection;
-constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
-                                RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
-                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
-                                UnsafeStatement | DereferenceWrite | EnumConstruction |
-                                FunctionValueCall | MatchStatement | ForInStatement;
+                            LocalIndex | Dereference | FieldProjection | IndexProjection |
+                            TupleProjection;
+constexpr uint64_t kStatement =
+    Block | Return | Local | LocalWrite | ParameterWrite | RawPointerWrite | Call | IndirectCall |
+    ReceiverCall | UnsafeBlock | Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
+    UnsafeStatement | DereferenceWrite | EnumConstruction | FunctionValueCall | MatchStatement |
+    ForInStatement | ClosureCall | PlaceWrite;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
@@ -169,5 +174,23 @@ zc::Maybe<uint32_t> verifyHirMatchAuthority(
     const checker::module_interface::AuthorizedSignatureBundle& visible,
     const checker::CheckerIdentityAuthority& identities, const type::SemanticTypeStore& types,
     const ast::Tree& tree);
+
+zc::Maybe<zc::Vector<size_t>> closureCaptureOrder(
+    const checker::checked::CaptureFactMap& captures,
+    const binder::ImmutableDefinitionInventory& inventory,
+    const binder::AnonymousOwnerLocalKey& closure);
+
+zc::HashSet<uint32_t> moveCaptureBindingSlots(const checker::checked::CaptureFactMap& captures,
+                                              identity::ModuleId module);
+
+zc::Maybe<uint32_t> verifyHirMoveCaptureLocals(
+    const HirNodeBuilder& builder, const checker::checked::CaptureFactMap& captures,
+    const binder::ImmutableDefinitionInventory& inventory, const ast::Tree& tree);
+
+zc::Maybe<uint32_t> verifyHirClosureAuthority(
+    const HirNodeTable& table, const checker::checked::VerifiedCheckedFacts& checked,
+    const binder::ImmutableDefinitionInventory& inventory,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> signatures,
+    const type::SemanticTypeStore& types);
 
 }  // namespace zomlang::compiler::hir::detail

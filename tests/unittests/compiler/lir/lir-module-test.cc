@@ -192,35 +192,23 @@ ZC_TEST("LIR float constant fails closed on a non-float carrier") {
   ZC_EXPECT(FloatConstant::from(carrier, 0x3ff8000000000000ULL) == zc::none);
 }
 
-// RFC 0059: the HIR scalar closure admission must never exceed the LIR call
-// ladder width, or the HIR builder would emit a call the LIR terminator cannot
-// represent and the function would reach the legacy rejection cascade as an
-// invariant failure instead of a clean capability drain. The two HIR bounds are
-// kept in lockstep with each other, and each is bounded by the LIR cap.
-ZC_TEST("HIR closure arity bounds never exceed the LIR call argument cap") {
-  ZC_EXPECT(hir::kMaxScalarClosureParameters == hir::kMaxClosureValueCallArguments);
-  ZC_EXPECT(hir::kMaxScalarClosureParameters <= kMaxCallArguments);
-  ZC_EXPECT(hir::kMaxClosureValueCallArguments <= kMaxCallArguments);
-}
-
-// RFC 0059: the LIR call ladder width is three. The terminator factory itself
-// enforces the cap so no caller can construct an unbounded call: a zero- or
-// at-cap argument vector is admitted while an over-cap vector fails closed.
-ZC_TEST("LIR call terminator factory admits the cap and rejects an over-cap vector") {
-  zc::Vector<Operand> noArguments;
-  ZC_EXPECT(Terminator::callFunction(1, 2, zc::mv(noArguments), LirBlockId()) != zc::none);
-
-  zc::Vector<Operand> atCap;
-  for (uint32_t index = 0; index < kMaxCallArguments; ++index) {
-    atCap.add(Operand::localUse(index + 1));
+ZC_TEST("LIR internal calls preserve wide parameter lists") {
+  constexpr uint32_t arity = 96;
+  zc::Vector<Operand> arguments;
+  zc::Vector<Operand> indirectArguments;
+  zc::Vector<ValueType> carriers;
+  const auto i32 = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+  for (uint32_t index = 0; index < arity; ++index) {
+    arguments.add(Operand::localUse(index + 1));
+    indirectArguments.add(Operand::localUse(index + 1));
+    carriers.add(i32);
   }
-  ZC_EXPECT(Terminator::callFunction(1, 2, zc::mv(atCap), LirBlockId()) != zc::none);
-
-  zc::Vector<Operand> overCap;
-  for (uint32_t index = 0; index < kMaxCallArguments + 1; ++index) {
-    overCap.add(Operand::localUse(index + 1));
-  }
-  ZC_EXPECT(Terminator::callFunction(1, 2, zc::mv(overCap), LirBlockId()) == zc::none);
+  const auto target = ZC_REQUIRE_NONNULL(LirBlockId::fromOrdinal(2));
+  auto direct = Terminator::callFunction(1, 2, zc::mv(arguments), target);
+  auto indirect =
+      Terminator::indirectCall(1, 2, zc::mv(indirectArguments), i32, zc::mv(carriers), target);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(direct).callArguments().size() == arity);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(indirect).callArguments().size() == arity);
 }
 
 // RFC 0066 G4-3: an ExternCall terminator names a freestanding runtime symbol,
@@ -243,7 +231,7 @@ ZC_TEST("LIR extern call terminator preserves its symbol ordinal, arguments, and
 
 ZC_TEST("LIR extern call terminator factory rejects an over-cap argument vector") {
   zc::Vector<Operand> overCap;
-  for (uint32_t index = 0; index < kMaxCallArguments + 1; ++index) {
+  for (uint32_t index = 0; index < kMaxExternCallArguments + 1; ++index) {
     overCap.add(Operand::localUse(index + 1));
   }
   ZC_EXPECT(Terminator::externCall(1, 1, zc::mv(overCap), LirBlockId()) == zc::none);

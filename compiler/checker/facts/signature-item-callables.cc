@@ -420,14 +420,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
     zc::Vector<BuiltSignature>& built, zc::Vector<BuiltSignatureCensusEntry>& closureCensus) {
   const auto& tree = input.boundModule.tree();
   const auto module = input.boundModule.module();
-  // RFC 0058 Part B0-2: publish the callable signature for each admitted
-  // closure on the separate closure-definition rail. Closures are not
-  // skeleton declarations, so they have no DefinitionFact and no
-  // materialized callable-parameter identities; parameter keys are
-  // synthesized from the closure DefinitionKey (RFC 0057 slice 1b). The
-  // admitted forms are annotated, non-generic, non-raising, and take only
-  // scalar value parameters. Anything else publishes no signature here and
-  // keeps the existing body-stage drain.
+  // Closure signature and parameter keys are content-addressed from the
+  // frozen closure definition rather than from module skeleton declarations.
   for (const auto& closure : input.boundModule.definitions().closureDefinitions()) {
     if (!tree.contains(closure.node)) {
       return buildReject(
@@ -439,10 +433,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
       continue;
     }
     if (isFunctionExpression &&
-        (tree.contains(
-             ast::NodeId(closureSyntax.payload.words[ast::kFunctionExpressionTypeParamsIdWord])) ||
-         tree.contains(
-             ast::NodeId(closureSyntax.payload.words[ast::kFunctionExpressionCapturesIdWord])))) {
+        tree.contains(
+            ast::NodeId(closureSyntax.payload.words[ast::kFunctionExpressionTypeParamsIdWord]))) {
       continue;
     }
     const auto raisesWord = isFunctionExpression ? ast::kFunctionExpressionRaisesTyWord
@@ -457,12 +449,6 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
         tree.node(parameterList).kind != ast::SyntaxKind::FunctionParameterList) {
       continue;
     }
-    // RFC 0058/0057: a closure has no skeleton callable parameters, so its
-    // ordinary parameter identities are synthesized content-addressed from
-    // the closure DefinitionKey at each ordinary position. Zero parameters is
-    // the B0-3 form; one or more scalar value parameters is the RFC 0057
-    // slice-1b function-pointer-value form. Reference/mode parameters and
-    // defaults stay outside the slice and publish nothing here.
     const ast::NodeList parameterNodes{
         tree.node(parameterList).payload.words[ast::kFunctionParameterListParamsFirstWord],
         tree.node(parameterList).payload.words[ast::kFunctionParameterListParamsSizeWord]};
@@ -482,14 +468,19 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
         closureParametersAdmitted = false;
         break;
       }
+      const ast::NodeId annotation(
+          parameterSyntax.payload.words[ast::kFunctionParameterDeclTyWord]);
+      if (!tree.contains(annotation)) {
+        closureParametersAdmitted = false;
+        break;
+      }
       auto label = identity::SemanticIdentifier::fromCanonical(tree.ident(
           ast::IdentId(parameterSyntax.payload.words[ast::kFunctionParameterDeclNameWord])));
       SourceTypeBuilder parameterTypeBuilder(
           input.boundModule, input.identities, input.semanticTypes,
           zc::ArrayPtr<const identity::GenericParameterId>{}, sourceFailures, zc::none, zc::none,
           input.importedSignatures, false, &input.markerShapes);
-      auto builtParameterType = parameterTypeBuilder.build(
-          ast::NodeId(parameterSyntax.payload.words[ast::kFunctionParameterDeclTyWord]));
+      auto builtParameterType = parameterTypeBuilder.build(annotation);
       if (label == zc::none || builtParameterType == zc::none) {
         closureParametersAdmitted = false;
         break;
@@ -502,23 +493,11 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
       }
       ParameterMode parameterMode = ParameterMode::Value;
       const auto& parameterTypeData = parameterTypeLookup.get<type::SemanticTypeLookup>().data();
-      // Slice 1b rides the scalar integer call ladder (the same I8..Usize
-      // carrier set the body checker admits for scalar locals): only value-
-      // mode integer-primitive parameters are admitted. References need the
-      // reference-call ABI, and floats/bool/aggregate/function-typed
-      // parameters need their own carrier slices; keeping those closures
-      // unpublished makes them drain cleanly at the body stage with no
-      // checker/HIR admission gap.
-      if (parameterTypeData.is<type::semantic::ReferenceTypeData>() ||
-          !parameterTypeData.is<type::semantic::PrimitiveTypeData>()) {
-        closureParametersAdmitted = false;
-        break;
-      }
-      const auto parameterKind = parameterTypeData.get<type::semantic::PrimitiveTypeData>().kind;
-      if (parameterKind < type::semantic::PrimitiveKind::I8 ||
-          parameterKind > type::semantic::PrimitiveKind::Usize) {
-        closureParametersAdmitted = false;
-        break;
+      if (parameterTypeData.is<type::semantic::ReferenceTypeData>()) {
+        const auto& reference = parameterTypeData.get<type::semantic::ReferenceTypeData>();
+        parameterMode = reference.mutability == type::semantic::Mutability::Mutable
+                            ? ParameterMode::MutableReference
+                            : ParameterMode::SharedReference;
       }
       auto parameterRecord = identity::CallableParameterIdentityRecord::from(
           closure.key.clone(), identity::CallableParameterPosition::ordinary(parameterIndex));

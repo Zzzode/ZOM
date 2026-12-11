@@ -102,28 +102,6 @@ zc::Maybe<zc::Vector<MirEventSource>> projectSourceMap(const mir::MirFunction& f
   return sources;
 }
 
-/// \brief Reports whether one statement constructs a closure value.
-///
-/// Closure construction is not yet admitted by surface admission, so no MIR
-/// statement can construct a closure today and this reports false for every
-/// statement. This is the single capture-boundary hook shared by the builder
-/// and the verifier: when closures are admitted, the predicate gains the
-/// closure check and both paths start emitting EventRole::Capture on
-/// the construction commit event.
-bool isClosureConstruction(const mir::MirStatement& statement) noexcept {
-  switch (statement.kind()) {
-    case mir::MirStatementKind::Assign:
-    case mir::MirStatementKind::StorageLive:
-    case mir::MirStatementKind::StorageDead:
-    case mir::MirStatementKind::BorrowCreation:
-    case mir::MirStatementKind::SetDiscriminant:
-    case mir::MirStatementKind::Deinitialize:
-    case mir::MirStatementKind::UnsafeScopeBoundary:
-      return false;
-  }
-  return false;
-}
-
 /// \brief Returns true when the semantic type is a raw pointer.
 bool isRawPointerType(const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId id) {
   auto lookup = semanticTypes.get(id);
@@ -164,6 +142,7 @@ bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
       return false;
     case mir::MirRvalueKind::ArrayAggregate:
     case mir::MirRvalueKind::TupleAggregate:
+    case mir::MirRvalueKind::ClosureEnvironment:
       return !aggregate_detail::visitAggregateOperands(
           rvalue, [&](const mir::MirOperand& element, uint32_t) {
             return !operandHasRawPointerDereference(element, semanticTypes);
@@ -184,6 +163,9 @@ bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
       return placeHasRawPointerDereference(rvalue.discriminantValue().source, semanticTypes);
     case mir::MirRvalueKind::FunctionAddress:
       return false;
+    case mir::MirRvalueKind::TakeClosureEnvironment:
+      return placeHasRawPointerDereference(rvalue.takeClosureEnvironmentValue().source,
+                                           semanticTypes);
   }
   return false;
 }
@@ -369,6 +351,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     const EventOverlayInput& input, const checker::CheckerIdentityAuthority& identities,
     checker::marker::MarkerProofEngine& proofs) {
   const auto& builtMir = input.built;
+  const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
   const auto linear = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Linear);
   if (!copy.isValid() || !linear.isValid() || copy == linear) return zc::none;
@@ -401,6 +384,28 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
       const MirEventKey event{MirLocation{function.owner, MirPoint::entry()}, ordinal};
       roles.add(EventRole::EntryRoot);
       slots.add(MirEventSlot{event, EventStage::Commit, zc::mv(roles)});
+      const auto& parameter = function.locals[ordinal];
+      if (!scopedDropPlans || parameter.kind != mir::MirLocalKind::Parameter ||
+          isReferenceType(input.body.semanticTypes, parameter.type)) {
+        continue;
+      }
+      const auto previousUses = markerUses.size();
+      const auto root = mir::MirPlace(parameter.id, parameter.type, {}, parameter.type);
+      if (!appendMarkerUse(markerUses, proofs, input, event, copy, parameter.type) ||
+          !appendMarkerUse(markerUses, proofs, input, event, linear, parameter.type) ||
+          !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, event, root,
+                                 markerUses[previousUses], markerUses[previousUses + 1], copy,
+                                 linear, true)) {
+        return zc::none;
+      }
+      bool hasAction = false;
+      for (const auto& component : logicalDropPlans.back().components) {
+        if (component.dropAction != zc::none) hasAction = true;
+      }
+      if (!hasAction) {
+        logicalDropPlans.removeLast();
+        while (markerUses.size() > previousUses) markerUses.removeLast();
+      }
     }
     for (const auto& block : function.blocks) {
       zc::Vector<MirEventKey> unsafeEnterStack;
@@ -454,6 +459,11 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             };
             if (rvalue.kind() == mir::MirRvalueKind::Use) {
               if (!emitOperand(rvalue.useValue().operand)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+              if (!emitOperand(
+                      mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone()))) {
+                return zc::none;
+              }
             } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
               const auto& binary = rvalue.arithmeticValue();
               if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
@@ -483,7 +493,9 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             zc::Vector<EventRole> commitRoles;
             commitRoles.add(EventRole::DestinationWrite);
             if (typeChangingCast) { commitRoles.add(EventRole::CastCarrierTransfer); }
-            if (isClosureConstruction(statement)) { commitRoles.add(EventRole::Capture); }
+            if (rvalue.kind() == mir::MirRvalueKind::ClosureEnvironment) {
+              commitRoles.add(EventRole::Capture);
+            }
             emit(nextOrdinal, EventStage::Commit, zc::mv(commitRoles));
             if (typeChangingCast) {
               auto plan = buildCastResourcePlan(function, block, statementOrdinal,
@@ -499,6 +511,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::ArrayAggregate ||
+                aggregate_detail::isClosureEnvironmentAssignment(rvalue) ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
@@ -509,10 +522,11 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 return zc::none;
               }
               if (markerUses.size() < 2 ||
-                  !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input,
-                                         initialization, statement.assignmentValue().destination,
-                                         markerUses[markerUses.size() - 2],
-                                         markerUses[markerUses.size() - 1], copy, linear)) {
+                  !appendLogicalDropPlan(
+                      logicalDropPlans, markerUses, proofs, input, initialization,
+                      statement.assignmentValue().destination, markerUses[markerUses.size() - 2],
+                      markerUses[markerUses.size() - 1], copy, linear,
+                      aggregate_detail::isClosureEnvironmentAssignment(rvalue))) {
                 return zc::none;
               }
             }
@@ -802,13 +816,22 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             return zc::none;
           }
         }
+        if (call.effect.consumedClosureEnvironment() != zc::none) {
+          zc::Vector<EventRole> transferRoles;
+          transferRoles.add(EventRole::OperandRead);
+          transferRoles.add(EventRole::OperandMove);
+          slots.add(MirEventSlot{
+              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
+                          terminatorOrdinal++},
+              EventStage::Source, zc::mv(transferRoles)});
+        }
         zc::Vector<EventRole> commitRoles;
         commitRoles.add(EventRole::DestinationWrite);
         slots.add(MirEventSlot{
             MirEventKey{MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)},
                         0},
             EventStage::Commit, zc::mv(commitRoles)});
-        if (call.effect.commitsOnNormalEdge()) {
+        if (call.effect.kind() == mir::MirCallEffectKind::ActivateMutableReceiver) {
           if (call.effect.activatedMutableReceiver() == zc::none) return zc::none;
           zc::Vector<EventRole> activationRoles;
           activationRoles.add(EventRole::BorrowActivation);

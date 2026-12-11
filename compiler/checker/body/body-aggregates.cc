@@ -21,108 +21,6 @@
 
 namespace zomlang::compiler::checker::body::detail {
 
-CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
-                                                 TypeHint& producedType) {
-  auto shape = readIndexShape(input, site.node, nodeTypes.asPtr());
-  if (shape == zc::none) return rejectUnsupported(site);
-  auto& value = ZC_ASSERT_NONNULL(shape);
-  if (isUpdateOperand(syntaxTree, site.node)) {
-    const auto collection = lookupTypeData(input, value.collectionType);
-    if (collection == zc::none ||
-        !ZC_ASSERT_NONNULL(collection).is<type::semantic::FixedArrayTypeData>() ||
-        !isMutableOwnerLocal(input.boundModule, value.baseNode)) {
-      return rejectUnsupported(site);
-    }
-    value.writing = true;
-  }
-  const bool borrowed = isBorrowOperand(syntaxTree, site.node);
-  if (borrowed) {
-    auto collection = lookupTypeData(input, value.collectionType);
-    if (collection == zc::none ||
-        !ZC_ASSERT_NONNULL(collection).is<type::semantic::FixedArrayTypeData>()) {
-      return rejectUnsupported(site);
-    }
-  }
-  const bool readsElement = !value.writing && !borrowed;
-  auto evidence = readsElement ? copyEvidence(input, value.elementType) : zc::none;
-  if (readsElement && evidence == zc::none) return rejectUnsupported(site);
-  auto receiverType = value.collectionType;
-  auto accessResult = value.elementType;
-  if (value.writing) {
-    const auto receiverReference =
-        internTypeData(input, type::semantic::TypeData(type::semantic::ReferenceTypeData{
-                                  type::semantic::Mutability::Mutable, value.collectionType}));
-    const auto elementReference =
-        internTypeData(input, type::semantic::TypeData(type::semantic::ReferenceTypeData{
-                                  type::semantic::Mutability::Mutable, value.elementType}));
-    if (receiverReference == zc::none || elementReference == zc::none) {
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Index)));
-    }
-    receiverType = ZC_ASSERT_NONNULL(receiverReference);
-    accessResult = ZC_ASSERT_NONNULL(elementReference);
-  }
-  producedType = value.elementType;
-  zc::Maybe<checked::CoercionAdjustment> noBaseAdjustment;
-  zc::Maybe<checked::CheckedArgumentFact> receiver;
-  receiver = checked::CheckedArgumentFact{value.baseNode, value.collectionType, receiverType,
-                                          zc::mv(noBaseAdjustment)};
-  zc::Maybe<signature::ReceiverMode> receiverMode =
-      value.writing ? signature::ReceiverMode::Mutable : signature::ReceiverMode::Shared;
-  zc::Vector<checked::ReceiverAdjustmentStep> adjustmentSteps;
-  adjustmentSteps.add(value.writing ? checked::ReceiverAdjustmentStep::BorrowMutable
-                                    : checked::ReceiverAdjustmentStep::BorrowShared);
-  zc::Maybe<checked::ReceiverAdjustment> receiverAdjustment;
-  receiverAdjustment = checked::ReceiverAdjustment{
-      value.collectionType, receiverType, zc::mv(adjustmentSteps), site.key.sourceSpan.clone()};
-  zc::Vector<checked::CheckedArgumentFact> arguments;
-  zc::Maybe<checked::CoercionAdjustment> noIndexAdjustment;
-  arguments.add(checked::CheckedArgumentFact{value.indexNode, value.indexType, value.indexType,
-                                             zc::mv(noIndexAdjustment)});
-  zc::Maybe<checked::CanonicalSubstitutionId> noSubstitutions;
-  zc::Maybe<checked::WitnessArgumentsId> noWitnesses;
-  zc::Maybe<identity::SemanticTypeId> noRaises;
-  calls.add(checked::CallFactMap::Entry{
-      site.node,
-      checked::TypedCallFact{
-          site.node,
-          checked::CheckedCallEnvelope{
-              checked::SelectedCallable(checked::PrimitiveCallable{
-                  value.writing ? PrimitiveOperation::IndexMut : PrimitiveOperation::Index}),
-              value.collectionType, zc::mv(receiver), zc::mv(receiverMode),
-              zc::mv(receiverAdjustment), zc::mv(arguments), accessResult, accessResult,
-              zc::mv(noSubstitutions), zc::mv(noWitnesses), zc::mv(noRaises)},
-          site.key.sourceSpan.clone()},
-      zc::Array<uint8_t>()});
-  zc::Vector<checked::PlaceProjection> projections;
-  projections.add(checked::PlaceProjection(checked::IndexProjection{value.indexNode}));
-  const bool writable =
-      value.writing || (borrowed && isMutableOwnerLocal(input.boundModule, value.baseNode));
-  places.add(checked::PlaceFactMap::Entry{
-      site.node,
-      checked::CheckedPlaceFact{site.node, zc::mv(value.root), zc::mv(projections),
-                                value.elementType, writable, false},
-      zc::Array<uint8_t>()});
-  indexes.add(checked::IndexFactMap::Entry{
-      site.node,
-      checked::CheckedIndexFact{
-          site.node, value.collectionType, value.indexType, value.elementType,
-          value.writing ? checked::IndexAccessMode::MutablePlace : checked::IndexAccessMode::Read,
-          accessResult},
-      zc::Array<uint8_t>()});
-  ZC_IF_SOME(copy, evidence) {
-    markerObligations.add(checked::MarkerObligationFactMap::Entry{
-        site.node,
-        checked::MarkerObligationFact{
-            site.node, value.elementType,
-            input.standardMarkers.definition(source::core::CoreSemanticRole::Copy),
-            checked::Polarity::Positive, zc::mv(copy)},
-        zc::Array<uint8_t>()});
-  }
-  return {};
-}
-
 CheckOutcome BodyCheckingContext::checkOwnerLocalFieldReference(const BodyProductionSite& site,
                                                                 TypeHint& producedType) {
   auto thisShape = thisReceiverFieldShape(input, site.node);
@@ -136,7 +34,7 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalFieldReference(const BodyProduc
                             : parameterFieldShape(input, site.node, nodeTypes.asPtr());
   if (thisShape == zc::none && destructorShape == zc::none && shape == zc::none &&
       parameterShape == zc::none) {
-    return checkDereferencedField(site, producedType);
+    return checkProjectedField(site, producedType);
   }
   ZC_IF_SOME(value, thisShape) {
     producedType = value.fieldType;

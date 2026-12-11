@@ -660,6 +660,23 @@ HirFactCollection HirBuildContext::collect() {
     }
   }
   const auto compositeBodyOwners = collectCompositeBodyOwners();
+  const auto capturedDestructors = capturedDropTypes();
+  zc::HashSet<identity::DefId> closureOwners;
+  for (const auto& closure : boundInventory.closureDefinitions()) {
+    ZC_IF_SOME(key, closure.closureKey.owner().definitionKey()) {
+      ZC_IF_SOME(owner, boundInventory.namedDefinition(key)) {
+        closureOwners.findOrCreate(owner, [&] { return owner; });
+      }
+    }
+  }
+  zc::HashSet<identity::DefId> capturingClosureOwners;
+  for (const auto& entry : facts.captures().entries()) {
+    ZC_IF_SOME(key, entry.value.closure.owner().definitionKey()) {
+      ZC_IF_SOME(owner, boundInventory.namedDefinition(key)) {
+        capturingClosureOwners.findOrCreate(owner, [&] { return owner; });
+      }
+    }
+  }
   const auto& controlTree = bound.tree();
   zc::HashSet<identity::DefId> recursiveControlCandidates;
   zc::HashMap<identity::DefId, ast::NodeId> statementMatches;
@@ -850,12 +867,8 @@ HirFactCollection HirBuildContext::collect() {
       continue;
     }
     if (definition.record.kind() == identity::DefinitionKind::Destructor) {
-      // Destructor body shapes: `deinit() { }` (zero statements) or
-      // `deinit() { let x: T = <scalar-literal>; }` (one let statement). The
-      // callable result is Unit; there is no receiver, no ordinary parameters,
-      // no return statement, and no return value. The function exists in the
-      // binary for future drop elaboration but is not called until the
-      // discharge inventory gains a backend consumer.
+      // Destructors return Unit and declare no ordinary parameters. Cleanup
+      // for owned closure environments passes a synthetic mutable receiver.
       const auto& tree = bound.tree();
       if (!tree.contains(definition.node) ||
           tree.node(definition.node).kind != ast::SyntaxKind::DestructorDecl ||
@@ -942,6 +955,15 @@ HirFactCollection HirBuildContext::collect() {
       ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
       zc::Array<uint8_t> orderingKey = definition.key.encode();
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
+      zc::Maybe<HirParameter> destructorReceiver;
+      ZC_IF_SOME(selfType, capturedDropSelf(definition, capturedDestructors)) {
+        destructorReceiver = capturedDestructorReceiver(definition, selfType);
+        if (destructorReceiver == zc::none) {
+          return rejectHirCapability<HirModuleCandidate>(
+              definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+              definition.source.clone());
+        }
+      }
       // For the void-let-body shape, resolve each binding's pattern type,
       // spans, and literal fact so the materialization pass can lower the
       // bindings.
@@ -984,11 +1006,12 @@ HirFactCollection HirBuildContext::collect() {
       } else {
         destructorShape = EmptyVoidBody{};
       }
+      const bool recursiveBody = destructorReceiver != zc::none;
       pendingFunctions.add(PendingFunctionDeclaration{definition.definition,
                                                       definition.node,
                                                       callable.success,
                                                       {},
-                                                      zc::none,
+                                                      zc::mv(destructorReceiver),
                                                       zc::mv(visibilityValue),
                                                       linkageValue,
                                                       compactSpan(definition.source),
@@ -1000,7 +1023,8 @@ HirFactCollection HirBuildContext::collect() {
                                                       ast::NodeId(),
                                                       ast::NodeId(),
                                                       zc::none,
-                                                      zc::mv(destructorShape)});
+                                                      zc::mv(destructorShape),
+                                                      recursiveBody});
       continue;
     }
     if (definition.record.kind() == identity::DefinitionKind::Function ||
@@ -1038,7 +1062,8 @@ HirFactCollection HirBuildContext::collect() {
         return collectRecursiveBody(
             {definition, sourceBody, signaturePtr, ordinal, rootSlot, isMethod});
       };
-      if (compositeBodyOwners.contains(definition.definition)) {
+      if (compositeBodyOwners.contains(definition.definition) ||
+          capturingClosureOwners.contains(definition.definition)) {
         auto collected = collectRecursive();
         if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
         continue;
@@ -1063,6 +1088,12 @@ HirFactCollection HirBuildContext::collect() {
                                              registries, ordinal + 2);
       }
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
+      if (closureOwners.contains(definition.definition) && !shape.returnsClosureAliasCall &&
+          !shape.returnsClosureValueCall) {
+        auto collected = collectRecursive();
+        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+        continue;
+      }
       if (selectMatches.contains(definition.definition) && !shape.isSequentialLocalReturn) {
         auto collected = collectRecursive();
         if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();

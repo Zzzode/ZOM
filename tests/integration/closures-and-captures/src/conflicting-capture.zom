@@ -1,0 +1,6 @@
+fn entry() -> i32 {
+  mut value: i32 = 1;
+  let update = fn(step: i32) -> i32 { value += step; return value; };
+  let observe = fn() use [&value] -> i32 { return value; };
+  return update(3) + observe();
+}

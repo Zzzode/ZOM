@@ -1,0 +1,19 @@
+import core::marker::{Copy};
+
+struct Parcel {
+  mut value: i32,
+  deinit() { this.value = 0; }
+}
+impl !Copy for Parcel;
+
+fn consume(parcel: Parcel) -> i32 { return parcel.value; }
+
+fn entry() -> i32 {
+  let first = Parcel { value: 20 };
+  let second = Parcel { value: 22 };
+  let deliver = fn(useFirst: bool) -> i32 {
+    if (useFirst) { return consume(first) + 22; }
+    return consume(second) + 20;
+  };
+  return deliver(true);
+}

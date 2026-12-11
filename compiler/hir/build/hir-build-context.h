@@ -124,6 +124,30 @@ private:
   bool isExtendedDynType(identity::SemanticTypeId type) const;
 
   HirFactCollection collectCallable(const CallableSite& site);
+  struct ScalarClosureShape;
+  HirFactCollection collectScalarClosure(const binder::MaterializedClosureDefinitionEntry& closure);
+  HirFactCollection collectRecursiveClosure(
+      const binder::MaterializedClosureDefinitionEntry& closure);
+  struct ClosureCaptureSlot final {
+    const checker::checked::CheckedCaptureFact& fact;
+    identity::SemanticTypeId fieldType;
+  };
+  struct ClosureEnvironment final {
+    identity::SemanticTypeId type;
+    identity::SemanticTypeId pointerType;
+    bool consumes;
+    zc::Vector<ClosureCaptureSlot> captures;
+  };
+  zc::Maybe<const ClosureEnvironment&> closureEnvironment(identity::DefId closure);
+  zc::HashMap<identity::DefId, ClosureEnvironment> closureEnvironments;
+  using CapturedDropTypes = zc::HashMap<identity::DefId, identity::SemanticTypeId>;
+  CapturedDropTypes capturedDropTypes() const;
+  zc::Maybe<identity::SemanticTypeId> capturedDropSelf(
+      const binder::MaterializedDefinitionInventoryEntry& definition,
+      const CapturedDropTypes& types) const;
+  zc::Maybe<HirParameter> capturedDestructorReceiver(
+      const binder::MaterializedDefinitionInventoryEntry& definition,
+      identity::SemanticTypeId selfType);
   HirFactCollection collectRecursiveBody(const CallableSite& site);
   zc::HashSet<identity::DefId> collectCompositeBodyOwners();
   bool isRecursiveBodyEligible(
@@ -134,6 +158,7 @@ private:
   struct RecursiveBodyIndex final {
     zc::HashMap<uint32_t, identity::SemanticTypeId> localTypes;
     zc::HashMap<uint32_t, size_t> controlTransfers;
+    zc::HashSet<uint32_t> moveCapturedBindings;
   };
   zc::Maybe<FunctionReturnShape> dynCarrierReturnShape(ast::NodeId declaration,
                                                        bool isMethod) const;

@@ -285,6 +285,8 @@ struct HirLocalBinding final {
   zc::Maybe<HirErasureRecord> erasure{};
   /// Whether this local provides mutable storage for a place borrow.
   bool mutableBinding = false;
+  /// Whether a checked closure moves ownership from this storage.
+  bool moveCaptured = false;
 };
 
 /// \brief One checked use of a function-local binding as a place expression.
@@ -533,6 +535,46 @@ struct HirFunctionValueCallExpression final {
   identity::SemanticTypeId resultType;
   zc::Vector<HirDirectCallArgument> arguments;
   ir::CompactSpan sourceSpan;
+};
+
+/// \brief A place captured in the canonical environment tuple field order.
+struct HirClosureCapture final {
+  HirNodeId place;
+  identity::SemanticTypeId type;
+  identity::SemanticTypeId fieldType;
+  checker::checked::CaptureMode mode;
+};
+
+/// \brief Construction of a frame-local environment for one closure definition.
+struct HirClosureEnvironmentExpression final {
+  HirNodeId node;
+  identity::DefId closure;
+  identity::SemanticTypeId type;
+  zc::Vector<HirClosureCapture> captures;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief Invocation of a known closure with its frame-local environment.
+struct HirClosureCallExpression final {
+  HirNodeId node;
+  identity::DefId closure;
+  HirNodeId environment;
+  identity::SemanticTypeId environmentType;
+  identity::SemanticTypeId environmentPointerType;
+  identity::SemanticTypeId resultType;
+  zc::Vector<HirDirectCallArgument> arguments;
+  ir::CompactSpan sourceSpan;
+  bool consumesEnvironment;
+};
+
+/// \brief Overwrite of a recursively lowered mutable place.
+struct HirPlaceWriteStatement final {
+  HirNodeId node;
+  HirNodeId place;
+  identity::SemanticTypeId type;
+  HirNodeId value;
+  ir::CompactSpan sourceSpan;
+  ir::CompactSpan valueSpan;
 };
 
 /// \brief One checked receiver-call expression retained before ownership lowering.
@@ -796,7 +838,7 @@ struct HirBlockStatement final {
 
 /// \brief One module-scope function or nominal method with a verified body.
 /// An ordinary function leaves `receiver` unset;
-/// an inherent method sets it to its implicit `this` receiver (kept separate
+/// an inherent method or invoked destructor sets its implicit `this` receiver (kept separate
 /// from `parameters`, which lists only the explicit ordinary parameters).
 struct HirFunctionDeclaration final {
   HirNodeId node;
@@ -826,6 +868,8 @@ struct HirFunctionDeclaration final {
   /// wrapping the leading write statement. The trailing `unsafeBlock` field
   /// still carries the return's unsafe block.
   zc::Maybe<HirNodeId> writeUnsafeBlock = zc::none;
+  /// Environment tuple transferred from the leading parameter upon a consuming call.
+  zc::Maybe<identity::SemanticTypeId> ownedClosureEnvironment = zc::none;
 };
 
 /// \brief One module-scope let, mut, or const declaration in semantic HIR.

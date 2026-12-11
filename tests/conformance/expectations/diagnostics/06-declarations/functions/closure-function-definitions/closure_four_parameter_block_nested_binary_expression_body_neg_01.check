@@ -1,7 +1,7 @@
-// RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_four_parameter_block_nested_binary_expression_body_neg_01.zom > %t 2>&1
+// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_four_parameter_block_nested_binary_expression_body_neg_01.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// RFC 0059 negative: a four-parameter block nested body exceeds the parameter cap of three. The owning function keeps one capability diagnostic with no internal incident.
+// A four-parameter function expression can evaluate a nested arithmetic block body.
 
-// CHECK: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NOT: Error
 // CHECK-NOT: internal compiler error

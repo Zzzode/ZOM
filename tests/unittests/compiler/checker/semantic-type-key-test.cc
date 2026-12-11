@@ -247,6 +247,9 @@ ZC_TEST("SemanticTypeKey.CoversEveryClosedBranch") {
   const auto null = fixture.intern(TypeData(PrimitiveTypeData{PrimitiveKind::Null}));
 
   expectTag(TypeData(PrimitiveTypeData{PrimitiveKind::Bool}), fixture, TypeDataTag::Primitive);
+  zc::Vector<identity::SemanticTypeId> singleton;
+  singleton.add(i32);
+  expectTag(TypeData(TupleTypeData{zc::mv(singleton)}), fixture, TypeDataTag::Tuple);
   expectTag(TypeData(TupleTypeData{typeIds(i32, null)}), fixture, TypeDataTag::Tuple);
 
   zc::Vector<ObjectFieldData> fields;
@@ -305,10 +308,6 @@ ZC_TEST("SemanticTypeKey.RejectsInvalidTagsAndDegenerateShapes") {
 
   zc::Vector<identity::SemanticTypeId> empty;
   expectRejected(TypeData(TupleTypeData{zc::mv(empty)}), fixture,
-                 identity::IdentityInvariantKind::InvalidClosedValue);
-  zc::Vector<identity::SemanticTypeId> oneTuple;
-  oneTuple.add(i32);
-  expectRejected(TypeData(TupleTypeData{zc::mv(oneTuple)}), fixture,
                  identity::IdentityInvariantKind::InvalidClosedValue);
   zc::Vector<identity::SemanticTypeId> oneUnion;
   oneUnion.add(i32);

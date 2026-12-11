@@ -227,6 +227,10 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
       return rvalue.tupleAggregateValue().type;
     case MirRvalueKind::ArrayAggregate:
       return rvalue.arrayAggregateValue().type;
+    case MirRvalueKind::ClosureEnvironment:
+      return rvalue.closureEnvironmentValue().resultType;
+    case MirRvalueKind::TakeClosureEnvironment:
+      return rvalue.takeClosureEnvironmentValue().resultType;
     case MirRvalueKind::Comparison:
       return rvalue.comparisonValue().resultType;
     case MirRvalueKind::Arithmetic:
@@ -426,6 +430,24 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
     ZC_IF_SOME(local, effect.activatedMutableReceiver()) { return liveLocal(local); }
     return true;
   };
+  const auto checkTuple = [&](identity::SemanticTypeId type,
+                              zc::ArrayPtr<const MirOperand> elements) {
+    for (const auto& element : elements) {
+      if (!checkOperand(element)) return false;
+    }
+    ZC_IF_SOME(store, types) {
+      const auto found = store.get(type);
+      if (!found.is<type::SemanticTypeLookup>()) return false;
+      const auto& data = found.get<type::SemanticTypeLookup>().data();
+      if (!data.is<type::semantic::TupleTypeData>()) return false;
+      const auto& expected = data.get<type::semantic::TupleTypeData>().elements;
+      if (elements.size() != expected.size()) return false;
+      for (size_t index = 0; index < expected.size(); ++index) {
+        if (operandResultType(elements[index]) != expected[index]) return false;
+      }
+    }
+    return true;
+  };
   const auto checkRvalue = [&](const MirRvalue& rvalue) -> bool {
     if (!validType(rvalueResultType(rvalue))) return false;
     switch (rvalue.kind()) {
@@ -439,21 +461,17 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
       }
       case MirRvalueKind::TupleAggregate: {
         const auto& tuple = rvalue.tupleAggregateValue();
-        for (const auto& element : tuple.elements) {
-          if (!checkOperand(element)) return false;
-        }
-        ZC_IF_SOME(store, types) {
-          const auto found = store.get(tuple.type);
-          if (!found.is<type::SemanticTypeLookup>()) return false;
-          const auto& data = found.get<type::SemanticTypeLookup>().data();
-          if (!data.is<type::semantic::TupleTypeData>()) return false;
-          const auto& expected = data.get<type::semantic::TupleTypeData>().elements;
-          if (tuple.elements.size() != expected.size()) return false;
-          for (size_t index = 0; index < expected.size(); ++index) {
-            if (operandResultType(tuple.elements[index]) != expected[index]) return false;
-          }
-        }
-        return true;
+        return checkTuple(tuple.type, tuple.elements.asPtr());
+      }
+      case MirRvalueKind::ClosureEnvironment: {
+        const auto& environment = rvalue.closureEnvironmentValue();
+        return validDefinition(environment.closure) && !environment.elements.empty() &&
+               environment.modes.size() == environment.elements.size() &&
+               checkTuple(environment.resultType, environment.elements.asPtr());
+      }
+      case MirRvalueKind::TakeClosureEnvironment: {
+        const auto& source = rvalue.takeClosureEnvironmentValue().source;
+        return checkPlace(source, /*allowRawDereference=*/false);
       }
       case MirRvalueKind::ArrayAggregate: {
         const auto& array = rvalue.arrayAggregateValue();
@@ -596,6 +614,9 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
         if (!checkOperand(argument)) return false;
       }
       if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
+      ZC_IF_SOME(environment, call.effect.consumedClosureEnvironment()) {
+        if (!liveLocal(environment)) return false;
+      }
     } else if (terminator.kind() == MirTerminatorKind::SwitchInt) {
       if (!checkOperand(terminator.switchIntValue().discriminant)) return false;
     } else if (terminator.kind() == MirTerminatorKind::IndirectCall) {
@@ -604,14 +625,20 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
       for (const auto& argument : call.arguments) {
         if (!checkOperand(argument)) return false;
       }
-      if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
+      if (!checkPlace(call.destination) || !checkCallEffect(call.effect) ||
+          call.effect.consumedClosureEnvironment() != zc::none) {
+        return false;
+      }
     } else if (terminator.kind() == MirTerminatorKind::CodePointerCall) {
       const auto& call = terminator.codePointerCallValue();
       if (!checkOperand(call.function)) return false;
       for (const auto& argument : call.arguments) {
         if (!checkOperand(argument)) return false;
       }
-      if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
+      if (!checkPlace(call.destination) || !checkCallEffect(call.effect) ||
+          call.effect.consumedClosureEnvironment() != zc::none) {
+        return false;
+      }
       ZC_IF_SOME(store, types) {
         const auto found = store.get(operandResultType(call.function));
         if (!found.is<type::SemanticTypeLookup>()) return false;
@@ -1041,6 +1068,7 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
     owners.erase(ZC_ASSERT_NONNULL(owner));
     const auto& sourceFiles = hirModule.sourceFiles();
     if (!verifyMirStructure(function, semanticTypes) ||
+        !detail::verifyClosureBoundaries(function, hirModule) ||
         !sourceFiles.contains(function.sourceSpan)) {
       return rejectFunction(ir::IrFailureKind::InvalidFact);
     }

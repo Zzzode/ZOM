@@ -1,5 +1,6 @@
 set(MIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/built-mir.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/mir-closure-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-encoding.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-types.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-unsafe-scopes.cc
@@ -8,6 +9,7 @@ set(MIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/mir-fn-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-calls.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-closures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-for-in.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-match.cc

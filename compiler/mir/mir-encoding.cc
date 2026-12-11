@@ -180,6 +180,27 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
     }
     return true;
   }
+  if (value.kind() == MirRvalueKind::ClosureEnvironment) {
+    const auto& environment = value.closureEnvironmentValue();
+    if (environment.elements.size() != environment.modes.size() ||
+        !encodeDefinition(encoder, environment.closure, identities) ||
+        !encodeType(encoder, environment.resultType, semanticTypes)) {
+      return false;
+    }
+    encoder.encodeSequenceSize(environment.elements.size());
+    for (size_t index = 0; index < environment.elements.size(); ++index) {
+      encoder.encodeUint8(static_cast<uint8_t>(environment.modes[index]));
+      if (!encodeOperand(encoder, environment.elements[index], module, identities, semanticTypes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value.kind() == MirRvalueKind::TakeClosureEnvironment) {
+    const auto& environment = value.takeClosureEnvironmentValue();
+    return encodePlace(encoder, environment.source, identities, semanticTypes) &&
+           encodeType(encoder, environment.resultType, semanticTypes);
+  }
   const auto& aggregate = value.nominalAggregateValue();
   if (!encodeDefinition(encoder, aggregate.definition, identities) ||
       !encodeType(encoder, aggregate.type, semanticTypes)) {
@@ -297,6 +318,10 @@ bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& 
     ZC_IF_SOME(temporary, call.effect.activatedMutableReceiver()) {
       if (!temporary.isValid()) return false;
       encoder.encodeUint32(temporary.ordinal());
+    }
+    ZC_IF_SOME(environment, call.effect.consumedClosureEnvironment()) {
+      if (!environment.isValid()) return false;
+      encoder.encodeUint32(environment.ordinal());
     }
     encoder.encodeSequenceSize(call.arguments.size());
     for (const auto& argument : call.arguments) {

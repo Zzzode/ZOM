@@ -1,5 +1,6 @@
 add_ztest_unit_test(body-body-checker-test body/body-checker-test.cc LIBRARIES driver)
 add_ztest_unit_test(body-borrows-test body/body-borrows-test.cc LIBRARIES driver)
+add_ztest_unit_test(body-closures-test body/body-closures-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   body-control-flow-admission-test body/control-flow-admission-test.cc
   LIBRARIES driver)

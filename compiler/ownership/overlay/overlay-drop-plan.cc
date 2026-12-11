@@ -306,16 +306,48 @@ struct ProjectionQueryNode final {
   zc::Vector<ProjectionQueryNode> children;
 };
 
+zc::Vector<mir::MirProjection> storedFieldProjections(const EventOverlayInput& input,
+                                                      identity::SemanticTypeId typeId,
+                                                      bool expandTuples) {
+  zc::Vector<mir::MirProjection> projections;
+  if (expandTuples) {
+    const auto lookup = input.body.semanticTypes.get(typeId);
+    if (lookup.is<type::SemanticTypeLookup>()) {
+      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+      if (data.is<type::semantic::TupleTypeData>()) {
+        const auto& tuple = data.get<type::semantic::TupleTypeData>();
+        for (uint32_t index = 0; index < tuple.elements.size(); ++index) {
+          projections.add(
+              mir::MirProjection::positionalField(index, typeId, tuple.elements[index]));
+        }
+        return projections;
+      }
+    }
+  }
+  ZC_IF_SOME(fields, enumerateStoredFields(input, typeId)) {
+    for (const auto& field : fields) {
+      projections.add(mir::MirProjection::field(field.field, typeId, field.type));
+    }
+  }
+  return projections;
+}
+
+mir::MirPlace projectChild(const mir::MirPlace& place, mir::MirProjection&& projection) {
+  zc::Vector<mir::MirProjection> projections;
+  for (const auto& parent : place.projections()) { projections.add(parent.clone()); }
+  const auto type = projection.resultType();
+  projections.add(zc::mv(projection));
+  return mir::MirPlace(place.local(), place.rootType(), zc::mv(projections), type);
+}
+
 /// \brief Phase one: query Copy and Linear at one place and recursively discover descendants.
 zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& markerUses,
                                                       checker::marker::MarkerProofEngine& proofs,
                                                       const EventOverlayInput& input,
                                                       const MirEventKey& initialization,
                                                       mir::MirPlace&& place, identity::DefId copy,
-                                                      identity::DefId linear) {
+                                                      identity::DefId linear, bool expandTuples) {
   const auto valueType = place.resultType();
-  const auto local = place.local();
-  const auto rootType = place.rootType();
   auto copyDecision = markerDecision(proofs, copy, valueType);
   if (copyDecision == zc::none) return zc::none;
   auto linearDecision = markerDecision(proofs, linear, valueType);
@@ -337,18 +369,12 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
   auto directDeinitializer = directDeinitializerForType(input, valueType);
   zc::Vector<ProjectionQueryNode> children;
   if (directDeinitializer == zc::none) {
-    auto fields = enumerateStoredFields(input, valueType);
-    ZC_IF_SOME(fieldList, fields) {
-      for (const auto& field : fieldList) {
-        zc::Vector<mir::MirProjection> projections;
-        for (const auto& proj : place.projections()) { projections.add(proj.clone()); }
-        projections.add(mir::MirProjection::field(field.field, valueType, field.type));
-        mir::MirPlace childPlace(local, rootType, zc::mv(projections), field.type);
-        auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
-                                            zc::mv(childPlace), copy, linear);
-        if (child == zc::none) return zc::none;
-        ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
-      }
+    for (auto& projection : storedFieldProjections(input, valueType, expandTuples)) {
+      auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
+                                          projectChild(place, zc::mv(projection)), copy, linear,
+                                          expandTuples);
+      if (child == zc::none) return zc::none;
+      ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
     }
   }
   return ProjectionQueryNode{zc::mv(place),
@@ -487,8 +513,8 @@ bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<Marker
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
                            const mir::MirPlace& root, const MarkerUse& copyUse,
-                           const MarkerUse& linearUse, identity::DefId copy,
-                           identity::DefId linear) {
+                           const MarkerUse& linearUse, identity::DefId copy, identity::DefId linear,
+                           bool expandTuples) {
   // Capture root decisions before descendant discovery appends to markerUses and invalidates refs.
   const bool copyPositive = copyUse.decision.is<MarkerDecisionPositive>();
   const bool linearPositive = linearUse.decision.is<MarkerDecisionPositive>();
@@ -497,18 +523,12 @@ bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<Marker
   auto directDeinitializer = directDeinitializerForType(input, root.resultType());
   zc::Vector<ProjectionQueryNode> children;
   if (directDeinitializer == zc::none) {
-    auto fields = enumerateStoredFields(input, root.resultType());
-    ZC_IF_SOME(fieldList, fields) {
-      for (const auto& field : fieldList) {
-        zc::Vector<mir::MirProjection> projections;
-        for (const auto& proj : root.projections()) { projections.add(proj.clone()); }
-        projections.add(mir::MirProjection::field(field.field, root.resultType(), field.type));
-        mir::MirPlace childPlace(root.local(), root.rootType(), zc::mv(projections), field.type);
-        auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
-                                            zc::mv(childPlace), copy, linear);
-        if (child == zc::none) return false;
-        ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
-      }
+    for (auto& projection : storedFieldProjections(input, root.resultType(), expandTuples)) {
+      auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
+                                          projectChild(root, zc::mv(projection)), copy, linear,
+                                          expandTuples);
+      if (child == zc::none) return false;
+      ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
     }
   }
   ProjectionQueryNode rootNode{

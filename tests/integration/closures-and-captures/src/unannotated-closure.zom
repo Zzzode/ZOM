@@ -1,0 +1,4 @@
+fn entry() -> i32 {
+  let produce = () => 1;
+  return 0;
+}

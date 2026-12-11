@@ -16,6 +16,8 @@
 
 #include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ownership/aggregate-events.h"
+#include "compiler/ownership/facts/capture-detail.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -328,6 +330,7 @@ bool beforeInFunction(const mir::MirFunction& function, const MirEventKey& left,
 zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
                                             const mir::MirPlace& destination) {
   zc::Maybe<MirEventKey> lastUse;
+  zc::Vector<mir::MirLocalId> environments;
   auto consider = [&](const MirEventKey& event) {
     ZC_IF_SOME(current, lastUse) {
       if (beforeInFunction(function, current, event)) { lastUse = event; }
@@ -347,6 +350,17 @@ zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
               operand.place().local() == destination.local()) {
             consider(MirEventKey{
                 MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 0});
+          }
+        } else if (assignment.value.kind() == mir::MirRvalueKind::ClosureEnvironment) {
+          for (const auto& element : assignment.value.closureEnvironmentValue().elements) {
+            if (element.kind() == mir::MirOperandKind::Constant ||
+                element.place().local() != destination.local()) {
+              continue;
+            }
+            environments.add(assignment.destination.local());
+            consider(MirEventKey{
+                MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)},
+                aggregate_detail::assignmentCommitOrdinal(assignment.value)});
           }
         }
       }
@@ -436,6 +450,16 @@ zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
            discriminant.kind() == mir::MirOperandKind::Move) &&
           discriminant.place().local() == destination.local()) {
         consider(MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+      }
+    }
+  }
+  if (!environments.empty()) {
+    for (const auto& block : function.blocks) {
+      ZC_IF_SOME(borrow, capture_detail::callEnvironmentBorrow(function, block)) {
+        if (environments.contains(borrow.value.source.local())) {
+          consider(
+              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0});
+        }
       }
     }
   }

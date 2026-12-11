@@ -159,7 +159,7 @@ private:
       }
       case TypeDataTag::Tuple: {
         const auto& values = data.get<TupleTypeData>().elements;
-        return values.size() >= 2 ? encodeTypes(output, values.asPtr()) : rejectClosedValue();
+        return !values.empty() ? encodeTypes(output, values.asPtr()) : rejectClosedValue();
       }
       case TypeDataTag::Object:
         return encodeObject(output, data.get<ObjectTypeData>());

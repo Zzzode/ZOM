@@ -283,11 +283,23 @@ ZC_TEST("SemanticTypeKey.FixedArrayKeyIncludesLength") {
   ZC_EXPECT(stored10.key().bytes() != stored20.key().bytes());
 }
 
-ZC_TEST("SemanticTypeKey.RejectsTupleWithOneElement") {
+ZC_TEST("SemanticTypeKey.CanonicalizesOneElementTupleAsAnAggregate") {
   SemanticTypeStoreFixture fixture;
   auto i32 = internType(fixture.store(), TypeData(PrimitiveTypeData{PrimitiveKind::I32}));
   zc::Vector<identity::SemanticTypeId> elements;
   elements.add(i32);
+  const auto tuple = internType(fixture.store(), TypeData(TupleTypeData{zc::mv(elements)}));
+  ZC_EXPECT(tuple != i32);
+  auto view = fixture.store().get(tuple);
+  ZC_REQUIRE(view.is<type::SemanticTypeLookup>());
+  const auto& members = view.get<type::SemanticTypeLookup>().data().get<TupleTypeData>().elements;
+  ZC_REQUIRE(members.size() == 1);
+  ZC_EXPECT(members[0] == i32);
+}
+
+ZC_TEST("SemanticTypeKey.RejectsEmptyTuple") {
+  SemanticTypeStoreFixture fixture;
+  zc::Vector<identity::SemanticTypeId> elements;
   auto result = fixture.store().canonicalizeClosed(TypeData(TupleTypeData{zc::mv(elements)}));
   ZC_REQUIRE(result.is<identity::IdentityInvariant>());
   const auto& invariant = result.get<identity::IdentityInvariant>();

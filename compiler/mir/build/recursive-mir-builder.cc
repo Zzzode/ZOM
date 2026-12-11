@@ -71,6 +71,7 @@ RecursiveMirResult FunctionBuilder::build() {
   const auto body = module.blocks(declaration.body);
   const auto owner = identities.definition(declaration.definition);
   if (body == zc::none || owner == zc::none) return InvalidHirInput{};
+  closureBody = ZC_ASSERT_NONNULL(owner).record().kind() == identity::DefinitionKind::Closure;
   scope = ctx.pushRootScope(declaration.sourceSpan);
 
   const auto declareParameter = [&](const hir::HirParameter& source) {
@@ -82,6 +83,7 @@ RecursiveMirResult FunctionBuilder::build() {
   for (const auto& param : declaration.parameters) { declareParameter(param); }
 
   ctx.selectBlock(ctx.reserveBlock(scope));
+  if (!enterClosureEnvironment()) return failure();
   if (!statementList(ZC_ASSERT_NONNULL(body).statements)) return failure();
   if (fallsThrough) {
     const auto resultType = typeData(declaration.resultType);
@@ -166,6 +168,8 @@ bool FunctionBuilder::statement(HirNodeId node) {
   switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
     case HirNodeKind::LocalBinding:
       return binding(ZC_ASSERT_NONNULL(module.locals(node)));
+    case HirNodeKind::PlaceWrite:
+      return placeWrite(ZC_ASSERT_NONNULL(module.placeWrites(node)));
     case HirNodeKind::LocalWrite: {
       const auto& write = ZC_ASSERT_NONNULL(module.localWrites(node));
       const auto found = locals.find(write.local.ordinal());
@@ -298,8 +302,9 @@ bool FunctionBuilder::binding(const hir::HirLocalBinding& binding) {
     prepareRepeatedDestination(target, binding.sourceSpan);
   }
   if (!fallsThrough) return true;
-  locals.upsert(binding.local.ordinal(), Local{target.local(), binding.type});
-  if (!lexicalLocals.empty()) lexicalLocals.back().add(Local{target.local(), binding.type});
+  const Local local{target.local(), binding.type, false, binding.moveCaptured};
+  locals.upsert(binding.local.ordinal(), local);
+  if (!lexicalLocals.empty()) lexicalLocals.back().add(local);
   return true;
 }
 
@@ -342,10 +347,14 @@ bool FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
     const auto& declared = lexicalLocals[scopeDepth - 1];
     for (size_t index = declared.size(); index != 0; --index) {
       const auto& local = declared[index - 1];
+      if (closureEnvironmentLocals.contains(local.id.ordinal())) {
+        ctx.appendStatement(MirStatement::storageDead(local.id, source));
+        continue;
+      }
       const auto data = typeData(local.type);
       const bool reference =
           data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::ReferenceTypeData>();
-      if (!local.patternBinding && !reference &&
+      if (!local.patternBinding && !reference && !local.moveCaptured &&
           !proofs.prove(copyMarker, local.type).is<checker::marker::MarkerProofPositive>()) {
         return unsupported(source);
       }
@@ -620,6 +629,9 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::ArrayAggregate:
       return arrayAggregate(ZC_ASSERT_NONNULL(module.arrayAggregates(node)), zc::mv(destination),
                             initialization, span);
+    case HirNodeKind::ClosureEnvironment:
+      return closureEnvironment(ZC_ASSERT_NONNULL(module.closureEnvironments(node)),
+                                zc::mv(destination), initialization);
     case HirNodeKind::MatchExpression: {
       const auto& value = ZC_ASSERT_NONNULL(module.matchExpressions(node));
       return lowerMatch(value.scrutinee, value.scrutineeType, value.arms.asPtr(), value.defaultArm,
@@ -695,6 +707,7 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
       return true;
     }
     case HirNodeKind::DirectCall:
+    case HirNodeKind::ClosureCall:
     case HirNodeKind::FunctionValueCall:
     case HirNodeKind::ReceiverCall: {
       if (initialization == MirInitializationKind::Overwrite ||
@@ -711,6 +724,7 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
         return true;
       }
       ZC_IF_SOME(call, module.calls(node)) { return directCall(call, zc::mv(destination)); }
+      ZC_IF_SOME(call, module.closureCalls(node)) { return closureCall(call, zc::mv(destination)); }
       ZC_IF_SOME(call, module.functionValueCalls(node)) {
         return functionValueCall(call, zc::mv(destination));
       }

@@ -335,7 +335,7 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
     case TypeDataTag::FixedArray: {
       const auto& array = data.get<FixedArrayTypeData>();
       if (array.length == 0) { return layouts.intern({}); }
-      if (array.length > kMaxAggregateFields) { return zc::none; }
+      if (array.length > kMaxNativeFixedArrayLength) { return zc::none; }
       zc::Vector<Field> fields;
       for (uint64_t i = 0; i < array.length; ++i) { fields.add(Field{{}, array.element}); }
       return aggregateCarrier(fields.asPtr(), false);
@@ -682,6 +682,7 @@ void ModuleLowerer::markReferenced(DefId id) {
 }
 
 void ModuleLowerer::markReferences() {
+  for (const auto& drop : metadata.closureDrops) markReferenced(drop.deinitializer);
   zc::HashMap<PrincipalKey, zc::Vector<PrincipalKey>> upcastInputs;
   for (const auto& callable : callables) {
     for (const auto& block : callable.body.blocks) {

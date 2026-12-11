@@ -240,10 +240,7 @@ Terminator Terminator::returnLocal(uint32_t localOrdinal) noexcept {
 zc::Maybe<Terminator> Terminator::callFunction(uint32_t calleeIndex, uint32_t destinationOrdinal,
                                                zc::Vector<Operand>&& arguments,
                                                LirBlockId normalTarget) noexcept {
-  // The argument vector stays within the call cap; an over-cap vector is not a
-  // representable call. The factory enforces the cap itself so no caller can
-  // construct an unbounded call. An empty vector is a valid zero-argument call.
-  if (arguments.size() > kMaxCallArguments) { return zc::none; }
+  if (arguments.size() > UINT32_MAX) { return zc::none; }
   return Terminator(Call{CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
                          calleeIndex, true});
 }
@@ -258,9 +255,7 @@ zc::Maybe<Terminator> Terminator::returnAggregate(zc::Vector<IntegerConstant>&& 
 zc::Maybe<Terminator> Terminator::callVoidFunction(uint32_t calleeIndex,
                                                    zc::Vector<Operand>&& arguments,
                                                    LirBlockId normalTarget) noexcept {
-  // A discarded unit call obeys the same argument cap but carries no result
-  // destination.
-  if (arguments.size() > kMaxCallArguments) { return zc::none; }
+  if (arguments.size() > UINT32_MAX) { return zc::none; }
   return Terminator(
       Call{CallSite{0, normalTarget, arguments.releaseAsArray()}, calleeIndex, false});
 }
@@ -275,7 +270,7 @@ zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
                                                ValueType returnCarrier,
                                                zc::Vector<ValueType>&& parameterCarriers,
                                                LirBlockId normalTarget) noexcept {
-  if (arguments.size() > kMaxCallArguments) { return zc::none; }
+  if (arguments.size() > UINT32_MAX) { return zc::none; }
   return Terminator(IndirectCall{
       CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
       CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, functionPointerOrdinal});
@@ -284,7 +279,7 @@ zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
 zc::Maybe<Terminator> Terminator::externCall(uint32_t symbolOrdinal, uint32_t destinationOrdinal,
                                              zc::Vector<Operand>&& arguments,
                                              LirBlockId normalTarget) noexcept {
-  if (arguments.size() > kMaxCallArguments) { return zc::none; }
+  if (arguments.size() > kMaxExternCallArguments) { return zc::none; }
   return Terminator(ExternCall{
       CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()}, symbolOrdinal});
 }

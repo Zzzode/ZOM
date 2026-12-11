@@ -320,16 +320,6 @@ struct UnsupportedArrayLiteral final {};
 using ArrayLiteralBuildResult = zc::OneOf<ArrayLiteralShape, ArrayLiteralElementMismatch,
                                           ArrayLiteralLengthMismatch, UnsupportedArrayLiteral>;
 
-struct ReadIndexShape final {
-  checked::PlaceRoot root;
-  bool writing;
-  ast::NodeId baseNode;
-  identity::SemanticTypeId collectionType;
-  ast::NodeId indexNode;
-  identity::SemanticTypeId indexType;
-  identity::SemanticTypeId elementType;
-};
-
 /// \brief Shape of a primitive binary operation between two same-typed scalar
 /// operands.
 ///
@@ -426,14 +416,6 @@ struct GenericCallAdmission final {
 struct ClosureValueShape final {
   identity::DefId closure;
   identity::SemanticTypeId functionType;
-};
-
-/// \brief The single admitted RFC 0058 B1 capture: one inferred, by-value Copy
-/// scalar owner local read by a block-body function-expression closure.
-struct AdmittedScalarCapture final {
-  binder::OwnerLocalBindingId binding;
-  ast::NodeId referenceNode;
-  identity::SemanticTypeId type;
 };
 
 struct ConcreteMethodCallShape final {
@@ -602,6 +584,9 @@ zc::Maybe<ast::NodeId> ownerLocalInitializer(const CheckerBoundModuleView& bound
 
 bool isStaticLengthMember(const CheckerBoundModuleView& boundModule, ast::NodeId node);
 
+zc::Maybe<identity::SemanticTypeId> ownerLocalBindingType(
+    const BodyCheckingInput& input, binder::OwnerLocalBindingId binding,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
@@ -690,6 +675,8 @@ zc::Maybe<identity::ImplId> selectDynEraseImpl(
     const BodyCheckingInput& input, identity::SemanticTypeId concrete,
     const type::semantic::ExistentialTypeData& existential);
 
+bool isMutableOwnerLocalBinding(const CheckerBoundModuleView& boundModule,
+                                binder::OwnerLocalBindingId binding);
 bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference);
 
 // A plain local write to a mutable owner local: the structural shape plus the
@@ -835,14 +822,14 @@ StructLiteralBuildResult buildStructLiteral(
 /// is not a tuple literal, any element is not a scalar literal, or an element
 /// type fact is missing.
 
+zc::Maybe<identity::SemanticTypeId> callableParameterBindingType(
+    const BodyCheckingInput& input, identity::CallableParameterId parameter);
 zc::Maybe<identity::SemanticTypeId> callableParameterReferenceType(const BodyCheckingInput& input,
                                                                    ast::NodeId node);
 
 bool isUpdateOperand(const ast::Tree& tree, ast::NodeId node);
 bool isIndexAssignmentTarget(const ast::Tree& tree, ast::NodeId node);
-
-zc::Maybe<ReadIndexShape> readIndexShape(const BodyCheckingInput& input, ast::NodeId node,
-                                         zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
+bool isProjectionBase(const ast::Tree& tree, ast::NodeId node);
 
 zc::Maybe<checked::MarkerEvidence> copyEvidence(const BodyCheckingInput& input,
                                                 identity::SemanticTypeId subject);
@@ -986,39 +973,17 @@ zc::Maybe<PrimitiveUnaryOperationShape> primitiveUnaryOperationShape(
 zc::Maybe<const signature::CallableSignature&> sameModuleCallable(const BodyCheckingInput& input,
                                                                   identity::DefId callee);
 
-/// \brief Classifies the flagged RFC 0058 B1/B2 capturing closure.
-///
-/// Returns the ordered (owner-local declaration preorder) inferred by-value
-/// Copy scalar captures for a block-body `fn` expression in one of two
-/// admitted shapes:
-///
-/// 1. Zero declared parameters. The sole body statement returns one captured
-///    identifier (`return a;`) or one integer-arithmetic binary whose two
-///    leaves are captured identifiers (`return a + b;`, `a + a` admitted with
-///    one capture).
-/// 2. One declared by-value i32 parameter. The sole body statement returns one
-///    integer-arithmetic binary whose leaves are the closure's own declared
-///    parameter and one captured identifier in either order (`return n + a;`);
-///    exactly one capture is published.
-///
-/// Every other capture shape (two or more declared parameters, a parameter
-/// capture mixed into a zero-parameter closure, the paren-arrow spelling, three
-/// or more captures, captured references, moves, mutation, comparisons,
-/// nested/non-identifier operands, explicit `use []`, mismatched result type)
-/// returns none so the caller keeps the ZOM4099 capability drain.
-zc::Maybe<zc::Vector<AdmittedScalarCapture>> admittedScalarCaptureSet(
-    const BodyCheckingInput& input, const binder::AnonymousOwnerLocalKey& closureKey,
-    ast::NodeId closureNode);
+/// \brief Enumerate canonical captures needed by each closure environment.
+zc::Vector<checked::CaptureFactRequirement> closureCaptureRequirements(
+    const CheckerBoundModuleView& boundModule);
 
-/// \brief Resolves a non-capturing closure literal to its anonymous closure
-/// definition and structural function type.
-///
-/// RFC 0057 slice 1 admits a lambda only when it is fully annotated, has no
-/// `raises` clause and no generic parameters, and captures nothing: the body
-/// inventory lists no capture requirement for the closure key the binder
-/// attached at this lambda node. The anonymous-entity inventory maps the
-/// lambda node to that key, and the definition inventory maps the node to the
-/// closure DefId whose published signature supplies the function type.
+/// \brief Resolve a closure literal or an immutable local alias to its closure syntax.
+zc::Maybe<ast::NodeId> closureInitializer(const BodyCheckingInput& input, ast::NodeId valueNode);
+
+/// \brief Return the closest closure enclosing a body node.
+zc::Maybe<identity::DefId> enclosingClosure(const BodyCheckingInput& input, ast::NodeId node);
+
+/// \brief Resolve a fully annotated closure and its structural function type.
 zc::Maybe<ClosureValueShape> closureValueShape(const BodyCheckingInput& input, ast::NodeId node);
 
 zc::Maybe<DirectCallableShape> directCallableShape(const BodyCheckingInput& input,
@@ -1564,6 +1529,7 @@ private:
   CheckOutcome checkDereferencedField(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome rejectImmutablePlace(const BodyProductionSite& site, ast::NodeId place);
   CheckOutcome checkArrayElementWrite(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkProjectedField(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkOwnerLocalFieldReference(const BodyProductionSite& site,
                                              TypeHint& producedType);
   CheckOutcome checkOwnerLocalMethodReference(const BodyProductionSite& site,
@@ -1583,6 +1549,12 @@ private:
   CheckOutcome checkErrorOperator(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantConstruction(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome rejectClosureArity(const BodyProductionSite& site,
+                                  const DirectCallableShape& callable,
+                                  zc::ArrayPtr<const ast::NodeId> arguments);
+  CheckOutcome checkClosureUses();
+  CheckOutcome checkCaptureMutations();
+  CheckOutcome buildClosureCaptures();
   CheckOutcome checkClosureValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkScopeValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkUnsupported(const BodyProductionSite& site, TypeHint& producedType);

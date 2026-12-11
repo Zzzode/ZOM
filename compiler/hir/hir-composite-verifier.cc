@@ -33,7 +33,8 @@ zc::Maybe<uint32_t> verifyHirCompositeSignatures(
     if (signature == zc::none || function == zc::none) return address.node.ordinal();
     const auto& record = ZC_ASSERT_NONNULL(signature);
     const auto& payload = record.payload.variant();
-    if (record.definitionKind != identity::DefinitionKind::Function ||
+    if ((record.definitionKind != identity::DefinitionKind::Function &&
+         record.definitionKind != identity::DefinitionKind::Closure) ||
         !payload.is<checker::signature::CallableSignature>() ||
         !functionValueMatches(ZC_ASSERT_NONNULL(function),
                               payload.get<checker::signature::CallableSignature>())) {

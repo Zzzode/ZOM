@@ -31,7 +31,17 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
       return ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
                                                input.semanticTypes, node,
                                                &input.importedSignatures);
+    case ast::SyntaxKind::LambdaExpression:
+      if (node == ast::NodeId(syntax.payload.words[ast::kLambdaExpressionExprBodyWord])) {
+        ZC_IF_SOME(definition, input.boundModule.definitions().closureDefinitionAt(parent)) {
+          return callableSuccess(input.signatureFacts, definition);
+        }
+      }
+      break;
     case ast::SyntaxKind::ReturnStmt:
+      ZC_IF_SOME(closure, enclosingClosure(input, node)) {
+        return callableSuccess(input.signatureFacts, closure);
+      }
       ZC_IF_SOME(owner, returnValueOwner(input.boundModule, node)) {
         return callableSuccess(input.signatureFacts, owner);
       }
@@ -782,17 +792,6 @@ CheckOutcome BodyCheckingContext::checkConditionalExpression(const BodyProductio
     if (data.is<type::semantic::ReferenceTypeData>()) return rejectUnsupported(site);
   }
   producedType = then;
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkClosureValue(const BodyProductionSite& site,
-                                                    TypeHint& producedType) {
-  // RFC 0057 slice 1: a non-capturing annotated closure literal produces
-  // its structural function type. A generic/raising/capturing lambda
-  // fails the shape and drains as a capability.
-  auto shape = closureValueShape(input, site.node);
-  if (shape == zc::none) { return rejectUnsupported(site); }
-  ZC_IF_SOME(value, shape) { producedType = value.functionType; }
   return {};
 }
 

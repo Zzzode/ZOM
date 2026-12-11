@@ -116,9 +116,6 @@ struct BodyCheckingInput final {
   /// user `spawn` keyword to the core task_spawn intrinsic without a
   /// user-visible name. Null in focused tests that construct the input directly.
   const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
-  /// \brief RFC 0058 flagged single-Copy-scalar capture gate. Session-scoped
-  /// and never canonicalized; when false every capture requirement drains.
-  bool experimentalCaptures = false;
 };
 
 struct BodyTypeAnnotationsRejected final {

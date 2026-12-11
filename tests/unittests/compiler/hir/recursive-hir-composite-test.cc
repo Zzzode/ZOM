@@ -614,5 +614,205 @@ fn measure(reading: Reading, allow: bool) -> i32 {
   verify(Mutation::WrongFieldType);
 }
 
+ZC_TEST("HIR gives a returned four-parameter closure its structural code pointer type") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn make() -> fn(i32, i32, i32, i32) -> i32 {
+  return fn(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    mut sum: i32 = a + b;
+    if (c > 0) { sum += c; }
+    return sum + d;
+  };
+}
+fn apply(callable: fn(i32, i32, i32, i32) -> i32) -> i32 {
+  return callable(1, 2, 3, 4);
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functionAddresses().size() == 1);
+  ZC_REQUIRE(module.functionValueCalls().size() == 1);
+  ZC_EXPECT(module.closureEnvironments().size() == 0);
+  const auto& address = module.functionAddresses()[0];
+  const auto& call = module.functionValueCalls()[0];
+  ZC_EXPECT(call.functionType == address.functionType);
+  ZC_EXPECT(call.arguments.size() == 4);
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  const auto& signature = ZC_REQUIRE_NONNULL(
+      detail::hirType<type::semantic::FunctionTypeData>(types, address.functionType));
+  ZC_EXPECT(signature.parameters.size() == 4);
+  bool found = false;
+  for (const auto& function : module.functions()) {
+    if (function.definition == address.function) {
+      found = true;
+      ZC_EXPECT(function.parameters.size() == 4);
+      ZC_EXPECT(function.resultType == signature.success);
+    }
+  }
+  ZC_EXPECT(found);
+  ZC_EXPECT(module.ifStatements().size() == 1);
+}
+
+ZC_TEST(
+    "HIR verifies ordered Copy and mutable capture fields and the leading environment parameter") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn run(seed: i32) -> i32 {
+  let bump: i32 = 2;
+  mut value: i32 = 0;
+  let update = fn(delta: i32) -> i32 {
+    value += delta + bump + seed;
+    return value;
+  };
+  let first: i32 = update(4);
+  return first + update(5);
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.closureEnvironments().size() == 1);
+  ZC_REQUIRE(module.closureCalls().size() == 2);
+  ZC_REQUIRE(module.placeWrites().size() == 1);
+  const auto& environment = module.closureEnvironments()[0];
+  ZC_REQUIRE(environment.captures.size() == 3);
+  using checker::checked::CaptureMode;
+  ZC_EXPECT(environment.captures[0].mode == CaptureMode::Copy);
+  ZC_EXPECT(environment.captures[1].mode == CaptureMode::Copy);
+  ZC_EXPECT(environment.captures[2].mode == CaptureMode::MutableReference);
+  ZC_EXPECT(module.parameterReferences(environment.captures[0].place) != zc::none);
+  ZC_EXPECT(module.localReferences(environment.captures[1].place) != zc::none);
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  const auto& reference = ZC_REQUIRE_NONNULL(
+      detail::hirType<type::semantic::ReferenceTypeData>(types, environment.captures[2].fieldType));
+  ZC_EXPECT(reference.referent == environment.captures[2].type);
+  ZC_EXPECT(reference.mutability == type::semantic::Mutability::Mutable);
+  const auto& write = module.placeWrites()[0];
+  const auto& rhs = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(write.value));
+  const auto& dereferenced = ZC_REQUIRE_NONNULL(module.dereferences(write.place));
+  const auto& field = ZC_REQUIRE_NONNULL(module.tupleProjections(dereferenced.operand));
+  ZC_EXPECT(rhs.left == write.place);
+  ZC_EXPECT(field.index == 2);
+  ZC_EXPECT(field.tupleType == environment.type);
+  for (const auto& call : module.closureCalls()) {
+    ZC_EXPECT(call.closure == environment.closure);
+    ZC_EXPECT(call.environmentType == environment.type);
+    ZC_EXPECT(!call.consumesEnvironment);
+  }
+  auto dump = module.dump();
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("closure-environment h"_zc));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("closure-call h"_zc));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(dump).contains("place-write h"_zc));
+
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& repository = ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository());
+  const auto& checked = ZC_REQUIRE_NONNULL(repository.lookup(module.checkedEvidenceLease()));
+  const auto signatures = session.getVerifiedSignatureFacts()[0].signatures();
+  for (const auto& function : module.functions()) {
+    if (function.definition != environment.closure) continue;
+    ZC_REQUIRE(function.parameters.size() == 2);
+    detail::HirNodeTable malformed;
+    const auto declaration = malformed.allocateNode();
+    const auto construction = malformed.allocateNode();
+    zc::Vector<HirParameter> parameters;
+    for (const auto& parameter : function.parameters) {
+      parameters.add(HirParameter{parameter.key.clone(), parameter.type, parameter.sourceSpan});
+    }
+    malformed.add(HirFunctionDeclaration{declaration,
+                                         function.definition,
+                                         function.resultType,
+                                         zc::mv(parameters),
+                                         zc::none,
+                                         function.visibility.clone(),
+                                         function.linkage,
+                                         function.sourceSpan,
+                                         {},
+                                         zc::none});
+    auto captures = zc::heapArray(environment.captures.asPtr());
+    captures[2].mode = CaptureMode::SharedReference;
+    malformed.add(HirClosureEnvironmentExpression{
+        construction, environment.closure, environment.type,
+        zc::Vector<HirClosureCapture>(zc::mv(captures)), environment.sourceSpan});
+    const auto rejected = detail::verifyHirClosureAuthority(malformed, checked, bound.definitions(),
+                                                            signatures, types);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == construction.ordinal());
+  }
+}
+
+ZC_TEST("HIR keeps the checked destructor write for a moved closure field") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn consume(parcel: Parcel) -> i32 { return parcel.value; }
+fn entry() -> i32 {
+  let packet = Parcel { value: 42 };
+  let deliver = () -> i32 => consume(packet);
+  return deliver();
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.closureEnvironments().size() == 1);
+  const auto& environment = module.closureEnvironments()[0];
+  ZC_REQUIRE(environment.captures.size() == 1);
+  ZC_EXPECT(environment.captures[0].mode == checker::checked::CaptureMode::Move);
+  size_t moveCapturedBindings = 0;
+  for (const auto& local : module.locals()) {
+    if (local.moveCaptured) {
+      ++moveCapturedBindings;
+      ZC_EXPECT(local.type == environment.captures[0].type);
+    }
+  }
+  ZC_EXPECT(moveCapturedBindings == 1);
+  ZC_REQUIRE(module.parameterFieldWrites().size() == 1);
+  const auto& write = module.parameterFieldWrites()[0];
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  bool destructor = false;
+  bool closure = false;
+  for (const auto& function : module.functions()) {
+    if (function.definition == environment.closure) {
+      closure = true;
+      ZC_EXPECT(function.ownedClosureEnvironment == environment.type);
+    }
+    ZC_IF_SOME(receiver, function.receiver) {
+      destructor = true;
+      const auto& receiverType = ZC_REQUIRE_NONNULL(
+          detail::hirType<type::semantic::ReferenceTypeData>(types, receiver.type));
+      ZC_EXPECT(receiverType.mutability == type::semantic::Mutability::Mutable);
+      ZC_EXPECT(receiverType.referent == environment.captures[0].type);
+      ZC_EXPECT(write.parameter == receiver.key);
+    }
+  }
+  ZC_EXPECT(closure);
+  ZC_EXPECT(destructor);
+}
+
+ZC_TEST("HIR forwards a transitive Copy capture into a nested expression closure") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn run(seed: i32) -> i32 {
+  let outer = fn(delta: i32) -> i32 {
+    let offset: i32 = delta + 1;
+    let inner = (step: i32) -> i32 => seed + offset + step;
+    return inner(1);
+  };
+  return outer(2);
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.closureEnvironments().size() == 2);
+  ZC_REQUIRE(module.closureCalls().size() == 2);
+  bool forwarded = false;
+  for (const auto& environment : module.closureEnvironments()) {
+    if (environment.captures.size() != 2) continue;
+    forwarded = true;
+    const auto& inherited =
+        ZC_REQUIRE_NONNULL(module.tupleProjections(environment.captures[0].place));
+    ZC_EXPECT(inherited.index == 0);
+    ZC_EXPECT(module.dereferences(inherited.object) != zc::none);
+    ZC_EXPECT(module.localReferences(environment.captures[1].place) != zc::none);
+  }
+  ZC_EXPECT(forwarded);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::hir

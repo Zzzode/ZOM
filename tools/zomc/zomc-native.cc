@@ -38,6 +38,7 @@
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/mono/instance-set.h"
+#include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #endif
 
 #include "tools/zomc/zomc-internal.h"
@@ -53,6 +54,44 @@ zc::MainBuilder::Validity CompilerMain::emitBinary() {
 }
 
 #if ZOM_ENABLE_LLVM_BACKEND
+namespace {
+
+zc::Vector<lir::ClosureDropAction> nativeClosureDrops(
+    zc::ArrayPtr<const ownership::VerifiedExecutableMir> modules) {
+  using ownership::DropDischargeKind;
+  using ownership::LogicalDropDeclaredAction;
+  using ownership::MirPointKind;
+  zc::Vector<lir::ClosureDropAction> drops;
+  for (const auto& module : modules) {
+    for (const auto& drop : module.discharges()) {
+      if (!drop.nativeClosureDrop || drop.kind != DropDischargeKind::LogicalDrop) continue;
+      const auto& point = drop.event.location.point;
+      auto block = mir::MirBlockId{};
+      zc::Maybe<uint32_t> statement;
+      if (point.kind() == MirPointKind::BeforeStatement) {
+        block = point.beforeStatementValue().block;
+        statement = point.beforeStatementValue().ordinal;
+      } else if (point.kind() == MirPointKind::Exit) {
+        block = point.exitValue().block;
+      } else {
+        ZC_UNREACHABLE;
+      }
+      for (const auto& component : drop.components) {
+        ZC_IF_SOME(action, component.action) {
+          if (!action.is<LogicalDropDeclaredAction>()) continue;
+          drops.add(lir::ClosureDropAction{drop.event.location.owner, block, statement,
+                                           component.place.place,
+                                           action.get<LogicalDropDeclaredAction>().deinitializer,
+                                           drop.mode == ownership::facts::DropPlanMode::Open});
+        }
+      }
+    }
+  }
+  return drops;
+}
+
+}  // namespace
+
 CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto mirModules = session->getOwnershipCheckedMirModules();
   if (mirModules.size() != 1) {
@@ -75,12 +114,13 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto identities = session->materializeCheckerIdentityAuthority();
   zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
   ZC_IF_SOME(authority, identities) { identityView = authority; }
+  const auto closureDrops = nativeClosureDrops(session->getVerifiedExecutableMirModules());
   auto lowered = lir::MirToLirLowering::lowerModule(
       mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
       ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
       lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
-                            session->getFrozenCoherenceView(),
-                            session->getImportedSignatureViews()});
+                            session->getFrozenCoherenceView(), session->getImportedSignatureViews(),
+                            closureDrops.asPtr()});
   if (lowered.is<lir::UnsupportedFeature>()) {
     return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
                                       lowered.get<lir::UnsupportedFeature>().reason, "."));

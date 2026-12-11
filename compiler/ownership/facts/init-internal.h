@@ -28,7 +28,7 @@ MovePathKey rootKey(identity::DefId owner, const mir::MirLocalDeclaration& local
 bool canStartStorage(const MovePathFunction& paths, const MovePathKey& root,
                      const zc::Vector<InitializationPathState>& states);
 bool canEndStorage(const MovePathFunction& paths, const MovePathKey& root,
-                   const zc::Vector<InitializationPathState>& states);
+                   const zc::Vector<InitializationPathState>& states, bool dropsAtExit);
 
 bool isPathWithin(const mir::MirPlace& root, const mir::MirPlace& candidate);
 bool validLocalPlace(const mir::MirFunction& function, const mir::MirPlace& place);

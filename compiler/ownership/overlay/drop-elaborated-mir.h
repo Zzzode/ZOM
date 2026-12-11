@@ -63,6 +63,8 @@ struct DropDischargeRecord final {
   facts::DropPlanMode mode;
   zc::Vector<DropDischargeComponent> components;
   zc::Maybe<facts::LinearConsumption> linearConsume;
+  /// \brief Carries a physical cleanup obligation for native closure lowering.
+  bool nativeClosureDrop = false;
 };
 
 /// \brief Immutable RFC 0007 drop-elaborated MIR capability.

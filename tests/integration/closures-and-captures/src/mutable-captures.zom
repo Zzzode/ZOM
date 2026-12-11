@@ -1,0 +1,19 @@
+struct Counter { mut value: i32, mut values: [i32; 2] }
+
+fn entry() -> i32 {
+  mut total: i32 = 3;
+  mut state = Counter { value: 1, values: [3, 0] };
+  {
+    let update = fn(step: i32) -> i32 {
+      total += step;
+      state.value += total;
+      let index: i32 = step % 2;
+      state.values[index] += step;
+      return state.value;
+    };
+    let first = update(2);
+    let second = update(4);
+    if (first != 6 || second != 15) { return 1; }
+  }
+  return total + state.value + state.values[0] + 9;
+}

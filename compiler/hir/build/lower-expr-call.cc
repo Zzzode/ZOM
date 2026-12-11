@@ -56,32 +56,16 @@ void lowerDirectCallReturnFunction(PendingFunctionDeclaration&& function, HirFnC
 
 void lowerClosureValueCallReturnFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
   auto& shape = function.shape.get<ClosureValueCallReturn>();
-  zc::Vector<ClosureValueCallReturn::CapturedLocal> capturedLocals = zc::mv(shape.capturedLocals);
-  const size_t capturedCount = capturedLocals.size();
   HirLocalBinding originBinding = zc::mv(shape.originBinding);
   HirClosureAddressExpression closureAddress = zc::mv(shape.closureAddress);
   zc::Vector<ClosureValueCallReturn::AliasLocal> aliases = zc::mv(shape.aliases);
   HirLocalReferenceExpression functionReference = zc::mv(shape.functionReference);
   HirIndirectCallExpression call = zc::mv(shape.call);
 
-  // Fixed source-preorder stride: function F, body F+1, then per captured
-  // local one binding and one scalar-literal initializer (2N nodes), then per
-  // pointer slot one binding and one initializer node (origin address or copy
-  // reference), then return, the indirect call's pointer local reference, and
-  // the indirect call. All body nodes except function, body, return, and the
-  // call itself are synthetic: the dedicated verifier branch anchors them to
-  // the source shape directly.
+  // Reserve the function and block, then each pointer binding and its
+  // initializer, followed by the return's pointer reference and call.
   const HirNodeId functionId = ctx.allocNode(function.sourceNode);
   const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
-  struct AllocatedCaptured {
-    HirNodeId bindingId;
-    HirNodeId initializerId;
-  };
-  zc::Vector<AllocatedCaptured> allocatedCaptured;
-  for (size_t index = 0; index < capturedCount; ++index) {
-    allocatedCaptured.add(
-        AllocatedCaptured{ctx.allocNode(ast::NodeId()), ctx.allocNode(ast::NodeId())});
-  }
   const HirNodeId originBindingId = ctx.allocNode(ast::NodeId());
   const HirNodeId originInitializerId = ctx.allocNode(ast::NodeId());
   zc::Vector<HirNodeId> aliasBindingIds;
@@ -98,28 +82,13 @@ void lowerClosureValueCallReturnFunction(PendingFunctionDeclaration&& function, 
                                  zc::mv(function.parameters), zc::none, function.visibility.clone(),
                                  function.linkage, function.declarationSpan, bodyId, zc::none});
   zc::Vector<HirNodeId> statements;
-  for (const auto& allocated : allocatedCaptured) { statements.add(allocated.bindingId); }
   statements.add(originBindingId);
   for (const auto bindingId : aliasBindingIds) { statements.add(bindingId); }
   statements.add(returnId);
   ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
 
-  // Leading captured locals (slots 1..N), each initialized from a scalar
-  // literal and passed by value as an indirect-call environment argument.
-  for (size_t index = 0; index < capturedCount; ++index) {
-    const auto& captured = capturedLocals[index];
-    ctx.add(HirLocalBinding{allocatedCaptured[index].bindingId, hirLocalId(index + 1),
-                            captured.binding.type, allocatedCaptured[index].initializerId,
-                            captured.binding.sourceSpan,
-                            ZC_ASSERT_NONNULL(captured.binding.initializerSpan)});
-    ctx.add(HirScalarLiteralExpression{
-        allocatedCaptured[index].initializerId, captured.binding.type, captured.literal.clone(),
-        HirValueCategory::Value, ZC_ASSERT_NONNULL(captured.binding.initializerSpan)});
-  }
-  // Origin pointer slot (local N+1) is initialized from the closure address.
-  ctx.add(HirLocalBinding{originBindingId, hirLocalId(capturedCount + 1),
-                          closureAddress.functionType, originInitializerId,
-                          originBinding.sourceSpan,
+  ctx.add(HirLocalBinding{originBindingId, hirLocalId(1), closureAddress.functionType,
+                          originInitializerId, originBinding.sourceSpan,
                           ZC_ASSERT_NONNULL(originBinding.initializerSpan)});
   ctx.add(HirClosureAddressExpression{originInitializerId, closureAddress.closure,
                                       closureAddress.functionType, closureAddress.sourceSpan});
@@ -488,55 +457,6 @@ void lowerDirectScalarLocalCallFunction(PendingFunctionDeclaration&& function, H
                           initializerSpan});
   ctx.add(HirScalarLiteralExpression{initializerId, localType, literal.clone(),
                                      HirValueCategory::Value, initializerSpan});
-  ctx.add(HirReturnStatement{returnId, function.resultType, callId, function.returnSpan});
-  ctx.add(HirDirectCallExpression{callId, call.callee, call.calleeType, call.resultType,
-                                  zc::mv(call.arguments), call.substitution, call.witnesses,
-                                  call.sourceSpan});
-}
-
-void lowerCapturingClosureAliasCallFunction(PendingFunctionDeclaration&& function, HirFnCtx& ctx) {
-  auto& shape = function.shape.get<CapturingClosureAliasCallReturn>();
-  HirDirectCallExpression call = zc::mv(shape.call);
-  const size_t captureCount = shape.locals.size();
-
-  // Fixed source-preorder stride: function F, body F+1, then per capture one
-  // local and one scalar-literal initializer (local F+2+2i, initializer
-  // F+3+2i), then return F+2+2N and direct call F+3+2N. The call is the return
-  // value; its N arguments reference locals 1..N inline and allocate no extra
-  // nodes.
-  const HirNodeId functionId = ctx.allocNode(function.sourceNode);
-  const HirNodeId bodyId = ctx.allocNode(function.bodyNode);
-  struct AllocatedCapture {
-    HirNodeId localId;
-    HirNodeId initializerId;
-  };
-  zc::Vector<AllocatedCapture> allocated;
-  zc::Vector<HirNodeId> statements;
-  for (size_t index = 0; index < captureCount; ++index) {
-    const HirNodeId localId = ctx.allocNode(ast::NodeId());
-    const HirNodeId initializerId = ctx.allocNode(ast::NodeId());
-    allocated.add(AllocatedCapture{localId, initializerId});
-    statements.add(localId);
-  }
-  const HirNodeId returnId = ctx.allocNode(function.returnNode);
-  const HirNodeId callId = ctx.allocNode(function.returnValueNode);
-  statements.add(returnId);
-
-  ctx.add(HirFunctionDeclaration{functionId, function.definition, function.resultType,
-                                 zc::mv(function.parameters), zc::none, function.visibility.clone(),
-                                 function.linkage, function.declarationSpan, bodyId, zc::none});
-  ctx.add(HirBlockStatement{bodyId, zc::mv(statements), function.bodySpan});
-  for (size_t index = 0; index < captureCount; ++index) {
-    const auto& captured = shape.locals[index];
-    const identity::SemanticTypeId localType = captured.binding.type;
-    const ir::CompactSpan localSpan = captured.binding.sourceSpan;
-    const ir::CompactSpan initializerSpan = ZC_ASSERT_NONNULL(captured.binding.initializerSpan);
-    ctx.add(HirLocalBinding{allocated[index].localId, hirLocalId(index + 1), localType,
-                            allocated[index].initializerId, localSpan, initializerSpan});
-    ctx.add(HirScalarLiteralExpression{allocated[index].initializerId, localType,
-                                       captured.literal.clone(), HirValueCategory::Value,
-                                       initializerSpan});
-  }
   ctx.add(HirReturnStatement{returnId, function.resultType, callId, function.returnSpan});
   ctx.add(HirDirectCallExpression{callId, call.callee, call.calleeType, call.resultType,
                                   zc::mv(call.arguments), call.substitution, call.witnesses,

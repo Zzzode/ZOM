@@ -122,25 +122,18 @@ ZC_TEST("LIR represents a zero-length array as an interned empty aggregate") {
   ZC_EXPECT(AggregateConstant::from(types, ValueType::unit(), {}) == zc::none);
 }
 
-ZC_TEST("LIR aggregate value type fails closed above the field cap") {
+ZC_TEST("LIR aggregate layout retains all fields of a wide environment") {
   AggregateTypeTable types;
-  zc::Vector<AggregateField> overCap;
-  for (uint32_t i = 0; i <= kMaxAggregateFields; ++i) {
-    overCap.add(AggregateField{zc::heapString("f"), requireInteger(IntegerBitWidth::Bit32)});
+  constexpr size_t captureCount = 96;
+  zc::Vector<AggregateField> environment;
+  for (size_t i = 0; i < captureCount; ++i) {
+    environment.add(AggregateField{zc::str("capture", i), requireInteger(IntegerBitWidth::Bit32)});
   }
-  ZC_EXPECT(overCap.size() == kMaxAggregateFields + 1);
-  ZC_EXPECT(types.intern(zc::mv(overCap)) == zc::none);
-}
-
-ZC_TEST("LIR aggregate value type admits exactly the field cap") {
-  AggregateTypeTable types;
-  zc::Vector<AggregateField> atCap;
-  for (uint32_t i = 0; i < kMaxAggregateFields; ++i) {
-    atCap.add(AggregateField{zc::heapString("f"), requireInteger(IntegerBitWidth::Bit32)});
-  }
-  auto type = types.intern(zc::mv(atCap));
+  auto type = types.intern(zc::mv(environment));
   ZC_REQUIRE(type != zc::none);
-  ZC_EXPECT(types.fields(ZC_REQUIRE_NONNULL(type)).size() == kMaxAggregateFields);
+  const auto fields = types.fields(ZC_REQUIRE_NONNULL(type));
+  ZC_REQUIRE(fields.size() == captureCount);
+  ZC_EXPECT(fields[captureCount - 1].name == "capture95");
 }
 
 ZC_TEST("LIR aggregate value type is distinct from every scalar kind") {

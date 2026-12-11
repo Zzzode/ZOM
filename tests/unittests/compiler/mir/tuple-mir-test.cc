@@ -3,10 +3,77 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/mir/built-mir-internal.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 
 namespace zomlang::compiler::mir {
 namespace {
+
+ZC_TEST("Built MIR transfers a consuming closure environment through its leading pointer") {
+  constexpr auto source = R"zom(
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+fn deliver(parcel: Parcel) -> i32 { return parcel.value; }
+fn run(parcel: Parcel, extra: i32) -> i32 {
+  let closure = (step: i32) -> i32 => deliver(parcel) + extra + step;
+  return closure(2);
+}
+)zom"_zc;
+  const MirPipelineFixture fixture(source);
+  const MirPipelineFixture repeated(source);
+  ZC_EXPECT(fixture.builtMir().revision().digest() == repeated.builtMir().revision().digest());
+  const auto& hir = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(hir.closureEnvironments().size() == 1);
+  const auto closure = hir.closureEnvironments()[0].closure;
+
+  size_t constructions = 0;
+  size_t consumingCalls = 0;
+  size_t transfers = 0;
+  for (const auto& function : fixture.builtMir().functions()) {
+    ZC_EXPECT(detail::verifyClosureBoundaries(function, hir));
+    for (const auto& block : function.blocks) {
+      for (const auto& instruction : block.statements) {
+        if (instruction.kind() != MirStatementKind::Assign) continue;
+        const auto& value = instruction.assignmentValue().value;
+        if (value.kind() == MirRvalueKind::ClosureEnvironment) {
+          ++constructions;
+          ZC_EXPECT(static_cast<uint8_t>(value.kind()) == 0x0c);
+          const auto clone = value.clone();
+          const auto& environment = clone.closureEnvironmentValue();
+          ZC_EXPECT(environment.closure == closure);
+          ZC_REQUIRE(environment.elements.size() == 2);
+          ZC_REQUIRE(environment.modes.size() == 2);
+          ZC_EXPECT(environment.modes[0] == checker::checked::CaptureMode::Move);
+          ZC_EXPECT(environment.modes[1] == checker::checked::CaptureMode::Copy);
+          ZC_EXPECT(environment.elements[0].kind() == MirOperandKind::Move);
+          ZC_EXPECT(environment.elements[1].kind() == MirOperandKind::Copy);
+        } else if (value.kind() == MirRvalueKind::TakeClosureEnvironment) {
+          ++transfers;
+          ZC_EXPECT(static_cast<uint8_t>(value.kind()) == 0x0d);
+          ZC_EXPECT(function.owner == closure);
+          const auto clone = value.clone();
+          const auto& place = clone.takeClosureEnvironmentValue().source;
+          ZC_EXPECT(place.local() == function.locals[0].id);
+          ZC_REQUIRE(place.projections().size() == 1);
+          ZC_EXPECT(place.projections()[0].kind() == MirProjectionKind::Dereference);
+        }
+      }
+      if (block.terminator.kind() != MirTerminatorKind::Call) continue;
+      const auto& call = block.terminator.callValue();
+      if (!call.callee.isSourceFor(closure)) continue;
+      ++consumingCalls;
+      ZC_EXPECT(call.effect.kind() == MirCallEffectKind::ConsumeClosureEnvironment);
+      ZC_EXPECT(call.effect.clone().consumedClosureEnvironment() != zc::none);
+      ZC_REQUIRE(call.arguments.size() == 2);
+      ZC_EXPECT(call.arguments[0].kind() == MirOperandKind::Move);
+      ZC_EXPECT(call.arguments[1].kind() == MirOperandKind::Constant);
+    }
+  }
+  ZC_EXPECT(constructions == 1);
+  ZC_EXPECT(consumingCalls == 1);
+  ZC_EXPECT(transfers == 1);
+}
 
 const MirFunction& findFunction(const MirPipelineFixture& fixture, zc::StringPtr name) {
   const auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();

@@ -1,0 +1,9 @@
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+fn consume(parcel: Parcel) -> i32 { return parcel.value; }
+fn entry() -> i32 {
+  let parcel = Parcel { value: 5 };
+  let call = () -> i32 => consume(parcel);
+  return parcel.value + call();
+}

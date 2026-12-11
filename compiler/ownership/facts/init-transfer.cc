@@ -213,6 +213,10 @@ bool applyRvalue(const mir::MirFunction& function, const MovePathFunction& paths
   if (rvalue.kind() == mir::MirRvalueKind::Use) {
     return applyOperand(function, paths, rvalue.useValue().operand, zc::mv(event), states);
   }
+  if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+    const auto operand = mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone());
+    return applyOperand(function, paths, operand, zc::mv(event), states);
+  }
   if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
     const auto& comparison = rvalue.comparisonValue();
     MirEventKey leftEvent = event;
@@ -328,7 +332,9 @@ bool applyStatement(const mir::MirFunction& function, const MovePathFunction& pa
       auto root = rootKey(
           function.owner,
           function.locals[ZC_ASSERT_NONNULL(localIndex(function, statement.storageLocal()))]);
-      if (!canEndStorage(paths, root, states)) return false;
+      const bool dropsAtExit =
+          aggregate_detail::hasClosureEnvironment(function, root.place.local());
+      if (!canEndStorage(paths, root, states, dropsAtExit)) return false;
       return setUnavailable(paths, states, root.place, InitializationLossKind::StorageEnded,
                             statementEvent(), InitializationState::dead());
     }

@@ -245,7 +245,7 @@ bool hasValidDeferredActivations(const mir::VerifiedBuiltMir& builtMir,
       if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
       const auto& call = block.terminator.callValue();
       const auto activationPoint = MirPoint::edge(block.id, 0, call.normalTarget);
-      if (call.effect.kind() == mir::MirCallEffectKind::NoActivation) {
+      if (call.effect.kind() != mir::MirCallEffectKind::ActivateMutableReceiver) {
         if (borrowActivationCount(overlay, function.owner, activationPoint) != 0) return false;
         continue;
       }

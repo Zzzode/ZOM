@@ -8,12 +8,15 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-borrows.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-call-resolution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-calls.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-captures.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-closures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-diagnostics.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential-erasure.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-expressions.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-function-values.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-places.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-requirements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
