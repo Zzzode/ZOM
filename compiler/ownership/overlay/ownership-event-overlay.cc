@@ -928,7 +928,8 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
       const auto& component = plan.components[index];
       const auto copyUse = markers.find(markerKey(component.copyDecision));
       const auto linearUse = markers.find(markerKey(component.linearDecision));
-      if (component.declarationOrdinal != index || component.place.local() != plan.root.local() ||
+      if (component.declarationOrdinal != plan.components.size() - 1 - index ||
+          component.place.local() != plan.root.local() ||
           component.place.resultType() != component.valueType ||
           !isOwnershipPlaceInFunction(component.place, body, types) ||
           component.copyDecision.event != plan.initialization ||

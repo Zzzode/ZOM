@@ -390,5 +390,242 @@ fn entry() -> i32 {
   ZC_EXPECT(unsupported.mirModuleCount() == 0);
 }
 
+ZC_TEST("Match guards can move disjoint fields and inspect a held tuple") {
+  const MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+struct Pair { first: Parcel, second: Parcel }
+fn consume(parcel: Parcel) -> bool { return parcel.value > 0; }
+
+fn moveSibling(pair: (Parcel, Parcel)) -> i32 {
+  return match (pair) {
+    when (first, _) if consume(pair.1) => first.value;
+    default => 0;
+  };
+}
+
+fn copySibling(pair: (Parcel, i32)) -> i32 {
+  return match (pair) {
+    when (first, _) if scope { let n = pair.1; n > 0 } => first.value;
+    default => 0;
+  };
+}
+
+fn moveOther(parcel: Parcel, other: Parcel) -> i32 {
+  return match (parcel) {
+    when first if consume(other) => first.value;
+    default => 0;
+  };
+}
+
+fn moveNamedSibling(first: Parcel, second: Parcel) -> i32 {
+  let pair = Pair { first: first, second: second };
+  return match (pair.first) {
+    when held if consume(pair.second) => held.value;
+    default => 0;
+  };
+}
+)zom"_zc);
+  const auto& move = sourceFunction(fixture, "moveSibling"_zc);
+  const auto& copy = sourceFunction(fixture, "copySibling"_zc);
+  uint32_t siblingMoves = 0;
+  for (const auto& block : move.blocks) {
+    if (block.terminator.kind() != MirTerminatorKind::Call) continue;
+    const auto& arguments = block.terminator.callValue().arguments;
+    ZC_REQUIRE(arguments.size() == 1);
+    const auto& argument = arguments[0];
+    ZC_REQUIRE(argument.kind() == MirOperandKind::Move);
+    const auto projections = argument.place().projections();
+    ZC_REQUIRE(projections.size() == 1);
+    ZC_REQUIRE(projections[0].kind() == MirProjectionKind::PositionalField);
+    ZC_EXPECT(projections[0].positionalFieldValue().index == 1);
+    ++siblingMoves;
+  }
+  ZC_EXPECT(siblingMoves == 1);
+
+  uint32_t siblingCopies = 0;
+  for (const auto& block : copy.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() != MirRvalueKind::Use) continue;
+      const auto& operand = value.useValue().operand;
+      if (operand.kind() != MirOperandKind::Copy) continue;
+      const auto projections = operand.place().projections();
+      if (projections.size() != 1 || projections[0].kind() != MirProjectionKind::PositionalField)
+        continue;
+      ZC_EXPECT(projections[0].positionalFieldValue().index == 1);
+      ++siblingCopies;
+    }
+  }
+  ZC_EXPECT(siblingCopies == 1);
+
+  const auto& named = sourceFunction(fixture, "moveNamedSibling"_zc);
+  uint32_t namedSiblingMoves = 0;
+  for (const auto& block : named.blocks) {
+    if (block.terminator.kind() != MirTerminatorKind::Call) continue;
+    const auto& arguments = block.terminator.callValue().arguments;
+    ZC_REQUIRE(arguments.size() == 1);
+    ZC_REQUIRE(arguments[0].kind() == MirOperandKind::Move);
+    const auto projections = arguments[0].place().projections();
+    ZC_REQUIRE(projections.size() == 1);
+    ZC_EXPECT(projections[0].kind() == MirProjectionKind::Field);
+    ++namedSiblingMoves;
+  }
+  ZC_EXPECT(namedSiblingMoves == 1);
+  ZC_EXPECT(fixture.sessionRef().getVerifiedExecutableMirModules().size() == 1);
+}
+
+ZC_TEST("Match guards reject moving or mutably borrowing a held place") {
+  const auto checkGuard = [](zc::StringPtr function) {
+    const auto source = zc::str(R"zom(
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+fn consume(parcel: Parcel) -> bool { return parcel.value > 0; }
+fn change(parcel: &mut Parcel) -> bool { return true; }
+)zom"_zc,
+                                function);
+    MirPipelineProbe probe(source);
+    ZC_EXPECT(probe.bound());
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.mirModuleCount() == 0);
+  };
+  checkGuard(R"zom(
+fn attempt(pair: (Parcel, i32)) -> i32 {
+  return match (pair) {
+    when (first, _) if consume(first) => 1;
+    default => 0;
+  };
+}
+)zom"_zc);
+  checkGuard(R"zom(
+fn attempt() -> i32 {
+  mut parcel = Parcel { value: 4 };
+  return match (parcel) {
+    when first if change(&mut parcel) => first.value;
+    default => 0;
+  };
+}
+)zom"_zc);
+}
+
+ZC_TEST("Built MIR treats runtime arrays and matches as typed tuple elements") {
+  const MirPipelineFixture fixture(R"zom(
+fn pack(value: i32) -> ([i32; 2], i32) {
+  return ([value, value + 1], match (value) {
+    when 0 => 42;
+    default => 7;
+  });
+}
+)zom"_zc);
+  const auto& function = sourceFunction(fixture, "pack"_zc);
+  zc::Maybe<MirLocalId> array;
+  zc::Maybe<MirLocalId> savedArray;
+  uint32_t assemblies = 0;
+  for (const auto& block : function.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() == MirRvalueKind::ArrayAggregate) {
+        ZC_EXPECT(assignment.value.arrayAggregateValue().elements.size() == 2);
+        array = assignment.destination.local();
+      }
+      if (assignment.value.kind() == MirRvalueKind::Use && array != zc::none) {
+        const auto& source = assignment.value.useValue().operand;
+        if (source.kind() != MirOperandKind::Constant && array == source.place().local()) {
+          savedArray = assignment.destination.local();
+        }
+      }
+      if (assignment.value.kind() == MirRvalueKind::TupleAggregate) {
+        const auto& elements = assignment.value.tupleAggregateValue().elements;
+        ZC_REQUIRE(elements.size() == 2);
+        ZC_REQUIRE(elements[0].kind() != MirOperandKind::Constant);
+        ZC_REQUIRE(elements[1].kind() != MirOperandKind::Constant);
+        ZC_EXPECT(elements[0].place().local() == ZC_REQUIRE_NONNULL(savedArray));
+        ZC_EXPECT(elements[0].place().resultType() != elements[1].place().resultType());
+        ++assemblies;
+      }
+    }
+  }
+  ZC_EXPECT(assemblies == 1);
+}
+
+ZC_TEST("Ownership keeps an enum tag readable after moving a selected payload") {
+  const MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+enum Delivery { Missing, Arrived(Parcel) }
+
+fn assess(delivery: Delivery) -> i32 {
+  let value = match (delivery) {
+    when Delivery::Arrived(parcel) => parcel.value;
+    when Delivery::Missing => 1;
+  };
+  let tag = match (delivery) {
+    when Delivery::Arrived(_) => 2;
+    when Delivery::Missing => 3;
+  };
+  return value + tag;
+}
+)zom"_zc);
+  const auto& function = sourceFunction(fixture, "assess"_zc);
+  uint32_t tagReads = 0;
+  uint32_t payloadMoves = 0;
+  for (const auto& block : function.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() == MirRvalueKind::Discriminant) {
+        ZC_EXPECT(value.discriminantValue().source.local() == function.locals[0].id);
+        ++tagReads;
+      }
+      if (value.kind() != MirRvalueKind::Use) continue;
+      const auto& operand = value.useValue().operand;
+      if (operand.kind() != MirOperandKind::Move) continue;
+      const auto projections = operand.place().projections();
+      if (projections.size() != 1 || projections[0].kind() != MirProjectionKind::PositionalField)
+        continue;
+      ZC_EXPECT(operand.place().local() == function.locals[0].id);
+      ZC_EXPECT(projections[0].positionalFieldValue().variant.isValid());
+      ++payloadMoves;
+    }
+  }
+  ZC_EXPECT(tagReads == 4);
+  ZC_EXPECT(payloadMoves == 1);
+}
+
+ZC_TEST("Ownership retains a loan through a positional match binding") {
+  MirPipelineProbe writeWhileBorrowed(R"zom(
+fn conflict() -> i32 {
+  mut value = 7;
+  let pair = (&value, 2);
+  let reference = match (pair) { when (selected, _) => selected; };
+  value = 8;
+  return *reference;
+}
+)zom"_zc);
+  ZC_REQUIRE(writeWhileBorrowed.bound());
+  ZC_EXPECT(!writeWhileBorrowed.checked());
+  ZC_EXPECT(writeWhileBorrowed.diagnosticCount(diagnostics::DiagID::MutableBorrowConflicts) == 1);
+  ZC_EXPECT(writeWhileBorrowed.incidentCount() == 0);
+
+  MirPipelineProbe returnedLocal(R"zom(
+fn escape() -> &i32 {
+  let value = 7;
+  let pair = (&value, 2);
+  return match (pair) { when (selected, _) => selected; };
+}
+)zom"_zc);
+  ZC_REQUIRE(returnedLocal.bound());
+  ZC_EXPECT(!returnedLocal.checked());
+  ZC_EXPECT(returnedLocal.diagnosticCount(diagnostics::DiagID::BorrowDoesNotLiveLongEnough) == 1);
+  ZC_EXPECT(returnedLocal.incidentCount() == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::mir
