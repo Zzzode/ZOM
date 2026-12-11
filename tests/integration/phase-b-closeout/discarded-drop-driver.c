@@ -5,10 +5,14 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#ifndef ZOM_TEST_ENTRY_SYMBOL
+#error ZOM_TEST_ENTRY_SYMBOL must name the verified entry function
+#endif
+
 #if defined(__APPLE__)
-#define ENTRY_SYMBOL "_zom.function.0"
+#define ENTRY_SYMBOL "_" ZOM_TEST_ENTRY_SYMBOL
 #else
-#define ENTRY_SYMBOL "zom.function.0"
+#define ENTRY_SYMBOL ZOM_TEST_ENTRY_SYMBOL
 #endif
 
 extern int32_t entry(int32_t* target, int32_t count) __asm__(ENTRY_SYMBOL);
