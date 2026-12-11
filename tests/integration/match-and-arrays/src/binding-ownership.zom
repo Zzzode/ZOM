@@ -2,6 +2,7 @@ import core::marker::{Copy};
 
 struct Parcel { value: i32 }
 impl !Copy for Parcel;
+struct Pair { first: Parcel, second: Parcel }
 enum Delivery { Missing, Arrived(Parcel, i32) }
 
 fn makeParcel(value: i32) -> Parcel {
@@ -16,7 +17,20 @@ fn deliver(delivery: Delivery) -> i32 {
   };
 }
 
+fn consume(parcel: Parcel) -> bool {
+  return parcel.value > 0;
+}
+
+fn select(first: i32, second: i32) -> i32 {
+  let pair = Pair { first: makeParcel(first), second: makeParcel(second) };
+  return match (pair.first) {
+    when parcel if consume(pair.second) => parcel.value;
+    when parcel => parcel.value + 1;
+  };
+}
+
 fn entry() -> i32 {
+  if (select(4, 8) != 4 || select(4, 0) != 5) { return 1; }
   let code: i32 = 11;
   let parcel = makeParcel(9);
   return deliver(Delivery::Arrived(parcel, code)) + code;

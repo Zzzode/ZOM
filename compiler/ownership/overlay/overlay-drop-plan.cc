@@ -517,9 +517,9 @@ bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<Marker
   auto components = foldProjectionTree(zc::mv(rootNode));
   if (components == zc::none) return false;
   ZC_IF_SOME(value, components) {
-    for (uint32_t ordinal = 0; ordinal < value.size(); ++ordinal) {
-      value[ordinal].declarationOrdinal = ordinal;
-    }
+    // Components are already in cleanup order, which reverses declaration order.
+    auto declarationOrdinal = static_cast<uint32_t>(value.size());
+    for (auto& component : value) { component.declarationOrdinal = --declarationOrdinal; }
     plans.add(LogicalDropPlan{initialization, root.clone(), zc::mv(value)});
   }
   return true;
