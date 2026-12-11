@@ -90,6 +90,10 @@ enum HirPool : uint64_t {
   EnumConstruction = poolBit(HirNodeKind::EnumConstruction),
   FunctionAddress = poolBit(HirNodeKind::FunctionAddress),
   FunctionValueCall = poolBit(HirNodeKind::FunctionValueCall),
+  ArrayAggregate = poolBit(HirNodeKind::ArrayAggregate),
+  MatchStatement = poolBit(HirNodeKind::MatchStatement),
+  MatchExpression = poolBit(HirNodeKind::MatchExpression),
+  ForInStatement = poolBit(HirNodeKind::ForInStatement),
 };
 
 constexpr uint64_t kExpression =
@@ -97,13 +101,15 @@ constexpr uint64_t kExpression =
     ParameterReborrow | LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
     TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex |
     DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection | TupleAggregate |
-    TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall;
+    TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall | ArrayAggregate |
+    MatchExpression;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection;
-constexpr uint64_t kStatement =
-    Block | Return | Local | LocalWrite | ParameterWrite | RawPointerWrite | Call | IndirectCall |
-    ReceiverCall | UnsafeBlock | Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
-    UnsafeStatement | DereferenceWrite | EnumConstruction | FunctionValueCall;
+constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
+                                RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
+                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
+                                UnsafeStatement | DereferenceWrite | EnumConstruction |
+                                FunctionValueCall | MatchStatement | ForInStatement;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
@@ -113,6 +119,13 @@ struct HirEdge final {
   HirEdgeType type;
   identity::SemanticTypeId exactType{};
   bool entersLoop = false;
+  HirNodeId bindingScope{};
+  bool entersMatch = false;
+};
+
+struct HirPendingJump final {
+  HirNodeId node;
+  uint32_t depth = 0;
 };
 
 struct HirNodeStructure final {
@@ -123,10 +136,12 @@ struct HirNodeStructure final {
   size_t edgeBegin = 0;
   size_t edgeEnd = 0;
   HirNodeId owner;
-  HirNodeId unboundJump;
+  HirPendingJump unboundBreak;
+  HirPendingJump unboundContinue;
   HirNodeId unacknowledgedUnsafe;
-  uint32_t jumpDepth = 0;
   bool active = false;
+  HirNodeId bindingScope{};
+  zc::Maybe<HirNodeId> outerBindingScope{};
 };
 
 bool edgeTypeMatches(HirEdgeType expected, identity::SemanticTypeId actual,
@@ -141,6 +156,18 @@ zc::Maybe<uint32_t> verifyHirStructure(const HirNodeBuilder& builder,
 zc::Maybe<uint32_t> verifyHirCompositeSignatures(
     const HirNodeTable& table, zc::ArrayPtr<const checker::signature::SemanticSignature> local,
     zc::ArrayPtr<const checker::signature::SemanticSignature> visible,
-    const type::SemanticTypeStore& types);
+    const type::SemanticTypeStore& types,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> support = {});
+
+bool verifyHirPatternShape(const HirMatchPattern& pattern, identity::SemanticTypeId expected,
+                           const ir::SourceFileTable& sources, const type::SemanticTypeStore& types,
+                           bool irrefutable);
+
+zc::Maybe<uint32_t> verifyHirMatchAuthority(
+    const HirNodeBuilder& builder, const checker::checked::VerifiedCheckedFacts& checked,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> local,
+    const checker::module_interface::AuthorizedSignatureBundle& visible,
+    const checker::CheckerIdentityAuthority& identities, const type::SemanticTypeStore& types,
+    const ast::Tree& tree);
 
 }  // namespace zomlang::compiler::hir::detail

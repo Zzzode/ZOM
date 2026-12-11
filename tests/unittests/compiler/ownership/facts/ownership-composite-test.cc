@@ -62,6 +62,50 @@ fn assemble(value: i32, ready: bool) -> (Event, i32) {
   ZC_EXPECT(enumWrites == 1);
 }
 
+ZC_TEST("Pattern bindings copy scalars and move nominal values after guard success") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+enum Result { Empty, Ready(Parcel, i32) }
+fn score(item: Result) -> i32 {
+  return match (item) {
+    when Result::Ready(parcel, code) if parcel.value < 0 => code;
+    when Result::Ready(parcel, code) => parcel.value + code;
+    when Result::Empty => 0;
+  };
+}
+)zom"_zc);
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& function = checked.builtMir().functions()[0];
+  const auto& overlay = checked.eventOverlay().functions()[0];
+  ZC_REQUIRE(overlay.owner == function.owner);
+  uint32_t moves = 0;
+  uint32_t copies = 0;
+  for (const auto& block : function.blocks) {
+    for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+      const auto& statement = block.statements[ordinal];
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() != mir::MirRvalueKind::Use) continue;
+      const auto& operand = value.useValue().operand;
+      if (operand.kind() == mir::MirOperandKind::Constant ||
+          operand.place().projections().size() == 0 ||
+          operand.place().projections()[0].kind() != mir::MirProjectionKind::PositionalField) {
+        continue;
+      }
+      const auto point = MirPoint::beforeStatement(block.id, ordinal);
+      for (const auto& event : overlay.slots) {
+        if (event.key.location.point != point) continue;
+        if (event.roles.contains(EventRole::OperandMove)) ++moves;
+        if (event.roles.contains(EventRole::OperandCopy)) ++copies;
+      }
+    }
+  }
+  ZC_EXPECT(moves == 2);
+  ZC_EXPECT(copies >= 2);
+}
+
 ZC_TEST("A tuple projection preserves the origin of a borrowed value") {
   mir::MirPipelineProbe probe(R"zom(
 fn escape() -> &i32 {

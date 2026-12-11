@@ -25,7 +25,7 @@ class LoopContextStack final {
 public:
   void push(LoopContext context);
   void pop() noexcept;
-  LoopContext& atDepth(size_t depth);
+  LoopContext& atDepth(size_t depth, bool loopsOnly);
 
 private:
   zc::Vector<LoopContext> contexts;

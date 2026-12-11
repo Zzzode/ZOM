@@ -18,6 +18,10 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-types.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-arrays.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-match.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-enum-patterns.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-match-coverage.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/marker-proof.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/borrow/borrow-interface.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/core/marker-authority.cc

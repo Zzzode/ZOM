@@ -1,0 +1,49 @@
+struct Point { x: i32, y: i32 }
+
+fn first(point: Point, tag: (bool, char), limit: i32) -> i32 {
+  let base = match (point) {
+    when Point { x, y } if x < limit => x + y;
+    when Point { y: second, x: firstValue } => firstValue * second;
+  };
+  let extra = match (tag) {
+    when (true, 'a') => 3;
+    when (true, 'b') => 4;
+    when (false, _) => 5;
+    default => 6;
+  };
+  return match (base + extra) {
+    when 24 => 31;
+    when 25 => 32;
+    when value => value;
+  };
+}
+
+fn change(value: &mut i32) -> bool {
+  *value = 30;
+  return true;
+}
+
+fn capture() -> i32 {
+  mut source: i32 = 8;
+  return match (source) {
+    when bound if change(&mut source) => bound;
+    default => 0;
+  };
+}
+
+fn signedPattern(value: i8) -> i32 {
+  return match (value) {
+    when -0x80 => 2;
+    when -1 => 1;
+    default => 0;
+  };
+}
+
+fn entry() -> i32 {
+  if (capture() != 8) { return 1; }
+  let minimum: i8 = -127 - 1;
+  if (signedPattern(minimum) != 2) { return 2; }
+  if (signedPattern(-1) != 1) { return 3; }
+  return first(Point { x: 4, y: 5 }, (true, 'b'), 2) +
+         first(Point { x: 2, y: 5 }, (false, 'z'), 3);
+}

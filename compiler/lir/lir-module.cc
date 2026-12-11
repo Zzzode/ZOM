@@ -46,8 +46,8 @@ zc::Maybe<StringConstant> StringConstant::from(ValueType carrier,
 zc::Maybe<AggregateConstant> AggregateConstant::from(const AggregateTypeTable& types,
                                                      ValueType carrier,
                                                      zc::Vector<Operand>&& fields) noexcept {
+  if (carrier.kind() != ValueTypeKind::Aggregate || !types.contains(carrier)) { return zc::none; }
   const auto fieldTypes = types.fields(carrier);
-  if (fieldTypes.size() == 0) { return zc::none; }
   if (fields.size() != fieldTypes.size()) { return zc::none; }
   for (size_t i = 0; i < fields.size(); ++i) {
     if (!fields[i].isConstant()) { return zc::none; }

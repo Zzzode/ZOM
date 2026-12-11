@@ -182,6 +182,7 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
       if (rvalueKind != mir::MirRvalueKind::Use &&
           rvalueKind != mir::MirRvalueKind::NominalAggregate &&
           rvalueKind != mir::MirRvalueKind::TupleAggregate &&
+          rvalueKind != mir::MirRvalueKind::ArrayAggregate &&
           rvalueKind != mir::MirRvalueKind::Comparison &&
           rvalueKind != mir::MirRvalueKind::Arithmetic &&
           rvalueKind != mir::MirRvalueKind::FunctionAddress) {
@@ -446,6 +447,12 @@ bool lessProjection(const mir::MirProjection& left, const mir::MirProjection& ri
       return false;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant.isValid() < right.downcastValue().variant.isValid();
+    case mir::MirProjectionKind::PositionalField: {
+      const auto& l = left.positionalFieldValue();
+      const auto& r = right.positionalFieldValue();
+      if (l.index != r.index) return l.index < r.index;
+      return l.variant < r.variant;
+    }
     case mir::MirProjectionKind::Subslice:
       if (left.subsliceValue().first != right.subsliceValue().first) {
         return left.subsliceValue().first < right.subsliceValue().first;
@@ -650,6 +657,8 @@ bool isLinearPositive(const mir::MirPlace& place, const zc::Vector<mir::MirPlace
   return false;
 }
 
+enum class InitializationRead { WholeValue, Discriminant };
+
 bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirFunction& function,
                          const FunctionEventOverlay& overlay,
                          const InitializationFunction& initialization, const MirPoint& point,
@@ -657,7 +666,8 @@ bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirF
                          uint32_t operandOrdinal, uint32_t& traversalOrdinal,
                          zc::Vector<SourceFailure>& failures,
                          const zc::Vector<mir::MirPlace>& linearPlaces, bool moving = false,
-                         EventRole use = EventRole::OperandRead) {
+                         EventRole use = EventRole::OperandRead,
+                         InitializationRead read = InitializationRead::WholeValue) {
   const auto primary = detail::eventAt(function.owner, MirPoint(point), operandOrdinal);
   if (use == EventRole::DestinationWrite) {
     if (!hasDestinationWrite(overlay, primary)) return false;
@@ -670,20 +680,23 @@ bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirF
     if (state.state.mustBeInitialized) return true;
     if (state.lossCauses.size() == 0) return false;
     bool allMoves = true;
-    for (const auto& cause : state.lossCauses) {
-      if (cause.kind != InitializationLossKind::Moved) {
-        allMoves = false;
-        break;
-      }
-    }
     zc::Vector<InitializationFailureCause> causes;
     causes.reserve(state.lossCauses.size());
     for (const auto& cause : state.lossCauses) {
+      const bool moved = cause.kind == InitializationLossKind::Moved;
+      if (read == InitializationRead::Discriminant && moved &&
+          cause.path.place.projections().size() > source.projections().size() &&
+          detail::isPathWithin(source, cause.path.place)) {
+        // A partial move consumes an enum payload, leaving the tag readable.
+        continue;
+      }
+      allMoves &= moved;
       auto span = sourceForEvent(function, cause.event);
       if (span == zc::none) return false;
       causes.add(InitializationFailureCause{cause.kind, cause.event,
                                             sourceFiles.expand(ZC_ASSERT_NONNULL(span))});
     }
+    if (causes.empty()) return true;
     auto place = MovePathKey{function.owner, source.clone()};
     if (allMoves) {
       // Rule 3: a second consumption of a Positive Linear obligation emits
@@ -801,7 +814,8 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
               if (!appendSourceFailure(
                       builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
                       ZC_ASSERT_NONNULL(facts), point, rvalue.discriminantValue().source,
-                      statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces)) {
+                      statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces, false,
+                      EventRole::OperandRead, InitializationRead::Discriminant)) {
                 return zc::none;
               }
             }

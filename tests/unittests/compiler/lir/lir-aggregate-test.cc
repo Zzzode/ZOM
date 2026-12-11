@@ -113,10 +113,13 @@ ZC_TEST("LIR aggregate value type copies refer to the interned layout") {
   ZC_EXPECT(copyFields.begin() == types.fields(original).begin());
 }
 
-ZC_TEST("LIR aggregate value type fails closed on empty field list") {
+ZC_TEST("LIR represents a zero-length array as an interned empty aggregate") {
   AggregateTypeTable types;
-  zc::Vector<AggregateField> empty;
-  ZC_EXPECT(types.intern(zc::mv(empty)) == zc::none);
+  const auto carrier = ZC_REQUIRE_NONNULL(types.intern({}));
+  ZC_EXPECT(types.intern({}) == carrier);
+  ZC_EXPECT(types.fields(carrier).size() == 0);
+  ZC_EXPECT(AggregateConstant::from(types, carrier, {}) != zc::none);
+  ZC_EXPECT(AggregateConstant::from(types, ValueType::unit(), {}) == zc::none);
 }
 
 ZC_TEST("LIR aggregate value type fails closed above the field cap") {

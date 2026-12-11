@@ -27,4 +27,8 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
                                    const checker::CheckerIdentityAuthority& identities,
                                    const type::SemanticTypeStore& types, zc::Vector<char>&& output);
 
+bool dumpHirMatchAndArrays(const VerifiedHirModule& hir,
+                           const checker::CheckerIdentityAuthority& identities,
+                           const type::SemanticTypeStore& types, zc::Vector<char>& output);
+
 }  // namespace zomlang::compiler::hir::detail

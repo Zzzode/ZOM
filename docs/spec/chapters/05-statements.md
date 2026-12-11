@@ -189,88 +189,25 @@ GuardClause    ::= 'if' Expression
 ```
 
 ```zom
-// Basic match statement
-match (value) {
-    when 1 => print("One");
-    when 2 => print("Two");
-    when 3 => print("Three");
-    default => print("Other");
-}
-
-// Match with block body
-match (operation) {
-    when "add" => {
-        let result = a + b;
-        print(result);
-    }
-    when "subtract" => {
-        let result = a - b;
-        print(result);
-    }
-    default => print("Unknown operation");
-}
-
-// Match with guards
-match (number) {
-    when x if x > 0 => print("Positive");
-    when x if x < 0 => print("Negative");
-    when 0 => print("Zero");
-}
-
-// Match with type patterns
-match (value) {
-    when str => print("String: " + value);
-    when i32 => print("Integer: " + value.toString());
-    when bool => print("Boolean: " + value.toString());
-    default => print("Unknown type");
-}
-
-// Match with destructuring
 match (point) {
-    when (0, 0) => print("Origin");
-    when (x, 0) => print("On X-axis at " + x);
-    when (0, y) => print("On Y-axis at " + y);
-    when (x, y) => print("Point at (" + x + ", " + y + ")");
+    when (0, 0) => label = 0;
+    when (x, 0) if x > 0 => label = 1;
+    when (0, y) if y > 0 => label = 2;
+    default =>
+        label = 3;
+        needsReview = true;
 }
 ```
 
-The scrutinee expression (in parentheses after `match`) is evaluated once, then matched against each `when` clause in order. The first clause whose pattern matches (and whose guard evaluates to `true`, if present) is executed. If no clause matches, the `default` clause runs; if there is no `default`, a compile-time exhaustiveness error is reported.
+The compiler evaluates the scrutinee once, tries patterns in source order, and
+executes the first arm whose pattern and optional guard succeed. The guard
+must have type `bool` and can use the bindings in that arm. A guard that
+evaluates to `false` continues matching at the next arm. Each arm has its own
+scope. A `default` arm handles values left by the preceding arms.
 
-A `match` can also appear in expression position, where each arm body is an expression and the match yields the selected arm's value. See [Ch.04 Match Expressions](04-expressions.md#match-expressions).
-
-See [Ch.07 Patterns](07-patterns.md) for the full pattern syntax.
-
-#### Admitted match shapes
-
-The parser accepts the full `MatchStatement` grammar above. The ownership
-surface admits only the following bounded match shapes for semantic lowering
-today. The scrutinee must be a parameter of the enclosing callable, and every
-arm body must tail a `return` of a scalar value — a scalar literal for the
-literal shapes, and the bound payload for the destructure shape:
-
-- **Bool scrutinee.** Two literal-pattern arms, one `when true =>` and one
-  `when false =>`; or one literal-pattern arm plus one `default =>` arm.
-- **Integer scrutinee.** One or more integer literal-pattern arms plus exactly
-  one `default =>` arm covering the open integer domain.
-- **Enum scrutinee.** Two qualified unit-variant pattern arms
-  (`when Color::Red =>`, `when Color::Green =>`) on the same enum type.
-- **Enum tuple-variant destructure.** Two or more qualified tuple-variant
-  pattern arms on the same enum type, each binding exactly one payload value
-  (`when Result::Ok(value) => { return value; }`); each arm body returns its
-  bound payload.
-- **Guard.** A guard is admitted only on the `when true` arm of a
-  bool-with-default match, and must be a single binary expression whose one
-  operand is a bare identifier and whose other operand is a scalar literal
-  (`when true if (x > 0) =>`). The guard conjuncts the scrutinee condition,
-  keeping the four-block diamond CFG.
-
-Every other pattern form — identifier patterns, tuple, array, object, and type
-patterns, and string-literal patterns — parses but has no admitted semantic
-contract yet and is rejected with `ZOM4096` (control-flow syntax has no admitted
-semantic contract). The bool shape lowers to the same conditional path as a bare-
-parameter `if`, the integer shape to the equality conditional path, and the
-enum shape to the equality conditional path with the variant discriminant as
-the comparison literal.
+A statement match must be exhaustive. A match can also appear as an
+[expression](04-expressions.md#match-expressions). See
+[Ch.07 Patterns](07-patterns.md) for destructuring and exhaustiveness.
 
 ### `when` Statements
 
@@ -458,47 +395,34 @@ the outer continuation block, skipping the inner update write and condition
 re-comparison in both cases. Every other `for` form — a `mut` or expression
 initializer, a missing or non-comparison condition, a non-assignment update, or
 a body statement outside the list above — has no admitted semantic contract yet
-and is rejected with `ZOM4096`. `do-while` and `for-in` loops likewise remain
-unadmitted and are rejected with `ZOM4096`.
+and is rejected with `ZOM4096`.
 
 ### `for-in` Loops
-
-`for-in` iterates over values produced by an iterable or iterator expression. It does not enumerate object property names.
 
 ```ebnf
 ForInStatement ::= 'for' '(' ('mut' | 'let')? Pattern 'in' Expression ')' Statement
 ```
 
+A `for-in` loop evaluates its fixed-size array expression once and visits
+its elements in index order. Each iteration matches the element against the
+loop's irrefutable pattern. The pattern can bind a name, ignore the element
+with `_`, or destructure a tuple. Its bindings are local to the current
+iteration. Use `mut` to make them mutable.
+
 ```zom
-// Iterate over array values
-let numbers = [1, 2, 3, 4, 5];
-for (let number in numbers) {
-    print(number);
+for (let (x, y) in positions) {
+    total += x + y;
 }
 
-// Iterate over string characters
-for (let char in "hello") {
-    print(char);
-}
-
-// Iterate over map entries
-let person = { name: "Alice", age: 30 };
-for (let entry in person.entries()) {
-    print(entry.key + ": " + entry.value);
-}
-
-// Iterate with index
-for (let entry in numbers.enumerate()) {
-    print("Index " + entry.index + ": " + entry.value);
-}
-
-// Mutable pattern binding
-for (mut item in collection) {
-    item.modify();
+for (mut value in [first(), second()]) {
+    value += 1;
+    total += value;
 }
 ```
 
-The expression after `in` must implement the iterator protocol. Each iteration, the next value is bound to the pattern.
+`continue` advances to the next element. `break` exits the loop, and
+`return` exits the enclosing callable. Labeled loop transfers follow the
+usual jump rules.
 
 ## Jump Statements
 

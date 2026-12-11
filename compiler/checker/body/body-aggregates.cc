@@ -400,48 +400,6 @@ CheckOutcome BodyCheckingContext::checkStructLiteral(const BodyProductionSite& s
   return {};
 }
 
-CheckOutcome BodyCheckingContext::checkArrayLiteral(const BodyProductionSite& site,
-                                                    TypeHint& producedType) {
-  auto result = buildArrayLiteral(input, site.node, nodeTypes.asPtr());
-  if (result.is<UnsupportedArrayLiteral>()) return rejectUnsupported(site);
-  if (result.is<ArrayLiteralShape>()) {
-    auto& value = result.get<ArrayLiteralShape>();
-    aggregates.add(checked::AggregateFactMap::Entry{
-        site.node,
-        checked::CheckedAggregateFact{site.node, checked::AggregateKind(checked::ArrayAggregate{}),
-                                      value.type, zc::mv(value.elements),
-                                      site.key.sourceSpan.clone()},
-        zc::Array<uint8_t>()});
-    producedType = value.type;
-    return {};
-  }
-  ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-    ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-      if (result.is<ArrayLiteralElementMismatch>()) {
-        const auto& mismatch = result.get<ArrayLiteralElementMismatch>();
-        ZC_IF_SOME(elementSite, siteFor(mismatch.element)) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectArrayElementTypeMismatch(elementSite, ownerOrdinal, mismatch), input,
-              factStoreBrands));
-        }
-      } else {
-        const auto& mismatch = result.get<ArrayLiteralLengthMismatch>();
-        auto actual =
-            internTypeData(input, type::semantic::TypeData(type::semantic::FixedArrayTypeData{
-                                      mismatch.elementType, mismatch.actualLength}));
-        ZC_IF_SOME(actualType, actual) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectTypeMismatch(site, ownerOrdinal, mismatch.expected, actualType), input,
-              factStoreBrands));
-        }
-      }
-    }
-  }
-  return BodyCheckingResult(rejectInvariant(
-      signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-      zc::none, site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Aggregate)));
-}
-
 CheckOutcome BodyCheckingContext::checkEnumVariantValue(const BodyProductionSite& site,
                                                         TypeHint& producedType) {
   // A qualified enum variant access `Enum::Variant`. The variant must be

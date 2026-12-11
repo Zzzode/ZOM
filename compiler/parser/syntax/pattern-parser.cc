@@ -679,6 +679,16 @@ ast::NodeId Parser::Impl::parsePatternRange(ParserSyntaxFactory& builder, size_t
     return builder.makeWildcardPattern(rangeFor(start, end), ast::NodeId());
   }
 
+  if (end - start == 2 && kindAt(start) == ast::SyntaxKind::Minus &&
+      kindAt(start + 1) == ast::SyntaxKind::IntegerLiteral) {
+    const auto value = tokenAt(start + 1).getValue();
+    const auto range = rangeFor(start, end);
+    const auto signedValue = zc::str("-", value);
+    const auto literal = builder.makeIntLiteral(range, integerBase(value),
+                                                builder.internBigInt(signedValue.asPtr()));
+    return builder.makeLiteralPattern(range, literal);
+  }
+
   if (end == start + 1 && isLiteralPatternToken(kindAt(start))) {
     const ast::NodeId literal = parseExpressionRange(builder, start, end);
     if (!literal) { return ast::NodeId(); }

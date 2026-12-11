@@ -514,8 +514,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     QualifiedMemberBase = 1 << 0,
     EnumDiscriminant = 1 << 1,
     ConstructionCallee = 1 << 2,
-    ForInCollection = 1 << 3,
+    ArmPattern = 1 << 3,
     ExcludedSubtree = 1 << 4,
+    UnitEnumPattern = 1 << 5,
   };
   zc::Vector<uint8_t> roles;
   roles.resize(tree.nodeCount() + 1);
@@ -591,13 +592,33 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       }
     });
   }
-  // Collect for-in collection nodes: an ArrayLiteral that is the collection
-  // of a ForInStatement has no declared type and needs no NodeType fact; the
-  // for-in binding's type is resolved from the first element's NodeType fact.
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& syntax) {
+  const auto markPatterns = [&](auto&& visit, ast::NodeId node) -> void {
+    if (!tree.contains(node) || !isPattern(tree.node(node).kind)) return;
+    mark(node, ArmPattern);
+    ast::visitChildNodeIds(tree, tree.node(node), [&](ast::NodeId child) { visit(visit, child); });
+  };
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    const auto& words = syntax.payload.words;
     if (syntax.kind == ast::SyntaxKind::ForInStatement) {
-      const ast::NodeId collection(syntax.payload.words[ast::kForInStatementExpressionWord]);
-      if (tree.contains(collection)) { mark(collection, ForInCollection); }
+      markPatterns(markPatterns, ast::NodeId(words[ast::kForInStatementBindingWord]));
+      return;
+    }
+    const bool expression = syntax.kind == ast::SyntaxKind::MatchExpr;
+    if (!expression && syntax.kind != ast::SyntaxKind::MatchStmt) return;
+    const auto profile = matchFactProfile(tree, node);
+    if (profile == MatchFactProfile::BooleanSelect) return;
+    const ast::NodeList arms{
+        words[expression ? ast::kMatchExprArmsFirstWord : ast::kMatchStmtArmsFirstWord],
+        words[expression ? ast::kMatchExprArmsSizeWord : ast::kMatchStmtArmsSizeWord]};
+    for (const auto arm : tree.list(arms)) {
+      const ast::NodeId pattern(
+          tree.node(arm).payload.words[expression ? ast::kMatchArmExprPatternWord
+                                                  : ast::kMatchArmStmtPatternWord]);
+      if (profile == MatchFactProfile::UnitEnumDispatch) {
+        mark(pattern, UnitEnumPattern);
+      } else {
+        markPatterns(markPatterns, pattern);
+      }
     }
   });
   // Field defaults and attributes are checked by signature and binding
@@ -653,40 +674,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     // The ordinal above must still advance for a skipped node: the checked-node
     // key of every later node is derived from this dense preorder range.
     if (hasRole(node, ExcludedSubtree)) { return; }
-    // EnumPattern nodes inside match arms are skipped by the bodyNode check
-    // below (match-arm patterns are covered by the arm's exhaustiveness fact),
-    // but the exhaustiveness loop produces NodeType and Literal facts on them
-    // so the HIR builder can synthesize `scrutinee == discriminant`. Add the
-    // requirements here, before the skip, so the count gate admits the facts.
-    if (syntax.kind == ast::SyntaxKind::EnumPattern && tree.isMatchArmPattern(node)) {
-      auto span = parsedModule.spanFor(syntax.range);
-      if (span == zc::none) {
-        failure = rejectInvariant(signature::CheckerInvariantKind::InputReceiptMismatch,
-                                  boundModule.module(), ordinal, zc::none, node);
-        return;
-      }
-      checked::CheckedNodeKey enumKey{static_cast<uint32_t>(syntax.kind), ordinal,
-                                      ZC_ASSERT_NONNULL(span).clone()};
-      addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, enumKey);
-      addNodeRequirement(nodeRequirements, CheckedFactGroup::Literal, node, enumKey);
-      return;
-    }
-    // IdentifierPattern nodes inside tuple-variant EnumPattern arms carry a
-    // NodeType fact (the variant payload type) produced by the exhaustiveness
-    // pass so the body checker resolves the binding's type when the arm body
-    // references it. Add the requirement before the bodyNode skip.
-    if (syntax.kind == ast::SyntaxKind::IdentifierPattern && tree.isMatchArmPattern(node)) {
-      auto span = parsedModule.spanFor(syntax.range);
-      if (span == zc::none) {
-        failure = rejectInvariant(signature::CheckerInvariantKind::InputReceiptMismatch,
-                                  boundModule.module(), ordinal, zc::none, node);
-        return;
-      }
-      checked::CheckedNodeKey bindingKey{static_cast<uint32_t>(syntax.kind), ordinal,
-                                         ZC_ASSERT_NONNULL(span).clone()};
-      addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, bindingKey);
-      return;
-    }
     // A positional selector is syntax metadata, so it has no value facts.
     if (syntax.kind == ast::SyntaxKind::IntLiteral &&
         ast::tupleProjectionIndex(tree, tree.parentOf(node)) == node) {
@@ -694,11 +681,12 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     }
     const bool bodyNode = (isExpression(syntax.kind) || isPattern(syntax.kind) ||
                            syntax.kind == ast::SyntaxKind::MatchStmt ||
-                           syntax.kind == ast::SyntaxKind::SuspendStatement) &&
-                          !(isPattern(syntax.kind) && tree.isMatchArmPattern(node));
+                           syntax.kind == ast::SyntaxKind::SuspendStatement);
     if (!bodyNode) return;
-    if ((syntax.kind == ast::SyntaxKind::ArrayLiteral && hasRole(node, ForInCollection)) ||
-        hasRole(node, EnumDiscriminant) || hasRole(node, QualifiedMemberBase) ||
+    if (isPattern(syntax.kind) && !hasRole(node, ArmPattern) && !hasRole(node, UnitEnumPattern) &&
+        tree.isMatchArmPattern(node))
+      return;
+    if (hasRole(node, EnumDiscriminant) || hasRole(node, QualifiedMemberBase) ||
         hasRole(node, ConstructionCallee)) {
       return;
     }
@@ -710,6 +698,20 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
     }
     ZC_IF_SOME(sourceSpan, span) {
       checked::CheckedNodeKey key{static_cast<uint32_t>(syntax.kind), ordinal, sourceSpan.clone()};
+      if (hasRole(node, ArmPattern) || hasRole(node, UnitEnumPattern)) {
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
+        if (!hasRole(node, UnitEnumPattern)) {
+          addNodeRequirement(nodeRequirements, CheckedFactGroup::Pattern, node, key);
+        }
+        if (syntax.kind == ast::SyntaxKind::EnumPattern) {
+          addNodeRequirement(nodeRequirements, CheckedFactGroup::Literal, node, key);
+        } else if (syntax.kind == ast::SyntaxKind::PatternProperty) {
+          addNodeRequirement(nodeRequirements, CheckedFactGroup::Member, node, key);
+        }
+        productionSites.add(BodyProductionSite{node, cloneNodeKey(key), CheckedFactGroup::Pattern,
+                                               BodyProductionKind::Unsupported});
+        return;
+      }
       // RFC 0060 R2: an admitted keyword spawn (`spawn f(a)`) is owned by the
       // dedicated task fact path rather than the generic production-site flow.
       // Record its NodeType and Spawn requirements and skip the production site
@@ -721,12 +723,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         return;
       }
       if (isExpression(syntax.kind)) {
-        // A for-in collection ArrayLiteral has no declared type; its element
-        // types are produced by the scalar-literal pre-pass and the for-in
-        // binding's type is resolved from the first element's NodeType fact.
-        if (!hasRole(node, ForInCollection)) {
-          addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
-        }
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, key);
       }
       // A checked reference already carries the declared type of an owner local.
       bool isLateLocalPattern = false;
@@ -820,12 +817,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                  syntax.kind == ast::SyntaxKind::ObjectLiteralExpr ||
                  syntax.kind == ast::SyntaxKind::StructLiteralExpr ||
                  syntax.kind == ast::SyntaxKind::NewExpression) {
-        // A for-in collection ArrayLiteral has no declared type and needs no
-        // Aggregate fact; its element types are produced by the scalar-literal
-        // pre-pass.
-        if (!hasRole(node, ForInCollection)) {
-          addNodeRequirement(nodeRequirements, CheckedFactGroup::Aggregate, node, key);
-        }
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::Aggregate, node, key);
       } else if (syntax.kind == ast::SyntaxKind::CastExpression) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Cast, node, key);
       } else if (syntax.kind == ast::SyntaxKind::CallExpression ||
@@ -928,7 +920,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
                                               syntax.kind == ast::SyntaxKind::TuplePattern) &&
                                              isOwnerLocalPattern(boundModule, node))) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Pattern, node, key);
-      } else if (syntax.kind == ast::SyntaxKind::MatchStmt) {
+      } else if (syntax.kind == ast::SyntaxKind::MatchStmt ||
+                 (syntax.kind == ast::SyntaxKind::MatchExpr &&
+                  matchFactProfile(tree, node) != MatchFactProfile::BooleanSelect)) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Exhaustiveness, node, key);
 
       } else if (syntax.kind == ast::SyntaxKind::UnaryExpression ||
@@ -1157,91 +1151,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             production = BodyProductionKind::ConditionalExpression;
           }
           break;
-        case ast::SyntaxKind::MatchExpr: {
-          // Admit a boolean match expression whose scrutinee is a bool
-          // literal or reference and whose two literal arms carry bool
-          // patterns (true/false) and scalar-literal bodies. An optional
-          // third default (wildcard) arm is semantically unreachable for
-          // bool and is dropped during HIR shape normalization. The HIR
-          // shape layer normalizes this to the ternary conditional-select
-          // path. Every other match-expr shape stays unsupported so its
-          // existing rejection stands.
-          const ast::NodeId scrutinee(syntax.payload.words[ast::kMatchExprScrutineeWord]);
-          const ast::NodeList arms{syntax.payload.words[ast::kMatchExprArmsFirstWord],
-                                   syntax.payload.words[ast::kMatchExprArmsSizeWord]};
-          if (!tree.contains(scrutinee) || !tree.contains(arms) ||
-              (arms.size != 2 && arms.size != 3)) {
-            break;
-          }
-          const auto& scrutineeSyntax = tree.node(scrutinee);
-          if (scrutineeSyntax.kind != ast::SyntaxKind::IdentExpr &&
-              scrutineeSyntax.kind != ast::SyntaxKind::BoolLiteral) {
-            break;
-          }
-          if (arms.size == 3) {
-            const ast::NodeId defaultArmId = tree.list(arms)[2];
-            if (!tree.contains(defaultArmId) ||
-                tree.node(defaultArmId).kind != ast::SyntaxKind::MatchArmExpr) {
-              break;
-            }
-            const auto& defaultArm = tree.node(defaultArmId);
-            const ast::NodeId defaultGuard(defaultArm.payload.words[ast::kMatchArmExprGuardWord]);
-            if (tree.contains(defaultGuard)) break;
-            const ast::NodeId defaultPattern(
-                defaultArm.payload.words[ast::kMatchArmExprPatternWord]);
-            if (!tree.contains(defaultPattern) ||
-                tree.node(defaultPattern).kind != ast::SyntaxKind::WildcardPattern) {
-              break;
-            }
-            const ast::NodeId defaultBody(defaultArm.payload.words[ast::kMatchArmExprBodyWord]);
-            if (!tree.contains(defaultBody) || !isScalarLiteral(tree.node(defaultBody).kind)) {
-              break;
-            }
-          }
-          bool sawTrue = false;
-          bool sawFalse = false;
-          bool armsAdmitted = true;
-          for (size_t index = 0; index < 2; ++index) {
-            const ast::NodeId armId = tree.list(arms)[index];
-            if (!tree.contains(armId) || tree.node(armId).kind != ast::SyntaxKind::MatchArmExpr) {
-              armsAdmitted = false;
-              break;
-            }
-            const auto& arm = tree.node(armId);
-            const ast::NodeId guard(arm.payload.words[ast::kMatchArmExprGuardWord]);
-            if (tree.contains(guard)) {
-              armsAdmitted = false;
-              break;
-            }
-            const ast::NodeId pattern(arm.payload.words[ast::kMatchArmExprPatternWord]);
-            if (!tree.contains(pattern) ||
-                tree.node(pattern).kind != ast::SyntaxKind::LiteralPattern) {
-              armsAdmitted = false;
-              break;
-            }
-            const ast::NodeId literal(
-                tree.node(pattern).payload.words[ast::kLiteralPatternLiteralWord]);
-            if (!tree.contains(literal) ||
-                tree.node(literal).kind != ast::SyntaxKind::BoolLiteral) {
-              armsAdmitted = false;
-              break;
-            }
-            if (tree.node(literal).payload.words[ast::kBoolLiteralValueWord] != 0) {
-              sawTrue = true;
-            } else {
-              sawFalse = true;
-            }
-            const ast::NodeId body(arm.payload.words[ast::kMatchArmExprBodyWord]);
-            if (!tree.contains(body) || !isScalarLiteral(tree.node(body).kind)) {
-              armsAdmitted = false;
-              break;
-            }
-          }
-          if (armsAdmitted && sawTrue && sawFalse) {
-            production = BodyProductionKind::MatchExpression;
-          }
+        case ast::SyntaxKind::MatchExpr:
+          production = BodyProductionKind::MatchExpression;
           break;
-        }
         case ast::SyntaxKind::IdentifierPattern:
           if (isLateLocalPattern) production = BodyProductionKind::LateLocalDeclaration;
           break;

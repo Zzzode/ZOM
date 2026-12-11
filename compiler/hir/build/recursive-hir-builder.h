@@ -62,6 +62,19 @@ private:
   HirNodeId block(ast::NodeId source);
   HirNodeId scopeStatement(ast::NodeId source, ast::NodeId body);
   HirNodeId ifStatement(ast::NodeId source);
+  HirNodeId forIn(ast::NodeId source);
+  HirNodeId match(ast::NodeId source, identity::SemanticTypeId resultType = {});
+  HirNodeId boolMatchSelect(ast::NodeId source, ast::NodeId scrutinee, ast::NodeList arms,
+                            identity::SemanticTypeId resultType);
+  zc::Maybe<HirMatchPattern> matchPattern(ast::NodeId source, identity::SemanticTypeId type,
+                                          bool mutableBinding);
+  zc::Maybe<HirMatchPattern> enumMatchPattern(ast::NodeId source, identity::SemanticTypeId type,
+                                              identity::DefId variant, bool mutableBinding);
+  identity::DefId unitVariantByTag(ast::NodeId source, identity::SemanticTypeId type,
+                                   identity::DefId definition) const;
+  bool matchPatternChildren(HirMatchPattern& result, ast::NodeList children,
+                            zc::ArrayPtr<const identity::SemanticTypeId> types, bool mutableBinding,
+                            bool isEnum);
   HirNodeId loop(ast::NodeId source);
   HirNodeId loopJump(ast::NodeId source);
   HirNodeId returnStatement(ast::NodeId source);
@@ -82,6 +95,8 @@ private:
   HirNodeId projectedPlace(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId conditional(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId aggregate(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId arrayAggregate(ast::NodeId source,
+                           const checker::checked::CheckedAggregateFact& aggregate);
   HirNodeId tupleAggregate(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId tupleProjection(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId enumConstruction(ast::NodeId source, identity::SemanticTypeId type);
@@ -109,7 +124,7 @@ private:
   const binder::ImmutableBindingMetadata& bindingsMetadata;
   const checker::checked::VerifiedCheckedFacts& checked;
   zc::HashMap<uint32_t, Local> locals;
-  zc::Vector<ast::NodeId> activeLoops;
+  zc::Vector<ast::NodeId> activeControlTargets;
   uint32_t nextLocal = 1;
 };
 

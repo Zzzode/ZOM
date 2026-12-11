@@ -251,6 +251,12 @@ inline bool lessProjection(const mir::MirProjection& left,
         return left.downcastValue().variant < right.downcastValue().variant;
       }
       return false;
+    case mir::MirProjectionKind::PositionalField: {
+      const auto& l = left.positionalFieldValue();
+      const auto& r = right.positionalFieldValue();
+      if (l.index != r.index) return l.index < r.index;
+      return l.variant < r.variant;
+    }
     case mir::MirProjectionKind::Subslice:
       if (left.subsliceValue().first != right.subsliceValue().first) {
         return left.subsliceValue().first < right.subsliceValue().first;
@@ -335,6 +341,8 @@ inline bool equalProjection(const mir::MirProjection& left,
       return true;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant == right.downcastValue().variant;
+    case mir::MirProjectionKind::PositionalField:
+      return left.positionalFieldValue() == right.positionalFieldValue();
     case mir::MirProjectionKind::Subslice:
       return left.subsliceValue().first == right.subsliceValue().first &&
              left.subsliceValue().pastLast == right.subsliceValue().pastLast;

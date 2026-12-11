@@ -1,0 +1,5 @@
+fn wrong() -> bool { return false; }
+fn entry(value: i32) -> i32 {
+  let values: [i32; 2] = [value, wrong()];
+  return values[0];
+}

@@ -20,6 +20,40 @@ void expectRecursiveCapabilityDrain(zc::StringPtr source) {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
+ZC_TEST("Recursive HIR keeps ordered array elements and scoped match arm guards") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn sum(seed: i32) -> i32 {
+  let input = [seed, seed + 1];
+  mut result: i32 = 0;
+  for (let value in input) {
+    result += match (value) {
+      when 0 => 0;
+      when number if number > 4 => number;
+      default => 1;
+    };
+  }
+  return result;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.arrayAggregates().size() == 1);
+  const auto& array = module.arrayAggregates()[0];
+  ZC_REQUIRE(array.elements.size() == 2);
+  ZC_EXPECT(module.parameterReferences(array.elements[0]) != zc::none);
+  ZC_EXPECT(module.primitiveBinaryOperations(array.elements[1]) != zc::none);
+  ZC_REQUIRE(module.forInStatements().size() == 1);
+  ZC_EXPECT(module.forInStatements()[0].pattern.kind == HirMatchPatternKind::Binding);
+  ZC_REQUIRE(module.matchExpressions().size() == 1);
+  const auto& match = module.matchExpressions()[0];
+  ZC_REQUIRE(match.arms.size() == 2);
+  ZC_EXPECT(match.arms[0].pattern.kind == HirMatchPatternKind::Literal);
+  ZC_EXPECT(match.arms[1].pattern.kind == HirMatchPatternKind::Binding);
+  ZC_REQUIRE(match.arms[1].guard.isValid());
+  const auto& guard = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(match.arms[1].guard));
+  const auto& left = ZC_REQUIRE_NONNULL(module.localReferences(guard.left));
+  ZC_EXPECT(left.local == match.arms[1].pattern.local);
+}
+
 ZC_TEST("Recursive HIR composes primitive operators, conditional values, and call arguments") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn identity(value: i32) -> i32 { return value; }
@@ -279,14 +313,20 @@ fn read(enabled: bool) -> i32 {
   ZC_EXPECT(module.localReferences(unsafeBlock.body) != zc::none);
 }
 
-ZC_TEST("Recursive HIR declines fixed-array values without a supported operand carrier") {
-  expectRecursiveCapabilityDrain(R"zom(
+ZC_TEST("Recursive HIR writes to a fixed array with runtime elements") {
+  const mir::MirPipelineFixture fixture(R"zom(
 fn probe(input: i32) -> i32 {
   mut values: [i32; 2] = [1, input];
   if (input > 0) { values[0] = 7; }
   return values[0];
 }
 )zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.arrayAggregates().size() == 1);
+  ZC_EXPECT(module.arrayAggregates()[0].elements.size() == 2);
+}
+
+ZC_TEST("Recursive HIR requires a supported carrier for parameter indexing") {
   expectRecursiveCapabilityDrain(R"zom(
 fn probe(values: [i32; 2], index: i32) -> i32 {
   if (index < 0) { return 0; }

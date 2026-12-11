@@ -1,0 +1,6 @@
+fn entry(flag: bool) -> i32 {
+  return match (flag) {
+    when bound if 1 => 2;
+    default => 3;
+  };
+}

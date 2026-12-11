@@ -252,5 +252,111 @@ fn use(operation: fn(i32) -> i32, value: i32) -> (Signal, i32) {
   });
 }
 
+ZC_TEST("A complete boolean match can supply a return value directly") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn score(ready: bool) -> i32 {
+  return match (ready) { when true => 42; when false => 7; };
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto result = module.returns()[0].value;
+  const auto& conditional = ZC_REQUIRE_NONNULL(module.conditionals(result));
+  ZC_EXPECT(module.parameterReferences(conditional.condition) != zc::none);
+  ZC_EXPECT(module.expressions(conditional.thenReturnValue) != zc::none);
+  ZC_EXPECT(module.expressions(conditional.elseReturnValue) != zc::none);
+}
+
+ZC_TEST("HIR rejects a non-boolean guard, wrong tuple field, and escaped pattern local") {
+  const mir::MirPipelineFixture fixture(
+      "fn first(pair: (i32, bool), allow: bool) -> i32 { return pair.0; }"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  const auto& source = module.functions()[0];
+  const auto& pair = source.parameters[0];
+  const auto& allow = source.parameters[1];
+  const auto span = source.sourceSpan;
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+
+  enum class Mutation { None, GuardType, FieldIndex, EscapedBinding };
+  const auto verify = [&](Mutation mutation) {
+    detail::HirNodeBuilder candidate;
+    const auto function = candidate.allocateNode({});
+    const auto block = candidate.allocateNode({});
+    const auto returned = candidate.allocateNode({});
+    const auto match = candidate.allocateNode({});
+    const auto scrutinee = candidate.allocateNode({});
+    const auto guard = candidate.allocateNode({});
+    const auto arm = candidate.allocateNode({});
+    const auto otherwise = candidate.allocateNode({});
+    const auto binding = ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(1));
+
+    zc::Vector<HirParameter> parameters;
+    parameters.add(HirParameter{pair.key.clone(), pair.type, pair.sourceSpan});
+    parameters.add(HirParameter{allow.key.clone(), allow.type, allow.sourceSpan});
+    candidate.table.add(HirFunctionDeclaration{
+        function, source.definition, source.resultType, zc::mv(parameters), zc::none,
+        source.visibility.clone(), source.linkage, span, block, zc::none});
+    zc::Vector<HirNodeId> statements;
+    statements.add(returned);
+    candidate.table.add(HirBlockStatement{block, zc::mv(statements), span});
+    candidate.table.add(HirReturnStatement{returned, source.resultType, match, span});
+    candidate.table.add(HirParameterReferenceExpression{scrutinee, pair.key.clone(), pair.type,
+                                                        HirValueCategory::Place, span});
+    const bool invalidGuard = mutation == Mutation::GuardType;
+    candidate.table.add(HirParameterReferenceExpression{
+        guard, invalidGuard ? pair.key.clone() : allow.key.clone(),
+        invalidGuard ? pair.type : allow.type, HirValueCategory::Place, span});
+    candidate.table.add(HirLocalReferenceExpression{arm, binding, source.resultType,
+                                                    HirValueCategory::Place, span});
+    if (mutation == Mutation::EscapedBinding) {
+      candidate.table.add(HirLocalReferenceExpression{otherwise, binding, source.resultType,
+                                                      HirValueCategory::Place, span});
+    } else {
+      auto zero = checker::signature::CanonicalInteger::fromScalar(
+          checker::signature::IntegerSign::NonNegative, 0);
+      candidate.table.add(
+          HirScalarLiteralExpression{otherwise, source.resultType,
+                                     checker::checked::CanonicalConstValue::integer(zc::mv(zero)),
+                                     HirValueCategory::Value, span});
+    }
+    HirMatchPattern pattern{
+        .kind = HirMatchPatternKind::Tuple, .type = pair.type, .sourceSpan = span};
+    pattern.children.add(HirMatchPattern{.kind = HirMatchPatternKind::Binding,
+                                         .type = source.resultType,
+                                         .local = binding,
+                                         .index = mutation == Mutation::FieldIndex ? 1u : 0u,
+                                         .sourceSpan = span});
+    pattern.children.add(HirMatchPattern{
+        .kind = HirMatchPatternKind::Wildcard, .type = allow.type, .index = 1, .sourceSpan = span});
+    zc::Vector<HirMatchArm> arms;
+    arms.add(HirMatchArm{zc::mv(pattern), guard, arm});
+    candidate.table.add(HirMatchExpression{match, scrutinee, pair.type, zc::mv(arms), otherwise,
+                                           source.resultType, span});
+
+    const auto result = detail::verifyHirStructure(candidate, module.sourceFiles(), bound.tree(),
+                                                   module.module(), identities, types);
+    switch (mutation) {
+      case Mutation::None:
+        ZC_EXPECT(result == zc::none);
+        break;
+      case Mutation::GuardType:
+      case Mutation::FieldIndex:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == match.ordinal());
+        break;
+      case Mutation::EscapedBinding:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(result) == otherwise.ordinal());
+        break;
+    }
+  };
+  verify(Mutation::None);
+  verify(Mutation::GuardType);
+  verify(Mutation::FieldIndex);
+  verify(Mutation::EscapedBinding);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::hir

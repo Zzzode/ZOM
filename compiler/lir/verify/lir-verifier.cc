@@ -500,7 +500,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             if (destinationCarrier.kind() != ValueTypeKind::Pointer || baseCarrier == nullptr ||
                 *baseCarrier != destinationCarrier || indexCarrier == nullptr ||
                 indexCarrier->kind() != ValueTypeKind::Integer ||
-                statement.fieldOffsetBytes() == 0) {
+                (statement.fieldOffsetBytes() == 0 && statement.addressIndexUpperBound() == 0)) {
               return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
                            statementIndex);
             }

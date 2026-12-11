@@ -20,6 +20,7 @@
 #include "compiler/lir/mir-to-lir-internal.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::lir::detail {
 namespace {
@@ -188,6 +189,7 @@ zc::Maybe<ValueType> ModuleLowerer::aggregateCarrier(zc::ArrayPtr<const Field> f
     }
     members.add(AggregateField(zc::str("field", members.size()), ZC_ASSERT_NONNULL(type)));
   }
+  if (members.empty()) { return zc::none; }
   return layouts.intern(zc::mv(members));
 }
 
@@ -200,16 +202,14 @@ bool ModuleLowerer::declareRecipe(SemanticTypeId id,
     if (!declaration.payload.variant().is<NominalSignature>()) { return false; }
     const auto& payload = declaration.payload.variant().get<NominalSignature>();
     if (payload.genericParameters.size() != nominal.arguments.size()) { return false; }
-    const auto specialize = [&](SemanticTypeId type) {
-      ZC_IF_SOME(data, typeData(type)) {
-        if (data.is<type::semantic::TypeParameterTypeData>()) {
-          const auto& key = data.get<type::semantic::TypeParameterTypeData>().parameter;
-          for (size_t i = 0; i < payload.genericParameters.size(); ++i) {
-            if (payload.genericParameters[i].parameter == key) { return nominal.arguments[i]; }
-          }
-        }
-      }
-      return type;
+    zc::Vector<type::semantic::TypeSubstitution> substitutions(payload.genericParameters.size());
+    for (size_t index = 0; index < payload.genericParameters.size(); ++index) {
+      substitutions.add(type::semantic::TypeSubstitution{
+          payload.genericParameters[index].parameter.clone(), nominal.arguments[index]});
+    }
+    const auto specialize = [&](SemanticTypeId type) -> zc::Maybe<SemanticTypeId> {
+      if (substitutions.empty()) return type;
+      return type::semantic::findSubstitutedType(types, type, substitutions.asPtr());
     };
     LayoutRecipe recipe;
     if (declaration.definitionKind == identity::DefinitionKind::Enum) {
@@ -224,11 +224,12 @@ bool ModuleLowerer::declareRecipe(SemanticTypeId id,
             ZC_ASSERT_NONNULL(variant).payload.variant().get<EnumVariantSignature>();
         for (uint32_t index = 0; index < branch.payload.size(); ++index) {
           const auto type = specialize(branch.payload[index]);
+          if (type == zc::none) return false;
           bool present = false;
           for (const auto& field : recipe.fields) {
             if (field.logicalIndex == index && field.type == type) { present = true; }
           }
-          if (!present) { recipe.fields.add(Field{{}, type, index}); }
+          if (!present) { recipe.fields.add(Field{{}, ZC_ASSERT_NONNULL(type), index}); }
         }
       }
     } else {
@@ -240,9 +241,10 @@ bool ModuleLowerer::declareRecipe(SemanticTypeId id,
             !ZC_ASSERT_NONNULL(member).payload.variant().is<ValueSignature>()) {
           return false;
         }
-        recipe.fields.add(Field{
-            field,
-            specialize(ZC_ASSERT_NONNULL(member).payload.variant().get<ValueSignature>().type)});
+        const auto fieldType =
+            specialize(ZC_ASSERT_NONNULL(member).payload.variant().get<ValueSignature>().type);
+        if (fieldType == zc::none) return false;
+        recipe.fields.add(Field{field, ZC_ASSERT_NONNULL(fieldType)});
       }
     }
     recipes.upsert(id, zc::mv(recipe), [](LayoutRecipe& old, LayoutRecipe&& current) {
@@ -332,6 +334,7 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
     }
     case TypeDataTag::FixedArray: {
       const auto& array = data.get<FixedArrayTypeData>();
+      if (array.length == 0) { return layouts.intern({}); }
       if (array.length > kMaxAggregateFields) { return zc::none; }
       zc::Vector<Field> fields;
       for (uint64_t i = 0; i < array.length; ++i) { fields.add(Field{{}, array.element}); }

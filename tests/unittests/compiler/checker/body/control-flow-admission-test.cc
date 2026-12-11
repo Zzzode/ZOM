@@ -23,6 +23,110 @@ void expectSurfaceRejection(zc::StringPtr source, DiagID diagnostic, size_t coun
   ZC_EXPECT(probe.diagnosticCount(diagnostic) == count);
 }
 
+ZC_TEST("Guarded nested patterns leave their constructors uncovered") {
+  expectSurfaceRejection(R"zom(
+enum Value { Empty, Some(bool) }
+fn choose(value: Value) -> i32 {
+  return match (value) {
+    when Value::Empty => 0;
+    when Value::Some(false) => 1;
+    when Value::Some(true) if true => 2;
+  };
+}
+)zom"_zc,
+                         DiagID::CheckerNonExhaustiveMatch);
+}
+
+ZC_TEST("Match guard type errors do not publish HIR") {
+  expectSurfaceRejection(R"zom(
+fn choose(value: i32) -> i32 {
+  return match (value) {
+    when bound if bound => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::ConditionMustBeBool);
+}
+
+ZC_TEST("Exhaustiveness preserves the correlation between tuple fields") {
+  expectSurfaceRejection(R"zom(
+fn choose(pair: (bool, bool)) -> i32 {
+  return match (pair) {
+    when (true, false) => 1;
+    when (false, true) => 2;
+  };
+}
+)zom"_zc,
+                         DiagID::CheckerNonExhaustiveMatch);
+
+  const mir::MirPipelineFixture exhaustive(R"zom(
+fn choose(pair: (bool, bool)) -> i32 {
+  return match (pair) {
+    when (false, _) => 1;
+    when (true, false) => 2;
+    when (true, true) => 3;
+  };
+}
+)zom"_zc);
+  ZC_EXPECT(exhaustive.builtMir().functions().size() == 1);
+}
+
+ZC_TEST("An arithmetic guard on a tuple binding is diagnosed as a non-boolean condition") {
+  expectSurfaceRejection(R"zom(
+fn choose(pair: (bool, i32)) -> i32 {
+  match (pair) {
+    when (true, value) if value + 1 => return 1;
+    default => return 0;
+  }
+}
+)zom"_zc,
+                         DiagID::ConditionMustBeBool);
+}
+
+ZC_TEST("Literal pattern coverage is verified before checking lowering capability") {
+  expectSurfaceRejection(R"zom(
+fn choose(text: str) -> bool {
+  return match (text) {
+    when "yes" => true;
+  };
+}
+)zom"_zc,
+                         DiagID::CheckerNonExhaustiveMatch);
+
+  expectSurfaceRejection(R"zom(
+fn choose(text: str) -> bool {
+  return match (text) {
+    when "yes" => true;
+    default => false;
+  };
+}
+)zom"_zc,
+                         DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Signed literal patterns are checked against the scrutinee width") {
+  expectSurfaceRejection(R"zom(
+fn choose(value: u8) -> i32 {
+  return match (value) {
+    when -1 => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::BodyLiteralOutOfRange);
+
+  expectSurfaceRejection(R"zom(
+fn choose(value: i8) -> i32 {
+  return match (value) {
+    when -129 => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::BodyLiteralOutOfRange);
+}
+
 ZC_TEST("Structured control flow preserves each compound assignment operation") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn exercise(seed: i32) -> i32 {
@@ -144,7 +248,9 @@ ZC_TEST("Loop admission requires a supported header effect and a structured jump
   ZC_EXPECT(header.diagnosticCount(DiagID::ExpressionStatementSemanticsUnavailable) == 1);
 
   expectSurfaceRejection("fn exercise() { outer: { break outer; } }"_zc, flow, 2);
-  expectSurfaceRejection("fn exercise() { for (let value in [1, 2, 3]) { break; } }"_zc, flow, 2);
+  const mir::MirPipelineFixture arrayLoop(
+      "fn exercise() { for (let value in [1, 2, 3]) { break; } }"_zc);
+  ZC_EXPECT(arrayLoop.builtMir().functions().size() == 1);
 }
 
 ZC_TEST("Discarded expression statements require an admitted call target and arguments") {

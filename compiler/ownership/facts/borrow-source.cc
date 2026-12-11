@@ -145,6 +145,8 @@ bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& ri
       return true;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant == right.downcastValue().variant;
+    case mir::MirProjectionKind::PositionalField:
+      return left.positionalFieldValue() == right.positionalFieldValue();
     case mir::MirProjectionKind::Subslice:
       return left.subsliceValue().first == right.subsliceValue().first &&
              left.subsliceValue().pastLast == right.subsliceValue().pastLast;
@@ -417,9 +419,21 @@ struct ReferenceUse final {
   uint32_t statementLimit;
   mir::MirLocalId local;
   zc::Maybe<uint32_t> field = zc::none;
+  zc::ArrayPtr<const mir::MirProjection> projections{};
 
-  bool operator==(const ReferenceUse&) const noexcept = default;
+  bool operator==(const ReferenceUse& other) const noexcept {
+    // Projections are interned in the traversal before it enters the worklist.
+    return block == other.block && statementLimit == other.statementLimit && local == other.local &&
+           field == other.field;
+  }
 };
+
+bool canTraceReference(const mir::MirPlace& place) {
+  if (place.projections().size() == 0) return true;
+  const auto kind = place.projections()[0].kind();
+  return kind == mir::MirProjectionKind::Dereference ||
+         kind == mir::MirProjectionKind::PositionalField || kind == mir::MirProjectionKind::Index;
+}
 
 bool writesReferenceRoot(const mir::MirPlace& place, mir::MirLocalId local) {
   return place.local() == local && place.projections().size() == 0;
@@ -502,7 +516,7 @@ zc::Vector<MirEventKey> reachingLoans(
     const checker::CheckerIdentityAuthority& identities,
     const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace) {
   struct SelectedField final {
-    uint32_t index;
+    zc::Maybe<uint32_t> index;
     size_t tail;
     bool operator==(const SelectedField&) const noexcept = default;
   };
@@ -512,8 +526,8 @@ zc::Vector<MirEventKey> reachingLoans(
     bool operator==(const Traversal&) const noexcept = default;
   };
   zc::Vector<SelectedField> fields;
-  fields.add(SelectedField{0, 0});
-  const auto select = [&](uint32_t index, size_t tail) {
+  fields.add(SelectedField{zc::none, 0});
+  const auto select = [&](zc::Maybe<uint32_t> index, size_t tail) {
     const SelectedField requested{index, tail};
     for (size_t field = 1; field < fields.size(); ++field) {
       if (fields[field] == requested) return field;
@@ -524,15 +538,44 @@ zc::Vector<MirEventKey> reachingLoans(
   zc::Vector<MirEventKey> origins;
   zc::Vector<Traversal> pending;
   zc::Vector<Traversal> visited;
+  const auto selectPlace = [&](zc::ArrayPtr<const mir::MirProjection> projections,
+                               size_t selection) {
+    // Record the longest prefix that selects fields of evaluated aggregates.
+    size_t count = 0;
+    for (const auto& projection : projections) {
+      if (projection.kind() != mir::MirProjectionKind::PositionalField &&
+          projection.kind() != mir::MirProjectionKind::Index) {
+        break;
+      }
+      ++count;
+    }
+    while (count != 0) {
+      const auto& projection = projections[--count];
+      zc::Maybe<uint32_t> index;
+      if (projection.kind() == mir::MirProjectionKind::PositionalField) {
+        index = projection.positionalFieldValue().index;
+      }
+      selection = select(index, selection);
+    }
+    return selection;
+  };
   const auto follow = [&](mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value,
                           size_t selection) {
-    if (value.kind() != mir::MirOperandKind::Constant && value.place().projections().size() == 0) {
-      pending.add(Traversal{{block, limit, value.place().local()}, selection});
+    if (value.kind() == mir::MirOperandKind::Constant) return;
+    const auto& place = value.place();
+    if (place.projections().size() != 0 &&
+        place.projections()[0].kind() != mir::MirProjectionKind::PositionalField &&
+        place.projections()[0].kind() != mir::MirProjectionKind::Index) {
+      return;
     }
+    pending.add(
+        Traversal{{block, limit, place.local()}, selectPlace(place.projections(), selection)});
   };
   size_t selection = 0;
   ZC_IF_SOME(field, start.field) { selection = select(field, 0); }
+  selection = selectPlace(start.projections, selection);
   start.field = zc::none;
+  start.projections = {};
   pending.add(Traversal{start, selection});
   while (!pending.empty()) {
     const auto current = pending.back();
@@ -556,11 +599,14 @@ zc::Vector<MirEventKey> reachingLoans(
           follow(block.id, ordinal, extraction.source,
                  select(extraction.fieldIndex, current.selection));
         } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
-          const auto selected = fields[current.selection];
+          const auto& selected = fields[current.selection];
+          const bool selectsEveryField = current.selection == 0 || selected.index == zc::none;
+          const auto selectedIndex = selectsEveryField ? 0u : ZC_ASSERT_NONNULL(selected.index);
+          const auto tail = selected.tail;
           aggregate_detail::visitAggregateOperands(
               rvalue, [&](const mir::MirOperand& element, uint32_t index) {
-                if (current.selection == 0 || selected.index == index) {
-                  follow(block.id, ordinal, element, selected.tail);
+                if (selectsEveryField || selectedIndex == index) {
+                  follow(block.id, ordinal, element, tail);
                 }
                 return true;
               });
@@ -634,10 +680,9 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
       const auto& statement = block.statements[index];
       const auto visit = [&](const mir::MirPlace& place, uint32_t ordinal,
                              zc::Maybe<uint32_t> field = zc::none) {
-        if (place.projections().size() == 0 ||
-            place.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
+        if (canTraceReference(place)) {
           observe(
-              ReferenceUse{block.id, index, place.local(), field},
+              ReferenceUse{block.id, index, place.local(), field, place.projections()},
               MirEventKey{MirLocation{function.owner, MirPoint::beforeStatement(block.id, index)},
                           ordinal},
               statement.sourceSpan());
@@ -679,6 +724,7 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
               break;
             }
             [[fallthrough]];
+          case mir::MirRvalueKind::ArrayAggregate:
           case mir::MirRvalueKind::TupleAggregate:
             aggregate_detail::visitAggregateOperands(
                 rvalue, [&](const mir::MirOperand& element, uint32_t operandOrdinal) {
@@ -707,12 +753,10 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
     const auto use = [&](const mir::MirOperand& value, uint32_t ordinal) {
       if (value.kind() == mir::MirOperandKind::Constant) return;
       const auto& place = value.place();
-      if (place.projections().size() != 0 &&
-          place.projections()[0].kind() != mir::MirProjectionKind::Dereference) {
-        return;
-      }
+      if (!canTraceReference(place)) return;
       observe(
-          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()), place.local()},
+          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()), place.local(),
+                       zc::none, place.projections()},
           MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, ordinal},
           end.sourceSpan());
     };

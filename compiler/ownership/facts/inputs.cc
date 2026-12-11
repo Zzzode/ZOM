@@ -246,6 +246,10 @@ struct PlaceKey final {
         case mir::MirProjectionKind::Downcast:
           hash = zc::hashCode(hash, projection.downcastValue().variant);
           break;
+        case mir::MirProjectionKind::PositionalField:
+          hash = zc::hashCode(hash, projection.positionalFieldValue().index,
+                              projection.positionalFieldValue().variant);
+          break;
         case mir::MirProjectionKind::Subslice:
           hash = zc::hashCode(hash, projection.subsliceValue().first,
                               projection.subsliceValue().pastLast);

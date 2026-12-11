@@ -215,15 +215,16 @@ bool hasExactOwner(const StableOwnerBodyQueryKey& owner, const BoundModuleSkelet
   return matches == 1;
 }
 
-bool isBindingPatternSyntax(ast::SyntaxKind kind) noexcept {
+bool isBindingPatternSyntax(ast::SyntaxKind kind, uint32_t childCount) noexcept {
   return kind == ast::SyntaxKind::BindingPattern || kind == ast::SyntaxKind::IdentifierPattern ||
-         kind == ast::SyntaxKind::FunctionParameterDecl;
+         kind == ast::SyntaxKind::FunctionParameterDecl ||
+         (kind == ast::SyntaxKind::PatternProperty && childCount == 0);
 }
 
 BindingIntroducer bindingIntroducerAncestor(const OwnerBodySyntaxPathEntry& entry,
                                             zc::ArrayPtr<const OwnerBodySyntaxPathEntry> entries) {
   if (entry.kind != DetachedModuleBodyNodeKind::Syntax ||
-      !isBindingPatternSyntax(entry.syntaxKind)) {
+      !isBindingPatternSyntax(entry.syntaxKind, entry.childCount)) {
     return BindingIntroducer::None;
   }
   uint32_t ancestorIndex = entry.parentIndex;
@@ -279,7 +280,7 @@ DefinitionActivation activationForIntroducer(BindingIntroducer introducer) noexc
 bool isVerifierBindingPattern(const DetachedModuleBodyNode& node, BindingIntroducer introducer) {
   if (introducer == BindingIntroducer::None) { return false; }
   const auto kind = node.syntaxKind();
-  return kind != zc::none && isBindingPatternSyntax(ZC_ASSERT_NONNULL(kind));
+  return kind != zc::none && isBindingPatternSyntax(ZC_ASSERT_NONNULL(kind), node.childCount());
 }
 
 /// \brief Path of the innermost enclosing closure that owns `entry`'s parameter

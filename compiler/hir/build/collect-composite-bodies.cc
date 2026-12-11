@@ -45,6 +45,26 @@ bool hasOnlyLiteralPayload(const checker::checked::VerifiedCheckedFacts& facts,
   return true;
 }
 
+bool returnsEvaluatedStruct(const ast::Tree& tree,
+                            const checker::checked::VerifiedCheckedFacts& facts,
+                            const checker::checked::CheckedAggregateFact& aggregate) {
+  if (!tree.contains(aggregate.node) ||
+      tree.node(aggregate.node).kind != ast::SyntaxKind::StructLiteralExpr ||
+      facts.coercions().entryFor(aggregate.node) != zc::none) {
+    return false;
+  }
+  const auto parent = tree.parentOf(aggregate.node);
+  if (!tree.contains(parent) || tree.node(parent).kind != ast::SyntaxKind::ReturnStmt) {
+    return false;
+  }
+  for (const auto& element : aggregate.elements) {
+    if (element.adjustment != zc::none || element.sourceType != element.destinationType) {
+      return false;
+    }
+  }
+  return !hasOnlyLiteralPayload(facts, aggregate);
+}
+
 }  // namespace
 
 zc::HashSet<identity::DefId> HirBuildContext::collectCompositeBodyOwners() {
@@ -88,10 +108,18 @@ zc::HashSet<identity::DefId> HirBuildContext::collectCompositeBodyOwners() {
     }
     return false;
   };
+  for (const auto& entry : facts.exhaustiveness().entries()) {
+    if (tree.contains(entry.key) && tree.node(entry.key).kind == ast::SyntaxKind::MatchExpr) {
+      addOwner(entry.key);
+    }
+  }
   for (const auto& entry : facts.aggregates().entries()) {
     const auto& aggregate = entry.value;
     const auto& kind = aggregate.kind.variant();
     if (kind.is<checker::checked::TupleAggregate>() && !initializesTuplePattern(tree, entry.key)) {
+      addOwner(entry.key);
+    } else if (kind.is<checker::checked::ArrayAggregate>() &&
+               !hasOnlyLiteralPayload(facts, aggregate)) {
       addOwner(entry.key);
     } else if (kind.is<checker::checked::NominalAggregate>() &&
                isEnumConstructionCall(tree, entry.key)) {
@@ -100,6 +128,9 @@ zc::HashSet<identity::DefId> HirBuildContext::collectCompositeBodyOwners() {
       } else if (isDeadErasedInitializer(tree, definitions, entry.key)) {
         deadEraseInitializers.add(entry.key);
       }
+    } else if (kind.is<checker::checked::NominalAggregate>() &&
+               returnsEvaluatedStruct(tree, facts, aggregate)) {
+      addOwner(entry.key);
     }
   }
   for (const auto& entry : facts.places().entries()) {

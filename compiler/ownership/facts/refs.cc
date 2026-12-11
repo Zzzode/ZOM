@@ -124,6 +124,8 @@ bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& ri
       return true;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant == right.downcastValue().variant;
+    case mir::MirProjectionKind::PositionalField:
+      return left.positionalFieldValue() == right.positionalFieldValue();
     case mir::MirProjectionKind::Subslice:
       return left.subsliceValue().first == right.subsliceValue().first &&
              left.subsliceValue().pastLast == right.subsliceValue().pastLast;

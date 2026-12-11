@@ -136,7 +136,7 @@ public:
   AggregateTypeTable& operator=(AggregateTypeTable&&) = default;
   ZC_DISALLOW_COPY(AggregateTypeTable);
 
-  /// \brief Interns a nonempty layout with at most `kMaxAggregateFields` fields.
+  /// \brief Interns a layout with at most `kMaxAggregateFields` fields.
   /// Any nested aggregate carrier must already name a layout in this table.
   ZC_NODISCARD zc::Maybe<ValueType> intern(zc::Vector<AggregateField>&& fields);
 

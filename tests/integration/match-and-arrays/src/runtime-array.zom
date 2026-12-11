@@ -1,0 +1,19 @@
+fn appendDigit(trace: &mut i32, digit: i32) -> i32 {
+  *trace = *trace * 10 + digit;
+  return *trace;
+}
+
+fn build(trace: &mut i32, value: i32) -> [i32; 3] {
+  return [appendDigit(&mut *trace, 2), appendDigit(&mut *trace, 5), value + 1];
+}
+
+fn entry() -> i32 {
+  mut trace: i32 = 0;
+  mut values = build(&mut trace, 5);
+  if (values[0] != 2 || values[1] != 25 || values[2] != 6) { return 1; }
+  let slot: i32 = 1;
+  values[slot] = values[0] + values[2] + 40;
+  let snapshots = [trace, appendDigit(&mut trace, 0)];
+  if (snapshots[0] != 25 || snapshots[1] != 250) { return 2; }
+  return snapshots[0] + values[slot];
+}

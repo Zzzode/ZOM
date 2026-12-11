@@ -98,6 +98,7 @@ enum class MirProjectionKind : uint8_t {
   Dereference = 0x03,
   Downcast = 0x04,
   Subslice = 0x05,
+  PositionalField = 0x06,
 };
 
 struct MirFieldProjection final {
@@ -126,6 +127,16 @@ struct MirSubsliceProjection final {
   identity::SemanticTypeId resultType;
 };
 
+/// \brief An addressable tuple field or enum payload field.
+struct MirPositionalFieldProjection final {
+  uint32_t index;
+  identity::SemanticTypeId inputType;
+  identity::SemanticTypeId resultType;
+  identity::DefId variant;
+
+  bool operator==(const MirPositionalFieldProjection&) const noexcept = default;
+};
+
 /// \brief Closed target-independent place projection algebra.
 class MirProjection final {
 public:
@@ -145,6 +156,10 @@ public:
   ZC_NODISCARD static zc::Maybe<MirProjection> subslice(
       uint32_t first, uint32_t pastLast, identity::SemanticTypeId inputType,
       identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirProjection positionalField(uint32_t index,
+                                                    identity::SemanticTypeId inputType,
+                                                    identity::SemanticTypeId resultType,
+                                                    identity::DefId variant = {}) noexcept;
   ZC_NODISCARD MirProjection clone() const noexcept;
   ZC_NODISCARD MirProjectionKind kind() const noexcept;
   ZC_NODISCARD bool isStructurallyValid() const noexcept;
@@ -154,6 +169,7 @@ public:
   ZC_NODISCARD const MirIndexProjection& indexValue() const;
   ZC_NODISCARD const MirDowncastProjection& downcastValue() const;
   ZC_NODISCARD const MirSubsliceProjection& subsliceValue() const;
+  ZC_NODISCARD const MirPositionalFieldProjection& positionalFieldValue() const;
 
 private:
   explicit MirProjection(MirFieldProjection value) noexcept;
@@ -161,8 +177,9 @@ private:
   explicit MirProjection(MirDereferenceProjection value) noexcept;
   explicit MirProjection(MirDowncastProjection value) noexcept;
   explicit MirProjection(MirSubsliceProjection value) noexcept;
+  explicit MirProjection(MirPositionalFieldProjection value) noexcept;
   zc::OneOf<MirFieldProjection, MirIndexProjection, MirDereferenceProjection, MirDowncastProjection,
-            MirSubsliceProjection>
+            MirSubsliceProjection, MirPositionalFieldProjection>
       value;
 };
 
@@ -239,6 +256,7 @@ enum class MirRvalueKind : uint8_t {
   FunctionAddress = 0x08,
   Discriminant = 0x09,
   TupleAggregate = 0x0a,
+  ArrayAggregate = 0x0b,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -297,6 +315,12 @@ struct MirNominalAggregateRvalue final {
 
 /// \brief Structural tuple construction in element order.
 struct MirTupleAggregateRvalue final {
+  identity::SemanticTypeId type;
+  zc::Vector<MirOperand> elements;
+};
+
+/// \brief A fixed-size array constructed from evaluated, ordered operands.
+struct MirArrayAggregateRvalue final {
   identity::SemanticTypeId type;
   zc::Vector<MirOperand> elements;
 };
@@ -388,6 +412,8 @@ public:
       zc::Vector<MirNominalAggregateElement>&& elements) noexcept;
   ZC_NODISCARD static MirRvalue tupleAggregate(identity::SemanticTypeId type,
                                                zc::Vector<MirOperand>&& elements) noexcept;
+  ZC_NODISCARD static MirRvalue arrayAggregate(identity::SemanticTypeId type,
+                                               zc::Vector<MirOperand>&& elements) noexcept;
   ZC_NODISCARD static MirRvalue comparison(MirComparisonOperator op, MirOperand&& left,
                                            MirOperand&& right,
                                            identity::SemanticTypeId resultType) noexcept;
@@ -411,6 +437,7 @@ public:
   ZC_NODISCARD const MirUseRvalue& useValue() const;
   ZC_NODISCARD const MirNominalAggregateRvalue& nominalAggregateValue() const;
   ZC_NODISCARD const MirTupleAggregateRvalue& tupleAggregateValue() const;
+  ZC_NODISCARD const MirArrayAggregateRvalue& arrayAggregateValue() const;
   ZC_NODISCARD const MirComparisonRvalue& comparisonValue() const;
   ZC_NODISCARD const MirArithmeticRvalue& arithmeticValue() const;
   ZC_NODISCARD const MirEraseRvalue& eraseValue() const;
@@ -423,6 +450,7 @@ private:
   explicit MirRvalue(MirUseRvalue&& value) noexcept;
   explicit MirRvalue(MirNominalAggregateRvalue&& value) noexcept;
   explicit MirRvalue(MirTupleAggregateRvalue&& value) noexcept;
+  explicit MirRvalue(MirArrayAggregateRvalue&& value) noexcept;
   explicit MirRvalue(MirComparisonRvalue&& value) noexcept;
   explicit MirRvalue(MirArithmeticRvalue&& value) noexcept;
   explicit MirRvalue(MirEraseRvalue&& value) noexcept;
@@ -432,7 +460,7 @@ private:
   explicit MirRvalue(MirFunctionAddressRvalue&& value) noexcept;
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
             MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
-            MirDiscriminantRvalue, MirTupleAggregateRvalue>
+            MirDiscriminantRvalue, MirTupleAggregateRvalue, MirArrayAggregateRvalue>
       value;
 };
 
@@ -824,6 +852,18 @@ constexpr bool isOwnershipAnalyzedFunction(const MirFunction& function) noexcept
   return function.sourceDefinitionKind != identity::DefinitionKind::Destructor;
 }
 
+/// \brief Type and signature context available for structural verification.
+struct MirStructureTypes final {
+  MirStructureTypes() = default;
+  MirStructureTypes(const type::SemanticTypeStore& store) : store(store) {}
+  MirStructureTypes(const type::SemanticTypeStore& store,
+                    const checker::body::BodyCheckingInput& checkerInput)
+      : store(store), checkerInput(checkerInput) {}
+
+  zc::Maybe<const type::SemanticTypeStore&> store;
+  zc::Maybe<const checker::body::BodyCheckingInput&> checkerInput;
+};
+
 /// \brief Validates structural well-formedness of one MIR function independent
 /// of its source shape. Checks dense contiguous ordinals, valid scope/local/
 /// block references, reachable CFG from the entry block, parameter-local
@@ -831,9 +871,8 @@ constexpr bool isOwnershipAnalyzedFunction(const MirFunction& function) noexcept
 /// terminator operand liveness, return type agreement, assignment type
 /// agreement, and comparison/arithmetic operand type symmetry. This is the
 /// RFC 0048 structural verifier.
-ZC_NODISCARD bool verifyMirStructure(
-    const MirFunction& function,
-    zc::Maybe<const type::SemanticTypeStore&> semanticTypes = zc::none);
+ZC_NODISCARD bool verifyMirStructure(const MirFunction& function,
+                                     MirStructureTypes semanticTypes = {});
 
 /// \brief Domain-separated immutable revision of one complete MIR module.
 class MirRevisionId final {

@@ -49,6 +49,12 @@ inline bool lessProjectionKey(const mir::MirProjection& left,
       return false;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant < right.downcastValue().variant;
+    case mir::MirProjectionKind::PositionalField: {
+      const auto& l = left.positionalFieldValue();
+      const auto& r = right.positionalFieldValue();
+      if (l.index != r.index) return l.index < r.index;
+      return l.variant < r.variant;
+    }
     case mir::MirProjectionKind::Subslice:
       if (left.subsliceValue().first != right.subsliceValue().first) {
         return left.subsliceValue().first < right.subsliceValue().first;

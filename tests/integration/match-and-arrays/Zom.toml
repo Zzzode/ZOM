@@ -1,0 +1,60 @@
+[package]
+name = "match_and_arrays"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "enum_arms"
+path = "src/enum-arms.zom"
+
+[[bin]]
+name = "guarded_patterns"
+path = "src/guarded-patterns.zom"
+
+[[bin]]
+name = "binding_ownership"
+path = "src/binding-ownership.zom"
+
+[[bin]]
+name = "runtime_array"
+path = "src/runtime-array.zom"
+
+[[bin]]
+name = "array_loops"
+path = "src/array-loops.zom"
+
+[[bin]]
+name = "combined"
+path = "src/combined.zom"
+
+[[bin]]
+name = "bad_guard"
+path = "src/bad-guard.zom"
+
+[[bin]]
+name = "missing_nested_arm"
+path = "src/missing-nested-arm.zom"
+
+[[bin]]
+name = "bad_pattern_type"
+path = "src/bad-pattern-type.zom"
+
+[[bin]]
+name = "bad_arm_type"
+path = "src/bad-arm-type.zom"
+
+[[bin]]
+name = "bad_array_element"
+path = "src/bad-array-element.zom"
+
+[[bin]]
+name = "bad_array_length"
+path = "src/bad-array-length.zom"
+
+[[bin]]
+name = "unknown_enum_qualifier"
+path = "src/unknown-enum-qualifier.zom"
+
+[[bin]]
+name = "unknown_enum_variant"
+path = "src/unknown-enum-variant.zom"

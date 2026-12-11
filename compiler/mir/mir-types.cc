@@ -22,6 +22,7 @@ MirProjection::MirProjection(MirIndexProjection value) noexcept : value(value) {
 MirProjection::MirProjection(MirDereferenceProjection value) noexcept : value(value) {}
 MirProjection::MirProjection(MirDowncastProjection value) noexcept : value(value) {}
 MirProjection::MirProjection(MirSubsliceProjection value) noexcept : value(value) {}
+MirProjection::MirProjection(MirPositionalFieldProjection value) noexcept : value(value) {}
 
 MirProjection MirProjection::field(identity::DefId field, identity::SemanticTypeId inputType,
                                    identity::SemanticTypeId resultType) noexcept {
@@ -50,6 +51,12 @@ zc::Maybe<MirProjection> MirProjection::subslice(uint32_t first, uint32_t pastLa
   return MirProjection(MirSubsliceProjection{first, pastLast, inputType, resultType});
 }
 
+MirProjection MirProjection::positionalField(uint32_t index, identity::SemanticTypeId inputType,
+                                             identity::SemanticTypeId resultType,
+                                             identity::DefId variant) noexcept {
+  return MirProjection(MirPositionalFieldProjection{index, inputType, resultType, variant});
+}
+
 MirProjection MirProjection::clone() const noexcept {
   switch (kind()) {
     case MirProjectionKind::Field:
@@ -60,6 +67,8 @@ MirProjection MirProjection::clone() const noexcept {
       return dereference(inputType(), resultType());
     case MirProjectionKind::Downcast:
       return downcast(downcastValue().variant, inputType(), resultType());
+    case MirProjectionKind::PositionalField:
+      return MirProjection(positionalFieldValue());
     case MirProjectionKind::Subslice:
       return MirProjection(MirSubsliceProjection{subsliceValue().first, subsliceValue().pastLast,
                                                  inputType(), resultType()});
@@ -72,6 +81,7 @@ MirProjectionKind MirProjection::kind() const noexcept {
   if (value.is<MirIndexProjection>()) return MirProjectionKind::Index;
   if (value.is<MirDereferenceProjection>()) return MirProjectionKind::Dereference;
   if (value.is<MirDowncastProjection>()) return MirProjectionKind::Downcast;
+  if (value.is<MirPositionalFieldProjection>()) return MirProjectionKind::PositionalField;
   return MirProjectionKind::Subslice;
 }
 
@@ -82,6 +92,7 @@ bool MirProjection::isStructurallyValid() const noexcept {
     case MirProjectionKind::Index:
       return indexValue().index.isValid();
     case MirProjectionKind::Dereference:
+    case MirProjectionKind::PositionalField:
       return true;
     case MirProjectionKind::Downcast:
       return downcastValue().variant.isValid();
@@ -103,6 +114,8 @@ identity::SemanticTypeId MirProjection::inputType() const noexcept {
       return downcastValue().inputType;
     case MirProjectionKind::Subslice:
       return subsliceValue().inputType;
+    case MirProjectionKind::PositionalField:
+      return positionalFieldValue().inputType;
   }
   ZC_UNREACHABLE
 }
@@ -119,6 +132,8 @@ identity::SemanticTypeId MirProjection::resultType() const noexcept {
       return downcastValue().resultType;
     case MirProjectionKind::Subslice:
       return subsliceValue().resultType;
+    case MirProjectionKind::PositionalField:
+      return positionalFieldValue().resultType;
   }
   ZC_UNREACHABLE
 }
@@ -137,6 +152,10 @@ const MirDowncastProjection& MirProjection::downcastValue() const {
 
 const MirSubsliceProjection& MirProjection::subsliceValue() const {
   return value.get<MirSubsliceProjection>();
+}
+
+const MirPositionalFieldProjection& MirProjection::positionalFieldValue() const {
+  return value.get<MirPositionalFieldProjection>();
 }
 
 MirPlace::MirPlace(MirLocalId local, identity::SemanticTypeId rootType,
@@ -220,6 +239,8 @@ MirRvalue::MirRvalue(MirNominalAggregateRvalue&& value) noexcept : value(zc::mv(
 
 MirRvalue::MirRvalue(MirTupleAggregateRvalue&& value) noexcept : value(zc::mv(value)) {}
 
+MirRvalue::MirRvalue(MirArrayAggregateRvalue&& value) noexcept : value(zc::mv(value)) {}
+
 MirRvalue::MirRvalue(MirComparisonRvalue&& value) noexcept : value(zc::mv(value)) {}
 
 MirRvalue::MirRvalue(MirArithmeticRvalue&& value) noexcept : value(zc::mv(value)) {}
@@ -246,6 +267,11 @@ MirRvalue MirRvalue::nominalAggregate(identity::DefId definition, identity::Sema
 MirRvalue MirRvalue::tupleAggregate(identity::SemanticTypeId type,
                                     zc::Vector<MirOperand>&& elements) noexcept {
   return MirRvalue(MirTupleAggregateRvalue{type, zc::mv(elements)});
+}
+
+MirRvalue MirRvalue::arrayAggregate(identity::SemanticTypeId type,
+                                    zc::Vector<MirOperand>&& elements) noexcept {
+  return MirRvalue(MirArrayAggregateRvalue{type, zc::mv(elements)});
 }
 
 MirRvalue MirRvalue::comparison(MirComparisonOperator op, MirOperand&& left, MirOperand&& right,
@@ -318,11 +344,15 @@ MirRvalue MirRvalue::clone() const {
     const auto& address = value.get<MirFunctionAddressRvalue>();
     return MirRvalue::functionAddress(address.function, address.resultType);
   }
-  if (value.is<MirTupleAggregateRvalue>()) {
-    const auto& tuple = value.get<MirTupleAggregateRvalue>();
-    zc::Vector<MirOperand> elements;
-    for (const auto& element : tuple.elements) { elements.add(element.clone()); }
-    return tupleAggregate(tuple.type, zc::mv(elements));
+  if (value.is<MirTupleAggregateRvalue>() || value.is<MirArrayAggregateRvalue>()) {
+    const bool isTuple = value.is<MirTupleAggregateRvalue>();
+    const auto type = isTuple ? tupleAggregateValue().type : arrayAggregateValue().type;
+    const auto& operands =
+        isTuple ? tupleAggregateValue().elements : arrayAggregateValue().elements;
+    zc::Vector<MirOperand> elements(operands.size());
+    for (const auto& element : operands) { elements.add(element.clone()); }
+    return isTuple ? tupleAggregate(type, zc::mv(elements))
+                   : arrayAggregate(type, zc::mv(elements));
   }
   const auto& aggregate = value.get<MirNominalAggregateRvalue>();
   zc::Vector<MirNominalAggregateElement> elements;
@@ -342,6 +372,7 @@ MirRvalueKind MirRvalue::kind() const noexcept {
   if (value.is<MirDiscriminantRvalue>()) return MirRvalueKind::Discriminant;
   if (value.is<MirFunctionAddressRvalue>()) return MirRvalueKind::FunctionAddress;
   if (value.is<MirTupleAggregateRvalue>()) return MirRvalueKind::TupleAggregate;
+  if (value.is<MirArrayAggregateRvalue>()) return MirRvalueKind::ArrayAggregate;
   return MirRvalueKind::NominalAggregate;
 }
 
@@ -353,6 +384,10 @@ const MirNominalAggregateRvalue& MirRvalue::nominalAggregateValue() const {
 
 const MirTupleAggregateRvalue& MirRvalue::tupleAggregateValue() const {
   return value.get<MirTupleAggregateRvalue>();
+}
+
+const MirArrayAggregateRvalue& MirRvalue::arrayAggregateValue() const {
+  return value.get<MirArrayAggregateRvalue>();
 }
 
 const MirComparisonRvalue& MirRvalue::comparisonValue() const {

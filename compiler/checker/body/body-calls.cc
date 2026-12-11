@@ -34,6 +34,8 @@ bool isComposedArgument(const ast::Node& syntax) {
     case ast::SyntaxKind::MemberExpression:
     case ast::SyntaxKind::StructLiteralExpr:
     case ast::SyntaxKind::TupleLiteral:
+    case ast::SyntaxKind::ArrayLiteral:
+    case ast::SyntaxKind::MatchExpr:
     case ast::SyntaxKind::ScopeExpression:
     case ast::SyntaxKind::UnsafeBlockExpr:
       return true;
@@ -661,6 +663,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       const bool compositeArgument =
           ordinaryCall && argumentData != zc::none &&
           (ZC_ASSERT_NONNULL(argumentData).is<type::semantic::TupleTypeData>() ||
+           ZC_ASSERT_NONNULL(argumentData).is<type::semantic::FixedArrayTypeData>() ||
            ZC_ASSERT_NONNULL(argumentData).is<type::semantic::FunctionTypeData>());
       if (isLocalOrGlobalArgument && hasArgumentType && argumentTypeId == value.parameters[index] &&
           !compositeArgument && !(acceptsScalarOwnerLocal && isOwnerLocalIdentifier) &&

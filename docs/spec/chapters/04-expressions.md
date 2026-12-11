@@ -59,24 +59,15 @@ let complex = ((x * y) + z) / (a - b);
 
 ### Array Literals
 
+An array literal constructs a fixed-size array. Its elements are evaluated
+once in source order. The literal's length is its number of elements. An
+expected array type supplies the element type and requires the literal to
+have the expected length. All elements must have the same type.
+
 ```zom
-// Empty array
-let empty: i32[] = [];
-
-// Array with elements
+let empty: [i32; 0] = [];
 let numbers = [1, 2, 3, 4, 5];
-let mixed = ["hello", "world", "!"];
-
-// Nested arrays
-let matrix = [
-    [1, 2, 3],
-    [4, 5, 6],
-    [7, 8, 9]
-];
-
-// Array with spread elements
-let base = [1, 2, 3];
-let extended = [0, ...base, 4, 5]; // [0, 1, 2, 3, 4, 5]
+let values: [i32; 3] = [first(), second(), input + 1];
 ```
 
 ### Object Literals
@@ -362,39 +353,25 @@ let grade = score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : "F";
 ## Match Expressions
 
 A `match` expression selects a value by matching a scrutinee against a set of
-pattern arms. Each arm is `when pattern => expression;`; an optional
-`default => expression;` arm catches every value not covered by the preceding
-arms. The arms are evaluated in order; the first arm whose pattern matches the
-scrutinee supplies the result.
+pattern arms. Each arm has the form `when pattern [if guard] => expression;`.
+An optional `default => expression;` arm handles values left by the preceding
+arms.
 
 ```zom
 let label = match (code) {
     when 0 => "off";
-    when 1 => "on";
+    when value if value > 10 => "high";
     default => "unknown";
 };
 ```
 
-The scrutinee is evaluated once. Every arm body must be an expression; the
-match expression yields the value of the selected arm's body. All arms must
-yield values of the same type. A `match` expression is exhaustive when the
-arms cover every possible scrutinee value; a `default` arm makes any match
-exhaustive.
+The scrutinee is evaluated once. Patterns are tried in source order. A guard
+runs in the scope of its pattern bindings after the pattern succeeds. It must
+have type `bool`. When a guard returns `false`, matching continues with the
+next arm. Only the selected arm's body is evaluated.
 
-### Admitted match-expression shape
-
-The parser accepts the full `MatchExpression` grammar above, including guards
-and `default` arms. Semantic lowering currently admits only one bounded shape:
-a two-arm boolean match whose scrutinee is a `bool` literal or a bare
-identifier, whose two arms are `when true => <scalar-literal>;` and
-`when false => <scalar-literal>;` (in either order), and which appears as a
-local initializer (`let x = match (b) { ... };`). The match normalizes to the
-ternary conditional-select path and lowers through the same four-block diamond
-CFG. Every other match-expression shape — a non-boolean scrutinee, a `default`
-arm, any guard, non-literal arm bodies, or a match expression in any other
-syntactic position — parses but has no admitted semantic contract yet and is
-rejected with `ZOM4099` (this function body uses a construct the compiler
-cannot generate code for yet).
+All arm bodies must produce the same type. The match must be exhaustive
+under the rules in [Ch.07 Patterns](07-patterns.md#exhaustiveness).
 
 ## Assignment Expressions
 

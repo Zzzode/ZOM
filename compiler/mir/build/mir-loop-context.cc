@@ -14,9 +14,14 @@ void LoopContextStack::pop() noexcept {
   contexts.removeLast();
 }
 
-LoopContext& LoopContextStack::atDepth(size_t depth) {
-  ZC_IREQUIRE(depth < contexts.size(), "loop exit target must be active");
-  return contexts[contexts.size() - 1 - depth];
+LoopContext& LoopContextStack::atDepth(size_t depth, bool loopsOnly) {
+  for (size_t index = contexts.size(); index != 0; --index) {
+    auto& context = contexts[index - 1];
+    if (loopsOnly && !context.continueTarget.isValid()) continue;
+    if (depth == 0) return context;
+    --depth;
+  }
+  ZC_UNREACHABLE
 }
 
 }  // namespace zomlang::compiler::mir::detail

@@ -1,0 +1,36 @@
+fn total(pairs: [(i32, i32); 4]) -> i32 {
+  mut sum: i32 = 0;
+  outer: scan: for (let (row, value) in pairs) {
+    for (mut offset in [1, 2, 3]) {
+      match (row) {
+        when 2 => continue outer;
+        when 4 => break scan;
+        default => offset += row;
+      }
+      sum += value + offset;
+      if (offset == 5) { break; }
+    }
+  }
+  return sum;
+}
+
+fn find(base: i32) -> i32 {
+  let values = [base, base + 1, base + 2];
+  for (value in values) {
+    if (value == base) { continue; }
+    return value;
+  }
+  return 0;
+}
+
+fn first(values: [i32; 2]) -> i32 {
+  for (let values in values) { return values; }
+  return 0;
+}
+
+fn entry() -> i32 {
+  let empty: [i32; 0] = [];
+  for (_ in empty) { return 1; }
+  if (first([7, 8]) != 7) { return 2; }
+  return total([(1, 2), (2, 99), (3, 4), (4, 99)]) + find(7);
+}

@@ -426,6 +426,9 @@ HirBuildContext::HirBuildContext(
       intrinsicRoleRegistry(intrinsicRoleRegistry),
       interfaceSignatures(indexDefinitions(
           signatures.definitions, [](const auto& signature) { return signature.definition; })),
+      interfaceSupportSignatures(
+          indexDefinitions(signatures.supportDefinitions,
+                           [](const auto& signature) { return signature.definition; })),
       localSignaturePositions(indexDefinitions(
           localSignatures, [](const auto& signature) { return signature.definition; })),
       signatureRoots(indexDefinitions(signatures.roots,
@@ -489,6 +492,9 @@ zc::Maybe<const checker::signature::SemanticSignature&> HirBuildContext::lookupS
   }
   ZC_IF_SOME(position, localSignaturePositions.find(defId)) {
     return localSignatures[position.first];
+  }
+  ZC_IF_SOME(position, interfaceSupportSignatures.find(defId)) {
+    return signatures.supportDefinitions[position.first];
   }
   return zc::none;
 }
@@ -654,6 +660,40 @@ HirFactCollection HirBuildContext::collect() {
     }
   }
   const auto compositeBodyOwners = collectCompositeBodyOwners();
+  const auto& controlTree = bound.tree();
+  zc::HashSet<identity::DefId> recursiveControlCandidates;
+  zc::HashMap<identity::DefId, ast::NodeId> statementMatches;
+  zc::HashSet<identity::DefId> selectMatches;
+  for (const auto& entry : facts.exhaustiveness().entries()) {
+    const auto node = entry.key;
+    if (!controlTree.contains(node) || controlTree.node(node).kind != ast::SyntaxKind::MatchStmt) {
+      continue;
+    }
+    ZC_IF_SOME(owner, enclosingExecutableDefinition(controlTree, bound.definitions(), node)) {
+      recursiveControlCandidates.findOrCreate(owner, [&] { return owner; });
+      statementMatches.upsert(owner, node,
+                              [](ast::NodeId& previous, ast::NodeId) { previous = {}; });
+    }
+  }
+  for (const auto& entry : facts.nodeTypes().entries()) {
+    if (!controlTree.contains(entry.key)) continue;
+    auto node = entry.key;
+    const auto parent = controlTree.parentOf(node);
+    if (controlTree.contains(parent) &&
+        controlTree.node(parent).kind == ast::SyntaxKind::ForInStatement) {
+      node = parent;
+    }
+    const auto kind = controlTree.node(node).kind;
+    if (kind == ast::SyntaxKind::MatchStmt || kind == ast::SyntaxKind::MatchExpr ||
+        kind == ast::SyntaxKind::ForInStatement) {
+      ZC_IF_SOME(owner, enclosingExecutableDefinition(controlTree, bound.definitions(), node)) {
+        recursiveControlCandidates.findOrCreate(owner, [&] { return owner; });
+        if (kind == ast::SyntaxKind::MatchExpr) {
+          selectMatches.findOrCreate(owner, [&] { return owner; });
+        }
+      }
+    }
+  }
   // Call arguments and aggregate fields carry embedded erasure adjustments.
   for (const auto& callEntry : facts.calls().entries()) {
     for (const auto& argument : callEntry.value.invocation.arguments) {
@@ -1023,6 +1063,18 @@ HirFactCollection HirBuildContext::collect() {
                                              registries, ordinal + 2);
       }
       FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
+      if (selectMatches.contains(definition.definition) && !shape.isSequentialLocalReturn) {
+        auto collected = collectRecursive();
+        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+        continue;
+      }
+      ZC_IF_SOME(statement, statementMatches.find(definition.definition)) {
+        if (!statement || shape.matchStatement != statement) {
+          auto collected = collectRecursive();
+          if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+          continue;
+        }
+      }
       // A tuple-variant initializer has a verified aggregate fact for its
       // payload rather than a call fact. Its local passes through the
       // by-value aggregate argument path.
@@ -1046,8 +1098,9 @@ HirFactCollection HirBuildContext::collect() {
         auto rejection = zc::mv(collected).get<HirBuildResult>();
         // A syntactic match can still decline a body with unsupported operand
         // placement. Preserve its diagnostic if recursive lowering also fails.
-        if (!isUnsupportedBody(rejection) || taskCount != loweredTaskCalls.size() ||
-            functionCount != pendingFunctions.size() ||
+        if ((!isUnsupportedBody(rejection) &&
+             !recursiveControlCandidates.contains(definition.definition)) ||
+            taskCount != loweredTaskCalls.size() || functionCount != pendingFunctions.size() ||
             sequentialCount != sequentialCallDefinitions.size()) {
           return rejection;
         }

@@ -63,6 +63,10 @@ zc::Maybe<MirProjection> substituteProjection(const MirProjection& projection,
       return MirProjection::dereference(mappedInput, mappedResult);
     case mir::MirProjectionKind::Downcast:
       return MirProjection::downcast(projection.downcastValue().variant, mappedInput, mappedResult);
+    case mir::MirProjectionKind::PositionalField:
+      return MirProjection::positionalField(projection.positionalFieldValue().index, mappedInput,
+                                            mappedResult,
+                                            projection.positionalFieldValue().variant);
     case mir::MirProjectionKind::Subslice: {
       const auto& value = projection.subsliceValue();
       return MirProjection::subslice(value.first, value.pastLast, mappedInput, mappedResult);
@@ -118,17 +122,21 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       }
       return MirRvalue::nominalAggregate(aggregate.definition, type, zc::mv(elements));
     }
-    case mir::MirRvalueKind::TupleAggregate: {
-      const auto& tuple = rvalue.tupleAggregateValue();
-      auto type = tuple.type;
+    case mir::MirRvalueKind::TupleAggregate:
+    case mir::MirRvalueKind::ArrayAggregate: {
+      const bool tuple = rvalue.kind() == mir::MirRvalueKind::TupleAggregate;
+      auto type = tuple ? rvalue.tupleAggregateValue().type : rvalue.arrayAggregateValue().type;
+      const auto& operands =
+          tuple ? rvalue.tupleAggregateValue().elements : rvalue.arrayAggregateValue().elements;
       if (!walk.mapType(type)) return zc::none;
-      zc::Vector<MirOperand> elements;
-      for (const auto& element : tuple.elements) {
+      zc::Vector<MirOperand> elements(operands.size());
+      for (const auto& element : operands) {
         auto operand = substituteOperand(element, walk);
         if (operand == zc::none) return zc::none;
         elements.add(zc::mv(ZC_ASSERT_NONNULL(operand)));
       }
-      return MirRvalue::tupleAggregate(type, zc::mv(elements));
+      return tuple ? MirRvalue::tupleAggregate(type, zc::mv(elements))
+                   : MirRvalue::arrayAggregate(type, zc::mv(elements));
     }
     case mir::MirRvalueKind::Comparison: {
       const auto& comparison = rvalue.comparisonValue();
@@ -384,6 +392,12 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
       const auto& tuple = rvalue.tupleAggregateValue();
       callback(tuple.type);
       for (const auto& element : tuple.elements) { forEachOperandTypeSlot(element, callback); }
+      return;
+    }
+    case mir::MirRvalueKind::ArrayAggregate: {
+      const auto& array = rvalue.arrayAggregateValue();
+      callback(array.type);
+      for (const auto& element : array.elements) { forEachOperandTypeSlot(element, callback); }
       return;
     }
     case mir::MirRvalueKind::Comparison: {

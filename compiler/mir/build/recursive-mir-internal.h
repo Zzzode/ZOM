@@ -42,6 +42,13 @@ private:
   struct Local final {
     MirLocalId id;
     SemanticTypeId type;
+    bool patternBinding = false;
+  };
+
+  struct PatternBinding final {
+    hir::HirLocalId local;
+    MirPlace source;
+    CompactSpan span;
   };
 
   zc::Maybe<Local> parameter(const identity::CallableParameterKey& key) const;
@@ -82,7 +89,12 @@ private:
   bool ret(const hir::HirReturnStatement& value);
   bool ifStatement(const hir::HirIfStatement& statement);
   bool loop(const hir::HirLoopStatement& loop);
+  bool forIn(const hir::HirForInStatement& loop);
+  bool forInBody(const hir::HirForInStatement& loop, const MirPlace& element, MirBlockId next,
+                 MirBlockId exit, bool& hasBreak, bool& hasContinue);
+  bool forInMoves(const hir::HirForInStatement& loop, const MirPlace& array, uint64_t length);
   bool loopJump(hir::HirLoopJumpKind kind, size_t depth, CompactSpan span);
+  zc::Maybe<MirPlace> localReference(hir::HirLocalId local);
   zc::Maybe<MirPlace> place(HirNodeId node);
   zc::Maybe<MirPlace> placeOrTemporary(HirNodeId node, SemanticTypeId type);
   zc::Maybe<MirPlace> dereferenced(HirNodeId node, SemanticTypeId type, bool isRawPointer);
@@ -99,6 +111,21 @@ private:
                  MirInitializationKind initialization, CompactSpan span);
   bool tupleAggregate(const hir::HirTupleAggregateExpression& value, MirPlace destination,
                       MirInitializationKind initialization, CompactSpan source);
+  bool arrayAggregate(const hir::HirArrayAggregateExpression& value, MirPlace destination,
+                      MirInitializationKind initialization, CompactSpan source);
+  zc::Maybe<zc::Vector<MirOperand>> orderedOperands(zc::ArrayPtr<const HirNodeId> nodes);
+  bool lowerMatch(HirNodeId scrutinee, SemanticTypeId scrutineeType,
+                  zc::ArrayPtr<const hir::HirMatchArm> arms, HirNodeId defaultArm,
+                  zc::Maybe<MirPlace> destination, MirInitializationKind initialization,
+                  CompactSpan source);
+  bool matchArm(const hir::HirMatchArm& arm, const MirPlace& scrutinee, MirBlockId miss,
+                zc::Maybe<const MirPlace&> destination, MirInitializationKind initialization,
+                bool& guardCanFail);
+  void patternTests(const hir::HirMatchPattern& pattern, const MirPlace& place, MirBlockId miss);
+  void patternBindings(const hir::HirMatchPattern& pattern, const MirPlace& place,
+                       zc::Vector<PatternBinding>& result);
+  bool bindPattern(const PatternBinding& binding);
+  bool guardedPlace(const MirPlace& place) const;
   bool tupleProjection(const hir::HirTupleProjectionExpression& value, MirPlace destination,
                        MirInitializationKind initialization, CompactSpan source);
   bool enumConstruction(const hir::HirEnumConstructionExpression& value, MirPlace destination,
@@ -131,6 +158,8 @@ private:
   MirSourceScopeId scope;
   zc::Vector<Local> parameters;
   zc::HashMap<uint32_t, Local> locals;
+  zc::HashMap<uint32_t, MirPlace> guardAliases;
+  zc::Maybe<CompactSpan> guardSpan;
   zc::HashMap<uint32_t, bool> expressionEffects;
   zc::HashSet<uint32_t> closureCarriers;
   zc::Vector<zc::Vector<Local>> lexicalLocals;

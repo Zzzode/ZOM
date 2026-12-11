@@ -89,6 +89,8 @@ public:
       ast::NodeId owner, uint32_t tokenOrdinal, ast::SyntaxKind expectedKind) const;
   ZC_NODISCARD zc::Maybe<identity::SourceSpan> functionParameterNameSpan(
       ast::NodeId parameter, ast::SyntaxKind expectedKind) const;
+  /// \brief Whether a fixed array iteration header declares a mutable pattern binding.
+  ZC_NODISCARD bool forInBindingIsMutable(ast::NodeId loop) const;
   ZC_NODISCARD bool functionParameterHasImplicitSelfType(ast::NodeId parameter) const;
   ZC_NODISCARD zc::Maybe<source::SourceLoc> sourceLocFor(const identity::SourceSpan& span) const;
 

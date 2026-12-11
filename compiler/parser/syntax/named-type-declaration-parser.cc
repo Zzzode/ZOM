@@ -766,21 +766,9 @@ ast::NodeId Parser::Impl::parseEnumVariantList(ParserSyntaxFactory& builder, siz
             }
             if (tyCursor >= closeParen) { break; }
 
-            // Find next comma at depth 0.
-            size_t tyEnd = closeParen;
-            int32_t angleDepth = 0;
-            for (size_t i = tyCursor; i < closeParen; ++i) {
-              const ast::SyntaxKind k = kindAt(i);
-              if (k == ast::SyntaxKind::LessThan) {
-                ++angleDepth;
-              } else if (k == ast::SyntaxKind::GreaterThan) {
-                if (angleDepth > 0) --angleDepth;
-              } else if (angleDepth == 0 && k == ast::SyntaxKind::Comma) {
-                tyEnd = i;
-                break;
-              }
-            }
-
+            TokenCursor separator = tokenCursorAt(tyCursor);
+            const size_t tyEnd =
+                consumeBalancedTypeUntil(separator, closeParen, ast::SyntaxKind::Comma);
             const ast::NodeId ty = parseTypeRange(builder, tyCursor, tyEnd);
             if (ty) { tys.add(ty); }
             tyCursor = tyEnd < closeParen ? tyEnd + 1 : closeParen;

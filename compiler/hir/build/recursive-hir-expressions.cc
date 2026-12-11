@@ -82,6 +82,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
       return unary(source, type);
     case SyntaxKind::ConditionalExpr:
       return conditional(source, type);
+    case SyntaxKind::MatchExpr:
+      return match(source, type);
     case SyntaxKind::StructLiteralExpr:
     case SyntaxKind::ArrayLiteral:
       return aggregate(source, type);
@@ -219,19 +221,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::aggregate(ast::NodeId source,
   if (entry == zc::none || ZC_ASSERT_NONNULL(entry).value.resultType != type) { return {}; }
   const auto& aggregate = ZC_ASSERT_NONNULL(entry).value;
   const auto& kind = aggregate.kind.variant();
-  if (kind.is<checker::checked::ArrayAggregate>()) {
-    zc::Vector<CanonicalConstValue> elements;
-    for (const auto& element : aggregate.elements) {
-      const auto field = checked.literals().entryFor(element.sourceNode);
-      if (field == zc::none || element.sourceType != element.destinationType ||
-          element.adjustment != zc::none || element.index != elements.size() ||
-          ZC_ASSERT_NONNULL(field).value.type != element.sourceType) {
-        return {};
-      }
-      elements.add(ZC_ASSERT_NONNULL(field).value.literal.clone());
-    }
-    return constant(source, type, CanonicalConstValue::array(zc::mv(elements)), span(source));
-  }
+  if (kind.is<checker::checked::ArrayAggregate>()) return arrayAggregate(source, aggregate);
   if (!kind.is<checker::checked::NominalAggregate>()) return {};
   const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
   if (!hasDefinitionKind(definition, identity::DefinitionKind::Struct)) return {};

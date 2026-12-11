@@ -195,22 +195,31 @@ zc::Maybe<size_t> bindingActivationEnd(zc::ArrayPtr<const OwnerBodySyntaxPathEnt
     }
     return zc::none;
   }
-  if (introducer == BindingIntroducer::MatchArm || introducer == BindingIntroducer::ForIn) {
-    // Pattern bindings activate immediately after the pattern node itself;
-    // the arm body or loop body follows in DFS order, so uses inside the
-    // body have useIndex >= activationEnd.
-    size_t end = current + 1;
-    while (end < entries.size() && pathHasPrefix(entries[end].path, entries[current].path)) {
-      ++end;
+  if (introducer == BindingIntroducer::ForIn) {
+    // Collection expressions are evaluated in the enclosing lexical scope.
+    // The third direct child of the loop is its body, after pattern and collection.
+    while (entries[current].parentIndex != kNoParent) {
+      current = entries[current].parentIndex;
+      if (current >= entries.size()) return zc::none;
+      if (entries[current].syntaxKind != ast::SyntaxKind::ForInStatement) continue;
+      size_t child = 0;
+      for (size_t index = current + 1;
+           index < entries.size() && pathHasPrefix(entries[index].path, entries[current].path);
+           ++index) {
+        if (entries[index].parentIndex == current && ++child == 3) return index;
+      }
+      return zc::none;
     }
-    return end;
+    return zc::none;
   }
-  while (entries[current].parentIndex != kNoParent) {
-    current = entries[current].parentIndex;
-    if (current >= entries.size()) { return zc::none; }
-    if (entries[current].syntaxKind == ast::SyntaxKind::VariableDeclarator) { break; }
+  if (introducer != BindingIntroducer::MatchArm) {
+    while (entries[current].parentIndex != kNoParent) {
+      current = entries[current].parentIndex;
+      if (current >= entries.size()) return zc::none;
+      if (entries[current].syntaxKind == ast::SyntaxKind::VariableDeclarator) break;
+    }
+    if (entries[current].syntaxKind != ast::SyntaxKind::VariableDeclarator) return zc::none;
   }
-  if (entries[current].syntaxKind != ast::SyntaxKind::VariableDeclarator) { return zc::none; }
   size_t end = current + 1;
   while (end < entries.size() && pathHasPrefix(entries[end].path, entries[current].path)) { ++end; }
   return end;
