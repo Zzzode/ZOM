@@ -53,6 +53,15 @@ enum class BodyProductionKind : uint8_t {
   Unsupported = 0x17
 };
 
+enum class MatchFactProfile : uint8_t {
+  RecursivePatterns,
+  BooleanSelect,
+  UnitEnumDispatch,
+};
+
+// The compact scalar select and tag dispatch carry their own checked evidence.
+MatchFactProfile matchFactProfile(const ast::Tree& tree, ast::NodeId node);
+
 struct BodyProductionSite final {
   ast::NodeId node;
   checked::CheckedNodeKey key;
@@ -286,10 +295,7 @@ struct StructLiteralRejection final {
 
 using StructLiteralBuildResult = zc::Maybe<zc::OneOf<StructLiteralShape, StructLiteralRejection>>;
 
-/// \brief The resolved shape of an array literal `[e0, e1, ..]` used as an
-/// owner-local initializer. The array type is derived from the binding
-/// annotation; every element must be a scalar literal whose type matches the
-/// declared element type.
+/// \brief The checked fixed-array type and its source-ordered elements.
 struct ArrayLiteralShape final {
   identity::SemanticTypeId type;
   identity::SemanticTypeId elementType;
@@ -749,17 +755,18 @@ zc::Maybe<EnumVariantValueShape> enumVariantValueShape(const BodyCheckingInput& 
 /// variant's signature: the written literal when declared, otherwise its
 /// zero-based source index.
 EnumPatternResolution resolveEnumPatternVariant(const BodyCheckingInput& input,
-                                                ast::NodeId patternNode);
+                                                ast::NodeId patternNode,
+                                                identity::SemanticTypeId expectedType);
 
-/// \brief True when an `EnumPattern` names its variant through a path longer
-/// than the two segments (`Enum::Variant`) the variant resolver accepts.
-///
-/// The parser accepts any number of qualified segments, so `Inner::Color::Red`
-/// is legal source the resolver cannot name. Separating that shape from a
-/// two-segment path that failed to resolve keeps an unresolved or ambiguous
-/// name on the missing-fact invariant while the over-qualified shape becomes a
-/// capability gap.
-bool enumPatternPathIsOverQualified(const ast::Tree& tree, ast::NodeId patternNode);
+zc::Maybe<identity::SemanticTypeId> internEnumNominalType(const BodyCheckingInput& input,
+                                                          identity::DefId enumDefinition);
+
+zc::Maybe<const signature::SemanticSignature&> patternDefinitionSignature(
+    const BodyCheckingInput& input, identity::DefId definition);
+
+zc::Maybe<zc::Vector<identity::SemanticTypeId>> specializeEnumPatternPayload(
+    const BodyCheckingInput& input, const type::semantic::NominalTypeData& subject,
+    const signature::EnumVariantSignature& variant);
 
 /// \brief Resolves an enum tuple-variant construction `Enum::Variant(args)`.
 /// The node must be a CallExpression whose callee is a qualified member access
@@ -819,12 +826,6 @@ zc::Maybe<type::semantic::PrimitiveKind> integerPrimitiveKind(
     const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId type);
 
 StructLiteralBuildResult buildStructLiteral(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
-
-/// \brief Builds an annotated fixed-array literal or reports a type mismatch.
-/// Returns none for literal shapes outside the admitted scalar-element subset.
-ArrayLiteralBuildResult buildArrayLiteral(
     const BodyCheckingInput& input, ast::NodeId node,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
@@ -1529,7 +1530,6 @@ private:
   zc::Maybe<const checked::NodeTypeMap::Entry&> nodeTypeFact(ast::NodeId node) const;
   void recordNodeType(ast::NodeId node, identity::SemanticTypeId type);
   zc::Maybe<const BodyProductionSite&> siteFor(ast::NodeId node) const;
-  void bindMatchPatterns(ast::NodeId node);
   BodyCheckingResult publish();
   BodyCheckingResult rejectInitializer(ast::NodeId initializer, identity::SemanticTypeId declared,
                                        TypeHint actual);
@@ -1549,7 +1549,16 @@ private:
   CheckOutcome checkIntegerCast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkDynUpcast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkConditionalExpression(const BodyProductionSite& site, TypeHint& producedType);
-  CheckOutcome checkMatchExpression(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkMatch(const BodyProductionSite& site, TypeHint expectedType,
+                          TypeHint& producedType);
+  CheckOutcome checkForIn(ast::NodeId node);
+  CheckOutcome checkPattern(ast::NodeId node, identity::SemanticTypeId type, uint32_t ownerOrdinal,
+                            bool irrefutable = false);
+  CheckOutcome checkStructPattern(const BodyProductionSite& site, identity::SemanticTypeId type,
+                                  uint32_t ownerOrdinal, checked::PatternConstructor& constructor);
+  CheckOutcome checkMatchCoverage(const BodyProductionSite& site, identity::SemanticTypeId type,
+                                  uint32_t ownerOrdinal, zc::ArrayPtr<const ast::NodeId> patterns);
+
   CheckOutcome checkLocalWrite(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkOwnerLocalFieldWrite(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkReceiverFieldWrite(const BodyProductionSite& site, TypeHint& producedType);
@@ -1564,7 +1573,8 @@ private:
   CheckOutcome checkReferenceDereference(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkBorrow(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkStructLiteral(const BodyProductionSite& site, TypeHint& producedType);
-  CheckOutcome checkArrayLiteral(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkArrayLiteral(const BodyProductionSite& site, TypeHint expectedType,
+                                 TypeHint& producedType);
   CheckOutcome checkTupleProjection(const BodyProductionSite& site, TypeHint& producedType);
   TypeHint indirectCalleeType(ast::NodeId call) const;
   zc::Maybe<CheckOutcome> checkIndirectCall(const BodyProductionSite& site, TypeHint& producedType);

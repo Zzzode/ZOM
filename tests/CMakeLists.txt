@@ -175,6 +175,39 @@ if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(composite-rvalues-diagnostics-cli)
 endif()
 
+set(ZOM_MATCH_AND_ARRAYS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/match-and-arrays")
+set(ZOM_MATCH_AND_ARRAYS_MANIFEST "${ZOM_MATCH_AND_ARRAYS_DIR}/Zom.toml")
+foreach(case_name IN ITEMS enum_arms guarded_patterns binding_ownership runtime_array array_loops
+                           combined)
+  add_test(
+    NAME match-and-arrays-${case_name}-cli
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir
+            --manifest-path "${ZOM_MATCH_AND_ARRAYS_MANIFEST}"
+            --package match_and_arrays --bin "${case_name}")
+  set_tests_properties(match-and-arrays-${case_name}-cli
+                       PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  add_test(
+    NAME match-and-arrays-${case_name}-hir-cli
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-hir
+            --manifest-path "${ZOM_MATCH_AND_ARRAYS_MANIFEST}"
+            --package match_and_arrays --bin "${case_name}")
+  set_tests_properties(match-and-arrays-${case_name}-hir-cli
+                       PROPERTIES LABELS "unittest;cli;hir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(match-and-arrays-${case_name}-cli)
+    add_coverage_to_test(match-and-arrays-${case_name}-hir-cli)
+  endif()
+endforeach()
+add_test(
+  NAME match-and-arrays-diagnostics-cli
+  COMMAND ${Python3_EXECUTABLE} "${ZOM_MATCH_AND_ARRAYS_DIR}/check-diagnostics.py"
+          "$<TARGET_FILE:zomc>" "${ZOM_MATCH_AND_ARRAYS_MANIFEST}")
+set_tests_properties(match-and-arrays-diagnostics-cli
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(match-and-arrays-diagnostics-cli)
+endif()
+
 set(ZOM_UNSAFE_AND_BORROWS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/unsafe-and-borrows")
 set(ZOM_UNSAFE_AND_BORROWS_MANIFEST "${ZOM_UNSAFE_AND_BORROWS_DIR}/Zom.toml")
 foreach(case_name IN ITEMS local_borrows reference_arguments reborrows_and_fields
@@ -631,7 +664,7 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-for-break-only-consumer/Zom.toml::reject_for_break_only_consumer::reject_for_break_only_consumer"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-unsafe-block-consumer/Zom.toml::reject_unsafe_block_consumer::reject_unsafe_block_consumer"
-      --reject-case
+      --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in"
       --case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_unsafe_statements"
@@ -1230,6 +1263,20 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::function_values::42"
       --run-case
       "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::combined::61"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::enum_arms::39"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::guarded_patterns::43"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::binding_ownership::42"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::runtime_array::73"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::array_loops::40"
+      --run-case
+      "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::combined::49"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in::1"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

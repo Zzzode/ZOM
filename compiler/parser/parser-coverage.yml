@@ -259,8 +259,8 @@ productions:
   SpawnStatement: {status: direct, parser: parseSpawnStatement, ast: [ExpressionStatement]}
   StandaloneImplDeclaration: {status: inlined, parser: parseSourceElement, parent: Declaration}
   Statement: {status: direct, parser: parseSourceElement}
-  StatementList: {status: inlined, parser: parseBlock, parent: BlockStatement}
-  StatementListItem: {status: inlined, parser: parseBlock, parent: StatementList, ast: [StatementListItem]}
+  StatementList: {status: inlined, parser: parseStatementList, parent: BlockStatement}
+  StatementListItem: {status: inlined, parser: parseStatementList, parent: StatementList, ast: [StatementListItem]}
   StringLiteral: {status: lexical}
   StructDeclaration: {status: direct, parser: parseNamedTypeDeclaration, ast: [StructDecl]}
   StructElement: {status: inlined, parser: parseClassMemberList, parent: StructDeclaration, ast: [FieldDecl, MethodDecl, ConstructorDecl, DestructorDecl]}

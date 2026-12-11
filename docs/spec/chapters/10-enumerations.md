@@ -93,52 +93,27 @@ fn entry() -> i32 {
 }
 ```
 
-The construction is admitted today as a dead-erased binding: the constructed
-value is stored into a local of the enum type but is never read, so the
-erased local and its construction are skipped during lowering and only scalar
-locals reach MIR/LIR. Reading a tuple-variant value back out (destructuring in
-a `match` arm, field projection) has no admitted semantic contract yet.
+The arguments are evaluated once in source order. The resulting value has the
+enum type and stores the selected variant and its payload.
 
 ### Pattern Matching with Enums
 
-```zom
-fn processResult<T, E>(result: Result<T, E>) {
-    match (result) {
-        when Success(value) => {
-            print("Operation succeeded with value: " + value.toString());
-        }
-        when Failure(error) => {
-            print("Operation failed with error: " + error.toString());
-        }
-    }
-}
+Match a unit variant by its qualified path. To destructure a payload variant,
+write its qualified path followed by one pattern per payload field. Each
+payload pattern can itself destructure a tuple, structure, or enum.
 
-fn handleMessage(message: Message) {
-    match (message) {
-        when Text(content) => {
-            print("Text message: " + content);
-        }
-        when Image(url, width, height) => {
-            print("Image: " + url + " (" + width + "x" + height + ")");
-        }
-        when Video(url, duration) => {
-            print("Video: " + url + " (" + duration + "s)");
-        }
-        when Audio(url, duration) => {
-            print("Audio: " + url + " (" + duration + "s)");
-        }
-    }
+```zom
+enum Message { Idle, Frame(i32, (bool, i32)) }
+
+fn size(message: Message) -> i32 {
+    return match (message) {
+        when Message::Idle => 0;
+        when Message::Frame(header, (true, payload)) => header + payload;
+        when Message::Frame(header, (false, _)) => header;
+    };
 }
 ```
 
-The destructuring forms above (`when Text(content) =>`, `when Click { x, y } =>`)
-parse but have no admitted semantic contract through the ownership surface yet.
-The admitted enum `match` shapes today are two qualified unit-variant pattern
-arms (`when Color::Red =>`, `when Color::Green =>`) on the same enum type, and
-two or more qualified tuple-variant destructure arms binding exactly one
-payload value each (`when Result::Ok(value) => { return value; }`), as
-documented in
-[Ch.05 §Admitted match shapes](05-statements.md#admitted-match-shapes).
-Struct-variant destructuring is rejected with `ZOM4096` (control-flow syntax
-has no admitted semantic contract) until the aggregate-value infrastructure
-lands.
+All enum variants and every payload combination must be covered by the
+unguarded arms or by an unguarded catch-all. See
+[Ch.07 Patterns](07-patterns.md#exhaustiveness).

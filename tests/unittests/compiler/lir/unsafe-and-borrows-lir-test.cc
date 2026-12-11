@@ -67,6 +67,32 @@ fn entry() -> i32 {
   ZC_FAIL_REQUIRE("missing reference call");
 }
 
+ZC_TEST("Array iteration and literal match use independently verified LIR operations") {
+  const auto module = lowerSource(R"zom(
+fn score(seed: i32) -> i32 {
+  let values = [seed, seed + 1];
+  mut result: i32 = 0;
+  for (let value in values) {
+    result += match (value) {
+      when 1 => 3;
+      default => value;
+    };
+  }
+  return result;
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  ZC_EXPECT(hasOperation(function, StatementKind::InsertField));
+  ZC_EXPECT(hasOperation(function, StatementKind::OffsetAddress));
+  ZC_EXPECT(hasOperation(function, StatementKind::LoadField));
+  uint32_t switches = 0;
+  for (const auto& block : function.blocks()) {
+    if (block.terminator().kind() == TerminatorKind::SwitchInt) ++switches;
+  }
+  ZC_EXPECT(switches >= 1);
+}
+
 ZC_TEST("Unsafe scopes preserve raw-pointer loads and stores across LIR blocks") {
   const auto module = lowerSource(R"zom(
 fn entry(target: *mut i32, source: *const i32, take: bool) -> i32 {

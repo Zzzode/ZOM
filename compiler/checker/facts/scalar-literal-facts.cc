@@ -157,6 +157,26 @@ zc::Maybe<zc::ArrayPtr<const uint8_t>> fixedWidthIntegerMaximum(
   }
 }
 
+bool fitsNegativeInteger(zc::ArrayPtr<const uint8_t> magnitude,
+                         type::semantic::PrimitiveKind kind) noexcept {
+  static constexpr uint8_t minI8Magnitude[] = {0x80};
+  static constexpr uint8_t minI16Magnitude[] = {0x80, 0x00};
+  static constexpr uint8_t minI32Magnitude[] = {0x80, 0x00, 0x00, 0x00};
+  static constexpr uint8_t minI64Magnitude[] = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  switch (kind) {
+    case type::semantic::PrimitiveKind::I8:
+      return magnitudeFits(magnitude, zc::arrayPtr(minI8Magnitude));
+    case type::semantic::PrimitiveKind::I16:
+      return magnitudeFits(magnitude, zc::arrayPtr(minI16Magnitude));
+    case type::semantic::PrimitiveKind::I32:
+      return magnitudeFits(magnitude, zc::arrayPtr(minI32Magnitude));
+    case type::semantic::PrimitiveKind::I64:
+      return magnitudeFits(magnitude, zc::arrayPtr(minI64Magnitude));
+    default:
+      return false;
+  }
+}
+
 IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
                                               bool requiresBigIntSuffix) {
   if (base != 2 && base != 8 && base != 10 && base != 16) return MalformedIntegerLiteral{};
@@ -168,17 +188,21 @@ IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
     return MalformedIntegerLiteral{};
   }
 
-  size_t start = 0;
-  if (end >= 2 && text[0] == '0') {
+  const bool negative = end != 0 && text[0] == '-';
+  size_t start = negative ? 1 : 0;
+  if (end - start >= 2 && text[start] == '0') {
     uint8_t prefixBase = 0;
-    if (text[1] == 'b' || text[1] == 'B') prefixBase = 2;
-    if (text[1] == 'o' || text[1] == 'O') prefixBase = 8;
-    if (text[1] == 'x' || text[1] == 'X') prefixBase = 16;
+    const auto prefix = text[start + 1];
+    if (prefix == 'b' || prefix == 'B') prefixBase = 2;
+    if (prefix == 'o' || prefix == 'O') prefixBase = 8;
+    if (prefix == 'x' || prefix == 'X') prefixBase = 16;
     if (prefixBase != 0) {
       if (prefixBase != base) return MalformedIntegerLiteral{};
-      start = 2;
+      start += 2;
     }
   }
+  const auto sign =
+      negative ? signature::IntegerSign::Negative : signature::IntegerSign::NonNegative;
   if (start == end) return MalformedIntegerLiteral{};
 
   uint64_t scalar = 0;
@@ -191,15 +215,25 @@ IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
   }
   if (index == end) {
     namespace semantic = type::semantic;
+    auto value = signature::CanonicalInteger::fromScalar(
+        scalar == 0 ? signature::IntegerSign::NonNegative : sign, scalar);
+    if (negative && scalar != 0) {
+      if (!fitsNegativeInteger(value.magnitude.asPtr(), semantic::PrimitiveKind::I64)) {
+        return OutOfRangeIntegerLiteral{zc::mv(value)};
+      }
+      const auto primitive =
+          fitsNegativeInteger(value.magnitude.asPtr(), semantic::PrimitiveKind::I32)
+              ? semantic::PrimitiveKind::I32
+              : semantic::PrimitiveKind::I64;
+      return ParsedIntegerLiteral{zc::mv(value), primitive};
+    }
     auto primitive = semantic::PrimitiveKind::U64;
     if (scalar <= INT32_MAX) {
       primitive = semantic::PrimitiveKind::I32;
     } else if (scalar <= INT64_MAX) {
       primitive = semantic::PrimitiveKind::I64;
     }
-    return ParsedIntegerLiteral{
-        signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, scalar),
-        primitive};
+    return ParsedIntegerLiteral{zc::mv(value), primitive};
   }
 
   zc::Vector<uint8_t> littleEndian;
@@ -225,8 +259,7 @@ IntegerLiteralParseResult parseIntegerLiteral(zc::StringPtr text, uint8_t base,
   for (size_t byte = 0; byte < littleEndian.size(); ++byte) {
     magnitude[byte] = littleEndian[littleEndian.size() - byte - 1];
   }
-  return OutOfRangeIntegerLiteral{
-      signature::CanonicalInteger{signature::IntegerSign::NonNegative, zc::mv(magnitude)}};
+  return OutOfRangeIntegerLiteral{signature::CanonicalInteger{sign, zc::mv(magnitude)}};
 }
 
 bool hasValidDecimalFloatSyntax(zc::StringPtr text) noexcept {
@@ -483,9 +516,12 @@ FactEmissionResult FactEmitter::emit(const FactEmissionInput& input) {
     ZC_IF_SOME(value, parsed) {
       if (value.is<OutOfRangeIntegerLiteral>()) {
         auto outOfRange = zc::mv(value).get<OutOfRangeIntegerLiteral>();
+        const auto rangeKind = outOfRange.value.sign == signature::IntegerSign::Negative
+                                   ? type::semantic::PrimitiveKind::I64
+                                   : type::semantic::PrimitiveKind::U64;
         return rejectLiteralOutOfRange(input,
                                        checked::CanonicalLiteral::integer(zc::mv(outOfRange.value)),
-                                       type::semantic::PrimitiveKind::U64, actualPreorder);
+                                       rangeKind, actualPreorder);
       }
       if (value.is<MalformedIntegerLiteral>()) {
         return rejectInvariant(
@@ -501,7 +537,11 @@ FactEmissionResult FactEmitter::emit(const FactEmissionInput& input) {
       if (!isBigInt) {
         ZC_IF_SOME(hint, hintKind) {
           ZC_IF_SOME(maximum, fixedWidthIntegerMaximum(hint)) {
-            if (!magnitudeFits(accepted.value.magnitude.asPtr(), maximum)) {
+            const auto magnitude = accepted.value.magnitude.asPtr();
+            const bool fits = accepted.value.sign == signature::IntegerSign::Negative
+                                  ? fitsNegativeInteger(magnitude, hint)
+                                  : magnitudeFits(magnitude, maximum);
+            if (!fits) {
               return rejectLiteralOutOfRange(
                   input, checked::CanonicalLiteral::integer(zc::mv(accepted.value)), hint,
                   actualPreorder);

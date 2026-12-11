@@ -181,6 +181,72 @@ struct HirTupleAggregateExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A fixed array whose element expressions are evaluated in source order.
+struct HirArrayAggregateExpression final {
+  HirNodeId node;
+  identity::SemanticTypeId type;
+  zc::Vector<HirNodeId> elements;
+  ir::CompactSpan sourceSpan;
+};
+
+enum class HirMatchPatternKind : uint8_t { Wildcard, Binding, Literal, Tuple, Struct, Enum };
+
+/// \brief One checked constructor, test, or local binding in a recursive pattern.
+struct HirMatchPattern final {
+  HirMatchPatternKind kind;
+  identity::SemanticTypeId type;
+  HirLocalId local{};
+  bool mutableBinding = false;
+  zc::Maybe<checker::checked::CanonicalConstValue> value{};
+  identity::SemanticTypeId tagType{};
+  identity::DefId definition{};
+  identity::DefId variant{};
+  /// Projection from the parent's constructor. A variant's index follows its tag.
+  uint32_t index = 0;
+  identity::DefId field{};
+  zc::Vector<HirMatchPattern> children{};
+  ir::CompactSpan sourceSpan;
+};
+
+struct HirMatchArm final {
+  HirMatchPattern pattern;
+  HirNodeId guard;
+  HirNodeId body;
+};
+
+/// \brief A match whose selected arm executes a statement block.
+struct HirMatchStatement final {
+  HirNodeId node;
+  HirNodeId scrutinee;
+  identity::SemanticTypeId scrutineeType;
+  zc::Vector<HirMatchArm> arms;
+  HirNodeId defaultArm;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A match whose selected arm supplies an expression result.
+struct HirMatchExpression final {
+  HirNodeId node;
+  HirNodeId scrutinee;
+  identity::SemanticTypeId scrutineeType;
+  zc::Vector<HirMatchArm> arms;
+  HirNodeId defaultArm;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief Evaluate a fixed array once and execute the body for each element.
+struct HirForInStatement final {
+  HirNodeId node;
+  HirNodeId collection;
+  identity::SemanticTypeId arrayType;
+  identity::SemanticTypeId indexType;
+  identity::SemanticTypeId boolType;
+  HirMatchPattern pattern;
+  HirNodeId body;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief An element of an evaluated tuple value.
 struct HirTupleProjectionExpression final {
   HirNodeId node;
@@ -703,11 +769,12 @@ struct HirIfStatement final {
 
 enum class HirLoopJumpKind : uint8_t { Break, Continue };
 
-/// \brief A jump relative to the enclosing loop body.
+/// \brief A jump relative to its enclosing control targets.
 struct HirLoopJumpStatement final {
   HirNodeId node;
   HirLoopJumpKind kind;
-  /// Zero names the innermost loop, and each increment names its enclosing loop.
+  /// Break counts loops and match statements. Continue counts loops.
+  /// Zero names the innermost applicable target.
   uint32_t targetDepth;
   ir::CompactSpan sourceSpan;
 };

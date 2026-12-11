@@ -63,6 +63,23 @@ CheckOutcome BodyCheckingContext::checkChildren(ast::NodeId node, TypeHint expec
     }
     return checkExpr(second, allowedHint(operandHint));
   }
+  if (syntax.kind == ast::SyntaxKind::ArrayLiteral) {
+    const ast::NodeList elements{syntax.payload.words[ast::kArrayLiteralElemsFirstWord],
+                                 syntax.payload.words[ast::kArrayLiteralElemsSizeWord]};
+    TypeHint elementHint;
+    ZC_IF_SOME(expected, expectedType) {
+      ZC_IF_SOME(data, lookupTypeData(input, expected)) {
+        if (data.is<type::semantic::FixedArrayTypeData>()) {
+          elementHint = data.get<type::semantic::FixedArrayTypeData>().element;
+        }
+      }
+    }
+    for (const auto element : syntaxTree.list(elements)) {
+      if (auto outcome = checkExpr(element, elementHint); !outcome.matched()) return outcome;
+      if (elementHint == zc::none) elementHint = typeOf(element);
+    }
+    return {};
+  }
   ast::NodeId methodCallee;
   if (syntax.kind == ast::SyntaxKind::CallExpression) {
     const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
@@ -126,50 +143,19 @@ CheckOutcome BodyCheckingContext::checkStmt(ast::NodeId node) {
       }
     }
   }
-  if (kind == ast::SyntaxKind::MatchStmt) bindMatchPatterns(node);
+  if (kind == ast::SyntaxKind::MatchStmt) {
+    ZC_IF_SOME(site, siteFor(node)) {
+      TypeHint unused;
+      return checkMatch(site, zc::none, unused);
+    }
+  }
+  if (kind == ast::SyntaxKind::ForInStatement) return checkForIn(node);
   if (kind == ast::SyntaxKind::SuspendStatement ||
       (isPattern(kind) && kind != ast::SyntaxKind::IdentifierPattern &&
        kind != ast::SyntaxKind::TuplePattern)) {
     ZC_IF_SOME(site, siteFor(node)) { return rejectUnsupported(site); }
   }
   return checkChildren(node);
-}
-
-void BodyCheckingContext::bindMatchPatterns(ast::NodeId node) {
-  const auto& matchNode = input.boundModule.tree().node(node);
-  if (matchNode.kind != ast::SyntaxKind::MatchStmt) return;
-  const ast::NodeList arms{matchNode.payload.words[ast::kMatchStmtArmsFirstWord],
-                           matchNode.payload.words[ast::kMatchStmtArmsSizeWord]};
-  if (!input.boundModule.tree().contains(arms)) return;
-  for (size_t armIndex = 0; armIndex < arms.size; ++armIndex) {
-    const ast::NodeId armId = input.boundModule.tree().list(arms)[armIndex];
-    if (!input.boundModule.tree().contains(armId)) continue;
-    const auto& arm = input.boundModule.tree().node(armId);
-    if (arm.kind != ast::SyntaxKind::MatchArmStmt) continue;
-    const ast::NodeId pattern(arm.payload.words[ast::kMatchArmStmtPatternWord]);
-    if (!input.boundModule.tree().contains(pattern) ||
-        input.boundModule.tree().node(pattern).kind != ast::SyntaxKind::EnumPattern) {
-      continue;
-    }
-    const uint32_t argsSize =
-        input.boundModule.tree().node(pattern).payload.words[ast::kEnumPatternArgsSizeWord];
-    if (argsSize == 0) continue;
-    auto resolution = resolveEnumPatternVariant(input, pattern);
-    ZC_IF_SOME(value, resolution.shape) {
-      if (value.payload.size() != argsSize) continue;
-      const ast::NodeList args{
-          input.boundModule.tree().node(pattern).payload.words[ast::kEnumPatternArgsFirstWord],
-          argsSize};
-      if (!input.boundModule.tree().contains(args)) continue;
-      for (size_t argIndex = 0; argIndex < args.size; ++argIndex) {
-        const ast::NodeId bindingNode = input.boundModule.tree().list(args)[argIndex];
-        if (input.boundModule.tree().contains(bindingNode) &&
-            input.boundModule.tree().node(bindingNode).kind == ast::SyntaxKind::IdentifierPattern) {
-          recordNodeType(bindingNode, value.payload[argIndex]);
-        }
-      }
-    }
-  }
 }
 
 CheckOutcome BodyCheckingContext::checkReturn(const BodyProductionSite& site,

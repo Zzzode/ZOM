@@ -25,7 +25,7 @@ namespace zomlang::compiler::lir {
 ///
 /// Every tag names a defect constructible through the public `lir::Module`
 /// algebra; invariants the closed factories already make unrepresentable
-/// (empty or over-cap call/aggregate vectors) intentionally have no tag.
+/// (such as over-cap vectors) intentionally have no tag.
 enum class LirVerificationFaultKind : uint8_t {
   /// A function symbol is empty or two module functions share one symbol.
   EmptyOrDuplicateSymbol = 0x01,

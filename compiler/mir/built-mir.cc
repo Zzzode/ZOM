@@ -225,6 +225,8 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
       return rvalue.nominalAggregateValue().type;
     case MirRvalueKind::TupleAggregate:
       return rvalue.tupleAggregateValue().type;
+    case MirRvalueKind::ArrayAggregate:
+      return rvalue.arrayAggregateValue().type;
     case MirRvalueKind::Comparison:
       return rvalue.comparisonValue().resultType;
     case MirRvalueKind::Arithmetic:
@@ -243,14 +245,44 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
   ZC_UNREACHABLE
 }
 
-bool verifyMirStructure(const MirFunction& function,
-                        zc::Maybe<const type::SemanticTypeStore&> semanticTypes) {
+static zc::Maybe<const checker::signature::SemanticSignature&> findSignature(
+    const checker::body::BodyCheckingInput& input, identity::DefId definition) {
+  for (const auto& signature : input.signatureFacts.signatures()) {
+    if (signature.definition == definition) return signature;
+  }
+  ZC_IF_SOME(signature, input.importedSignatures.lookupDefinition(definition)) { return signature; }
+  return input.importedSignatures.supportDefinition(definition);
+}
+
+static bool validEnumPayload(const checker::body::BodyCheckingInput& input,
+                             const type::semantic::NominalTypeData& nominal,
+                             const MirPositionalFieldProjection& field) {
+  using checker::signature::EnclosedSignatureScope;
+  using checker::signature::EnumVariantSignature;
+  const auto found = findSignature(input, field.variant);
+  if (found == zc::none) return false;
+  const auto& signature = ZC_ASSERT_NONNULL(found);
+  const auto& scope = signature.scope.variant();
+  const auto& payload = signature.payload.variant();
+  if (!scope.is<EnclosedSignatureScope>() ||
+      scope.get<EnclosedSignatureScope>().owner != nominal.definition ||
+      !payload.is<EnumVariantSignature>()) {
+    return false;
+  }
+  const auto& elements = payload.get<EnumVariantSignature>().payload;
+  return field.index <= elements.size() &&
+         (nominal.arguments.size() != 0 || elements[field.index - 1] == field.resultType);
+}
+
+bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticTypes) {
+  const auto& input = semanticTypes.checkerInput;
+  const auto& types = semanticTypes.store;
   const auto validType = [&](identity::SemanticTypeId id) {
-    ZC_IF_SOME(store, semanticTypes) { return store.get(id).is<type::SemanticTypeLookup>(); }
+    ZC_IF_SOME(store, types) { return store.get(id).is<type::SemanticTypeLookup>(); }
     return id.isValid();
   };
   const auto taskCarrier = [&](identity::SemanticTypeId id, bool allowsNominal) {
-    ZC_IF_SOME(store, semanticTypes) {
+    ZC_IF_SOME(store, types) {
       auto found = store.get(id);
       if (!found.is<type::SemanticTypeLookup>()) return false;
       const auto& data = found.get<type::SemanticTypeLookup>().data();
@@ -260,7 +292,7 @@ bool verifyMirStructure(const MirFunction& function,
     return id.isValid();
   };
   const auto validDefinition = [&](identity::DefId id) {
-    ZC_IF_SOME(store, semanticTypes) { return id.belongsTo(store.context()); }
+    ZC_IF_SOME(store, types) { return id.belongsTo(store.context()); }
     return id.isValid();
   };
   if (!validType(function.resultType)) { return false; }
@@ -330,7 +362,38 @@ bool verifyMirStructure(const MirFunction& function,
       return false;
     }
     for (const auto& projection : place.projections()) {
-      ZC_IF_SOME(store, semanticTypes) {
+      ZC_IF_SOME(store, types) {
+        if (projection.kind() == MirProjectionKind::PositionalField) {
+          const auto lookup = store.get(projection.inputType());
+          if (!lookup.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+          const auto& field = projection.positionalFieldValue();
+          const auto index = field.index;
+          if (data.is<type::semantic::TupleTypeData>()) {
+            const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
+            if (field.variant.isValid() || index >= elements.size() ||
+                elements[index] != projection.resultType()) {
+              return false;
+            }
+          } else if (data.is<type::semantic::FixedArrayTypeData>()) {
+            const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+            if (field.variant.isValid() || index >= array.length ||
+                projection.resultType() != array.element) {
+              return false;
+            }
+          } else {
+            if (!data.is<type::semantic::NominalTypeData>() || index == 0 ||
+                !validDefinition(field.variant)) {
+              return false;
+            }
+            ZC_IF_SOME(bodyInput, input) {
+              if (!validEnumPayload(bodyInput, data.get<type::semantic::NominalTypeData>(),
+                                    field)) {
+                return false;
+              }
+            }
+          }
+        }
         if (projection.kind() == MirProjectionKind::Dereference) {
           const auto input = store.get(projection.inputType());
           if (!input.is<type::SemanticTypeLookup>()) return false;
@@ -379,7 +442,7 @@ bool verifyMirStructure(const MirFunction& function,
         for (const auto& element : tuple.elements) {
           if (!checkOperand(element)) return false;
         }
-        ZC_IF_SOME(store, semanticTypes) {
+        ZC_IF_SOME(store, types) {
           const auto found = store.get(tuple.type);
           if (!found.is<type::SemanticTypeLookup>()) return false;
           const auto& data = found.get<type::SemanticTypeLookup>().data();
@@ -388,6 +451,24 @@ bool verifyMirStructure(const MirFunction& function,
           if (tuple.elements.size() != expected.size()) return false;
           for (size_t index = 0; index < expected.size(); ++index) {
             if (operandResultType(tuple.elements[index]) != expected[index]) return false;
+          }
+        }
+        return true;
+      }
+      case MirRvalueKind::ArrayAggregate: {
+        const auto& array = rvalue.arrayAggregateValue();
+        for (const auto& element : array.elements) {
+          if (!checkOperand(element)) return false;
+        }
+        ZC_IF_SOME(store, types) {
+          const auto found = store.get(array.type);
+          if (!found.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = found.get<type::SemanticTypeLookup>().data();
+          if (!data.is<type::semantic::FixedArrayTypeData>()) return false;
+          const auto& expected = data.get<type::semantic::FixedArrayTypeData>();
+          if (array.elements.size() != expected.length) return false;
+          for (const auto& element : array.elements) {
+            if (operandResultType(element) != expected.element) return false;
           }
         }
         return true;
@@ -408,7 +489,7 @@ bool verifyMirStructure(const MirFunction& function,
       case MirRvalueKind::ExtractField: {
         const auto& extract = rvalue.extractFieldValue();
         if (!checkOperand(extract.source)) return false;
-        ZC_IF_SOME(store, semanticTypes) {
+        ZC_IF_SOME(store, types) {
           const auto found = store.get(operandResultType(extract.source));
           if (!found.is<type::SemanticTypeLookup>()) return false;
           const auto& data = found.get<type::SemanticTypeLookup>().data();
@@ -423,14 +504,15 @@ bool verifyMirStructure(const MirFunction& function,
       case MirRvalueKind::Discriminant: {
         const auto& tag = rvalue.discriminantValue();
         if (!checkPlace(tag.source)) return false;
-        ZC_IF_SOME(store, semanticTypes) {
+        ZC_IF_SOME(store, types) {
           const auto source = store.get(tag.source.resultType());
           const auto result = store.get(tag.resultType);
-          return source.is<type::SemanticTypeLookup>() &&
-                 source.get<type::SemanticTypeLookup>()
-                     .data()
-                     .is<type::semantic::UnionTypeData>() &&
-                 result.is<type::SemanticTypeLookup>() &&
+          if (!source.is<type::SemanticTypeLookup>() || !result.is<type::SemanticTypeLookup>()) {
+            return false;
+          }
+          const auto& sourceType = source.get<type::SemanticTypeLookup>().data();
+          return (sourceType.is<type::semantic::UnionTypeData>() ||
+                  sourceType.is<type::semantic::NominalTypeData>()) &&
                  result.get<type::SemanticTypeLookup>().data().primitiveKind() ==
                      type::semantic::PrimitiveKind::I32;
         }
@@ -439,7 +521,7 @@ bool verifyMirStructure(const MirFunction& function,
       case MirRvalueKind::FunctionAddress: {
         const auto& address = rvalue.functionAddressValue();
         if (!validDefinition(address.function)) return false;
-        ZC_IF_SOME(store, semanticTypes) {
+        ZC_IF_SOME(store, types) {
           const auto found = store.get(address.resultType);
           return found.is<type::SemanticTypeLookup>() &&
                  found.get<type::SemanticTypeLookup>()
@@ -530,7 +612,7 @@ bool verifyMirStructure(const MirFunction& function,
         if (!checkOperand(argument)) return false;
       }
       if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
-      ZC_IF_SOME(store, semanticTypes) {
+      ZC_IF_SOME(store, types) {
         const auto found = store.get(operandResultType(call.function));
         if (!found.is<type::SemanticTypeLookup>()) return false;
         const auto& data = found.get<type::SemanticTypeLookup>().data();
@@ -872,7 +954,7 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
   const auto& hirModule = candidate.sourceHir;
   const auto module = hirModule.module();
   const auto identities = hirModule.retainIdentityAuthority();
-  const auto& semanticTypes = hirModule.semanticTypes();
+  const MirStructureTypes semanticTypes{hirModule.semanticTypes(), input.body};
   if (&input.hir != &hirModule || !validBuiltMirInput(hirModule, input.body)) {
     return rejectMir<VerifiedBuiltMir>(ir::IrFailurePhase::BuiltMirVerification,
                                        ir::IrFailureKind::InputRevisionMismatch, module,

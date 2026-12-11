@@ -1131,7 +1131,7 @@ ZC_TEST("CompilerSessionTest.LiteralForInLoopPublishesMir") {
   ZC_EXPECT(modules[0].builtMir().functions().size() == 1);
 }
 
-ZC_TEST("CompilerSessionTest.ForInLoopOverLocalArrayRejectsBeforeHir") {
+ZC_TEST("CompilerSessionTest.ForInLoopOverLocalArrayPublishesMir") {
   auto session = packageSession(
       "fn entry() -> i32 {\n"
       "  mut sum = 0;\n"
@@ -1142,10 +1142,15 @@ ZC_TEST("CompilerSessionTest.ForInLoopOverLocalArrayRejectsBeforeHir") {
 
   ZC_REQUIRE(session->parseSources());
   ZC_REQUIRE(session->bindSources());
-  ZC_EXPECT(!session->checkSources());
-  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ControlFlowSemanticsUnavailable) == 1);
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
   ZC_EXPECT(session->getIncidents().empty());
-  ZC_EXPECT(session->getVerifiedHirModules().size() == 0);
+  const auto hirModules = session->getVerifiedHirModules();
+  ZC_REQUIRE(hirModules.size() == 1);
+  ZC_EXPECT(hirModules[0].forInStatements().size() == 1);
+  const auto mirModules = session->getOwnershipCheckedMirModules();
+  ZC_REQUIRE(mirModules.size() == 1);
+  ZC_EXPECT(mirModules[0].builtMir().functions().size() == 1);
 }
 
 ZC_TEST("CompilerSessionTest.ErrorPropagateNonUnionUsesCheckerDiagnostic") {

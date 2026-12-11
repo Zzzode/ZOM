@@ -63,7 +63,7 @@ public:
   void popLoopContext() noexcept;
 
   /// \brief Returns the active loop at the given depth, starting at the innermost.
-  LoopContext& loopTarget(size_t depth);
+  LoopContext& loopTarget(size_t depth, bool loopsOnly = false);
 
   /// \brief Assembles the finalized MirFunction, consuming every allocation.
   MirFunction finish(identity::DefId owner, MirFunctionKind kind,

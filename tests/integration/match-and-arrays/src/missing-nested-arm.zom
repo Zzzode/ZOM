@@ -1,0 +1,8 @@
+enum Item { Empty, Ready(bool) }
+fn entry(value: Item) -> i32 {
+  return match (value) {
+    when Item::Empty => 1;
+    when Item::Ready(true) => 2;
+    when Item::Ready(false) if false => 3;
+  };
+}

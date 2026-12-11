@@ -117,7 +117,8 @@ private:
   bool assignment(const mir::MirAssignmentStatement& assignment);
   bool rvalue(uint32_t destination, const mir::MirRvalue& value);
   bool construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value);
-  bool constructTuple(uint32_t destination, const mir::MirTupleAggregateRvalue& value);
+  bool constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
+                                 zc::ArrayPtr<const mir::MirOperand> elements);
   bool erase(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
              SemanticTypeId targetType);
   bool upcastExistential(uint32_t destination, const mir::MirOperand& value,
@@ -184,13 +185,23 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
         offset = 0;
         break;
       }
-      case mir::MirProjectionKind::Field: {
+      case mir::MirProjectionKind::Field:
+      case mir::MirProjectionKind::PositionalField: {
         // A type used only behind a reference has no recipe until its carrier is resolved.
         const auto aggregate = module.carrier(projection.inputType());
-        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
-        if (field == zc::none || aggregate == zc::none ||
-            ZC_ASSERT_NONNULL(field) >=
-                module.layouts.fields(ZC_ASSERT_NONNULL(aggregate)).size()) {
+        if (aggregate == zc::none ||
+            ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) {
+          return zc::none;
+        }
+        const zc::Maybe<uint32_t> field =
+            projection.kind() == mir::MirProjectionKind::Field
+                ? module.fieldIndex(projection.inputType(), projection.fieldValue().field)
+                : zc::Maybe<uint32_t>(module.extractionIndex(
+                      projection.inputType(), projection.positionalFieldValue().index,
+                      projection.resultType()));
+        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
+        if (field == zc::none || ZC_ASSERT_NONNULL(field) >= fields.size()) { return zc::none; }
+        if (module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
           return zc::none;
         }
         offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
@@ -359,15 +370,15 @@ bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggre
   return true;
 }
 
-bool FunctionLowerer::constructTuple(uint32_t destination,
-                                     const mir::MirTupleAggregateRvalue& value) {
-  const auto carrier = module.carrier(value.type);
+bool FunctionLowerer::constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
+                                                zc::ArrayPtr<const mir::MirOperand> elements) {
+  const auto carrier = module.carrier(type);
   if (carrier == zc::none || carrier != local(destination) ||
       ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
-      module.layouts.fields(ZC_ASSERT_NONNULL(carrier)).size() != value.elements.size()) {
+      module.layouts.fields(ZC_ASSERT_NONNULL(carrier)).size() != elements.size()) {
     return false;
   }
-  auto fields = arguments(value.elements.asPtr());
+  auto fields = arguments(elements);
   if (fields == zc::none) { return false; }
   const auto construction = temporary(ZC_ASSERT_NONNULL(carrier));
   statements.add(Statement::zeroInitialize(construction));
@@ -537,8 +548,14 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::NominalAggregate:
       return construct(destination, value.nominalAggregateValue());
-    case mir::MirRvalueKind::TupleAggregate:
-      return constructTuple(destination, value.tupleAggregateValue());
+    case mir::MirRvalueKind::TupleAggregate: {
+      const auto& tuple = value.tupleAggregateValue();
+      return constructOrderedAggregate(destination, tuple.type, tuple.elements.asPtr());
+    }
+    case mir::MirRvalueKind::ArrayAggregate: {
+      const auto& array = value.arrayAggregateValue();
+      return constructOrderedAggregate(destination, array.type, array.elements.asPtr());
+    }
     case mir::MirRvalueKind::Erase: {
       const auto& erasure = value.eraseValue();
       return erase(destination, erasure.source, erasure.sourceType, erasure.targetType);

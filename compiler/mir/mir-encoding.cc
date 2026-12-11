@@ -70,6 +70,12 @@ bool encodeProjection(identity::CanonicalEncoder& encoder, const MirProjection& 
       encoder.encodeUint32(projection.subsliceValue().first);
       encoder.encodeUint32(projection.subsliceValue().pastLast);
       return projection.subsliceValue().first <= projection.subsliceValue().pastLast;
+    case MirProjectionKind::PositionalField: {
+      const auto& field = projection.positionalFieldValue();
+      encoder.encodeUint32(field.index);
+      encoder.encodeUint8(field.variant.isValid() ? 1 : 0);
+      return !field.variant.isValid() || encodeDefinition(encoder, field.variant, identities);
+    }
   }
   return false;
 }
@@ -161,6 +167,15 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
     if (!encodeType(encoder, tuple.type, semanticTypes)) return false;
     encoder.encodeSequenceSize(tuple.elements.size());
     for (const auto& element : tuple.elements) {
+      if (!encodeOperand(encoder, element, module, identities, semanticTypes)) return false;
+    }
+    return true;
+  }
+  if (value.kind() == MirRvalueKind::ArrayAggregate) {
+    const auto& array = value.arrayAggregateValue();
+    if (!encodeType(encoder, array.type, semanticTypes)) return false;
+    encoder.encodeSequenceSize(array.elements.size());
+    for (const auto& element : array.elements) {
       if (!encodeOperand(encoder, element, module, identities, semanticTypes)) return false;
     }
     return true;

@@ -54,7 +54,7 @@ ValueType ValueType::pointer(uint32_t addressSpace) noexcept {
 ValueType ValueType::unit() noexcept { return ValueType(ValueTypeKind::Unit, 0); }
 
 zc::Maybe<ValueType> AggregateTypeTable::intern(zc::Vector<AggregateField>&& fields) {
-  if (fields.empty() || fields.size() > kMaxAggregateFields) { return zc::none; }
+  if (fields.size() > kMaxAggregateFields) { return zc::none; }
   for (const auto& field : fields) {
     if (!contains(field.type)) { return zc::none; }
   }

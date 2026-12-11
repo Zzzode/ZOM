@@ -49,12 +49,16 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-control.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-generic.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-builder.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-arrays.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-callables.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-expressions.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-match.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-places.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-module.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-composite-verifier.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-match-verifier.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-match-dump.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.h
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-graph.cc

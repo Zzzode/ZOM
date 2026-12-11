@@ -80,6 +80,36 @@ fn assemble(value: i32, ready: bool) -> (i32, bool) { return (value, ready); }
   ZC_EXPECT(!verifyMirStructure(invalid, types));
 }
 
+ZC_TEST("Built MIR encodes an ordered runtime array with the appended array tag") {
+  constexpr auto source = R"zom(
+fn assemble(first: i32, second: i32) -> [i32; 3] { return [first, 7, second]; }
+)zom"_zc;
+  const MirPipelineFixture fixture(source);
+  const MirPipelineFixture second(source);
+  const auto& function = findFunction(fixture, "assemble"_zc);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  ZC_EXPECT(verifyMirStructure(function, types));
+  ZC_EXPECT(fixture.builtMir().revision().digest() == second.builtMir().revision().digest());
+  uint32_t aggregates = 0;
+  for (const auto& block : function.blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != MirStatementKind::Assign) continue;
+      const auto& value = statement.assignmentValue().value;
+      if (value.kind() != MirRvalueKind::ArrayAggregate) continue;
+      ++aggregates;
+      ZC_EXPECT(static_cast<uint8_t>(value.kind()) == 0x0b);
+      const auto cloned = value.clone();
+      const auto& array = cloned.arrayAggregateValue();
+      ZC_EXPECT(array.type == function.resultType);
+      ZC_REQUIRE(array.elements.size() == 3);
+      ZC_EXPECT(array.elements[0].place().local() == function.locals[0].id);
+      ZC_EXPECT(array.elements[1].kind() == MirOperandKind::Constant);
+      ZC_EXPECT(array.elements[2].place().local() == function.locals[1].id);
+    }
+  }
+  ZC_EXPECT(aggregates == 1);
+}
+
 ZC_TEST("Built MIR uses existing tags for projections, runtime enum fields and typed calls") {
   const MirPipelineFixture fixture(R"zom(
 enum Event { Idle, Sample(i32, bool) }

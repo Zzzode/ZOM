@@ -62,8 +62,6 @@ bool isScalarLiteral(ast::SyntaxKind kind) noexcept {
   }
 }
 
-zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement);
-
 bool isArrayIndexTarget(const ast::Tree& tree, ast::NodeId target) {
   const auto& index = tree.node(target);
   if (index.kind != ast::SyntaxKind::IndexExpression) return false;
@@ -304,73 +302,9 @@ bool isAdmittedExpressionStatement(const checker::CheckerBoundModuleView& boundM
          isDereference(tree, ast::NodeId(member.payload.words[ast::kMemberExpressionObjectWord]));
 }
 
-zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement) {
-  if (!tree.contains(statement)) return zc::none;
-  if (tree.node(statement).kind != ast::SyntaxKind::StatementListItem) return statement;
-  const ast::NodeId item(tree.node(statement).payload.words[ast::kStatementListItemItemWord]);
-  if (!tree.contains(item)) return zc::none;
-  return item;
-}
-
-bool isAdmittedPrimitiveBinary(const ast::Tree& tree, ast::NodeId value) {
-  if (!tree.contains(value) || tree.node(value).kind != ast::SyntaxKind::BinaryExpr) return false;
-  const ast::NodeId left(tree.node(value).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId right(tree.node(value).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(left) || !tree.contains(right)) return false;
-  auto isLeaf = [&](ast::NodeId operand) {
-    return tree.node(operand).kind == ast::SyntaxKind::IdentExpr ||
-           isScalarLiteral(tree.node(operand).kind);
-  };
-  // A nested operand is a one-level binary whose own operands are leaves, with at
-  // least one identifier leaf.
-  auto isNested = [&](ast::NodeId operand) {
-    if (tree.node(operand).kind != ast::SyntaxKind::BinaryExpr) return false;
-    const ast::NodeId innerLeft(tree.node(operand).payload.words[ast::kBinaryExprLhsWord]);
-    const ast::NodeId innerRight(tree.node(operand).payload.words[ast::kBinaryExprRhsWord]);
-    if (!tree.contains(innerLeft) || !tree.contains(innerRight)) return false;
-    const bool innerLeftIdent = tree.node(innerLeft).kind == ast::SyntaxKind::IdentExpr;
-    const bool innerRightIdent = tree.node(innerRight).kind == ast::SyntaxKind::IdentExpr;
-    return isLeaf(innerLeft) && isLeaf(innerRight) && (innerLeftIdent || innerRightIdent);
-  };
-  const bool leftNested = isNested(left);
-  const bool rightNested = isNested(right);
-  // At most one operand may be nested in this slice.
-  if (leftNested && rightNested) return false;
-  const bool leftIdent = tree.node(left).kind == ast::SyntaxKind::IdentExpr;
-  const bool rightIdent = tree.node(right).kind == ast::SyntaxKind::IdentExpr;
-  const bool leftOk = leftIdent || isScalarLiteral(tree.node(left).kind) || leftNested;
-  const bool rightOk = rightIdent || isScalarLiteral(tree.node(right).kind) || rightNested;
-  const bool result = leftOk && rightOk && (leftIdent || rightIdent || leftNested || rightNested);
-  return result;
-}
-
-bool isAdmittedForInBodyWrite(const ast::Tree& tree, ast::NodeId statement) {
-  auto item = statementItem(tree, statement);
-  if (item == zc::none) return false;
-  ast::NodeId writeStmt;
-  ZC_IF_SOME(value, item) { writeStmt = value; }
-  if (tree.node(writeStmt).kind != ast::SyntaxKind::ExpressionStatement) return false;
-  const ast::NodeId assignment(
-      tree.node(writeStmt).payload.words[ast::kExpressionStatementExpressionWord]);
-  if (!tree.contains(assignment) || tree.node(assignment).kind != ast::SyntaxKind::AssignmentExpr ||
-      static_cast<ast::AssignmentOperatorKind>(
-          tree.node(assignment).payload.words[ast::kAssignmentExprOpWord]) !=
-          ast::AssignmentOperatorKind::Assign) {
-    return false;
-  }
-  const ast::NodeId target(tree.node(assignment).payload.words[ast::kAssignmentExprLhsWord]);
-  const ast::NodeId value(tree.node(assignment).payload.words[ast::kAssignmentExprRhsWord]);
-  if (!tree.contains(target) || !tree.contains(value)) return false;
-  const auto valueKind = tree.node(value).kind;
-  const bool scalarValue = isScalarLiteral(valueKind) || valueKind == ast::SyntaxKind::IdentExpr;
-  if (tree.node(target).kind != ast::SyntaxKind::IdentExpr) return false;
-  return scalarValue ||
-         (valueKind == ast::SyntaxKind::BinaryExpr && isAdmittedPrimitiveBinary(tree, value));
-}
-
 bool isStructuredLoop(ast::SyntaxKind kind) {
   return kind == ast::SyntaxKind::WhileStmt || kind == ast::SyntaxKind::DoWhileStatement ||
-         kind == ast::SyntaxKind::ForStmt;
+         kind == ast::SyntaxKind::ForStmt || kind == ast::SyntaxKind::ForInStatement;
 }
 
 bool isUnitType(const ast::Tree& tree, ast::NodeId type) {
@@ -488,6 +422,9 @@ bool isInitializedImmutableTarget(const checker::CheckerBoundModuleView& boundMo
 bool isAdmittedLoopStatement(const checker::CheckerBoundModuleView& boundModule, ast::NodeId loop) {
   const auto& tree = boundModule.tree();
   const auto& syntax = tree.node(loop);
+  if (syntax.kind == ast::SyntaxKind::ForInStatement) {
+    return tree.contains(enclosingCallable(tree, loop));
+  }
   const bool forLoop = syntax.kind == ast::SyntaxKind::ForStmt;
   const auto& words = syntax.payload.words;
   const auto bodyWord = forLoop ? ast::kForStmtBodyWord
@@ -534,16 +471,18 @@ bool isAdmittedLoopStatement(const checker::CheckerBoundModuleView& boundModule,
   return !unsupported(body, unsupported);
 }
 
-bool isStructuredLoopJump(const checker::CheckerBoundModuleView& boundModule, ast::NodeId node) {
+bool isStructuredJump(const checker::CheckerBoundModuleView& boundModule, ast::NodeId node) {
   const auto& tree = boundModule.tree();
   for (const auto& transfer : boundModule.bindings().controlTransfers()) {
     if (transfer.node != node) continue;
+    if (transfer.target.is<binder::MatchControlTarget>()) {
+      return transfer.kind == binder::ControlTransferKind::Break;
+    }
     if (transfer.target.is<binder::LoopControlTarget>()) {
       for (auto parent = tree.parentOf(node); tree.contains(parent);
            parent = tree.parentOf(parent)) {
         const auto kind = tree.node(parent).kind;
         if (isStructuredLoop(kind)) return true;
-        if (kind == ast::SyntaxKind::ForInStatement) return false;
       }
     } else if (transfer.target.is<binder::ExplicitLabelControlTarget>()) {
       const auto& target = transfer.target.get<binder::ExplicitLabelControlTarget>().label;
@@ -558,248 +497,6 @@ bool isStructuredLoopJump(const checker::CheckerBoundModuleView& boundModule, as
     return false;
   }
   return false;
-}
-
-/// \brief Structurally admits one `for (let id in [lit, ...]) { ... }` loop.
-///
-/// The binding is an identifier pattern, the collection is an array literal
-/// with one or more scalar literal elements, and the body is a block with one
-/// or more admitted loop-body writes. The loop variable is immutable and is
-/// substituted per element at HIR construction time (compile-time unrolling).
-bool isAdmittedForInStatement(const ast::Tree& tree, ast::NodeId forInStmt) {
-  if (!tree.contains(forInStmt) || tree.node(forInStmt).kind != ast::SyntaxKind::ForInStatement) {
-    return false;
-  }
-  const auto& loop = tree.node(forInStmt);
-  const ast::NodeId binding(loop.payload.words[ast::kForInStatementBindingWord]);
-  const ast::NodeId collection(loop.payload.words[ast::kForInStatementExpressionWord]);
-  const ast::NodeId body(loop.payload.words[ast::kForInStatementBodyWord]);
-  // Binding: identifier pattern.
-  if (!tree.contains(binding) || tree.node(binding).kind != ast::SyntaxKind::IdentifierPattern) {
-    return false;
-  }
-  // Collection: array literal with one or more scalar literal elements.
-  if (!tree.contains(collection) || tree.node(collection).kind != ast::SyntaxKind::ArrayLiteral) {
-    return false;
-  }
-  const auto& arrayLit = tree.node(collection);
-  const ast::NodeList elements{arrayLit.payload.words[ast::kArrayLiteralElemsFirstWord],
-                               arrayLit.payload.words[ast::kArrayLiteralElemsSizeWord]};
-  if (!tree.contains(elements) || elements.size == 0) return false;
-  for (const auto& element : tree.list(elements)) {
-    if (!tree.contains(element) || !isScalarLiteral(tree.node(element).kind)) return false;
-  }
-  // Body: a block with one or more admitted loop-body writes.
-  if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) return false;
-  const auto& block = tree.node(body);
-  const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
-                                 block.payload.words[ast::kBlockStmtStmtsSizeWord]};
-  if (!tree.contains(statements) || statements.size == 0) return false;
-  for (const auto& stmt : tree.list(statements)) {
-    if (!isAdmittedForInBodyWrite(tree, stmt)) return false;
-  }
-  return true;
-}
-
-// (wildcard) arm is not admitted because the default covers the remaining
-// domain unconditionally.
-bool isAdmittedMatchGuard(const ast::Tree& tree, ast::NodeId guard) {
-  if (!tree.contains(guard) || tree.node(guard).kind != ast::SyntaxKind::BinaryExpr) {
-    return false;
-  }
-  const ast::NodeId left(tree.node(guard).payload.words[ast::kBinaryExprLhsWord]);
-  const ast::NodeId right(tree.node(guard).payload.words[ast::kBinaryExprRhsWord]);
-  if (!tree.contains(left) || !tree.contains(right)) return false;
-  const bool leftIdent = tree.node(left).kind == ast::SyntaxKind::IdentExpr;
-  const bool rightIdent = tree.node(right).kind == ast::SyntaxKind::IdentExpr;
-  if (leftIdent == rightIdent) return false;
-  const ast::NodeId literalOperand = leftIdent ? right : left;
-  return isScalarLiteral(tree.node(literalOperand).kind);
-}
-
-// Structurally admits a match statement: `match (b) { when true => return
-// <lit>; when false => return <lit>; }` (block-bodied arms are also admitted)
-// or `match (x) { when <int> => return <lit>; default => return <lit>; }` or
-// `match (c) { when Color::Red => return <lit>; ... }` with N (>= 2) enum arms.
-// The scrutinee is a bare identifier (a bool, integer, or enum parameter
-// reference); each arm pattern is a bool literal (one true, one false, no
-// duplicates, or a single literal arm whose uncovered counterpart the checker
-// rejects with ZOM4022), an integer literal (N, paired with a default arm), an
-// enum unit-variant pattern (N >= 2, no default needed on the closed domain),
-// or a `default` (wildcard) arm; the literal arm may carry a guard that is a
-// single identifier-vs-scalar-literal binary; each arm body tails a
-// scalar-literal return. The HIR builder lowers the bool shape to the same
-// conditional path as a bare-parameter `if` and the integer shape to the
-// equality conditional path, so the admitted surface is exactly the
-// conditional surface.
-bool isAdmittedMatchStatement(const ast::Tree& tree, ast::NodeId node) {
-  const auto& matchNode = tree.node(node);
-  if (matchNode.kind != ast::SyntaxKind::MatchStmt) return false;
-  const ast::NodeId scrutinee(matchNode.payload.words[ast::kMatchStmtScrutineeWord]);
-  if (!tree.contains(scrutinee) || tree.node(scrutinee).kind != ast::SyntaxKind::IdentExpr) {
-    return false;
-  }
-  const ast::NodeList arms{matchNode.payload.words[ast::kMatchStmtArmsFirstWord],
-                           matchNode.payload.words[ast::kMatchStmtArmsSizeWord]};
-  if (!tree.contains(arms) || arms.size < 1) return false;
-  bool sawTrue = false;
-  bool sawFalse = false;
-  size_t intLiteralCount = 0;
-  bool sawDefault = false;
-  bool sawGuard = false;
-  bool sawEnumPattern = false;
-  bool sawDestructurePattern = false;
-  bool sawArmBindings = false;
-  for (size_t index = 0; index < arms.size; ++index) {
-    const ast::NodeId armId = tree.list(arms)[index];
-    if (!tree.contains(armId)) return false;
-    const auto& arm = tree.node(armId);
-    if (arm.kind != ast::SyntaxKind::MatchArmStmt) return false;
-    const ast::NodeId guard(arm.payload.words[ast::kMatchArmStmtGuardWord]);
-    const bool hasGuard = tree.contains(guard);
-    const ast::NodeId pattern(arm.payload.words[ast::kMatchArmStmtPatternWord]);
-    if (!tree.contains(pattern)) return false;
-    const bool isDefault = tree.node(pattern).kind == ast::SyntaxKind::WildcardPattern;
-    if (hasGuard) {
-      if (isDefault || sawGuard) return false;
-      if (!isAdmittedMatchGuard(tree, guard)) return false;
-      sawGuard = true;
-    }
-    if (tree.node(pattern).kind == ast::SyntaxKind::LiteralPattern) {
-      const ast::NodeId literal(tree.node(pattern).payload.words[ast::kLiteralPatternLiteralWord]);
-      if (!tree.contains(literal)) return false;
-      if (tree.node(literal).kind == ast::SyntaxKind::BoolLiteral) {
-        if (intLiteralCount > 0) return false;
-        const bool value = tree.node(literal).payload.words[ast::kBoolLiteralValueWord] != 0;
-        if (value) {
-          if (sawTrue) return false;
-          sawTrue = true;
-        } else {
-          if (sawFalse) return false;
-          sawFalse = true;
-        }
-      } else if (tree.node(literal).kind == ast::SyntaxKind::IntLiteral) {
-        // The integer domain is open, so N literal arms paired with a single
-        // default arm are admitted; literal arms without a default stay
-        // fail-closed.
-        if (sawTrue || sawFalse || sawEnumPattern) return false;
-        ++intLiteralCount;
-      } else {
-        return false;
-      }
-    } else if (tree.node(pattern).kind == ast::SyntaxKind::WildcardPattern) {
-      if (sawDefault) return false;
-      sawDefault = true;
-    } else if (tree.node(pattern).kind == ast::SyntaxKind::EnumPattern) {
-      // An enum variant pattern. Unit-variant patterns (e.g., `Color::Red`)
-      // are admitted when the scrutinee is an enum type. Tuple-variant
-      // patterns (e.g., `Result::Ok(v)`) are admitted when the payload is a
-      // single IdentifierPattern; the variant resolution and type matching
-      // are checker decisions. Mixing unit and tuple variants is rejected.
-      const uint32_t argsSize = tree.node(pattern).payload.words[ast::kEnumPatternArgsSizeWord];
-      if (argsSize != 0) {
-        if (sawEnumPattern && !sawDestructurePattern) return false;
-        if (argsSize != 1) return false;
-        const ast::NodeList args{tree.node(pattern).payload.words[ast::kEnumPatternArgsFirstWord],
-                                 argsSize};
-        if (!tree.contains(args) || args.size != 1) return false;
-        const ast::NodeId binding = tree.list(args)[0];
-        if (!tree.contains(binding) ||
-            tree.node(binding).kind != ast::SyntaxKind::IdentifierPattern) {
-          return false;
-        }
-        sawDestructurePattern = true;
-      } else {
-        if (sawDestructurePattern) return false;
-      }
-      if (intLiteralCount > 0 || sawTrue || sawFalse || sawDefault) return false;
-      sawEnumPattern = true;
-    } else {
-      return false;
-    }
-    const ast::NodeId body(arm.payload.words[ast::kMatchArmStmtBodyWord]);
-    if (!tree.contains(body)) return false;
-    // A multi-statement arm is admitted when every statement before its tail
-    // return is a `let id: T = <scalar literal | identifier>;` binding. The
-    // HIR carrier hoists those bindings ahead of the synthesized conditional,
-    // so the admitted surface is exactly the leading-local binding surface.
-    ast::NodeId returnStmt;
-    if (tree.node(body).kind == ast::SyntaxKind::ReturnStmt) {
-      returnStmt = body;
-    } else if (tree.node(body).kind == ast::SyntaxKind::BlockStmt) {
-      const ast::NodeList stmts{tree.node(body).payload.words[ast::kBlockStmtStmtsFirstWord],
-                                tree.node(body).payload.words[ast::kBlockStmtStmtsSizeWord]};
-      if (!tree.contains(stmts) || stmts.size == 0) return false;
-      if (stmts.size > 1) {
-        // A hoisted multi-statement arm is admitted only for the two-arm bool
-        // match with no guard: the carrier folds the scrutinee and both arms
-        // into one conditional, so a guard or an open-domain pattern cannot be
-        // combined with hoisted bindings.
-        if (sawGuard || intLiteralCount > 0 || sawEnumPattern || sawDestructurePattern ||
-            arms.size != 2) {
-          return false;
-        }
-        sawArmBindings = true;
-      }
-      for (size_t stmtIndex = 0; stmtIndex + 1 < stmts.size; ++stmtIndex) {
-        auto item = statementItem(tree, tree.list(stmts)[stmtIndex]);
-        if (item == zc::none) return false;
-        ast::NodeId bindingStatement;
-        ZC_IF_SOME(itemValue, item) { bindingStatement = itemValue; }
-        if (tree.node(bindingStatement).kind != ast::SyntaxKind::LetStmt) return false;
-        const ast::NodeId declarations(
-            tree.node(bindingStatement).payload.words[ast::kLetStmtDeclarationsWord]);
-        if (!tree.contains(declarations) ||
-            tree.node(declarations).kind != ast::SyntaxKind::VariableDeclaratorList) {
-          return false;
-        }
-        const auto& declarationList = tree.node(declarations);
-        const ast::NodeList declarators{
-            declarationList.payload.words[ast::kVariableDeclaratorListDeclsFirstWord],
-            declarationList.payload.words[ast::kVariableDeclaratorListDeclsSizeWord]};
-        if (!tree.contains(declarators) || declarators.size != 1) return false;
-        const ast::NodeId declarator(tree.list(declarators)[0]);
-        if (!tree.contains(declarator) ||
-            tree.node(declarator).kind != ast::SyntaxKind::VariableDeclarator) {
-          return false;
-        }
-        const ast::NodeId init(
-            tree.node(declarator).payload.words[ast::kVariableDeclaratorInitWord]);
-        if (!tree.contains(init)) return false;
-        if (!isScalarLiteral(tree.node(init).kind) &&
-            tree.node(init).kind != ast::SyntaxKind::IdentExpr) {
-          return false;
-        }
-      }
-      auto item = statementItem(tree, tree.list(stmts)[stmts.size - 1]);
-      if (item == zc::none) return false;
-      ZC_IF_SOME(itemValue, item) { returnStmt = itemValue; }
-      if (tree.node(returnStmt).kind != ast::SyntaxKind::ReturnStmt) return false;
-    } else {
-      return false;
-    }
-    const ast::NodeId returnValue(tree.node(returnStmt).payload.words[ast::kReturnStmtValueWord]);
-    if (!tree.contains(returnValue)) { return false; }
-    // Destructure arms return the pattern binding directly (an IdentExpr);
-    // unit-variant and literal arms return scalar literals.
-    if (sawDestructurePattern) {
-      if (tree.node(returnValue).kind != ast::SyntaxKind::IdentExpr) { return false; }
-    } else if (!isScalarLiteral(tree.node(returnValue).kind) &&
-               !(sawArmBindings && (tree.node(returnValue).kind == ast::SyntaxKind::IdentExpr ||
-                                    tree.node(returnValue).kind == ast::SyntaxKind::BinaryExpr))) {
-      return false;
-    }
-  }
-  // Bool: one literal arm (the checker rejects the uncovered arm with
-  // ZOM4022), two literal arms (true + false), or one literal arm plus one
-  // default arm. Integer: N literal arms plus one default arm. Enum: N (>= 2)
-  // unit-variant pattern arms on the same enum type; the closed domain needs
-  // no default arm.
-  if (intLiteralCount > 0) { return sawDefault && arms.size == intLiteralCount + 1; }
-  if (sawEnumPattern) return arms.size >= 2;
-  if (arms.size == 1) return !sawDefault && (sawTrue != sawFalse);
-  if (arms.size != 2) return false;
-  return sawDefault ? (sawTrue != sawFalse) : (sawTrue && sawFalse);
 }
 
 }  // namespace
@@ -904,18 +601,17 @@ SurfaceAdmissionResult SurfaceAdmissionBuilder::admit(
     } else if (syntax.kind == ast::SyntaxKind::SuspendStatement) {
       kind = SurfaceSyntaxKind::Suspend;
       rejected = true;
-    } else if (syntax.kind == ast::SyntaxKind::MatchStmt &&
-               !isAdmittedMatchStatement(boundModule.tree(), nodeId)) {
+    } else if ((syntax.kind == ast::SyntaxKind::MatchStmt ||
+                syntax.kind == ast::SyntaxKind::MatchExpr) &&
+               !tree.contains(enclosingCallable(tree, nodeId))) {
       kind = SurfaceSyntaxKind::Match;
       rejected = true;
-    } else if ((syntax.kind == ast::SyntaxKind::ForInStatement &&
-                !isAdmittedForInStatement(tree, nodeId)) ||
-               (isStructuredLoop(syntax.kind) && !isAdmittedLoopStatement(boundModule, nodeId))) {
+    } else if (isStructuredLoop(syntax.kind) && !isAdmittedLoopStatement(boundModule, nodeId)) {
       kind = SurfaceSyntaxKind::Loop;
       rejected = true;
     } else if ((syntax.kind == ast::SyntaxKind::BreakStmt ||
                 syntax.kind == ast::SyntaxKind::ContinueStatement) &&
-               !isStructuredLoopJump(boundModule, nodeId)) {
+               !isStructuredJump(boundModule, nodeId)) {
       kind = SurfaceSyntaxKind::LoopControl;
       rejected = true;
     } else if (syntax.kind == ast::SyntaxKind::LabeledStatement) {

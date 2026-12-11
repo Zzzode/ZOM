@@ -30,6 +30,9 @@ inline zc::Maybe<uint32_t> aggregateOperandCount(const mir::MirRvalue& rvalue) {
   if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate) {
     return static_cast<uint32_t>(rvalue.tupleAggregateValue().elements.size());
   }
+  if (rvalue.kind() == mir::MirRvalueKind::ArrayAggregate) {
+    return static_cast<uint32_t>(rvalue.arrayAggregateValue().elements.size());
+  }
   if (rvalue.kind() == mir::MirRvalueKind::NominalAggregate &&
       isRuntimeEnumAggregate(rvalue.nominalAggregateValue())) {
     return static_cast<uint32_t>(rvalue.nominalAggregateValue().elements.size());
@@ -41,13 +44,16 @@ inline zc::Maybe<uint32_t> aggregateOperandCount(const mir::MirRvalue& rvalue) {
 template <typename Visitor>
 bool visitAggregateOperands(const mir::MirRvalue& aggregate, Visitor&& visit) {
   uint32_t ordinal = 0;
-  if (aggregate.kind() == mir::MirRvalueKind::TupleAggregate) {
-    for (const auto& element : aggregate.tupleAggregateValue().elements) {
-      if (!visit(element, ordinal++)) return false;
-    }
-  } else {
+  if (aggregate.kind() == mir::MirRvalueKind::NominalAggregate) {
     for (const auto& element : aggregate.nominalAggregateValue().elements) {
       if (!visit(element.operand, ordinal++)) return false;
+    }
+  } else {
+    const auto& elements = aggregate.kind() == mir::MirRvalueKind::TupleAggregate
+                               ? aggregate.tupleAggregateValue().elements
+                               : aggregate.arrayAggregateValue().elements;
+    for (const auto& element : elements) {
+      if (!visit(element, ordinal++)) return false;
     }
   }
   return true;

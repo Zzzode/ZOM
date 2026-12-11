@@ -591,6 +591,9 @@ bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
       case mir::MirProjectionKind::Downcast:
         if (lp.downcastValue().variant != rp.downcastValue().variant) return false;
         break;
+      case mir::MirProjectionKind::PositionalField:
+        if (lp.positionalFieldValue() != rp.positionalFieldValue()) return false;
+        break;
       case mir::MirProjectionKind::Subslice:
         if (lp.subsliceValue().first != rp.subsliceValue().first ||
             lp.subsliceValue().pastLast != rp.subsliceValue().pastLast) {

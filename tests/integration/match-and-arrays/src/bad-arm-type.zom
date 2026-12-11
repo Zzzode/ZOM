@@ -1,0 +1,7 @@
+fn entry(flag: bool) -> i32 {
+  let value: i32 = match (flag) {
+    when true => false;
+    when false => 3;
+  };
+  return value;
+}

@@ -9,6 +9,7 @@
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-graph.h"
 #include "compiler/type/semantic-type-data.h"
+#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::hir::detail {
 
@@ -46,7 +47,7 @@ LoopParts loopParts(const ast::Node& syntax) {
 
 bool isLoop(SyntaxKind kind) {
   return kind == SyntaxKind::WhileStmt || kind == SyntaxKind::DoWhileStatement ||
-         kind == SyntaxKind::ForStmt;
+         kind == SyntaxKind::ForStmt || kind == SyntaxKind::ForInStatement;
 }
 
 }  // namespace
@@ -161,7 +162,7 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
   }
   if (data.is<type::semantic::NominalTypeData>()) {
     const auto& nominal = data.get<type::semantic::NominalTypeData>();
-    return nominal.arguments.empty() &&
+    return !type::semantic::containsOpenType(context.checkedTypes, type) &&
            (hasDefinitionKind(nominal.definition, identity::DefinitionKind::Struct) ||
             hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum));
   }
@@ -204,6 +205,12 @@ bool HirBuildContext::RecursiveBodyBuilder::appendStatement(ast::NodeId source,
     case SyntaxKind::IfStmt:
       statement = ifStatement(source);
       break;
+    case SyntaxKind::MatchStmt:
+      statement = match(source);
+      break;
+    case SyntaxKind::ForInStatement:
+      statement = forIn(source);
+      break;
     case SyntaxKind::WhileStmt:
     case SyntaxKind::DoWhileStatement:
     case SyntaxKind::ForStmt:
@@ -214,7 +221,10 @@ bool HirBuildContext::RecursiveBodyBuilder::appendStatement(ast::NodeId source,
       while (tree.contains(target) && tree.node(target).kind == SyntaxKind::LabeledStatement) {
         target = child(target, ast::kLabeledStatementStatementWord);
       }
-      if (tree.contains(target) && isLoop(tree.node(target).kind)) statement = loop(target);
+      if (tree.contains(target) && isLoop(tree.node(target).kind)) {
+        statement =
+            tree.node(target).kind == SyntaxKind::ForInStatement ? forIn(target) : loop(target);
+      }
       break;
     }
     case SyntaxKind::BreakStmt:
@@ -361,9 +371,9 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::loop(ast::NodeId source) {
   }
   const auto condition = unconditional ? HirNodeId{} : expression(parts.condition);
   if (!unconditional && !condition.isValid()) return {};
-  activeLoops.add(source);
+  activeControlTargets.add(source);
   const auto body = scopeStatement(parts.body, parts.body);
-  activeLoops.removeLast();
+  activeControlTargets.removeLast();
   if (!body.isValid()) return {};
   HirNodeId update;
   if (parts.update) {
@@ -396,7 +406,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::loop(ast::NodeId source) {
 HirNodeId HirBuildContext::RecursiveBodyBuilder::loopJump(ast::NodeId source) {
   const auto& transfers = ZC_ASSERT_NONNULL(context.recursiveBodyIndex).controlTransfers;
   const auto found = transfers.find(source.value);
-  if (found == zc::none || activeLoops.empty()) return {};
+  if (found == zc::none || activeControlTargets.empty()) return {};
   const auto& transfer = bindingsMetadata.controlTransfers()[ZC_ASSERT_NONNULL(found)];
   const auto kind = transfer.kind == binder::ControlTransferKind::Break ? HirLoopJumpKind::Break
                                                                         : HirLoopJumpKind::Continue;
@@ -413,15 +423,20 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::loopJump(ast::NodeId source) {
       }
       break;
     }
-  } else if (transfer.target.is<binder::LoopControlTarget>()) {
-    target = activeLoops.back();
   }
-  for (size_t index = activeLoops.size(); index > 0; --index) {
-    if (activeLoops[index - 1] != target) continue;
-    const auto node = output.allocNode(source);
-    output.add(HirLoopJumpStatement{node, kind, static_cast<uint32_t>(activeLoops.size() - index),
-                                    span(source)});
-    return node;
+  const bool explicitTarget = transfer.target.is<binder::ExplicitLabelControlTarget>();
+  const bool matchTarget = transfer.target.is<binder::MatchControlTarget>();
+  uint32_t depth = 0;
+  for (size_t index = activeControlTargets.size(); index > 0; --index) {
+    const auto enclosing = activeControlTargets[index - 1];
+    const bool matchContext = tree.node(enclosing).kind == SyntaxKind::MatchStmt;
+    if (matchContext && kind == HirLoopJumpKind::Continue) continue;
+    if (explicitTarget ? enclosing == target : matchContext == matchTarget) {
+      const auto node = output.allocNode(source);
+      output.add(HirLoopJumpStatement{node, kind, depth, span(source)});
+      return node;
+    }
+    ++depth;
   }
   return {};
 }

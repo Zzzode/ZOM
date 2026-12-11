@@ -1,0 +1,7 @@
+enum Palette { Black, White }
+fn entry(color: Palette) -> i32 {
+  return match (color) {
+    when Palette::Blue => 0;
+    default => 1;
+  };
+}

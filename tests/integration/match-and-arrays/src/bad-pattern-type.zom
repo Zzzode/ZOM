@@ -1,0 +1,6 @@
+fn entry(value: bool) -> i32 {
+  return match (value) {
+    when 'a' => 2;
+    default => 3;
+  };
+}

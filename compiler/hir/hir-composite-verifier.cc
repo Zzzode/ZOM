@@ -5,6 +5,7 @@
 
 #include "compiler/hir/hir-graph.h"
 #include "compiler/hir/hir-node-table.h"
+#include "compiler/type/type-substitution.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {
@@ -12,15 +13,20 @@ namespace zomlang::compiler::hir::detail {
 zc::Maybe<uint32_t> verifyHirCompositeSignatures(
     const HirNodeTable& table, zc::ArrayPtr<const checker::signature::SemanticSignature> local,
     zc::ArrayPtr<const checker::signature::SemanticSignature> visible,
-    const type::SemanticTypeStore& types) {
+    const type::SemanticTypeStore& types,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> support) {
   if (table.enumConstructions().size() == 0 && table.functionAddresses().size() == 0)
     return zc::none;
   zc::HashMap<identity::DefId, const checker::signature::SemanticSignature&> signatures;
   for (const auto& signature : local) signatures.insert(signature.definition, signature);
-  for (const auto& signature : visible) {
-    if (signatures.find(signature.definition) == zc::none)
-      signatures.insert(signature.definition, signature);
-  }
+  const auto addVisible = [&](zc::ArrayPtr<const checker::signature::SemanticSignature> records) {
+    for (const auto& signature : records) {
+      if (signatures.find(signature.definition) == zc::none)
+        signatures.insert(signature.definition, signature);
+    }
+  };
+  addVisible(visible);
+  addVisible(support);
   for (const auto& address : table.functionAddresses()) {
     const auto signature = signatures.find(address.function);
     const auto function = hirType<type::semantic::FunctionTypeData>(types, address.functionType);
@@ -47,6 +53,17 @@ zc::Maybe<uint32_t> verifyHirCompositeSignatures(
       return constructor.node.ordinal();
     }
     const auto& nominal = enumRecord.payload.variant().get<checker::signature::NominalSignature>();
+    const auto subject = hirType<type::semantic::NominalTypeData>(types, constructor.type);
+    if (subject == zc::none || ZC_ASSERT_NONNULL(subject).definition != constructor.definition ||
+        ZC_ASSERT_NONNULL(subject).arguments.size() != nominal.genericParameters.size()) {
+      return constructor.node.ordinal();
+    }
+    zc::Vector<type::semantic::TypeSubstitution> substitutions(nominal.genericParameters.size());
+    for (size_t index = 0; index < nominal.genericParameters.size(); ++index) {
+      substitutions.add(
+          type::semantic::TypeSubstitution{nominal.genericParameters[index].parameter.clone(),
+                                           ZC_ASSERT_NONNULL(subject).arguments[index]});
+    }
     bool declaresVariant = false;
     for (const auto owned : nominal.variants) declaresVariant |= owned == constructor.variant;
     if (!declaresVariant) return constructor.node.ordinal();
@@ -60,7 +77,9 @@ zc::Maybe<uint32_t> verifyHirCompositeSignatures(
       return constructor.node.ordinal();
     }
     for (size_t index = 0; index < constructor.elements.size(); ++index) {
-      if (constructor.elements[index].type != signature.payload[index]) {
+      if (type::semantic::findSubstitutedType(types, signature.payload[index],
+                                              substitutions.asPtr()) !=
+          constructor.elements[index].type) {
         return constructor.node.ordinal();
       }
     }

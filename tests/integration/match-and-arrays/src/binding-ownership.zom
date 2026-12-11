@@ -1,0 +1,23 @@
+import core::marker::{Copy};
+
+struct Parcel { value: i32 }
+impl !Copy for Parcel;
+enum Delivery { Missing, Arrived(Parcel, i32) }
+
+fn makeParcel(value: i32) -> Parcel {
+  return Parcel { value: value };
+}
+
+fn deliver(delivery: Delivery) -> i32 {
+  return match (delivery) {
+    when Delivery::Arrived(parcel, code) if parcel.value < 0 => code;
+    when Delivery::Arrived(parcel, code) => parcel.value + code + code;
+    when Delivery::Missing => 1;
+  };
+}
+
+fn entry() -> i32 {
+  let code: i32 = 11;
+  let parcel = makeParcel(9);
+  return deliver(Delivery::Arrived(parcel, code)) + code;
+}

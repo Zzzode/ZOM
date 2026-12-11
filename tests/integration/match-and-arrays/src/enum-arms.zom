@@ -1,0 +1,38 @@
+enum Leaf { End, Number(i32), Flag(bool) }
+enum Node { Empty, One(Leaf), Pair((bool, i32), i32) }
+
+fn score(value: Node) -> i32 {
+  return match (value) {
+    when Node::Empty => 1;
+    when Node::One(Leaf::End) => 2;
+    when Node::One(Leaf::Number(n)) => n;
+    when Node::One(Leaf::Flag(true)) => 9;
+    when Node::One(Leaf::Flag(false)) => 4;
+    when Node::Pair((true, n), tail) => n + tail;
+    when Node::Pair((false, _), tail) => tail;
+  };
+}
+
+fn adjust(value: Node) -> i32 {
+  mut total: i32 = 0;
+  match (value) {
+    when Node::Empty => {
+      total = 3;
+      break;
+    }
+    when Node::One(_) => total = 4;
+    when Node::Pair((flag, n), tail) if flag => total = n + tail;
+    default =>
+      total = 2;
+      total += 3;
+  }
+  return total;
+}
+
+fn entry() -> i32 {
+  if (adjust(Node::Empty) != 3) { return 1; }
+  if (score(Node::One(Leaf::Flag(true))) != 9) { return 2; }
+  return score(Node::Empty) + score(Node::One(Leaf::End)) +
+         score(Node::One(Leaf::Number(6))) + score(Node::Pair((true, 7), 8)) +
+         score(Node::Pair((false, 9), 10)) + adjust(Node::Pair((false, 11), 12));
+}

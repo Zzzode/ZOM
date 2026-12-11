@@ -630,36 +630,10 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
       }
       const auto& site = local.site.value().get<binder::PatternBindingSite>();
       if (!tree.contains(site.introducer)) { return zc::none; }
-      // A match-arm pattern binding (e.g., `v` in `when Result::Ok(v)`) has no
-      // initializer or annotation; its type is the variant payload type
-      // produced as a NodeType fact on the IdentifierPattern node by the
-      // exhaustiveness pass.
-      if (tree.node(site.introducer).kind == ast::SyntaxKind::MatchArmStmt ||
-          tree.node(site.introducer).kind == ast::SyntaxKind::MatchArmExpr) {
-        for (const auto& entry : nodeTypes) {
-          if (entry.key == local.node) return entry.value;
-        }
-        return zc::none;
-      }
-      // A for-in pattern binding (`x` in `for (let x in [..])`) has no
-      // initializer; its type is the array element type. The first element's
-      // NodeType fact is produced by the IntLiteral production site before
-      // the body references are resolved (schema preorder).
-      if (tree.node(site.introducer).kind == ast::SyntaxKind::ForInStatement) {
-        const auto& forIn = tree.node(site.introducer);
-        const ast::NodeId collection(forIn.payload.words[ast::kForInStatementExpressionWord]);
-        if (tree.contains(collection) &&
-            tree.node(collection).kind == ast::SyntaxKind::ArrayLiteral) {
-          const auto& arrayLit = tree.node(collection);
-          const ast::NodeList elems{arrayLit.payload.words[ast::kArrayLiteralElemsFirstWord],
-                                    arrayLit.payload.words[ast::kArrayLiteralElemsSizeWord]};
-          if (tree.contains(elems) && elems.size > 0) {
-            const auto firstElem = tree.list(elems)[0];
-            for (const auto& entry : nodeTypes) {
-              if (entry.key == firstElem) return entry.value;
-            }
-          }
-        }
+      const auto kind = tree.node(site.introducer).kind;
+      if (kind == ast::SyntaxKind::MatchArmStmt || kind == ast::SyntaxKind::MatchArmExpr ||
+          kind == ast::SyntaxKind::ForInStatement) {
+        ZC_IF_SOME(type, factEntry(nodeTypes, local.node)) { return type.value; }
         return zc::none;
       }
       if (tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
@@ -789,10 +763,12 @@ bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId 
       continue;
     }
     const auto& site = local.site.value().get<binder::PatternBindingSite>();
-    if (!tree.contains(site.introducer) ||
-        tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
-      return false;
+    if (!tree.contains(site.introducer)) return false;
+    const auto introducer = tree.node(site.introducer).kind;
+    if (introducer == ast::SyntaxKind::ForInStatement) {
+      return boundModule.parsedModule().forInBindingIsMutable(site.introducer);
     }
+    if (introducer != ast::SyntaxKind::VariableDeclarator) return false;
     for (auto parent = tree.parentOf(site.introducer); tree.contains(parent);
          parent = tree.parentOf(parent)) {
       const auto& declaration = tree.node(parent);

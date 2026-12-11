@@ -10,31 +10,59 @@ namespace zomlang::compiler::mir::detail {
 bool FunctionBuilder::tupleAggregate(const hir::HirTupleAggregateExpression& value,
                                      MirPlace destination, MirInitializationKind initialization,
                                      CompactSpan source) {
-  auto lastEffectful = value.elements.size();
-  while (lastEffectful != 0 && !hasEvaluationEffects(value.elements[lastEffectful - 1])) {
-    --lastEffectful;
-  }
-  zc::Vector<MirOperand> elements(value.elements.size());
-  for (const auto node : value.elements) {
+  auto elements = orderedOperands(value.elements.asPtr());
+  if (elements == zc::none) return !fallsThrough;
+  assign(zc::mv(destination),
+         MirRvalue::tupleAggregate(value.type, zc::mv(ZC_ASSERT_NONNULL(elements))), initialization,
+         source);
+  return true;
+}
+
+bool FunctionBuilder::arrayAggregate(const hir::HirArrayAggregateExpression& value,
+                                     MirPlace destination, MirInitializationKind initialization,
+                                     CompactSpan source) {
+  auto elements = orderedOperands(value.elements.asPtr());
+  if (elements == zc::none) return !fallsThrough;
+  assign(zc::mv(destination),
+         MirRvalue::arrayAggregate(value.type, zc::mv(ZC_ASSERT_NONNULL(elements))), initialization,
+         source);
+  return true;
+}
+
+zc::Maybe<zc::Vector<MirOperand>> FunctionBuilder::orderedOperands(
+    zc::ArrayPtr<const HirNodeId> nodes) {
+  auto lastEffectful = nodes.size();
+  while (lastEffectful != 0 && !hasEvaluationEffects(nodes[lastEffectful - 1])) { --lastEffectful; }
+  zc::Vector<MirOperand> elements(nodes.size());
+  for (const auto node : nodes) {
     const auto type = expressionType(node);
     auto element = operand(node, type);
-    if (element == zc::none) return !fallsThrough;
+    if (element == zc::none) return zc::none;
     if ((elements.size() + 1 < lastEffectful ||
          ZC_ASSERT_NONNULL(element).kind() == MirOperandKind::Move) &&
         module.borrows(node) == zc::none) {
       element = capture(zc::mv(ZC_ASSERT_NONNULL(element)), type, span(node));
-      if (element == zc::none) return false;
+      if (element == zc::none) return zc::none;
     }
     elements.add(zc::mv(ZC_ASSERT_NONNULL(element)));
   }
-  assign(zc::mv(destination), MirRvalue::tupleAggregate(value.type, zc::mv(elements)),
-         initialization, source);
-  return true;
+  return zc::mv(elements);
 }
 
 bool FunctionBuilder::tupleProjection(const hir::HirTupleProjectionExpression& value,
                                       MirPlace destination, MirInitializationKind initialization,
                                       CompactSpan source) {
+  if (guardAliases.size() != 0) {
+    ZC_IF_SOME(tuple, place(value.object)) {
+      auto field = read(
+          project(tuple, MirProjection::positionalField(value.index, value.tupleType, value.type)));
+      if (field == zc::none) return false;
+      assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(field))), initialization,
+             source);
+      return true;
+    }
+    if (!fallsThrough) return true;
+  }
   auto base = operand(value.object, value.tupleType);
   if (base == zc::none) return !fallsThrough;
   assign(zc::mv(destination),

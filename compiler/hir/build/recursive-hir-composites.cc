@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
 #include "compiler/hir/hir-graph.h"
@@ -72,7 +73,11 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::enumConstruction(ast::NodeId so
   }
   const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
   const auto& tagElement = aggregate.elements[0];
-  if (!hasDefinitionKind(definition, identity::DefinitionKind::Enum) ||
+  const auto owner = context.lookupSignature(definition);
+  const auto subject = hirType<type::semantic::NominalTypeData>(context.checkedTypes, type);
+  if (owner == zc::none || subject == zc::none ||
+      ZC_ASSERT_NONNULL(subject).definition != definition ||
+      ZC_ASSERT_NONNULL(owner).definitionKind != identity::DefinitionKind::Enum ||
       tagElement.field == zc::none || tagElement.index != 0 || tagElement.sourceNode != source ||
       tagElement.sourceType != tagLiteral.type || tagElement.destinationType != tagLiteral.type ||
       tagElement.adjustment != zc::none) {
@@ -85,14 +90,24 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::enumConstruction(ast::NodeId so
   if (!payload.is<checker::signature::EnumVariantSignature>()) return {};
   const auto& expected = payload.get<checker::signature::EnumVariantSignature>().payload;
   if (expected.size() + 1 != aggregate.elements.size()) return {};
+  const auto& nominal = ZC_ASSERT_NONNULL(owner).payload.variant();
+  if (!nominal.is<checker::signature::NominalSignature>()) return {};
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!checker::signature::nominalTypeSubstitutions(
+          context.registries, definition, nominal.get<checker::signature::NominalSignature>(),
+          ZC_ASSERT_NONNULL(subject), substitutions)) {
+    return {};
+  }
 
   const auto node = output.allocNode(source);
   zc::Vector<HirEvaluatedAggregateElement> elements(expected.size());
   for (const auto& element : aggregate.elements.asPtr().slice(1, aggregate.elements.size())) {
-    const auto expectedType = expected[elements.size()];
+    const auto expectedType = element.destinationType;
     if (element.index != elements.size() + 1 || element.field != definition ||
         element.adjustment != zc::none || element.sourceType != expectedType ||
-        element.destinationType != expectedType || nodeType(element.sourceNode) != expectedType) {
+        nodeType(element.sourceNode) != expectedType ||
+        type::semantic::findSubstitutedType(context.checkedTypes, expected[elements.size()],
+                                            substitutions.asPtr()) != expectedType) {
       return {};
     }
     const auto value = expression(element.sourceNode);
@@ -118,6 +133,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::enumValue(ast::NodeId source,
   if (signature == zc::none) return {};
   const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
   if (!payload.is<checker::signature::NominalSignature>()) return {};
+  if (payload.get<checker::signature::NominalSignature>().genericParameters.size() !=
+      ZC_ASSERT_NONNULL(nominal).arguments.size()) {
+    return {};
+  }
   const auto name =
       tree.ident(ast::IdentId(tree.node(source).payload.words[ast::kMemberExpressionPropertyWord]));
   for (const auto variant : payload.get<checker::signature::NominalSignature>().variants) {

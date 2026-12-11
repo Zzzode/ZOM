@@ -177,6 +177,7 @@ private:
 
   zc::HashMap<DispatchNodeKey, size_t> dispatchPositions;
   zc::HashMap<identity::DefId, DefinitionPosition> interfaceSignatures;
+  zc::HashMap<identity::DefId, DefinitionPosition> interfaceSupportSignatures;
   zc::HashMap<identity::DefId, DefinitionPosition> localSignaturePositions;
   zc::HashMap<identity::DefId, DefinitionPosition> signatureRoots;
   zc::Vector<ast::NodeId> deadEraseInitializers;

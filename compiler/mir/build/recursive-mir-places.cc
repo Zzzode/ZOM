@@ -63,6 +63,8 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(ScalarLiteral, expressions, type)
     TYPE_CASE(Aggregate, aggregates, type)
     TYPE_CASE(TupleAggregate, tupleAggregates, type)
+    TYPE_CASE(ArrayAggregate, arrayAggregates, type)
+    TYPE_CASE(MatchExpression, matchExpressions, type)
     TYPE_CASE(TupleProjection, tupleProjections, type)
     TYPE_CASE(EnumConstruction, enumConstructions, type)
     TYPE_CASE(DynUpcastExpression, dynUpcasts, type)
@@ -105,7 +107,13 @@ zc::Maybe<MirOperand> FunctionBuilder::read(MirPlace place) {
   // transfers the owned existential carrier by move.
   const bool carrierTransfer =
       type != zc::none && ZC_ASSERT_NONNULL(type).is<type::semantic::ExistentialTypeData>();
-  return placeUse(proofs, copyMarker, zc::mv(place), carrierTransfer);
+  auto use = placeUse(proofs, copyMarker, zc::mv(place), carrierTransfer);
+  if (use != zc::none && ZC_ASSERT_NONNULL(use).kind() == MirOperandKind::Move &&
+      guardedPlace(ZC_ASSERT_NONNULL(use).place())) {
+    unsupported(ZC_ASSERT_NONNULL(guardSpan));
+    return zc::none;
+  }
+  return zc::mv(use);
 }
 
 MirPlace FunctionBuilder::field(const MirPlace& base, identity::DefId definition,
@@ -170,24 +178,24 @@ bool FunctionBuilder::hasRawDereference(const MirPlace& place) const {
   return false;
 }
 
+zc::Maybe<MirPlace> FunctionBuilder::localReference(hir::HirLocalId id) {
+  ZC_IF_SOME(place, guardAliases.find(id.ordinal())) { return place.clone(); }
+  ZC_IF_SOME(local, locals.find(id.ordinal())) { return localPlace(local.id, local.type); }
+  return zc::none;
+}
+
 zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
-  ZC_IF_SOME(value, module.localReferences(node)) {
-    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
-      return localPlace(local.id, local.type);
-    }
-  }
+  ZC_IF_SOME(value, module.localReferences(node)) { return localReference(value.local); }
   ZC_IF_SOME(value, module.parameterReferences(node)) {
     ZC_IF_SOME(local, parameter(value.parameter)) { return localPlace(local.id, local.type); }
   }
   ZC_IF_SOME(value, module.localIndexProjections(node)) {
-    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
-      return indexed(localPlace(local.id, local.type), value.index, value.type);
+    ZC_IF_SOME(local, localReference(value.local)) {
+      return indexed(local, value.index, value.type);
     }
   }
   ZC_IF_SOME(value, module.localFieldProjections(node)) {
-    ZC_IF_SOME(local, locals.find(value.local.ordinal())) {
-      return field(localPlace(local.id, local.type), value.field, value.type);
-    }
+    ZC_IF_SOME(local, localReference(value.local)) { return field(local, value.field, value.type); }
   }
   ZC_IF_SOME(value, module.parameterFieldProjections(node)) {
     if (value.fieldIndex != 0) return zc::none;
@@ -206,6 +214,14 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
   ZC_IF_SOME(value, module.indexProjections(node)) {
     ZC_IF_SOME(base, placeOrTemporary(value.object, value.arrayType)) {
       return indexed(base, value.index, value.type);
+    }
+  }
+  if (guardAliases.size() != 0) {
+    ZC_IF_SOME(value, module.tupleProjections(node)) {
+      ZC_IF_SOME(base, place(value.object)) {
+        return project(base,
+                       MirProjection::positionalField(value.index, value.tupleType, value.type));
+      }
     }
   }
   return zc::none;
@@ -343,6 +359,7 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::TaskSpawn:
     case HirNodeKind::TaskJoin:
     case HirNodeKind::ScopeExpression:
+    case HirNodeKind::MatchExpression:
       effectful = true;
       break;
     case HirNodeKind::PrimitiveBinary: {
@@ -395,13 +412,19 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
       }
       break;
     case HirNodeKind::TupleAggregate:
-      for (const auto element : ZC_ASSERT_NONNULL(module.tupleAggregates(node)).elements) {
+    case HirNodeKind::ArrayAggregate: {
+      const auto kind = ZC_ASSERT_NONNULL(module.lookupHirNodeKind(node));
+      const auto& elements = kind == HirNodeKind::TupleAggregate
+                                 ? ZC_ASSERT_NONNULL(module.tupleAggregates(node)).elements
+                                 : ZC_ASSERT_NONNULL(module.arrayAggregates(node)).elements;
+      for (const auto element : elements) {
         if (hasEvaluationEffects(element)) {
           effectful = true;
           break;
         }
       }
       break;
+    }
     case HirNodeKind::EnumConstruction:
       for (const auto& element : ZC_ASSERT_NONNULL(module.enumConstructions(node)).elements) {
         if (hasEvaluationEffects(element.expression)) {
@@ -419,6 +442,9 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
 
 bool FunctionBuilder::borrow(MirPlace destination, MirPlace source, MirBorrowKind kind,
                              CompactSpan span) {
+  if (kind == MirBorrowKind::Mutable && guardedPlace(source)) {
+    return unsupported(ZC_ASSERT_NONNULL(guardSpan));
+  }
   prepareRepeatedDestination(destination, span);
   ctx.appendStatement(
       MirStatement::borrowCreation(zc::mv(destination), kind, zc::mv(source), span));

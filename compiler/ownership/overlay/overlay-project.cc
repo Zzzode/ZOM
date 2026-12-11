@@ -162,11 +162,12 @@ bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
         if (operandHasRawPointerDereference(element.operand, semanticTypes)) return true;
       }
       return false;
+    case mir::MirRvalueKind::ArrayAggregate:
     case mir::MirRvalueKind::TupleAggregate:
-      for (const auto& element : rvalue.tupleAggregateValue().elements) {
-        if (operandHasRawPointerDereference(element, semanticTypes)) return true;
-      }
-      return false;
+      return !aggregate_detail::visitAggregateOperands(
+          rvalue, [&](const mir::MirOperand& element, uint32_t) {
+            return !operandHasRawPointerDereference(element, semanticTypes);
+          });
     case mir::MirRvalueKind::Comparison:
       return operandHasRawPointerDereference(rvalue.comparisonValue().left, semanticTypes) ||
              operandHasRawPointerDereference(rvalue.comparisonValue().right, semanticTypes);
@@ -497,6 +498,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             if (rvalue.kind() == mir::MirRvalueKind::Use ||
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
+                rvalue.kind() == mir::MirRvalueKind::ArrayAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {

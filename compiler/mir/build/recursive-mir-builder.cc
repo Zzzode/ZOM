@@ -225,6 +225,13 @@ bool FunctionBuilder::statement(HirNodeId node) {
       return ifStatement(ZC_ASSERT_NONNULL(module.ifStatements(node)));
     case HirNodeKind::Loop:
       return loop(ZC_ASSERT_NONNULL(module.loops(node)));
+    case HirNodeKind::ForInStatement:
+      return forIn(ZC_ASSERT_NONNULL(module.forInStatements(node)));
+    case HirNodeKind::MatchStatement: {
+      const auto& value = ZC_ASSERT_NONNULL(module.matchStatements(node));
+      return lowerMatch(value.scrutinee, value.scrutineeType, value.arms.asPtr(), value.defaultArm,
+                        zc::none, MirInitializationKind::Initialize, value.sourceSpan);
+    }
     case HirNodeKind::LoopJumpStatement: {
       const auto& jump = ZC_ASSERT_NONNULL(module.loopJumps(node));
       return loopJump(jump.kind, jump.targetDepth, jump.sourceSpan);
@@ -291,7 +298,7 @@ bool FunctionBuilder::binding(const hir::HirLocalBinding& binding) {
     prepareRepeatedDestination(target, binding.sourceSpan);
   }
   if (!fallsThrough) return true;
-  locals.insert(binding.local.ordinal(), Local{target.local(), binding.type});
+  locals.upsert(binding.local.ordinal(), Local{target.local(), binding.type});
   if (!lexicalLocals.empty()) lexicalLocals.back().add(Local{target.local(), binding.type});
   return true;
 }
@@ -338,7 +345,7 @@ bool FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
       const auto data = typeData(local.type);
       const bool reference =
           data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::ReferenceTypeData>();
-      if (!reference &&
+      if (!local.patternBinding && !reference &&
           !proofs.prove(copyMarker, local.type).is<checker::marker::MarkerProofPositive>()) {
         return unsupported(source);
       }
@@ -511,10 +518,10 @@ bool FunctionBuilder::loop(const hir::HirLoopStatement& loop) {
 }
 
 bool FunctionBuilder::loopJump(hir::HirLoopJumpKind kind, size_t depth, CompactSpan source) {
-  auto& target = ctx.loopTarget(depth);
+  const bool isBreak = kind == hir::HirLoopJumpKind::Break;
+  auto& target = ctx.loopTarget(depth, !isBreak);
   if (!cleanupLocals(target.lexicalDepth, source)) return false;
   appendUnsafeExits(target.unsafeDepth);
-  const bool isBreak = kind == hir::HirLoopJumpKind::Break;
   if (isBreak) {
     target.hasBreak = true;
   } else {
@@ -610,6 +617,14 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::TupleAggregate:
       return tupleAggregate(ZC_ASSERT_NONNULL(module.tupleAggregates(node)), zc::mv(destination),
                             initialization, span);
+    case HirNodeKind::ArrayAggregate:
+      return arrayAggregate(ZC_ASSERT_NONNULL(module.arrayAggregates(node)), zc::mv(destination),
+                            initialization, span);
+    case HirNodeKind::MatchExpression: {
+      const auto& value = ZC_ASSERT_NONNULL(module.matchExpressions(node));
+      return lowerMatch(value.scrutinee, value.scrutineeType, value.arms.asPtr(), value.defaultArm,
+                        zc::mv(destination), initialization, span);
+    }
     case HirNodeKind::TupleProjection:
       return tupleProjection(ZC_ASSERT_NONNULL(module.tupleProjections(node)), zc::mv(destination),
                              initialization, span);
@@ -628,9 +643,9 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     }
     case HirNodeKind::LocalBorrow: {
       const auto& value = ZC_ASSERT_NONNULL(module.localBorrows(node));
-      const auto local = locals.find(value.local.ordinal());
+      auto local = localReference(value.local);
       if (local == zc::none) return false;
-      return borrow(zc::mv(destination), localPlace(ZC_ASSERT_NONNULL(local).id, value.sourceType),
+      return borrow(zc::mv(destination), zc::mv(ZC_ASSERT_NONNULL(local)),
                     value.mutability == type::semantic::Mutability::Const ? MirBorrowKind::Shared
                                                                           : MirBorrowKind::Mutable,
                     span);

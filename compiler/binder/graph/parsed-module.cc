@@ -237,6 +237,11 @@ zc::Maybe<identity::SourceSpan> CanonicalParsedModule::spanFor(source::SourceRan
   return impl->snapshot.span(ZC_ASSERT_NONNULL(start), ZC_ASSERT_NONNULL(end));
 }
 
+bool CanonicalParsedModule::forInBindingIsMutable(ast::NodeId loop) const {
+  return tree().contains(loop) && tree().node(loop).kind == ast::SyntaxKind::ForInStatement &&
+         retainedTokenSpan(loop, 2, ast::SyntaxKind::MutKeyword) != zc::none;
+}
+
 zc::Maybe<identity::SourceSpan> CanonicalParsedModule::retainedTokenSpan(
     ast::NodeId owner, uint32_t tokenOrdinal, ast::SyntaxKind expectedKind) const {
   if (!tree().contains(owner)) { return zc::none; }

@@ -175,8 +175,12 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
     return rvalue.functionAddressValue().function.isValid() &&
            rvalue.functionAddressValue().resultType.isValid();
   }
-  if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate) {
-    if (!rvalue.tupleAggregateValue().type.isValid()) return false;
+  if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
+      rvalue.kind() == mir::MirRvalueKind::ArrayAggregate) {
+    const auto type = rvalue.kind() == mir::MirRvalueKind::TupleAggregate
+                          ? rvalue.tupleAggregateValue().type
+                          : rvalue.arrayAggregateValue().type;
+    if (!type.isValid()) return false;
     return aggregate_detail::visitAggregateOperands(
         rvalue,
         [&](const mir::MirOperand& operand, uint32_t) { return validOperand(function, operand); });
@@ -203,6 +207,8 @@ bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& ri
       return true;
     case mir::MirProjectionKind::Downcast:
       return left.downcastValue().variant == right.downcastValue().variant;
+    case mir::MirProjectionKind::PositionalField:
+      return left.positionalFieldValue() == right.positionalFieldValue();
     case mir::MirProjectionKind::Subslice:
       return left.subsliceValue().first == right.subsliceValue().first &&
              left.subsliceValue().pastLast == right.subsliceValue().pastLast;
@@ -219,6 +225,13 @@ bool projectionsConflict(const mir::MirProjection& first,
   if (first.kind() == mir::MirProjectionKind::Field &&
       second.kind() == mir::MirProjectionKind::Field) {
     return false;
+  }
+
+  if (first.kind() == mir::MirProjectionKind::PositionalField &&
+      second.kind() == mir::MirProjectionKind::PositionalField) {
+    const auto& left = first.positionalFieldValue();
+    const auto& right = second.positionalFieldValue();
+    return left.variant == right.variant && left.index == right.index;
   }
   // Downcasts to distinct variants of one enum are disjoint.
   if (first.kind() == mir::MirProjectionKind::Downcast &&
@@ -282,6 +295,14 @@ zc::Maybe<ProjectionOrderKey> projectionOrderKey(
       return ProjectionOrderKey{kind, projection.indexValue().index.ordinal(), 0, {}};
     case mir::MirProjectionKind::Dereference:
       return ProjectionOrderKey{kind, 0, 0, {}};
+    case mir::MirProjectionKind::PositionalField: {
+      const auto& field = projection.positionalFieldValue();
+      if (!field.variant.isValid()) return ProjectionOrderKey{kind, field.index, 0, {}};
+      ZC_IF_SOME(definition, identities.definition(field.variant)) {
+        return ProjectionOrderKey{kind, field.index, 0, definition.key().encode()};
+      }
+      return zc::none;
+    }
     case mir::MirProjectionKind::Subslice:
       return ProjectionOrderKey{
           kind, projection.subsliceValue().first, projection.subsliceValue().pastLast, {}};

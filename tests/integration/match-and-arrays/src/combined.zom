@@ -1,0 +1,25 @@
+import core::marker::{Copy};
+
+enum Reading { Missing, Measure((bool, i32)) }
+impl !Copy for Reading;
+
+fn sample(value: i32, good: bool) -> Reading {
+  return Reading::Measure((good, value));
+}
+
+fn accumulate(base: i32) -> i32 {
+  let readings = [Reading::Missing, sample(base, true), sample(base + 1, false)];
+  mut sum: i32 = 0;
+  for (let reading in readings) {
+    let score = match (reading) {
+      when Reading::Measure((true, value)) if value > 10 => value + 10;
+      when Reading::Measure((false, value)) => value * 2;
+      when Reading::Measure((true, value)) => value;
+      when Reading::Missing => 1;
+    };
+    sum += score;
+  }
+  return sum;
+}
+
+fn entry() -> i32 { return accumulate(12); }

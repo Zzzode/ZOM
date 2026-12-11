@@ -363,16 +363,10 @@ Parser::Impl::ForStatementParts Parser::Impl::parseForStatementParts(size_t head
   return parts;
 }
 
-ast::NodeId Parser::Impl::parseBlock(ParserSyntaxFactory& builder, size_t openBrace, size_t limit,
-                                     bool allowFinalExpression) const {
+ast::NodeList Parser::Impl::parseStatementList(ParserSyntaxFactory& builder, size_t start,
+                                               size_t bodyEnd, bool allowFinalExpression) const {
   zc::Vector<ast::NodeId> items;
-  if (openBrace >= limit || kindAt(openBrace) != ast::SyntaxKind::LeftBrace) {
-    return builder.makeBlockStmt(rangeFor(openBrace, openBrace), builder.makeList(items.asPtr()));
-  }
-
-  const size_t closeBrace = findMatchingRightBrace(openBrace, limit);
-  const size_t bodyEnd = closeBrace < limit ? closeBrace : limit;
-  TokenCursor cursor = tokenCursorAt(openBrace + 1);
+  TokenCursor cursor = tokenCursorAt(start);
   while (cursor.position() < bodyEnd) {
     const size_t statementStart = cursor.position();
     SourceElementParseResult itemResult;
@@ -423,7 +417,20 @@ ast::NodeId Parser::Impl::parseBlock(ParserSyntaxFactory& builder, size_t openBr
     if (cursor.position() <= statementStart) { cursor.moveTo(statementStart + 1); }
   }
 
-  return builder.makeBlockStmt(rangeFor(openBrace, bodyEnd + 1), builder.makeList(items.asPtr()));
+  return builder.makeList(items.asPtr());
+}
+
+ast::NodeId Parser::Impl::parseBlock(ParserSyntaxFactory& builder, size_t openBrace, size_t limit,
+                                     bool allowFinalExpression) const {
+  if (openBrace >= limit || kindAt(openBrace) != ast::SyntaxKind::LeftBrace) {
+    return builder.makeBlockStmt(rangeFor(openBrace, openBrace), builder.makeList({}));
+  }
+
+  const size_t closeBrace = findMatchingRightBrace(openBrace, limit);
+  const size_t bodyEnd = closeBrace < limit ? closeBrace : limit;
+  return builder.makeBlockStmt(
+      rangeFor(openBrace, bodyEnd + 1),
+      parseStatementList(builder, openBrace + 1, bodyEnd, allowFinalExpression));
 }
 
 ast::NodeId Parser::Impl::parseStatementBody(ParserSyntaxFactory& builder, size_t start,
@@ -725,13 +732,16 @@ ast::NodeId Parser::Impl::parseMatchStatement(ParserSyntaxFactory& builder, size
         }
 
         const size_t statementStart = arrow + 1;
-        const size_t statementEnd = consumeStatementBodyEnd(statementStart, bodyEnd);
-
-        arms.add(builder.makeMatchArmStmt(
-            rangeFor(cursor, statementEnd),
-            builder.makeWildcardPattern(rangeFor(cursor, cursor + 1), ast::NodeId()), ast::NodeId(),
-            parseStatementBody(builder, statementStart, statementEnd)));
-        cursor = statementEnd > cursor ? statementEnd : cursor + 1;
+        const size_t firstEnd = consumeStatementBodyEnd(statementStart, bodyEnd);
+        const auto pattern =
+            builder.makeWildcardPattern(rangeFor(cursor, cursor + 1), ast::NodeId());
+        const auto body = firstEnd == bodyEnd
+                              ? parseStatementBody(builder, statementStart, bodyEnd)
+                              : builder.makeBlockStmt(
+                                    rangeFor(statementStart, bodyEnd),
+                                    parseStatementList(builder, statementStart, bodyEnd, false));
+        arms.add(builder.makeMatchArmStmt(rangeFor(cursor, bodyEnd), pattern, ast::NodeId(), body));
+        cursor = bodyEnd;
         continue;
       }
 

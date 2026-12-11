@@ -768,6 +768,9 @@ struct Parser::Impl {
                                               size_t limit,
                                               SourceElementContext elementContext) const;
 
+  ast::NodeList parseStatementList(ParserSyntaxFactory& builder, size_t start, size_t end,
+                                   bool allowFinalExpression) const;
+
   ast::NodeId parseBlock(ParserSyntaxFactory& builder, size_t openBrace, size_t limit,
                          bool allowFinalExpression = false) const;
 

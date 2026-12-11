@@ -61,17 +61,6 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
                                &input.importedSignatures);
       }
       break;
-    case ast::SyntaxKind::ArrayLiteral:
-      ZC_IF_SOME(type, ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                         input.semanticTypes, parent,
-                                                         &input.importedSignatures)) {
-        ZC_IF_SOME(data, lookupTypeData(input, type)) {
-          if (data.is<type::semantic::FixedArrayTypeData>()) {
-            return data.get<type::semantic::FixedArrayTypeData>().element;
-          }
-        }
-      }
-      break;
     case ast::SyntaxKind::ObjectProperty: {
       const auto aggregate = syntaxTree.parentOf(parent);
       if (!syntaxTree.contains(aggregate) ||
@@ -173,7 +162,8 @@ CheckOutcome BodyCheckingContext::checkExpr(ast::NodeId node, TypeHint expectedT
     return checkChildren(node);
   }
   const auto& current = ZC_ASSERT_NONNULL(site);
-  if (current.production != BodyProductionKind::Unsupported) {
+  if (current.production != BodyProductionKind::Unsupported &&
+      current.production != BodyProductionKind::MatchExpression) {
     if (auto outcome = checkChildren(node, expectedType); !outcome.matched()) { return outcome; }
   }
   TypeHint producedType;
@@ -260,7 +250,7 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
     case ast::SyntaxKind::ConditionalExpr:
       return checkConditionalExpression(site, producedType);
     case ast::SyntaxKind::MatchExpr:
-      return checkMatchExpression(site, producedType);
+      return checkMatch(site, expectedType, producedType);
     case ast::SyntaxKind::AssignmentExpr:
       switch (site.production) {
         case BodyProductionKind::LocalWrite:
@@ -301,7 +291,7 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
     case ast::SyntaxKind::StructLiteralExpr:
       return checkStructLiteral(site, producedType);
     case ast::SyntaxKind::ArrayLiteral:
-      return checkArrayLiteral(site, producedType);
+      return checkArrayLiteral(site, expectedType, producedType);
     case ast::SyntaxKind::TupleLiteral:
       return checkTupleLiteral(site, producedType);
     case ast::SyntaxKind::UnsafeBlockExpr:
@@ -792,70 +782,6 @@ CheckOutcome BodyCheckingContext::checkConditionalExpression(const BodyProductio
     if (data.is<type::semantic::ReferenceTypeData>()) return rejectUnsupported(site);
   }
   producedType = then;
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkMatchExpression(const BodyProductionSite& site,
-                                                       TypeHint& producedType) {
-  // A boolean match expression. The scrutinee is bool; all arm bodies
-  // are scalar literals of the same type. The result type is the arm
-  // body type.
-  const auto& matchNode = input.boundModule.tree().node(site.node);
-  const ast::NodeId scrutinee(matchNode.payload.words[ast::kMatchExprScrutineeWord]);
-  const ast::NodeList arms{matchNode.payload.words[ast::kMatchExprArmsFirstWord],
-                           matchNode.payload.words[ast::kMatchExprArmsSizeWord]};
-  auto scrutineeType = nodeTypeFact(scrutinee);
-  if (scrutineeType == zc::none) { return rejectUnsupported(site); }
-  auto scrutineeKind = primitiveKindOf(input.semanticTypes, ZC_ASSERT_NONNULL(scrutineeType).value);
-  if (scrutineeKind == zc::none ||
-      ZC_ASSERT_NONNULL(scrutineeKind) != type::semantic::PrimitiveKind::Bool) {
-    // A match expression whose scrutinee is not bool (e.g. an integer or
-    // enum reference) with bool literal patterns is a type error: the
-    // scrutinee type must match the pattern type. The surface admission
-    // confirms every arm carries a bool literal pattern, so the pattern
-    // type is always bool. Report it as ZOM4133 instead of a compiler
-    // invariant.
-    auto boolType = internPrimitiveKind(input, type::semantic::PrimitiveKind::Bool);
-    ZC_IF_SOME(patternType, boolType) {
-      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-        ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectMatchScrutineePatternMismatch(
-                  site, ownerOrdinal, ZC_ASSERT_NONNULL(scrutineeType).value, patternType),
-              input, factStoreBrands));
-        }
-      }
-    }
-    return BodyCheckingResult(rejectInvariant(
-        signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-        site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-  }
-  zc::Maybe<identity::SemanticTypeId> firstArmType;
-  for (size_t index = 0; index < arms.size; ++index) {
-    const ast::NodeId armId = input.boundModule.tree().list(arms)[index];
-    const auto& arm = input.boundModule.tree().node(armId);
-    const ast::NodeId body(arm.payload.words[ast::kMatchArmExprBodyWord]);
-    auto bodyType = nodeTypeFact(body);
-    if (bodyType == zc::none) { return rejectUnsupported(site); }
-    if (firstArmType == zc::none) {
-      firstArmType = ZC_ASSERT_NONNULL(bodyType).value;
-    } else if (ZC_ASSERT_NONNULL(firstArmType) != ZC_ASSERT_NONNULL(bodyType).value) {
-      // A match expression whose arms carry different types is a type
-      // error. Report it as ZOM4009 instead of a compiler invariant.
-      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
-        ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectTypeMismatch(site, ownerOrdinal, ZC_ASSERT_NONNULL(firstArmType),
-                                 ZC_ASSERT_NONNULL(bodyType).value),
-              input, factStoreBrands));
-        }
-      }
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-  }
-  producedType = ZC_ASSERT_NONNULL(firstArmType);
   return {};
 }
 
