@@ -12,10 +12,14 @@ namespace {
 
 Module lowerSource(zc::StringPtr source) {
   const mir::MirPipelineFixture fixture(source);
-  const auto types = fixture.sessionRef().getSemanticTypeStore();
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  const auto identities = session.materializeCheckerIdentityAuthority();
   ZC_REQUIRE(types != zc::none);
-  auto result = MirToLirLowering::lowerModule(fixture.builtMir().functions(),
-                                              ZC_REQUIRE_NONNULL(types), zc::none);
+  auto result = MirToLirLowering::lowerModule(
+      fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), zc::none, {},
+      LoweringMetadata{session.getVerifiedSignatureFacts(), ZC_REQUIRE_NONNULL(identities),
+                       session.getFrozenCoherenceView(), session.getImportedSignatureViews()});
   if (result.is<UnsupportedFeature>()) {
     ZC_FAIL_REQUIRE(result.get<UnsupportedFeature>().reason.cStr());
   }
@@ -91,6 +95,49 @@ fn score(seed: i32) -> i32 {
     if (block.terminator().kind() == TerminatorKind::SwitchInt) ++switches;
   }
   ZC_EXPECT(switches >= 1);
+}
+
+ZC_TEST("Bounded indexing preserves the zero stride of empty-array elements") {
+  const auto module = lowerSource(R"zom(
+fn consume(value: [i32; 0]) -> i32 { return 7; }
+fn count() -> i32 {
+  let empty: [i32; 0] = [];
+  let values = [empty, empty];
+  mut total: i32 = 0;
+  for (let value in values) { total += consume(value); }
+  return total;
+}
+)zom"_zc);
+  uint32_t boundedOffsets = 0;
+  for (const auto& function : module.functions()) {
+    for (const auto& block : function.blocks()) {
+      for (const auto& statement : block.statements()) {
+        if (statement.kind() != StatementKind::OffsetAddress) continue;
+        ZC_EXPECT(statement.fieldOffsetBytes() == 0);
+        ZC_EXPECT(statement.addressIndexUpperBound() == 2);
+        ++boundedOffsets;
+      }
+    }
+  }
+  ZC_EXPECT(boundedOffsets == 1);
+}
+
+ZC_TEST("Generic enum pattern lowering resolves the concrete nested layout") {
+  const auto module = lowerSource(R"zom(
+enum Choice<T> { Missing, Pair((T, bool), T) }
+fn classify(input: Choice<i32>) -> i32 {
+  return match (input) {
+    when Choice::Missing => 0;
+    when Choice::Pair((value, true), other) if value > 2 => value + other;
+    when Choice::Pair(_, value) => value;
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& function = module.functions()[0];
+  ZC_REQUIRE(function.parameters().size() == 1);
+  ZC_EXPECT(function.parameters()[0].carrier().kind() == ValueTypeKind::Aggregate);
+  ZC_EXPECT(hasOperation(function, StatementKind::ExtractField));
 }
 
 ZC_TEST("Unsafe scopes preserve raw-pointer loads and stores across LIR blocks") {
