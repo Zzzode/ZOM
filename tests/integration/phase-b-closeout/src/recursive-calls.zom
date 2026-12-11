@@ -1,0 +1,21 @@
+struct Parcel {
+  value: i32,
+
+  fn read(this) -> i32 { return this.value; }
+}
+
+fn adjust(value: i32) -> i32 {
+  mut adjusted: i32 = value;
+  for (let count: i32 = 0; count < 3; count = count + 1) {
+    adjusted += count + 1;
+  }
+  return adjusted;
+}
+
+fn select(enabled: bool, value: i32) -> i32 {
+  let parcel = Parcel { value: adjust(value) };
+  let shifted = parcel.read() + 1;
+  return enabled ? shifted : 0;
+}
+
+fn entry() -> i32 { return select(true, 39) + select(false, 39); }

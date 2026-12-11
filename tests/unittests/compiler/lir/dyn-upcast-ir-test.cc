@@ -373,14 +373,26 @@ fn inline_argument() -> i32 {
   ZC_EXPECT(argumentSlots[0] == 2);
 }
 
-ZC_TEST("Unsupported upcast bodies reject native lowering without publishing IR") {
-  constexpr zc::StringPtr noReturn = R"zom(
+ZC_TEST("An upcast binding can end a Unit body without an explicit return") {
+  const mir::MirPipelineFixture fixture(R"zom(
 interface Base {}
 interface Child : Base {}
 fn discard(value: dyn Child) {
   let local = value as dyn Base;
 }
-)zom"_zc;
+)zom"_zc);
+  const auto hir = fixture.sessionRef().getVerifiedHirModules();
+  ZC_REQUIRE(hir.size() == 1);
+  ZC_EXPECT(hir[0].dynUpcasts().size() == 1);
+  ZC_EXPECT(hir[0].returns().size() == 0);
+  const auto module = lowerVerified(fixture);
+  const auto& function = loweredFunction(module, builtFunction(fixture, "discard"_zc).owner);
+  ZC_REQUIRE(function.blocks().size() == 1);
+  ZC_EXPECT(function.blocks()[0].terminator().kind() == TerminatorKind::ReturnVoid);
+  ZC_EXPECT(loadedSlots(function).size() == 1);
+}
+
+ZC_TEST("Unsupported upcast bodies reject native lowering without publishing IR") {
   constexpr zc::StringPtr computedField = R"zom(
 interface Base { fn read(this) -> i32; }
 interface Child : Base { fn child(this) -> i32; }
@@ -393,14 +405,12 @@ fn upcast(tag: i32) -> i32 {
   return base.read();
 }
 )zom"_zc;
-  for (const auto source : {noReturn, computedField}) {
-    mir::MirPipelineProbe probe(source);
-    ZC_REQUIRE(probe.parsed() && probe.bound());
-    ZC_EXPECT(!probe.checked());
-    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
-    ZC_EXPECT(probe.incidentCount() == 0);
-    ZC_EXPECT(probe.hirModuleCount() == 0 && probe.mirModuleCount() == 0);
-  }
+  mir::MirPipelineProbe probe(computedField);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0 && probe.mirModuleCount() == 0);
 }
 
 ZC_TEST("Generic ancestor upcast selects the substituted concrete implementation") {

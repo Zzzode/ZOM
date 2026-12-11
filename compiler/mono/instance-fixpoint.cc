@@ -246,7 +246,7 @@ public:
                       const SemanticTypeStore& semanticTypes)
       : calleeKeys(calleeKeys), semanticTypes(semanticTypes) {}
 
-  bool inspectType(identity::SemanticTypeId id, MonoBodyRejectionKind& failure) {
+  bool inspectType(identity::SemanticTypeId id, bool allowUnit, MonoBodyRejectionKind& failure) {
     auto lookup = semanticTypes.get(id);
     if (!lookup.is<SemanticTypeLookup>()) {
       failure = MonoBodyRejectionKind::NonScalarCarrier;
@@ -268,9 +268,11 @@ public:
       }
     }
     auto primitive = data.primitiveKind();
-    if (primitive == zc::none || (ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::I32 &&
-                                  ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::I64 &&
-                                  ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::Bool)) {
+    if (primitive == zc::none ||
+        (ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::I32 &&
+         ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::I64 &&
+         ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::Bool &&
+         (!allowUnit || ZC_ASSERT_NONNULL(primitive) != PrimitiveKind::Unit))) {
       failure = MonoBodyRejectionKind::NonScalarCarrier;
       return false;
     }
@@ -290,9 +292,13 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
   BodyPredicateWalker walker(calleeKeys, semanticTypes);
   MonoBodyRejectionKind failure{};
   bool rejected = false;
+  size_t slot = 0;
   forEachFunctionTypeSlot(body, [&](identity::SemanticTypeId id) {
     if (rejected) { return; }
-    if (!walker.inspectType(id, failure)) { rejected = true; }
+    const bool parameter = slot != 0 && slot <= body.locals.size() &&
+                           body.locals[slot - 1].kind == mir::MirLocalKind::Parameter;
+    ++slot;
+    if (!walker.inspectType(id, !parameter, failure)) { rejected = true; }
   });
   if (rejected) { return MonoBodyRejection{failure, 0, 0}; }
   for (uint32_t blockIndex = 0; blockIndex < body.blocks.size(); ++blockIndex) {
@@ -308,8 +314,14 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
                                  blockIndex + 1, statementIndex + 1};
       }
       if (kind == mir::MirStatementKind::Deinitialize) {
-        return MonoBodyRejection{MonoBodyRejectionKind::DeinitializeStatement, blockIndex + 1,
-                                 statementIndex + 1};
+        const auto& place = block.statements[statementIndex].deinitializeValue().destination;
+        const auto ordinal = place.local().ordinal();
+        if (place.projections().size() != 0 || ordinal == 0 || ordinal > body.locals.size() ||
+            body.locals[ordinal - 1].id != place.local() ||
+            body.locals[ordinal - 1].kind != mir::MirLocalKind::Temporary) {
+          return MonoBodyRejection{MonoBodyRejectionKind::DeinitializeStatement, blockIndex + 1,
+                                   statementIndex + 1};
+        }
       }
       if (kind == mir::MirStatementKind::Assign) {
         // A parametric template defers arithmetic legality to its concrete

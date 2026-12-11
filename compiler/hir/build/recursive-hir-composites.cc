@@ -7,8 +7,57 @@
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
 #include "compiler/hir/hir-graph.h"
+#include "compiler/type/type-substitution.h"
 
 namespace zomlang::compiler::hir::detail {
+
+bool HirBuildContext::RecursiveBodyBuilder::tupleBindings(ast::NodeId pattern,
+                                                          ast::NodeId initializer,
+                                                          bool mutableBinding,
+                                                          StatementList& statements) {
+  if (!tree.contains(initializer) || tree.node(initializer).kind != ast::SyntaxKind::TupleLiteral ||
+      checked.coercions().entryFor(initializer) != zc::none) {
+    return false;
+  }
+  const auto& patternWords = tree.node(pattern).payload.words;
+  const auto& initializerWords = tree.node(initializer).payload.words;
+  const ast::NodeList patterns{patternWords[ast::kTuplePatternPatsFirstWord],
+                               patternWords[ast::kTuplePatternPatsSizeWord]};
+  const ast::NodeList elements{initializerWords[ast::kTupleLiteralElemsFirstWord],
+                               initializerWords[ast::kTupleLiteralElemsSizeWord]};
+  if (!tree.contains(patterns) || !tree.contains(elements) || patterns.size != elements.size) {
+    return false;
+  }
+  const auto& moved = ZC_ASSERT_NONNULL(context.recursiveBodyIndex).moveCapturedBindings;
+  for (size_t index = 0; index < patterns.size; ++index) {
+    const auto binding = tree.list(patterns)[index];
+    const auto value = tree.list(elements)[index];
+    if (tree.node(binding).kind != ast::SyntaxKind::IdentifierPattern ||
+        checked.coercions().entryFor(value) != zc::none) {
+      return false;
+    }
+    const auto authority = ownerLocalBindingForPattern(context.bound.definitions(), binding, tree);
+    const auto type = nodeType(value);
+    if (authority == zc::none || !supportsValueType(type)) return false;
+    const auto node = output.allocNode(binding);
+    const auto lowered = expression(value);
+    if (!lowered.isValid()) return false;
+    const auto local = hirLocalId(nextLocal++);
+    const auto key = ZC_ASSERT_NONNULL(authority);
+    locals.insert(key.index(), Local{local, type, mutableBinding});
+    output.add(HirLocalBinding{node,
+                               local,
+                               type,
+                               lowered,
+                               span(binding),
+                               span(value),
+                               {},
+                               mutableBinding,
+                               key.belongsTo(context.module) && moved.contains(key.index())});
+    statements.add(node);
+  }
+  return true;
+}
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::tupleAggregate(ast::NodeId source,
                                                                 identity::SemanticTypeId type) {
@@ -61,6 +110,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::tupleProjection(ast::NodeId sou
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::enumConstruction(ast::NodeId source,
                                                                   identity::SemanticTypeId type) {
+  if (type::semantic::containsOpenType(context.checkedTypes, type)) return {};
   const auto entry = checked.aggregates().entryFor(source);
   const auto tag = checked.literals().entryFor(source);
   if (entry == zc::none || tag == zc::none) return {};
@@ -125,7 +175,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::enumValue(ast::NodeId source,
                                                            identity::SemanticTypeId type) {
   const auto nominal = hirType<type::semantic::NominalTypeData>(context.checkedTypes, type);
   const auto tag = checked.literals().entryFor(source);
-  if (nominal == zc::none || tag == zc::none || ZC_ASSERT_NONNULL(tag).value.type != type)
+  if (nominal == zc::none || tag == zc::none || ZC_ASSERT_NONNULL(tag).value.type != type ||
+      type::semantic::containsOpenType(context.checkedTypes, type))
     return {};
   const auto definition = ZC_ASSERT_NONNULL(nominal).definition;
   if (!hasDefinitionKind(definition, identity::DefinitionKind::Enum)) return {};

@@ -1,54 +1,14 @@
 set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/checked-module.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-internal.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-closures.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-conditional.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-locals.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-loops.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-members.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-shape-returns.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/hir-call-arithmetic.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-body.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-borrows.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-calls.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-conditional-write.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-dynamic-field.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-dyn-upcast.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-local-writes.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-local.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-members.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-sequential-bindings.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-sequential.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-shape.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-signature.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-value.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-bodies.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-invocation.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-shape.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-composite-bodies.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-conditional-return.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-leading-local-return.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-loop-facts.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-match-return.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-primitive-return.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-specialized-callables.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-header.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-error-return.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-task-invocation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder-materialize.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-fn-builder.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-loop-context.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-closed-value.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-fixed-array.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-binary.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-field-arithmetic.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-aggregate.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-borrow.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-expr-call.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-discarded-call.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-write.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-control.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-generic.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-task-body.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-arrays.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-callables.cc

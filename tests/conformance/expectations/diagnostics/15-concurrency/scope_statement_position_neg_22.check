@@ -1,12 +1,6 @@
-// RUN: cd %corpus && ! %zomc compile --check 15-concurrency/scope_statement_position_neg_22.zom > %t 2>&1
+// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_statement_position_neg_22.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// RFC 0062 statement-position scope: a scope statement whose block ends in a
-// bare value would have to drop that value, and the body slice has no drop for
-// it. The definition stays unclaimed and the enclosing body is rejected at the
-// capability boundary, so the rejection is the capability code rather than an
-// internal incident and the scope is never treated as a plain block.
-
-// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
-// CHECK-LITERAL: 1 error generated.
+// A scope statement evaluates its trailing value and discards it.
 // CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [

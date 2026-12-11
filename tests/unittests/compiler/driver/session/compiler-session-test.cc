@@ -1270,6 +1270,16 @@ ZC_TEST("CompilerSessionTest.RejectsWrongFixedArrayLiteralLength") {
   ZC_EXPECT(session->getIncidents().empty());
 }
 
+ZC_TEST("CompilerSessionTest.RejectsDuplicateStructuralFieldsInTypeAlias") {
+  auto session = packageSession("alias Shape = { value: i32, value: bool };\n"_zc);
+
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeAliasTargetUnsupported) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 ZC_TEST("CompilerSessionTest.RejectsZeroDivisorInConstantArithmetic") {
   const zc::StringPtr sources[] = {"fn entry() -> i32 { return 1 / 0; }\n"_zc,
                                    "fn entry() -> i32 { return 1 % 0; }\n"_zc};
@@ -1337,14 +1347,74 @@ ZC_TEST("CompilerSessionTest.PublishesZeroCaptureClosureSignature") {
   expectSignatureStageAccepts("fn entry() -> i32 { let f = () -> i32 => 42; return f(); }\n"_zc);
 }
 
+static void expectNonCapturingClosureCall(const CompilerSession& session, size_t arity) {
+  const auto modules = session.getVerifiedHirModules();
+  ZC_REQUIRE(modules.size() == 1);
+  const auto& hir = modules[0];
+  ZC_REQUIRE(hir.functionAddresses().size() == 1);
+  ZC_REQUIRE(hir.functionValueCalls().size() == 1);
+  const auto& address = hir.functionAddresses()[0];
+  const auto& call = hir.functionValueCalls()[0];
+  ZC_EXPECT(call.functionType == address.functionType);
+  ZC_REQUIRE(hir.functions().size() == 2);
+  const auto& caller = hir.functions()[hir.functions()[0].definition == address.function ? 1 : 0];
+  const auto body = hir.blocks(caller.body);
+  ZC_REQUIRE(body != zc::none);
+  const auto& statements = ZC_ASSERT_NONNULL(body).statements;
+  ZC_REQUIRE(call.arguments.size() == arity);
+  for (const auto& argument : call.arguments) {
+    ZC_REQUIRE(argument.expression != zc::none);
+    ZC_EXPECT(hir.expressions(ZC_ASSERT_NONNULL(argument.expression)) != zc::none);
+  }
+
+  auto callable = call.function;
+  for (size_t step = 0; step < statements.size() && callable != address.node; ++step) {
+    const auto reference = hir.localReferences(callable);
+    ZC_REQUIRE(reference != zc::none);
+    const auto local = ZC_ASSERT_NONNULL(reference).local;
+    for (const auto statement : statements) {
+      ZC_IF_SOME(binding, hir.locals(statement)) {
+        if (binding.local != local) continue;
+        ZC_REQUIRE(binding.initializer != zc::none);
+        callable = ZC_ASSERT_NONNULL(binding.initializer);
+        break;
+      }
+    }
+  }
+  ZC_EXPECT(callable == address.node);
+
+  const auto checked = session.getOwnershipCheckedMirModules();
+  ZC_REQUIRE(checked.size() == 1);
+  const auto functions = checked[0].builtMir().functions();
+  ZC_REQUIRE(functions.size() == 2);
+  size_t addresses = 0;
+  size_t calls = 0;
+  size_t closures = 0;
+  for (const auto& function : functions) {
+    if (function.owner == address.function) {
+      ZC_EXPECT(function.sourceDefinitionKind == identity::DefinitionKind::Closure);
+      ++closures;
+    }
+    for (const auto& block : function.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& value = statement.assignmentValue().value;
+        if (value.kind() != mir::MirRvalueKind::FunctionAddress) continue;
+        ZC_EXPECT(value.functionAddressValue().function == address.function);
+        ++addresses;
+      }
+      if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
+        ZC_EXPECT(block.terminator.codePointerCallValue().arguments.size() == arity);
+        ++calls;
+      }
+    }
+  }
+  ZC_EXPECT(closures == 1);
+  ZC_EXPECT(addresses == 1);
+  ZC_EXPECT(calls == 1);
+}
+
 ZC_TEST("CompilerSessionTest.LowersZeroCaptureClosureAliasCallToHirAndMir") {
-  // RFC 0058 Part B0-3: both admitted spellings lower as one parameterless
-  // scalar-literal-return HIR function owned by the closure DefId, and the
-  // enclosing function's alias call stays a direct Source edge to it.
-  // checkSources must succeed end to end (HIR, MIR) with exactly two functions
-  // in both stages and no incident. The block-body function expression anchors
-  // a real block and return; the expression-body lambda anchors only the value
-  // expression with synthetic block and return nodes.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1358,8 +1428,8 @@ ZC_TEST("CompilerSessionTest.LowersZeroCaptureClosureAliasCallToHirAndMir") {
     ZC_EXPECT(hir.blocks().size() == 2);
     ZC_EXPECT(hir.returns().size() == 2);
     ZC_EXPECT(hir.expressions().size() == 1);
-    ZC_EXPECT(hir.calls().size() == 1);
-    ZC_EXPECT(hir.locals().size() == 0);
+    expectNonCapturingClosureCall(*session, 0);
+    ZC_EXPECT(hir.locals().size() == 1);
     ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
     ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
   };
@@ -1368,11 +1438,6 @@ ZC_TEST("CompilerSessionTest.LowersZeroCaptureClosureAliasCallToHirAndMir") {
 }
 
 ZC_TEST("CompilerSessionTest.ZeroArgumentCopiedClosureValueCallLowersToHirAndMir") {
-  // RFC 0057 slice 2: a zero-capture, zero-parameter scalar-literal closure
-  // reached through a whole-local copy chain lowers through the
-  // closure-address indirect-call value path with an empty argument vector.
-  // Both spellings publish HIR and MIR with zero diagnostics and zero
-  // incidents; the indirect call carries no arguments.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1383,10 +1448,7 @@ ZC_TEST("CompilerSessionTest.ZeroArgumentCopiedClosureValueCallLowersToHirAndMir
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 0);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 0);
     ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
     ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
   };
@@ -1399,13 +1461,6 @@ ZC_TEST("CompilerSessionTest.ZeroArgumentCopiedClosureValueCallLowersToHirAndMir
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterParameterReferenceClosureValueCallLowersToHirAndMir") {
-  // RFC 0059: a non-capturing three-parameter closure whose sole body value is
-  // its third parameter, reached through a whole-local copy chain, lowers over
-  // the closure-address indirect-call value path with a three-element argument
-  // vector and one parameter reference. Both the expression-body paren-arrow
-  // lambda and the block-body function-expression publish HIR and MIR with zero
-  // diagnostics and zero incidents; the indirect call carries three arguments
-  // and names the closure-address origin.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1416,10 +1471,7 @@ ZC_TEST("CompilerSessionTest.ThreeParameterParameterReferenceClosureValueCallLow
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 3);
     ZC_EXPECT(hir.parameterReferences().size() == 1);
     ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
     ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
@@ -1433,13 +1485,6 @@ ZC_TEST("CompilerSessionTest.ThreeParameterParameterReferenceClosureValueCallLow
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterFlatBodyArmClosuresLowerToHirAndMir") {
-  // RFC 0059: a non-capturing three-parameter closure whose sole body value is
-  // one primitive unary over a declared parameter, one parameter-plus-literal
-  // binary, or one two-identifier binary (the third parameter unused) lowers
-  // end to end through a whole-local copy chain. Each indirect value call
-  // carries three arguments and names the closure-address origin; the closure
-  // publishes three parameters. HIR and MIR publish with zero diagnostics and
-  // zero incidents in both spellings.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1450,10 +1495,7 @@ ZC_TEST("CompilerSessionTest.ThreeParameterFlatBodyArmClosuresLowerToHirAndMir")
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 3);
     size_t parameterBearingFunctions = 0;
     size_t closureParameterTotal = 0;
     for (const auto& function : hir.functions()) {
@@ -1483,14 +1525,6 @@ ZC_TEST("CompilerSessionTest.ThreeParameterFlatBodyArmClosuresLowerToHirAndMir")
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterNestedBodyArmClosuresLowerToHirAndMir") {
-  // RFC 0059 milestone 3: a non-capturing three-parameter expression-body
-  // lambda whose one-level nested arithmetic body combines all three declared
-  // parameters, in both orientations, with repeated operands, and under a
-  // non-associative subtraction. The inner binary lowers to a body temporary
-  // and the outer binary combines it with the third parameter, so HIR
-  // publishes two primitive binary operations and three parameter references
-  // while the indirect value call carries three arguments. HIR and MIR publish
-  // with zero diagnostics and zero incidents.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1501,10 +1535,7 @@ ZC_TEST("CompilerSessionTest.ThreeParameterNestedBodyArmClosuresLowerToHirAndMir
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 3);
     ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
     ZC_EXPECT(hir.parameterReferences().size() == 3);
     size_t parameterBearingFunctions = 0;
@@ -1538,15 +1569,6 @@ ZC_TEST("CompilerSessionTest.ThreeParameterNestedBodyArmClosuresLowerToHirAndMir
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterNestedBlockSpellingsLowerToHirAndMir") {
-  // RFC 0059 D160: the one-level nested three-parameter arithmetic body now
-  // lowers in both block spellings (block-body function expression and
-  // block-body paren-arrow lambda) through a closure-local single-return block
-  // probe, without widening the shared functionReturnShape classifier. The
-  // inner binary lowers to a body temporary and the outer binary combines it
-  // with the third parameter, so HIR publishes two primitive binary
-  // operations and three parameter references while the indirect value call
-  // carries three arguments. HIR and MIR publish with zero diagnostics and
-  // zero incidents, including the mirrored orientation and subtraction order.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -1557,10 +1579,7 @@ ZC_TEST("CompilerSessionTest.ThreeParameterNestedBlockSpellingsLowerToHirAndMir"
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 3);
     ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
     ZC_EXPECT(hir.parameterReferences().size() == 3);
     size_t parameterBearingFunctions = 0;
@@ -1651,7 +1670,6 @@ static void expectClosureEnvironment(zc::StringPtr source, size_t captures, size
   ZC_EXPECT(environment.closure == call.closure);
   ZC_EXPECT(call.environmentType == environment.type);
   ZC_EXPECT(call.arguments.size() == arguments);
-  ZC_EXPECT(hir.closureAddresses().size() == 0);
   for (const auto& function : hir.functions()) {
     if (function.definition != environment.closure) continue;
     ZC_REQUIRE(function.parameters.size() == arguments + 1);
@@ -1725,11 +1743,6 @@ ZC_TEST("CompilerSessionTest.TwoScalarCapturesLowerToHirAndMir") {
 }
 
 ZC_TEST("CompilerSessionTest.SingleParameterNonCapturingClosureLowersToHirAndMir") {
-  // RFC 0057 slice 1b: a non-capturing block-body function-expression closure
-  // with one ordinary integer value parameter lowers end to end. The closure
-  // is a one-parameter function whose sole statement returns that parameter;
-  // the caller's direct call carries the literal argument. The closure
-  // parameter rides the owner-local CallableParameter rail.
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(n: i32) -> i32 { return n; }; "
       "return f(42); }\n"_zc);
@@ -1754,17 +1767,12 @@ ZC_TEST("CompilerSessionTest.SingleParameterNonCapturingClosureLowersToHirAndMir
   ZC_EXPECT(parameterBearingFunctions == 1);
   ZC_EXPECT(closureParameterTotal == 1);
   // The single call carries the explicit literal argument.
-  ZC_EXPECT(hir.calls().size() == 1);
-  ZC_EXPECT(hir.calls()[0].arguments.size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterNonCapturingClosureLowersToHirAndMir") {
-  // RFC 0057 slice 1b: a non-capturing block-body function-expression closure
-  // with two ordinary integer value parameters lowers end to end. The closure
-  // is a two-parameter function whose sole statement returns its first
-  // parameter; the caller's direct call carries the two literal arguments.
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(a: i32, b: i32) -> i32 { return a; }; "
       "return f(40, 2); }\n"_zc);
@@ -1789,8 +1797,7 @@ ZC_TEST("CompilerSessionTest.TwoParameterNonCapturingClosureLowersToHirAndMir") 
   ZC_EXPECT(parameterBearingFunctions == 1);
   ZC_EXPECT(closureParameterTotal == 2);
   // The single call carries the two explicit literal arguments.
-  ZC_EXPECT(hir.calls().size() == 1);
-  ZC_EXPECT(hir.calls()[0].arguments.size() == 2);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
@@ -1814,10 +1821,6 @@ ZC_TEST("CompilerSessionTest.NonCapturingClosureSupportsFourParameters") {
 }
 
 ZC_TEST("CompilerSessionTest.ExpressionBodyLambdaParameterLowersToHirAndMir") {
-  // RFC 0057 slice 1b: an expression-body paren-arrow lambda with one ordinary
-  // integer value parameter whose sole expression names that parameter lowers
-  // end to end to the one-parameter parameter-reference-return HIR function;
-  // the lambda anchors no source block or return.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (n: i32) -> i32 => n; "
       "return f(42); }\n"_zc);
@@ -1839,8 +1842,7 @@ ZC_TEST("CompilerSessionTest.ExpressionBodyLambdaParameterLowersToHirAndMir") {
   }
   ZC_EXPECT(parameterBearingFunctions == 1);
   ZC_EXPECT(closureParameterTotal == 1);
-  ZC_EXPECT(hir.calls().size() == 1);
-  ZC_EXPECT(hir.calls()[0].arguments.size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   // A one-parameter binary that names the sole parameter twice (`x + x`) is
   // now admitted as a repeated-operand closure; see the dedicated
   // OneParameterRepeatedOperandClosureLowersToHirAndMir test for its HIR/MIR
@@ -1848,10 +1850,6 @@ ZC_TEST("CompilerSessionTest.ExpressionBodyLambdaParameterLowersToHirAndMir") {
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterExpressionBodyCopiedLambdaLowersToHirAndMir") {
-  // RFC 0057 slice 1b value carrier: a two-parameter expression-body
-  // paren-arrow lambda whose sole expression names its first parameter,
-  // reached through a whole-local copy chain, lowers through the
-  // closure-address/indirect-call value path with two literal arguments.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => a; "
       "let g = f; return g(40, 2); }\n"_zc);
@@ -1864,11 +1862,8 @@ ZC_TEST("CompilerSessionTest.TwoParameterExpressionBodyCopiedLambdaLowersToHirAn
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.calls().size() == 0);
-  ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 2);
-  ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -1879,11 +1874,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterExpressionBodyCopiedLambdaLowersToHirAn
 }
 
 ZC_TEST("CompilerSessionTest.CopiedClosureValueCallLowersToHirAndMir") {
-  // RFC 0057 slice 1b value carrier: calling a closure value reached through a
-  // whole-local copy chain (`let g = f; g(42)`) resolves to the closure
-  // definition in the body checker and lowers through the HIR closure-address/
-  // indirect-call value path into the MIR code-pointer carrier. The body
-  // publishes HIR and MIR with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(n: i32) -> i32 { return n; }; "
       "let g = f; return g(42); }\n"_zc);
@@ -1897,15 +1887,8 @@ ZC_TEST("CompilerSessionTest.CopiedClosureValueCallLowersToHirAndMir") {
   const auto& hir = session->getVerifiedHirModules()[0];
   // The entry and the closure.
   ZC_EXPECT(hir.functions().size() == 2);
-  // The value path pools one closure address and one indirect call.
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   ZC_EXPECT(hir.calls().size() == 0);
-  // The indirect call carries the explicit literal argument and targets the
-  // closure named by the closure-address record.
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 1);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   // The entry owns two pointer-chain locals and the closure owns one parameter.
   size_t parameterBearingFunctions = 0;
   size_t closureParameterTotal = 0;
@@ -1921,11 +1904,6 @@ ZC_TEST("CompilerSessionTest.CopiedClosureValueCallLowersToHirAndMir") {
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterCopiedClosureValueCallLowersToHirAndMir") {
-  // RFC 0057 slice 1b value carrier: a two-argument closure value reached
-  // through a whole-local copy chain (`let g = f; g(40, 2)`) lowers through
-  // the HIR closure-address/indirect-call value path and the MIR
-  // code-pointer carrier. The body publishes HIR and MIR with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(a: i32, b: i32) -> i32 { return a; }; "
       "let g = f; return g(40, 2); }\n"_zc);
@@ -1938,12 +1916,8 @@ ZC_TEST("CompilerSessionTest.TwoParameterCopiedClosureValueCallLowersToHirAndMir
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.calls().size() == 0);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t parameterBearingFunctions = 0;
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
@@ -1958,13 +1932,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterCopiedClosureValueCallLowersToHirAndMir
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterArithmeticExpressionBodyClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2: a non-capturing two-parameter expression-body lambda
-  // whose body is one arithmetic operation over both declared parameters
-  // (`(a, b) -> i32 => a + b`), reached through a whole-local copy chain
-  // (`let g = f; g(40, 2)`). The closure function carries the two published
-  // parameters and its body is one primitive binary; the indirect call passes
-  // the two source literal arguments. HIR and MIR publish with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => a + b; "
       "let g = f; return g(40, 2); }\n"_zc);
@@ -1977,14 +1944,8 @@ ZC_TEST("CompilerSessionTest.TwoParameterArithmeticExpressionBodyClosureLowersTo
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.arguments[1].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t parameterBearingFunctions = 0;
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
@@ -1999,14 +1960,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterArithmeticExpressionBodyClosureLowersTo
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterNestedBinaryExpressionClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 nested (expression body): a non-capturing two-parameter
-  // expression-body lambda whose body is an outer arithmetic binary with a
-  // one-level nested binary over both parameters as one operand and a literal
-  // as the other (`(a, b) -> i32 => (a + b) + 1`), reached through a
-  // whole-local copy chain. The inner binary lowers to a body temporary and the
-  // outer binary combines that temporary with the literal, so HIR publishes
-  // two primitive binary operations while MIR keeps the two parameters, a
-  // temporary, and the result local. HIR and MIR publish with zero diagnostics.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => (a + b) + 1; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2019,11 +1972,8 @@ ZC_TEST("CompilerSessionTest.TwoParameterNestedBinaryExpressionClosureLowersToHi
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -2034,13 +1984,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterNestedBinaryExpressionClosureLowersToHi
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterNestedBinaryInnerOnRightClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 nested mirror: the one-level nested binary over both
-  // parameters is the outer RIGHT operand with the integer literal on the left
-  // (`(a, b) -> i32 => 1 + (a + b)`), reached through a whole-local copy chain.
-  // The HIR stride swaps the F+2/F+3 literal and nested-binary positions while
-  // the inner parameter references stay at F+6/F+7; the MIR and LIR layers are
-  // operand-order independent, so this publishes with zero diagnostics and zero
-  // incidents just like the inner-on-left form.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => 1 + (a + b); "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2053,22 +1996,13 @@ ZC_TEST("CompilerSessionTest.TwoParameterNestedBinaryInnerOnRightClosureLowersTo
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterSequentialLocalBlockClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 sequential-local target: a non-capturing two-parameter
-  // block-body function-expression closure whose leading let binding computes
-  // one arithmetic binary over both declared parameters and whose trailing
-  // return combines that local with an integer literal
-  // (`fn(a, b) { let t = a + b; return t + 1; }`), reached through a
-  // whole-local copy chain. The closure emits a SequentialLocalReturn shape
-  // (one PrimitiveBinary binding plus a local-plus-literal return binary) and
-  // publishes HIR and MIR with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = fn(a: i32, b: i32) -> i32 { "
       "let t = a + b; return t + 1; }; let g = f; return g(20, 21); }\n"_zc);
@@ -2081,20 +2015,12 @@ ZC_TEST("CompilerSessionTest.TwoParameterSequentialLocalBlockClosureLowersToHirA
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
 
 ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosuresLowerToHirAndMir") {
-  // RFC 0059 D176: a non-capturing three-parameter sequential-local closure with
-  // one let binding over two parameters and a trailing return over that local
-  // and either the third parameter or an integer literal, in both the
-  // block-body function-expression and block-body paren-arrow lambda spellings.
-  // Each lowers through a whole-local copy chain and publishes HIR and MIR with
-  // zero diagnostics and zero incidents, including the subtraction ordering and
-  // the reversed operand orientation.
   const auto expectLowered = [](zc::StringPtr source) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -2105,10 +2031,7 @@ ZC_TEST("CompilerSessionTest.ThreeParameterSequentialLocalBlockClosuresLowerToHi
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
-    ZC_EXPECT(hir.indirectCalls()[0].callee == hir.closureAddresses()[0].closure);
+    expectNonCapturingClosureCall(*session, 3);
     // One binding binary and one trailing return binary, plus the local binding.
     ZC_EXPECT(hir.primitiveBinaryOperations().size() == 2);
     size_t parameterBearingFunctions = 0;
@@ -2165,14 +2088,6 @@ ZC_TEST("CompilerSessionTest.SequentialBlockLambdaCopiesLocal") {
 }
 
 ZC_TEST("CompilerSessionTest.GeneralSequentialLocalBlockClosuresLowerToHirAndMir") {
-  // RFC 0059 D191: the sequential-local block rail generalizes from one leading
-  // binding to a sequence of primitive-binary let bindings whose identifier
-  // operands resolve to declared parameters or earlier locals, followed by a
-  // binary return over one local and a literal or parameter. Three- and
-  // four-statement bodies lower in both block spellings, including a local
-  // dependency chain and a binding whose operand order is not the canonical
-  // parameter order, all through a whole-local copy chain with zero diagnostics
-  // and zero incidents.
   const auto expectLowered = [](zc::StringPtr source, size_t bindingCount) {
     auto session = packageSession(source);
     ZC_REQUIRE(session->parseSources());
@@ -2183,9 +2098,7 @@ ZC_TEST("CompilerSessionTest.GeneralSequentialLocalBlockClosuresLowerToHirAndMir
     ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
     const auto& hir = session->getVerifiedHirModules()[0];
     ZC_EXPECT(hir.functions().size() == 2);
-    ZC_EXPECT(hir.closureAddresses().size() == 1);
-    ZC_EXPECT(hir.indirectCalls().size() == 1);
-    ZC_EXPECT(hir.indirectCalls()[0].arguments.size() == 3);
+    expectNonCapturingClosureCall(*session, 3);
     // One primitive binary per binding plus the trailing return binary.
     ZC_EXPECT(hir.primitiveBinaryOperations().size() == bindingCount + 1);
     ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
@@ -2240,13 +2153,6 @@ ZC_TEST("CompilerSessionTest.SequentialBlockClosureCopiesLocal") {
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 repeated-operand arithmetic: a non-capturing two-parameter
-  // closure whose binary names the same declared parameter on both sides
-  // (`(a, b) -> i32 => a + a`), reached through a whole-local copy chain. The
-  // two HIR parameter references carry the same content-addressed key; MIR
-  // lowers both to a place-use of the one parameter local, so the arithmetic
-  // rvalue simply reads that local twice. HIR and MIR publish with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => a + a; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2259,8 +2165,7 @@ ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandClosureLowersToHirAndMir
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_REQUIRE(hir.parameterReferences().size() == 2);
   ZC_EXPECT(hir.parameterReferences()[0].parameter == hir.parameterReferences()[1].parameter);
@@ -2269,11 +2174,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandClosureLowersToHirAndMir
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandComparisonClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 repeated-operand relational: a non-capturing two-parameter
-  // closure whose comparison names the same parameter on both sides
-  // (`(a, b) -> bool => a < a`). The two HIR parameter references share one key
-  // and the comparison reads that parameter twice, evaluating to false. HIR and
-  // MIR publish with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> bool { let f = (a: i32, b: i32) -> bool => a < a; "
       "let g = f; return g(20, 2); }\n"_zc);
@@ -2286,8 +2186,7 @@ ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandComparisonClosureLowersT
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_REQUIRE(hir.parameterReferences().size() == 2);
   ZC_EXPECT(hir.parameterReferences()[0].parameter == hir.parameterReferences()[1].parameter);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
@@ -2295,12 +2194,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterRepeatedOperandComparisonClosureLowersT
 }
 
 ZC_TEST("CompilerSessionTest.OneParameterRepeatedOperandClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2 one-parameter repeated-operand: a non-capturing
-  // one-parameter closure whose binary names its sole declared parameter twice
-  // (`(n) -> i32 => n + n`), reached through a whole-local copy chain. Both HIR
-  // parameter references carry the single published key and MIR reads that one
-  // parameter local twice. HIR and MIR publish with zero diagnostics and zero
-  // incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (n: i32) -> i32 => n + n; "
       "let g = f; return g(42); }\n"_zc);
@@ -2313,8 +2206,7 @@ ZC_TEST("CompilerSessionTest.OneParameterRepeatedOperandClosureLowersToHirAndMir
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_REQUIRE(hir.parameterReferences().size() == 2);
   ZC_EXPECT(hir.parameterReferences()[0].parameter == hir.parameterReferences()[1].parameter);
@@ -2323,12 +2215,6 @@ ZC_TEST("CompilerSessionTest.OneParameterRepeatedOperandClosureLowersToHirAndMir
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterComparisonClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2: a non-capturing two-parameter closure whose body is one
-  // relational comparison over both declared i32 parameters, yielding bool
-  // (`(a, b) -> bool => a < b`), reached through a whole-local copy chain
-  // (`let g = f; g(1, 2)`). The closure carries the two i32 parameters while
-  // its result type is bool; the indirect call passes two literal arguments.
-  // HIR and MIR publish with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> bool { let f = (a: i32, b: i32) -> bool => a < b; "
       "let g = f; return g(1, 2); }\n"_zc);
@@ -2341,16 +2227,10 @@ ZC_TEST("CompilerSessionTest.TwoParameterComparisonClosureLowersToHirAndMir") {
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   const auto& comparison = hir.primitiveBinaryOperations()[0];
   ZC_EXPECT(comparison.operandType != comparison.type);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.arguments[1].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t parameterBearingFunctions = 0;
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
@@ -2431,13 +2311,6 @@ ZC_TEST("CompilerSessionTest.CapturedLiteralArithmeticExpressionBodyLambda") {
 }
 
 ZC_TEST("CompilerSessionTest.OneParameterLiteralArithmeticClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2: a non-capturing one-parameter closure whose body is one
-  // integer arithmetic operation over its declared parameter and an integer
-  // literal (`(n) -> i32 => n + 1`), reached through a whole-local copy chain
-  // (`let g = f; g(41)`). The closure function carries one published parameter;
-  // its body is one parameter-reference arm plus one constant arm; the call
-  // passes one source literal argument. HIR and MIR publish with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (n: i32) -> i32 => n + 1; "
       "let g = f; return g(41); }\n"_zc);
@@ -2450,13 +2323,8 @@ ZC_TEST("CompilerSessionTest.OneParameterLiteralArithmeticClosureLowersToHirAndM
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 1);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -2467,14 +2335,6 @@ ZC_TEST("CompilerSessionTest.OneParameterLiteralArithmeticClosureLowersToHirAndM
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondLiteralArithmeticClosureLowersToHirAndMir") {
-  // A non-capturing two-parameter closure whose body is one integer arithmetic
-  // binary over the parameter at ordinary position zero and an integer literal
-  // (`(a, b) -> i32 => a + 1`), reached through a whole-local copy chain
-  // (`let g = f; g(20, 21)`). The second declared parameter is unused, so the
-  // closure function still publishes two parameters but only one
-  // parameter-reference arm plus one constant arm, and the indirect call
-  // passes two source literal arguments. HIR and MIR publish with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => a + 1; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2487,15 +2347,9 @@ ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondLiteralArithmeticClosureLow
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_EXPECT(hir.parameterReferences().size() == 1);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.arguments[1].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -2506,13 +2360,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondLiteralArithmeticClosureLow
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionLiteralArithmeticClosureLowersToHirAndMir") {
-  // A non-capturing two-parameter closure whose parameter-plus-literal body
-  // names the parameter at ordinary position one (`(a, b) -> i32 => b + 1`),
-  // with the first declared parameter unused, reached through a whole-local
-  // copy chain (`let g = f; g(20, 21)`). The single parameter reference must
-  // reconcile to the second published parameter key, not the first; the
-  // indirect call still passes two source literal arguments. HIR and MIR
-  // publish with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => b + 1; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2525,8 +2372,7 @@ ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionLiteralArithmeticClosureL
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_REQUIRE(hir.parameterReferences().size() == 1);
   const hir::HirFunctionDeclaration* closureFunction = nullptr;
@@ -2535,21 +2381,11 @@ ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionLiteralArithmeticClosureL
   }
   ZC_REQUIRE(closureFunction != nullptr);
   ZC_EXPECT(hir.parameterReferences()[0].parameter == closureFunction->parameters[1].key);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
 
 ZC_TEST("CompilerSessionTest.OneParameterUnaryClosureLowersToHirAndMir") {
-  // RFC 0057 slice 2: a non-capturing one-parameter closure whose body is one
-  // unary operation over its declared parameter (`(n) -> i32 => -n`), reached
-  // through a whole-local copy chain (`let g = f; g(5)`). The unary spelling
-  // desugars to a flat parameter-plus-synthetic-constant binary (0 - n), so the
-  // closure function still carries one published parameter and one primitive
-  // binary with one parameter-reference arm and one constant arm. HIR and MIR
-  // publish with zero diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (n: i32) -> i32 => -n; "
       "let g = f; return g(5); }\n"_zc);
@@ -2562,13 +2398,8 @@ ZC_TEST("CompilerSessionTest.OneParameterUnaryClosureLowersToHirAndMir") {
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 1);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 1);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -2579,14 +2410,6 @@ ZC_TEST("CompilerSessionTest.OneParameterUnaryClosureLowersToHirAndMir") {
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondUnaryClosureLowersToHirAndMir") {
-  // A non-capturing two-parameter closure whose body is one integer unary
-  // operation over the position-zero parameter (`(a, b) -> i32 => -a`), with
-  // the second declared parameter unused, reached through a whole-local copy
-  // chain (`let g = f; g(20, 21)`). The unary desugars to a
-  // parameter-plus-synthetic-constant binary, so the closure publishes two
-  // parameters but only one parameter-reference arm, and the indirect call
-  // passes two source literal arguments. HIR and MIR publish with zero
-  // diagnostics and zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => -a; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2599,15 +2422,9 @@ ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondUnaryClosureLowersToHirAndM
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_EXPECT(hir.parameterReferences().size() == 1);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.arguments[0].value != zc::none);
-  ZC_EXPECT(indirectCall.arguments[1].value != zc::none);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   size_t closureParameterTotal = 0;
   for (const auto& function : hir.functions()) {
     closureParameterTotal += function.parameters.size();
@@ -2618,13 +2435,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterUnusedSecondUnaryClosureLowersToHirAndM
 }
 
 ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionUnaryClosureLowersToHirAndMir") {
-  // A non-capturing two-parameter closure whose unary body names the parameter
-  // at ordinary position one (`(a, b) -> i32 => -b`), with the first declared
-  // parameter unused, reached through a whole-local copy chain
-  // (`let g = f; g(20, 21)`). The single parameter reference must reconcile to
-  // the second published parameter key, and the indirect call still passes two
-  // source literal arguments. HIR and MIR publish with zero diagnostics and
-  // zero incidents.
   auto session = packageSession(
       "fn entry() -> i32 { let f = (a: i32, b: i32) -> i32 => -b; "
       "let g = f; return g(20, 21); }\n"_zc);
@@ -2637,8 +2447,7 @@ ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionUnaryClosureLowersToHirAn
   ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
   const auto& hir = session->getVerifiedHirModules()[0];
   ZC_EXPECT(hir.functions().size() == 2);
-  ZC_EXPECT(hir.closureAddresses().size() == 1);
-  ZC_EXPECT(hir.indirectCalls().size() == 1);
+  expectNonCapturingClosureCall(*session, 2);
   ZC_EXPECT(hir.primitiveBinaryOperations().size() == 1);
   ZC_REQUIRE(hir.parameterReferences().size() == 1);
   const hir::HirFunctionDeclaration* closureFunction = nullptr;
@@ -2647,9 +2456,6 @@ ZC_TEST("CompilerSessionTest.TwoParameterSecondPositionUnaryClosureLowersToHirAn
   }
   ZC_REQUIRE(closureFunction != nullptr);
   ZC_EXPECT(hir.parameterReferences()[0].parameter == closureFunction->parameters[1].key);
-  const auto& indirectCall = hir.indirectCalls()[0];
-  ZC_EXPECT(indirectCall.arguments.size() == 2);
-  ZC_EXPECT(indirectCall.callee == hir.closureAddresses()[0].closure);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   ZC_EXPECT(session->getOwnershipCheckedMirModules()[0].builtMir().functions().size() == 2);
 }
@@ -2751,6 +2557,35 @@ ZC_TEST("CompilerSessionTest.PublishesGenericMutableBorrowSignature") {
   ZC_EXPECT(session->getOwnershipCheckedMirModules().size() == 1);
 }
 
+static void expectParameterReborrow(const CompilerSession& session,
+                                    type::semantic::Mutability mutability, bool alias) {
+  const auto modules = session.getVerifiedHirModules();
+  ZC_REQUIRE(modules.size() == 1);
+  const auto& hir = modules[0];
+  ZC_REQUIRE(hir.functions().size() == 1 && hir.functions()[0].parameters.size() == 1);
+  ZC_REQUIRE(hir.borrows().size() == 1);
+  const auto& borrow = hir.borrows()[0];
+  ZC_EXPECT(borrow.mutability == mutability);
+  const auto dereference = hir.dereferences(borrow.place);
+  ZC_REQUIRE(dereference != zc::none);
+  const auto& place = ZC_ASSERT_NONNULL(dereference);
+  ZC_EXPECT(!place.isRawPointer);
+  ZC_EXPECT(borrow.sourceType == place.type);
+  if (!alias) {
+    const auto parameter = hir.parameterReferences(place.operand);
+    ZC_REQUIRE(parameter != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(parameter).parameter == hir.functions()[0].parameters[0].key);
+    return;
+  }
+  const auto local = hir.localReferences(place.operand);
+  ZC_REQUIRE(local != zc::none);
+  ZC_REQUIRE(hir.locals().size() == 1 && hir.locals()[0].initializer != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(local).local == hir.locals()[0].local);
+  const auto parameter = hir.parameterReferences(ZC_ASSERT_NONNULL(hir.locals()[0].initializer));
+  ZC_REQUIRE(parameter != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(parameter).parameter == hir.functions()[0].parameters[0].key);
+}
+
 ZC_TEST("CompilerSessionTest.PublishesSharedParameterReborrow") {
   auto session = packageSession("fn reborrow(value: &i32) -> &i32 { return &*value; }\n"_zc);
 
@@ -2758,8 +2593,7 @@ ZC_TEST("CompilerSessionTest.PublishesSharedParameterReborrow") {
   ZC_REQUIRE(session->bindSources());
   ZC_REQUIRE(session->checkSources());
   ZC_EXPECT(!session->hasDiagnosticErrors());
-  const auto& hir = session->getVerifiedHirModules()[0];
-  ZC_REQUIRE(hir.parameterReborrows().size() == 1);
+  expectParameterReborrow(*session, type::semantic::Mutability::Const, false);
   const auto& mir = session->getOwnershipCheckedMirModules()[0].builtMir();
   ZC_REQUIRE(mir.functions().size() == 1);
   const auto& function = mir.functions()[0];
@@ -2891,10 +2725,7 @@ ZC_TEST("CompilerSessionTest.PublishesMutableParameterReborrow") {
   ZC_REQUIRE(session->bindSources());
   ZC_EXPECT(session->checkSources());
   ZC_EXPECT(!session->hasDiagnosticErrors());
-  ZC_REQUIRE(session->getVerifiedHirModules().size() == 1);
-  const auto& reborrows = session->getVerifiedHirModules()[0].parameterReborrows();
-  ZC_REQUIRE(reborrows.size() == 1);
-  ZC_EXPECT(reborrows[0].mutability == type::semantic::Mutability::Mutable);
+  expectParameterReborrow(*session, type::semantic::Mutability::Mutable, false);
   ZC_REQUIRE(session->getOwnershipCheckedMirModules().size() == 1);
   const auto& functions = session->getOwnershipCheckedMirModules()[0].builtMir().functions();
   ZC_REQUIRE(functions.size() == 1);
@@ -3166,9 +2997,7 @@ ZC_TEST("CompilerSessionTest.PublishesOwnershipInputsForLocalAliasReborrow") {
   ZC_REQUIRE(session->checkSources());
   ZC_EXPECT(!session->hasDiagnosticErrors());
 
-  const auto& hir = session->getVerifiedHirModules()[0];
-  ZC_REQUIRE(hir.parameterReborrows().size() == 1);
-  ZC_EXPECT(hir.parameterReborrows()[0].sourceAlias != zc::none);
+  expectParameterReborrow(*session, type::semantic::Mutability::Const, true);
 
   const auto& mir = session->getOwnershipCheckedMirModules()[0].builtMir();
   ZC_REQUIRE(mir.functions().size() == 1);
@@ -3217,10 +3046,7 @@ ZC_TEST("CompilerSessionTest.PublishesOwnershipInputsForMutableLocalAliasReborro
   ZC_REQUIRE(session->checkSources());
   ZC_EXPECT(!session->hasDiagnosticErrors());
 
-  const auto& hir = session->getVerifiedHirModules()[0];
-  ZC_REQUIRE(hir.parameterReborrows().size() == 1);
-  ZC_EXPECT(hir.parameterReborrows()[0].sourceAlias != zc::none);
-  ZC_EXPECT(hir.parameterReborrows()[0].mutability == type::semantic::Mutability::Mutable);
+  expectParameterReborrow(*session, type::semantic::Mutability::Mutable, true);
 
   const auto& mir = session->getOwnershipCheckedMirModules()[0].builtMir();
   ZC_REQUIRE(mir.functions().size() == 1);

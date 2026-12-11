@@ -285,6 +285,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::match(ast::NodeId source,
     output.add(HirMatchExpression{node, scrutinee, scrutineeType, zc::mv(arms), defaultArm,
                                   resultType, span(source)});
   } else {
+    activeControlTargets.removeLast();
     output.add(
         HirMatchStatement{node, scrutinee, scrutineeType, zc::mv(arms), defaultArm, span(source)});
   }

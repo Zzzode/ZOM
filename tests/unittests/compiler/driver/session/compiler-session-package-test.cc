@@ -2878,35 +2878,36 @@ ZC_TEST("CompilerSession lowers a conditional return through HIR") {
   ZC_REQUIRE(session.getVerifiedHirModules().size() == 1);
   const auto& hirModule = session.getVerifiedHirModules()[0];
   ZC_REQUIRE(hirModule.functions().size() == 1);
-  ZC_REQUIRE(hirModule.blocks().size() == 1);
-  ZC_REQUIRE(hirModule.returns().size() == 1);
-  ZC_REQUIRE(hirModule.conditionals().size() == 1);
+  ZC_REQUIRE(hirModule.blocks().size() == 3);
+  ZC_REQUIRE(hirModule.returns().size() == 2);
+  ZC_REQUIRE(hirModule.ifStatements().size() == 1);
   ZC_REQUIRE(hirModule.parameterReferences().size() == 1);
   ZC_REQUIRE(hirModule.expressions().size() == 2);
   const auto& function = hirModule.functions()[0];
-  const auto& block = hirModule.blocks()[0];
-  const auto& returnStmt = hirModule.returns()[0];
-  const auto& conditional = hirModule.conditionals()[0];
+  const auto& block = ZC_REQUIRE_NONNULL(hirModule.blocks(function.body));
+  const auto& conditional = hirModule.ifStatements()[0];
   const auto& conditionRef = hirModule.parameterReferences()[0];
-  const auto& thenLiteral = hirModule.expressions()[0];
-  const auto& elseLiteral = hirModule.expressions()[1];
-  ZC_EXPECT(function.body == block.node);
   ZC_REQUIRE(block.statements.size() == 1);
-  ZC_EXPECT(block.statements[0] == returnStmt.node);
-  ZC_EXPECT(returnStmt.value == conditional.node);
+  ZC_EXPECT(block.statements[0] == conditional.node);
   ZC_EXPECT(conditional.condition == conditionRef.node);
-  ZC_EXPECT(conditional.thenReturnValue == thenLiteral.node);
-  ZC_EXPECT(conditional.elseReturnValue == elseLiteral.node);
-  ZC_EXPECT(conditional.type == function.resultType);
   ZC_EXPECT(conditionRef.category == hir::HirValueCategory::Place);
-  ZC_EXPECT(thenLiteral.category == hir::HirValueCategory::Value);
-  ZC_EXPECT(elseLiteral.category == hir::HirValueCategory::Value);
+
+  const auto checkHirArm = [&](hir::HirNodeId blockId) {
+    const auto& arm = ZC_REQUIRE_NONNULL(hirModule.blocks(blockId));
+    ZC_REQUIRE(arm.statements.size() == 1);
+    const auto& ret = ZC_REQUIRE_NONNULL(hirModule.returns(arm.statements[0]));
+    ZC_EXPECT(ret.resultType == function.resultType);
+    const auto& literal = ZC_REQUIRE_NONNULL(hirModule.expressions(ret.value));
+    ZC_EXPECT(literal.category == hir::HirValueCategory::Value);
+  };
+  checkHirArm(conditional.thenBlock);
+  checkHirArm(conditional.elseBlock);
 
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& builtMir = session.getOwnershipCheckedMirModules()[0].builtMir();
   ZC_REQUIRE(builtMir.functions().size() == 1);
   const auto& mirFunction = builtMir.functions()[0];
-  ZC_REQUIRE(mirFunction.blocks.size() == 4);
+  ZC_REQUIRE(mirFunction.blocks.size() == 3);
   ZC_REQUIRE(!mirFunction.locals.empty());
   ZC_EXPECT(mirFunction.locals[0].kind == mir::MirLocalKind::Parameter);
 
@@ -2919,23 +2920,10 @@ ZC_TEST("CompilerSession lowers a conditional return through HIR") {
   ZC_EXPECT(branch.arms[0].value.booleanValue() == true);
   const auto& thenBlock = mirFunction.blocks[branch.arms[0].target.ordinal() - 1];
   const auto& elseBlock = mirFunction.blocks[branch.defaultTarget.ordinal() - 1];
-  ZC_REQUIRE(thenBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-  ZC_REQUIRE(elseBlock.terminator.kind() == mir::MirTerminatorKind::Goto);
-  const auto join = thenBlock.terminator.gotoValue().target;
-  ZC_EXPECT(join == elseBlock.terminator.gotoValue().target);
-  const auto& joined = mirFunction.blocks[join.ordinal() - 1];
-  ZC_REQUIRE(joined.terminator.kind() == mir::MirTerminatorKind::Return);
-  const auto& returned = ZC_REQUIRE_NONNULL(joined.terminator.returnValue().value);
-  ZC_REQUIRE(returned.kind() == mir::MirOperandKind::Copy);
 
   const auto checkArm = [&](const mir::MirBasicBlock& arm, uint8_t expected) {
-    ZC_REQUIRE(arm.statements.size() == 1);
-    ZC_REQUIRE(arm.statements[0].kind() == mir::MirStatementKind::Assign);
-    const auto& assignment = arm.statements[0].assignmentValue();
-    ZC_EXPECT(assignment.destination.local() == returned.place().local());
-    ZC_EXPECT(assignment.initialization == mir::MirInitializationKind::Initialize);
-    ZC_REQUIRE(assignment.value.kind() == mir::MirRvalueKind::Use);
-    const auto& operand = assignment.value.useValue().operand;
+    ZC_REQUIRE(arm.terminator.kind() == mir::MirTerminatorKind::Return);
+    const auto& operand = ZC_REQUIRE_NONNULL(arm.terminator.returnValue().value);
     ZC_REQUIRE(operand.kind() == mir::MirOperandKind::Constant);
     const auto& constant = operand.constantValue();
     ZC_EXPECT(constant.type == mirFunction.resultType);
@@ -3147,17 +3135,10 @@ ZC_TEST("CompilerSession rejects unadmitted frontend syntax before Checker publi
   rejects("fn entry() { suspend; }"_zc, diagnostics::DiagID::ConcurrencySemanticsUnavailable, 1);
   rejects("fn entry() { suspend; spawn {}; }"_zc,
           diagnostics::DiagID::ConcurrencySemanticsUnavailable, 2);
-  rejects("fn entry() { 1; }"_zc, diagnostics::DiagID::ExpressionStatementSemanticsUnavailable, 1);
-  rejects("fn entry() -> i32 { let value = 1; }"_zc,
-          diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
-  // An integer cast in return position has no admitted lowering in the scalar
-  // carrier slice (`1 as i32` folds only inside an initializer; an i64 result
-  // has no carrier at all). The return-shape classifier leaves the definition
-  // unclaimed so it drains cleanly as ZOM4099 instead of an ir-phase incident.
-  rejects("fn entry() -> i64 { return 1 as i64; }"_zc,
-          diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
-  rejects("fn entry(a: i32) -> i32 { return a as i32; }"_zc,
-          diagnostics::DiagID::FunctionBodySemanticsUnavailable, 1);
+  rejects("fn entry() {} entry();"_zc, diagnostics::DiagID::ExpressionStatementSemanticsUnavailable,
+          1);
+  rejects("fn entry() -> i32 { let value = 1; }"_zc, diagnostics::DiagID::TypeCheckerTypeMismatch,
+          1);
   rejects("fn entry() { label: { break label; } }"_zc,
           diagnostics::DiagID::ControlFlowSemanticsUnavailable, 2);
 }

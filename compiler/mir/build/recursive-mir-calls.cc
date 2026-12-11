@@ -192,14 +192,6 @@ bool FunctionBuilder::receiverCall(const hir::HirReceiverCallExpression& call,
   return true;
 }
 
-bool FunctionBuilder::indirectCall(const hir::HirIndirectCallExpression& call,
-                                   MirPlace destination) {
-  auto callee = operand(call.function);
-  if (callee == zc::none) return !fallsThrough;
-  return codePointerCall(zc::mv(ZC_ASSERT_NONNULL(callee)), call.arguments, zc::mv(destination),
-                         call.sourceSpan);
-}
-
 bool FunctionBuilder::functionValueCall(const hir::HirFunctionValueCallExpression& call,
                                         MirPlace destination) {
   auto callee = operand(call.function, call.functionType);

@@ -18,7 +18,6 @@
 #include "compiler/hir/build/hir-pending.h"
 #include "compiler/hir/hir-candidate-impl.h"
 #include "compiler/hir/hir-internal.h"
-#include "compiler/hir/hir-shape.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
@@ -26,13 +25,6 @@
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::hir::detail {
-
-bool isUnsupportedBody(const HirBuildResult& result) {
-  if (!result.isCapabilityRejected()) return false;
-  const auto failures = result.capabilityFailures().facts();
-  return failures.size() == 1 &&
-         failures[0].kind() == ir::IrFailureKind::UnsupportedSourceConstruct;
-}
 
 namespace {
 
@@ -244,9 +236,6 @@ zc::Maybe<type::semantic::PrimitiveKind> primitiveKindOf(const type::SemanticTyp
 }
 
 // Tests the semantic type of an existential value.
-bool isExistentialSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id) {
-  return dynType(store, id) != zc::none;
-}
 
 zc::Maybe<PrimitiveUnaryDesugar> desugarPrimitiveUnary(checker::PrimitiveOperation unaryOperation,
                                                        type::semantic::PrimitiveKind kind) {
@@ -544,15 +533,20 @@ HirFactCollection HirBuildContext::collect() {
     const auto position = boundInventory.indexOf(signature.definition);
     if (position == zc::none) continue;
     const auto& definition = boundInventory.definitions()[ZC_ASSERT_NONNULL(position)];
-    const bool isMethod = definition.record.kind() == identity::DefinitionKind::Method;
-    ZC_IF_SOME(shape, dynCarrierReturnShape(definition.node, isMethod)) {
-      if (sourceTree.node(shape.value).kind != ast::SyntaxKind::IdentExpr) continue;
-      ZC_IF_SOME(type, facts.nodeTypes().entryFor(shape.value)) {
-        if (type.value == callable.success) {
-          dynCarrierOwners.findOrCreate(signature.definition, [&] { return signature.definition; });
-          dynCarrierCallees.findOrCreate(signature.definition,
-                                         [&] { return signature.definition; });
-        }
+    const auto kind = definition.record.kind();
+    if (kind != identity::DefinitionKind::Function && kind != identity::DefinitionKind::Method)
+      continue;
+    const bool isMethod = kind == identity::DefinitionKind::Method;
+    const auto body = ast::NodeId(
+        sourceTree.node(definition.node)
+            .payload.words[isMethod ? ast::kMethodDeclBodyWord : ast::kFunctionDeclBodyWord]);
+    const auto value = dynCarrierReturnValue(body);
+    if (!sourceTree.contains(value) || sourceTree.node(value).kind != ast::SyntaxKind::IdentExpr)
+      continue;
+    ZC_IF_SOME(type, facts.nodeTypes().entryFor(value)) {
+      if (type.value == callable.success) {
+        dynCarrierOwners.findOrCreate(signature.definition, [&] { return signature.definition; });
+        dynCarrierCallees.findOrCreate(signature.definition, [&] { return signature.definition; });
       }
     }
   }
@@ -659,57 +653,27 @@ HirFactCollection HirBuildContext::collect() {
       return rejectDynErase(entry.key, entry.value.sourceSpan);
     }
   }
-  const auto compositeBodyOwners = collectCompositeBodyOwners();
-  const auto capturedDestructors = capturedDropTypes();
-  zc::HashSet<identity::DefId> closureOwners;
-  for (const auto& closure : boundInventory.closureDefinitions()) {
-    ZC_IF_SOME(key, closure.closureKey.owner().definitionKey()) {
-      ZC_IF_SOME(owner, boundInventory.namedDefinition(key)) {
-        closureOwners.findOrCreate(owner, [&] { return owner; });
-      }
+  const auto scopedDestructors = scopedDropTypes();
+  zc::HashSet<identity::DefId> taskOwners;
+  zc::HashSet<identity::DefId> errorOwners;
+  const auto markOwner = [&](auto& owners, ast::NodeId node) {
+    ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, node)) {
+      owners.findOrCreate(owner, [&] { return owner; });
     }
+  };
+  for (const auto& entry : facts.taskSpawns().entries()) markOwner(taskOwners, entry.key);
+  for (const auto& entry : facts.taskJoins().entries()) markOwner(taskOwners, entry.key);
+  for (const auto& entry : facts.errorOperators().entries()) markOwner(errorOwners, entry.key);
+  for (const auto& entry : facts.calls().entries()) {
+    const auto& call = entry.value.invocation;
+    if (call.raises != zc::none) markOwner(errorOwners, entry.key);
+    if (call.selected.variant().is<checker::checked::DynMethodCallable>())
+      markOwner(dynCarrierOwners, entry.key);
   }
-  zc::HashSet<identity::DefId> capturingClosureOwners;
-  for (const auto& entry : facts.captures().entries()) {
-    ZC_IF_SOME(key, entry.value.closure.owner().definitionKey()) {
-      ZC_IF_SOME(owner, boundInventory.namedDefinition(key)) {
-        capturingClosureOwners.findOrCreate(owner, [&] { return owner; });
-      }
-    }
-  }
-  const auto& controlTree = bound.tree();
-  zc::HashSet<identity::DefId> recursiveControlCandidates;
-  zc::HashMap<identity::DefId, ast::NodeId> statementMatches;
-  zc::HashSet<identity::DefId> selectMatches;
-  for (const auto& entry : facts.exhaustiveness().entries()) {
-    const auto node = entry.key;
-    if (!controlTree.contains(node) || controlTree.node(node).kind != ast::SyntaxKind::MatchStmt) {
-      continue;
-    }
-    ZC_IF_SOME(owner, enclosingExecutableDefinition(controlTree, bound.definitions(), node)) {
-      recursiveControlCandidates.findOrCreate(owner, [&] { return owner; });
-      statementMatches.upsert(owner, node,
-                              [](ast::NodeId& previous, ast::NodeId) { previous = {}; });
-    }
-  }
+  for (const auto& entry : facts.coercions().entries()) markOwner(dynCarrierOwners, entry.key);
   for (const auto& entry : facts.nodeTypes().entries()) {
-    if (!controlTree.contains(entry.key)) continue;
-    auto node = entry.key;
-    const auto parent = controlTree.parentOf(node);
-    if (controlTree.contains(parent) &&
-        controlTree.node(parent).kind == ast::SyntaxKind::ForInStatement) {
-      node = parent;
-    }
-    const auto kind = controlTree.node(node).kind;
-    if (kind == ast::SyntaxKind::MatchStmt || kind == ast::SyntaxKind::MatchExpr ||
-        kind == ast::SyntaxKind::ForInStatement) {
-      ZC_IF_SOME(owner, enclosingExecutableDefinition(controlTree, bound.definitions(), node)) {
-        recursiveControlCandidates.findOrCreate(owner, [&] { return owner; });
-        if (kind == ast::SyntaxKind::MatchExpr) {
-          selectMatches.findOrCreate(owner, [&] { return owner; });
-        }
-      }
-    }
+    if (dynType(checkedTypes, entry.value, /*lookThroughReference=*/true) != zc::none)
+      markOwner(dynCarrierOwners, entry.key);
   }
   // Call arguments and aggregate fields carry embedded erasure adjustments.
   for (const auto& callEntry : facts.calls().entries()) {
@@ -724,40 +688,20 @@ HirFactCollection HirBuildContext::collect() {
       if (!supportsNativeDynErase(adjustment)) {
         return rejectDynErase(callEntry.key, adjustment.sourceSpan);
       }
+      markOwner(dynCarrierOwners, callEntry.key);
     }
   }
   for (const auto& aggregate : facts.aggregates().entries()) {
     for (const auto& element : aggregate.value.elements) {
       ZC_IF_SOME(adjustment, element.adjustment) {
-        if (isSingleDynEraseAdjustment(adjustment) &&
-            (!supportsNativeDynErase(adjustment) || !supportsDynAggregateSource(facts, element))) {
+        if (!isSingleDynEraseAdjustment(adjustment)) continue;
+        if (!supportsNativeDynErase(adjustment) || !supportsDynAggregateSource(facts, element)) {
           return rejectDynErase(aggregate.key, adjustment.sourceSpan);
         }
+        markOwner(dynCarrierOwners, aggregate.key);
       }
     }
   }
-  // Error operators (`?!`, `!!`) are validated and verified by the checker.
-  // The `?!` (error-propagate) operator is admitted: it is a codegen no-op
-  // when the enclosing raises clause accepts the residual (the error-union
-  // aggregate passes through unchanged), so the builder lowers the operand
-  // call through the direct-call return carrier. The `!!` (forced-unwrap)
-  // operator in a return position lowers through a multi-block CFG with a
-  // trap block. The ErrorUnionShapeFact alone (a raising call with no
-  // operator) is admitted: the union type is a closed scalar type that flows
-  // through the existing lowering paths.
-  for (const auto& entry : facts.errorOperators().entries()) {
-    if (entry.value.kind == checker::checked::ErrorOperatorKind::Propagate) { continue; }
-    if (entry.value.kind == checker::checked::ErrorOperatorKind::ForcedUnwrap) { continue; }
-    const auto owner = enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.key);
-    if (owner == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries, 6);
-    }
-    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
-                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                   entry.value.sourceSpan.clone());
-  }
-
   const auto definitions = bound.definitions().definitions();
   if (definitions.size() > UINT32_MAX / 4) {
     return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -815,15 +759,8 @@ HirFactCollection HirBuildContext::collect() {
     // Executable methods use the receiver modes admitted by the checker.
     const auto expectedNodeKind =
         isDestructor ? ast::SyntaxKind::DestructorDecl : ast::SyntaxKind::MethodDecl;
-    auto methodShape = tree.contains(definition.node)
-                           ? functionReturnShape(tree, tree.node(definition.node))
-                           : zc::Maybe<FunctionReturnShape>{};
-    // A receiverless method whose body is the combined spawn-join shape is
-    // admitted here: the task fact branch owns its lowering and rejects a
-    // non-receiverless method itself, so this gate only needs to stop draining
-    // it before that branch runs.
-    bool isCombinedTaskBody = false;
-    ZC_IF_SOME(shape, methodShape) { isCombinedTaskBody = shape.isCombinedTaskSpawnJoin; }
+    const bool isCombinedTaskBody = isMethod && taskOwners.contains(definition.definition) &&
+                                    hasReceiverlessTaskBody(definition);
     const bool admitted = tree.contains(definition.node) &&
                           tree.node(definition.node).kind == expectedNodeKind &&
                           definition.site.value().is<binder::DeclarationDefinitionSite>() &&
@@ -876,15 +813,6 @@ HirFactCollection HirBuildContext::collect() {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
-      }
-      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
-      if (bodyShape == zc::none || (!ZC_ASSERT_NONNULL(bodyShape).isEmptyBody &&
-                                    !ZC_ASSERT_NONNULL(bodyShape).isVoidLetBody &&
-                                    !ZC_ASSERT_NONNULL(bodyShape).isDestructorFieldWriteBody &&
-                                    !ZC_ASSERT_NONNULL(bodyShape).isDestructorMethodCallBody)) {
-        return rejectHirCapability<HirModuleCandidate>(
-            definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-            definition.source.clone());
       }
       const auto signaturePtr = lookupSignature(definition.definition);
       if (signaturePtr == zc::none) {
@@ -943,6 +871,11 @@ HirFactCollection HirBuildContext::collect() {
       }
       const ast::NodeId bodyNode(
           tree.node(definition.node).payload.words[ast::kDestructorDeclBodyWord]);
+      if (!tree.contains(bodyNode) || tree.node(bodyNode).kind != ast::SyntaxKind::BlockStmt) {
+        return rejectHirCapability<HirModuleCandidate>(
+            definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
+            definition.source.clone());
+      }
       auto bodySpan = compactRange(tree.node(bodyNode).range);
       if (bodySpan == zc::none) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
@@ -954,59 +887,15 @@ HirFactCollection HirBuildContext::collect() {
       ZC_IF_SOME(value, functionLinkage) { linkageValue = value; }
       ZC_IF_SOME(value, bodySpan) { bodySpanValue = value; }
       zc::Array<uint8_t> orderingKey = definition.key.encode();
-      FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
       zc::Maybe<HirParameter> destructorReceiver;
-      ZC_IF_SOME(selfType, capturedDropSelf(definition, capturedDestructors)) {
-        destructorReceiver = capturedDestructorReceiver(definition, selfType);
+      ZC_IF_SOME(selfType, scopedDropSelf(definition, bodyNode, scopedDestructors)) {
+        destructorReceiver = scopedDestructorReceiver(definition, selfType);
         if (destructorReceiver == zc::none) {
           return rejectHirCapability<HirModuleCandidate>(
               definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
               definition.source.clone());
         }
       }
-      // For the void-let-body shape, resolve each binding's pattern type,
-      // spans, and literal fact so the materialization pass can lower the
-      // bindings.
-      zc::Vector<PendingVoidLetBinding> voidLetBindings;
-      if (shape.isVoidLetBody) {
-        for (const auto& binding : shape.voidLetBindings) {
-          auto patternSpan = compactRange(tree.node(binding.pattern).range);
-          auto initializerSpan = compactRange(tree.node(binding.initializer).range);
-          auto literalIndex = facts.literals().indexOf(binding.initializer);
-          if (patternSpan == zc::none || initializerSpan == zc::none || literalIndex == zc::none) {
-            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                 ir::IrFailureKind::MissingRequiredFact, module,
-                                                 registries, ordinal + 2);
-          }
-          size_t literalSlot = 0;
-          ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
-          const auto& literalFact = facts.literals().entries()[literalSlot].value;
-          if (!spanMatches(literalFact.sourceSpan, ZC_ASSERT_NONNULL(initializerSpan))) {
-            return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                                 ir::IrFailureKind::InvalidFact, module, registries,
-                                                 ordinal + 2);
-          }
-          // The body checker produces no NodeType fact for an owner-local
-          // IdentifierPattern; the literal fact's type is the binding's type
-          // because the checker verified the declared/initializer match.
-          const identity::SemanticTypeId patternType = literalFact.type;
-          voidLetBindings.add(PendingVoidLetBinding{
-              HirLocalBinding{HirNodeId(), HirLocalId(), patternType, HirNodeId(),
-                              ZC_ASSERT_NONNULL(patternSpan), ZC_ASSERT_NONNULL(initializerSpan)},
-              literalFact.literal.clone()});
-        }
-      }
-      PendingFunctionShape destructorShape;
-      if (shape.isDestructorFieldWriteBody) {
-        destructorShape = DestructorFieldWriteBody{};
-      } else if (shape.isDestructorMethodCallBody) {
-        destructorShape = DestructorMethodCallBody{};
-      } else if (voidLetBindings.size() != 0) {
-        destructorShape = VoidLetBody{zc::mv(voidLetBindings)};
-      } else {
-        destructorShape = EmptyVoidBody{};
-      }
-      const bool recursiveBody = destructorReceiver != zc::none;
       pendingFunctions.add(PendingFunctionDeclaration{definition.definition,
                                                       definition.node,
                                                       callable.success,
@@ -1017,14 +906,11 @@ HirFactCollection HirBuildContext::collect() {
                                                       compactSpan(definition.source),
                                                       bodySpanValue,
                                                       compactSpan(definition.source),
-                                                      compactSpan(definition.source),
                                                       zc::mv(orderingKey),
-                                                      shape.body,
+                                                      bodyNode,
                                                       ast::NodeId(),
                                                       ast::NodeId(),
-                                                      zc::none,
-                                                      zc::mv(destructorShape),
-                                                      recursiveBody});
+                                                      PendingRecursiveBody{}});
       continue;
     }
     if (definition.record.kind() == identity::DefinitionKind::Function ||
@@ -1043,102 +929,31 @@ HirFactCollection HirBuildContext::collect() {
       const auto signaturePtr = lookupSignature(definition.definition);
       size_t rootSlot = 0;
       ZC_IF_SOME(index, rootPosition) { rootSlot = index; }
-      if (dynCarrierOwners.contains(definition.definition)) {
-        if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::MissingRequiredFact, module,
-                                               registries, ordinal + 2);
-        }
-        auto collected =
-            collectDynCarrierBody(definition, signaturePtr, ordinal, rootSlot, isMethod);
-        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-        continue;
-      }
-      const auto collectRecursive = [&] {
-        FunctionReturnShape sourceBody;
-        sourceBody.body = ast::NodeId(
-            tree.node(definition.node)
-                .payload.words[isMethod ? ast::kMethodDeclBodyWord : ast::kFunctionDeclBodyWord]);
-        return collectRecursiveBody(
-            {definition, sourceBody, signaturePtr, ordinal, rootSlot, isMethod});
-      };
-      if (compositeBodyOwners.contains(definition.definition) ||
-          capturingClosureOwners.contains(definition.definition)) {
-        auto collected = collectRecursive();
-        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-        continue;
-      }
-      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
-      // An inherent member has no module-scope signature root (its root
-      // authorization belongs to the enclosing nominal), so only an ordinary
-      // function requires one.
-      if (bodyShape == zc::none) {
-        if (!isMethod && rootPosition == zc::none) {
-          return rejectHirCapability<HirModuleCandidate>(
-              definition.definition, registries, ir::IrFailureKind::UnsupportedSourceConstruct,
-              definition.source.clone());
-        }
-        auto collected = collectRecursive();
-        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-        continue;
-      }
       if (signaturePtr == zc::none || (!isMethod && rootPosition == zc::none)) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
                                              registries, ordinal + 2);
       }
-      FunctionReturnShape shape = zc::mv(bodyShape).orDefault(FunctionReturnShape{});
-      if (closureOwners.contains(definition.definition) && !shape.returnsClosureAliasCall &&
-          !shape.returnsClosureValueCall) {
-        auto collected = collectRecursive();
-        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-        continue;
+      const auto body = ast::NodeId(
+          tree.node(definition.node)
+              .payload.words[isMethod ? ast::kMethodDeclBodyWord : ast::kFunctionDeclBodyWord]);
+      const CallableSite site{definition, body, signaturePtr, ordinal, rootSlot, isMethod};
+      if (taskOwners.contains(definition.definition)) {
+        auto task = collectTaskBody(definition, signaturePtr, ordinal, rootSlot);
+        if (task.is<HirBuildResult>()) return zc::mv(task).get<HirBuildResult>();
+        if (task.is<CollectedHirFacts>()) continue;
       }
-      if (selectMatches.contains(definition.definition) && !shape.isSequentialLocalReturn) {
-        auto collected = collectRecursive();
-        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-        continue;
-      }
-      ZC_IF_SOME(statement, statementMatches.find(definition.definition)) {
-        if (!statement || shape.matchStatement != statement) {
-          auto collected = collectRecursive();
-          if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
-          continue;
+      const auto& signature = ZC_ASSERT_NONNULL(signaturePtr).payload.variant();
+      const auto callable = signature.tryGet<checker::signature::CallableSignature>();
+      auto collected = [&] {
+        if (errorOwners.contains(definition.definition) ||
+            (callable != zc::none && ZC_ASSERT_NONNULL(callable).raises != zc::none)) {
+          return collectErrorReturn(site);
         }
-      }
-      // A tuple-variant initializer has a verified aggregate fact for its
-      // payload rather than a call fact. Its local passes through the
-      // by-value aggregate argument path.
-      if (shape.returnsDirectExistentialCall) {
-        ZC_IF_SOME(initializer, shape.localInitializer) {
-          ZC_IF_SOME(aggregate, facts.aggregates().entryFor(initializer)) {
-            if (aggregate.value.kind.variant().is<checker::checked::NominalAggregate>() &&
-                isEnumConstructionCall(tree, initializer)) {
-              shape.returnsDirectAggregateCall = true;
-              shape.returnsDirectExistentialCall = false;
-            }
-          }
-        }
-      }
-      const CallableSite callableSite{definition, shape, signaturePtr, ordinal, rootSlot, isMethod};
-      const auto taskCount = loweredTaskCalls.size();
-      const auto functionCount = pendingFunctions.size();
-      const auto sequentialCount = sequentialCallDefinitions.size();
-      auto collected = collectCallable(callableSite);
-      if (collected.is<HirBuildResult>()) {
-        auto rejection = zc::mv(collected).get<HirBuildResult>();
-        // A syntactic match can still decline a body with unsupported operand
-        // placement. Preserve its diagnostic if recursive lowering also fails.
-        if ((!isUnsupportedBody(rejection) &&
-             !recursiveControlCandidates.contains(definition.definition)) ||
-            taskCount != loweredTaskCalls.size() || functionCount != pendingFunctions.size() ||
-            sequentialCount != sequentialCallDefinitions.size()) {
-          return rejection;
-        }
-        auto recursive = collectRecursive();
-        if (recursive.is<HirBuildResult>()) return rejection;
-        pendingFunctions.back().priorBodyRejection = zc::mv(rejection).takeCapabilityFailures();
-      }
+        if (dynCarrierOwners.contains(definition.definition)) return collectDynCarrierBody(site);
+        return collectRecursiveBody(site);
+      }();
+      if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
       continue;
     }
     if (definition.record.kind() != identity::DefinitionKind::Static &&

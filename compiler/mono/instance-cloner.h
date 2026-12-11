@@ -47,10 +47,9 @@ ZC_NODISCARD zc::Maybe<identity::IdentityInvariant> substituteFunctionTypes(
 
 /// \brief Invokes callback for every SemanticTypeId carrier slot of one body.
 ///
-/// Covers the RFC 0056 full node walk: function result, locals, place roots,
-/// place results, every projection input/result, constant types, and every
-/// rvalue-carried type. The same slot inventory is used by the builder's node
-/// budget pre-count and the verifier's carrier predicates.
+/// Visits the function result first, then local declarations in order, then
+/// statement and terminator slots. Body slots include place roots and results,
+/// projection input and result types, constant types, and rvalue types.
 void forEachFunctionTypeSlot(const mir::MirFunction& function,
                              zc::FunctionParam<void(identity::SemanticTypeId)> callback) noexcept;
 

@@ -1,0 +1,22 @@
+fn push(trace: &mut i32, digit: i32) -> unit {
+  *trace = *trace * 10 + digit;
+}
+
+fn advance(trace: &mut i32, stop: bool) {
+  push(&mut *trace, 1);
+  if (stop) { return; }
+  push(&mut *trace, 2);
+  push(&mut *trace, 3);
+}
+
+fn finish<T>(value: T) -> () {}
+
+fn entry() -> i32 {
+  mut trace: i32 = 0;
+  mut early: i32 = 0;
+  advance(&mut trace, false);
+  advance(&mut early, true);
+  finish(trace);
+  ();
+  return trace + early;
+}

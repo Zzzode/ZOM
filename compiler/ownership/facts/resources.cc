@@ -18,6 +18,7 @@
 #include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -624,6 +625,17 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
   const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   for (const auto& mirFunction : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(mirFunction)) continue;
+    zc::HashSet<uint32_t> scopedTemporaries;
+    for (const auto& block : mirFunction.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != mir::MirStatementKind::StorageDead) continue;
+        const auto local = statement.storageLocal();
+        if (mirFunction.locals[local.ordinal() - 1].kind == mir::MirLocalKind::Temporary &&
+            !scopedTemporaries.contains(local.ordinal())) {
+          scopedTemporaries.insert(local.ordinal());
+        }
+      }
+    }
     zc::Maybe<const FunctionEventOverlay&> overlayFunction;
     for (const auto& candidate : overlay.functions()) {
       if (candidate.owner == mirFunction.owner) {
@@ -741,7 +753,8 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                     expectedRequirement, component.dropAction, component.declarationOrdinal});
               }
               ZC_IF_SOME(ordinal, factOrdinal) {
-                if (scopedDropPlans && expectedRequirement == DropRequirement::Logical) {
+                if (expectedRequirement == DropRequirement::Logical &&
+                    (scopedDropPlans || scopedTemporaries.contains(plan.root.local().ordinal()))) {
                   zc::Vector<DropPlanComponent> components;
                   components.add(DropPlanComponent{ordinal, component.dropAction});
                   dropPlans.add(DropPlan{

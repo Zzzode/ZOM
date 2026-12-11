@@ -261,48 +261,9 @@ bool isMaterializedEraseInitializer(const ast::Tree& tree,
                                     const checker::checked::VerifiedCheckedFacts& facts,
                                     ast::NodeId initializerNode);
 
-/// True when `node` is a call expression whose callee is a qualified member
-/// access naming an enum variant (`Enum::Variant(args)`).
-bool isEnumConstructionCall(const ast::Tree& tree, ast::NodeId node);
-
 zc::Maybe<identity::DefId> enclosingExecutableDefinition(
     const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
     ast::NodeId node);
-
-/// \brief Finds the single identifier pattern of the `let` whose initializer
-/// is exactly `initializerNode` inside `blockNode`. Used by the RFC 0066 task
-/// lowering, which detects a task call from the checker facts rather than the
-/// generic shape probe and therefore must recover the binding pattern directly
-/// from the AST. Returns none when the block holds no such single-declarator
-/// let statement.
-zc::Maybe<ast::NodeId> letPatternForInitializer(const ast::Tree& tree, ast::NodeId blockNode,
-                                                ast::NodeId initializerNode);
-
-/// \brief Returns the node of the task intrinsic call whose checker fact is
-/// owned by `owner`, preferring a task join and then a task spawn. This is the
-/// single definition-level detection point shared by the HIR builder and the
-/// HIR verifier: because the sequential classifier strips the local-initializer
-/// fields from the spawn shape, both rails must establish task ownership from
-/// the frozen checker facts rather than the generic shape probe. Returns an
-/// invalid node when the owner has no task fact.
-ast::NodeId ownedTaskCallNode(const ast::Tree& tree,
-                              const binder::ImmutableDefinitionInventory& definitions,
-                              const checker::checked::VerifiedCheckedFacts& facts,
-                              identity::DefId owner);
-
-/// \brief The two task nodes of the RFC 0060 R2 combined spawn-join caller:
-/// one keyword TaskSpawn fact and one method-form TaskJoin fact owned by the
-/// same executable definition. Both ids are invalid when the owner is not a
-/// combined caller; a single-task owner still routes through
-/// ownedTaskCallNode. Detection is fact-driven and shared by the builder and
-/// verifier so neither rail re-derives the shape from the generic classifier.
-struct CombinedTaskCallNodes final {
-  ast::NodeId spawn;
-  ast::NodeId join;
-};
-zc::Maybe<CombinedTaskCallNodes> ownedCombinedTaskCallNodes(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const checker::checked::VerifiedCheckedFacts& facts, identity::DefId owner);
 
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node);
@@ -320,10 +281,6 @@ bool ownerLocalMatches(const binder::ImmutableDefinitionInventory& definitions,
 zc::Maybe<binder::OwnerLocalBindingId> ownerLocalBindingForPattern(
     const binder::ImmutableDefinitionInventory& definitions, ast::NodeId pattern,
     const ast::Tree& tree);
-
-zc::Maybe<identity::DefId> resolveClosureAliasCallee(
-    const ast::Tree& tree, const binder::ImmutableDefinitionInventory& definitions,
-    const binder::ImmutableBindingMetadata& bindings, ast::NodeId calleeNode);
 
 /// \brief Returns true when the semantic type is the primitive bool type.
 bool isBoolSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);

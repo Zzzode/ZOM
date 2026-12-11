@@ -3,13 +3,14 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/ast/generated/node-traverse.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
 #include "compiler/hir/hir-graph.h"
 #include "compiler/identity/key/definition-key.h"
 
 namespace zomlang::compiler::hir::detail {
 
-HirBuildContext::CapturedDropTypes HirBuildContext::capturedDropTypes() const {
+HirBuildContext::ScopedDropTypes HirBuildContext::scopedDropTypes() const {
   using type::semantic::FixedArrayTypeData;
   using type::semantic::NominalTypeData;
   using type::semantic::TupleTypeData;
@@ -18,7 +19,23 @@ HirBuildContext::CapturedDropTypes HirBuildContext::capturedDropTypes() const {
     if (entry.value.mode == checker::checked::CaptureMode::Move)
       pending.add(entry.value.capturedType);
   }
-  CapturedDropTypes result;
+  const auto& tree = bound.tree();
+  for (const auto& entry : facts.nodeTypes().entries()) {
+    const auto parent = tree.parentOf(entry.key);
+    if (!tree.contains(parent)) continue;
+    const auto& syntax = tree.node(parent);
+    if (syntax.kind == ast::SyntaxKind::ExpressionStatement) {
+      auto block = tree.parentOf(parent);
+      if (tree.contains(block) && tree.node(block).kind == ast::SyntaxKind::StatementListItem) {
+        block = tree.parentOf(block);
+      }
+      if (tree.blockTailExpression(block) != entry.key) pending.add(entry.value);
+    } else if (syntax.kind == ast::SyntaxKind::ForStmt &&
+               syntax.payload.words[ast::kForStmtUpdateWord] == entry.key.value) {
+      pending.add(entry.value);
+    }
+  }
+  ScopedDropTypes result;
   zc::HashSet<identity::SemanticTypeId> seen;
   while (!pending.empty()) {
     const auto type = pending.back();
@@ -67,15 +84,19 @@ HirBuildContext::CapturedDropTypes HirBuildContext::capturedDropTypes() const {
   return result;
 }
 
-zc::Maybe<identity::SemanticTypeId> HirBuildContext::capturedDropSelf(
-    const binder::MaterializedDefinitionInventoryEntry& definition,
-    const CapturedDropTypes& types) const {
-  if (types.size() == 0) return zc::none;
+zc::Maybe<identity::SemanticTypeId> HirBuildContext::scopedDropSelf(
+    const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
+    const ScopedDropTypes& types) const {
   const auto owners = definition.record.owners();
   for (size_t index = owners.size(); index > 0; --index) {
     ZC_IF_SOME(key, owners[index - 1].definitionKey()) {
       ZC_IF_SOME(owner, bound.definitions().namedDefinition(key)) {
         ZC_IF_SOME(type, types.find(owner)) { return type; }
+        bool usesReceiver = false;
+        ast::visitTreePreOrder(bound.tree(), body, [&](ast::NodeId, const ast::Node& node) {
+          usesReceiver |= node.kind == ast::SyntaxKind::ThisExpr;
+        });
+        if (usesReceiver) return parametricSelfType(owner, semanticTypes, localSignatures);
       }
       break;
     }
@@ -83,7 +104,7 @@ zc::Maybe<identity::SemanticTypeId> HirBuildContext::capturedDropSelf(
   return zc::none;
 }
 
-zc::Maybe<HirParameter> HirBuildContext::capturedDestructorReceiver(
+zc::Maybe<HirParameter> HirBuildContext::scopedDestructorReceiver(
     const binder::MaterializedDefinitionInventoryEntry& definition,
     identity::SemanticTypeId selfType) {
   if (!selfType.isValid()) return zc::none;

@@ -241,52 +241,6 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     }
     append(output, "\n"_zc);
   }
-  for (const auto& closureAddress : hir.closureAddresses()) {
-    auto closure = identities.definition(closureAddress.closure);
-    auto functionType = types.get(closureAddress.functionType);
-    if (closure == zc::none || !functionType.is<type::SemanticTypeLookup>()) { return zc::none; }
-    append(output, "closure-addr h"_zc);
-    append(output, zc::str(closureAddress.node.ordinal()));
-    append(output, " closure="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(closure).key().encode().asPtr()));
-    append(output, " fn-type="_zc);
-    append(output, zc::encodeHex(functionType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, "\n"_zc);
-  }
-  for (const auto& indirectCall : hir.indirectCalls()) {
-    auto callee = identities.definition(indirectCall.callee);
-    auto resultType = types.get(indirectCall.resultType);
-    if (callee == zc::none || !resultType.is<type::SemanticTypeLookup>()) { return zc::none; }
-    append(output, "indirect-call h"_zc);
-    append(output, zc::str(indirectCall.node.ordinal()));
-    append(output, " function=h"_zc);
-    append(output, zc::str(indirectCall.function.ordinal()));
-    append(output, " callee="_zc);
-    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(callee).key().encode().asPtr()));
-    append(output, " result="_zc);
-    append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
-    append(output, " nargs="_zc);
-    append(output, zc::str(indirectCall.arguments.size()));
-    for (size_t index = 0; index < indirectCall.arguments.size(); ++index) {
-      const auto& argument = indirectCall.arguments[index];
-      auto argumentType = types.get(argument.type);
-      if (!argumentType.is<type::SemanticTypeLookup>()) return zc::none;
-      append(output, " arg"_zc);
-      append(output, zc::str(index));
-      append(output, "-type="_zc);
-      append(output, zc::encodeHex(argumentType.get<type::SemanticTypeLookup>().key().bytes()));
-      ZC_IF_SOME(value, argument.value) {
-        append(output, " arg"_zc);
-        append(output, zc::str(index));
-        append(output, "-const="_zc);
-        auto encoded = checker::signature::SignatureFactsCanonicalCodec::
-            encodeCanonicalConstValueFromAuthority(value, module, identities, types);
-        if (encoded == zc::none) return zc::none;
-        ZC_IF_SOME(bytes, encoded) { append(output, zc::encodeHex(bytes.asPtr())); }
-      }
-    }
-    append(output, "\n"_zc);
-  }
   for (const auto& spawn : hir.taskSpawns()) {
     auto callee = identities.definition(spawn.callee);
     auto entry = identities.definition(spawn.entryCallee);
@@ -573,6 +527,10 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
   for (const auto& write : hir.placeWrites()) {
     append(output, zc::str("place-write h", write.node.ordinal(), " place=h", write.place.ordinal(),
                            " value=h", write.value.ordinal(), "\n"));
+  }
+  for (const auto& discard : hir.discards()) {
+    append(output,
+           zc::str("discard h", discard.node.ordinal(), " value=h", discard.value.ordinal(), "\n"));
   }
   if (!dumpHirMatchAndArrays(hir, identities, types, output)) return zc::none;
   return zc::str(output.releaseAsArray());

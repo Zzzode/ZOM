@@ -1,0 +1,52 @@
+[package]
+name = "phase_b_closeout"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "empty_bodies"
+path = "src/empty-bodies.zom"
+
+[[bin]]
+name = "empty_control"
+path = "src/empty-control.zom"
+
+[[bin]]
+name = "implicit_unit"
+path = "src/implicit-unit.zom"
+
+[[bin]]
+name = "nested_control"
+path = "src/nested-control.zom"
+
+[[bin]]
+name = "discarded_values"
+path = "src/discarded-values.zom"
+
+[[bin]]
+name = "lexical_cleanup"
+path = "src/lexical-cleanup.zom"
+
+[[bin]]
+name = "recursive_calls"
+path = "src/recursive-calls.zom"
+
+[[bin]]
+name = "discarded_drop"
+path = "src/discarded-drop.zom"
+
+[[bin]]
+name = "missing_function_return"
+path = "src/missing-function-return.zom"
+
+[[bin]]
+name = "missing_closure_return"
+path = "src/missing-closure-return.zom"
+
+[[bin]]
+name = "unsupported_spawn"
+path = "src/unsupported-spawn.zom"
+
+[[bin]]
+name = "module_expression"
+path = "src/module-expression.zom"

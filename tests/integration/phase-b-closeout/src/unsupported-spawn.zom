@@ -1,0 +1,6 @@
+fn work(value: i32) -> i32 { return value + 1; }
+
+fn entry() -> i32 {
+  let task = spawn work(41);
+  return 0;
+}

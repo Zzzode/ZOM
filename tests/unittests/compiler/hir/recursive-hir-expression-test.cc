@@ -20,6 +20,180 @@ void expectRecursiveCapabilityDrain(zc::StringPtr source) {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
+uint8_t checkedSmallInteger(const checker::checked::CanonicalConstValue& value) {
+  const auto& integer = ZC_REQUIRE_NONNULL(value.integerValue());
+  ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
+  ZC_REQUIRE(integer.magnitude.size() <= 1);
+  return integer.magnitude.size() == 0 ? 0 : integer.magnitude[0];
+}
+
+const HirLocalBinding& initializedLocal(const VerifiedHirModule& module, HirNodeId node) {
+  const auto& local = ZC_REQUIRE_NONNULL(module.locals(node));
+  ZC_REQUIRE(local.initializer != zc::none);
+  return local;
+}
+
+ZC_TEST("Recursive HIR verifies computed conditions and independent match arm bindings") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn test(i: i32, threshold: i32) -> bool { return i < threshold; }
+fn computed(i: i32) -> i32 {
+  if (i + 1 < 3) { return 40; } else { return 41; }
+}
+fn called(i: i32) -> i32 {
+  if (test(i, 3)) { return 40; } else { return 41; }
+}
+fn selected(b: bool) -> i32 {
+  match b {
+    when true => { let x = 40; let y = x; return y + 1; }
+    when false => { let x = 42; let y = x; return y - 1; }
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.ifStatements().size() == 2);
+  const auto& computed = module.ifStatements()[0];
+  const auto& comparison = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(computed.condition));
+  const auto& addition = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(comparison.left));
+  ZC_EXPECT(comparison.operation == checker::PrimitiveOperation::Lt);
+  ZC_EXPECT(addition.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(module.parameterReferences(addition.left) != zc::none);
+  ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(module.expressions(addition.right)).value) == 1);
+
+  const auto& called = module.ifStatements()[1];
+  const auto& call = ZC_REQUIRE_NONNULL(module.calls(called.condition));
+  ZC_REQUIRE(call.arguments.size() == 2);
+  ZC_EXPECT(module.parameterReferences(ZC_REQUIRE_NONNULL(call.arguments[0].expression)) !=
+            zc::none);
+  ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(
+                                                       call.arguments[1].expression)))
+                                    .value) == 3);
+
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  const auto& match = module.matchStatements()[0];
+  ZC_REQUIRE(match.arms.size() == 2);
+  for (const auto& arm : match.arms) {
+    const auto& block = ZC_REQUIRE_NONNULL(module.blocks(arm.body));
+    ZC_REQUIRE(block.statements.size() == 3);
+    const auto& x = initializedLocal(module, block.statements[0]);
+    const auto& y = initializedLocal(module, block.statements[1]);
+    const auto& reference =
+        ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(y.initializer)));
+    ZC_EXPECT(reference.local == x.local);
+    const auto& returned = ZC_REQUIRE_NONNULL(module.returns(block.statements[2]));
+    const auto& arithmetic = ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(returned.value));
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(arithmetic.left)).local == y.local);
+  }
+}
+
+ZC_TEST("Recursive HIR preserves integer match cases and the final default") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn entry(i: i32) -> i32 {
+  match i {
+    when 0 => { return 40; }
+    when 1 => { return 41; }
+    default => { return 42; }
+  }
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.matchStatements().size() == 1);
+  const auto& match = module.matchStatements()[0];
+  ZC_REQUIRE(match.arms.size() == 2);
+  for (size_t index = 0; index < match.arms.size(); ++index) {
+    const auto& arm = match.arms[index];
+    ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(arm.pattern.value)) == index);
+    const auto& body = ZC_REQUIRE_NONNULL(module.blocks(arm.body));
+    ZC_REQUIRE(body.statements.size() == 1);
+    const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[0]));
+    ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(module.expressions(returned.value)).value) ==
+              40 + index);
+  }
+  const auto& fallback = ZC_REQUIRE_NONNULL(module.blocks(match.defaultArm));
+  ZC_REQUIRE(fallback.statements.size() == 1);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(fallback.statements[0]));
+  ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(module.expressions(returned.value)).value) ==
+            42);
+}
+
+ZC_TEST("Recursive HIR preserves sequential tuple bindings and a boolean match result") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn entry() -> i32 {
+  let (a, b) = (40, 41);
+  let active = true;
+  let n = match (active) { when true => 41; when false => 42; default => 43; };
+  return n;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.locals().size() == 4);
+  const auto& first = module.locals()[0];
+  const auto& second = module.locals()[1];
+  ZC_EXPECT(
+      checkedSmallInteger(
+          ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(first.initializer))).value) ==
+      40);
+  ZC_EXPECT(
+      checkedSmallInteger(
+          ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(second.initializer))).value) ==
+      41);
+
+  ZC_REQUIRE(module.conditionals().size() == 1);
+  const auto& match = module.conditionals()[0];
+  const auto& subject = ZC_REQUIRE_NONNULL(module.localReferences(match.condition));
+  ZC_EXPECT(checkedSmallInteger(
+                ZC_REQUIRE_NONNULL(module.expressions(match.thenReturnValue)).value) == 41);
+  ZC_EXPECT(checkedSmallInteger(
+                ZC_REQUIRE_NONNULL(module.expressions(match.elseReturnValue)).value) == 42);
+  ZC_REQUIRE(module.returns().size() == 1);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.localReferences(module.returns()[0].value));
+  bool subjectIsBound = false;
+  bool returnsMatchResult = false;
+  for (const auto& local : module.locals()) {
+    if (local.local == subject.local) {
+      const auto& literal =
+          ZC_REQUIRE_NONNULL(module.expressions(ZC_REQUIRE_NONNULL(local.initializer)));
+      subjectIsBound = ZC_REQUIRE_NONNULL(literal.value.booleanValue());
+    }
+    if (local.local == returned.local) returnsMatchResult = local.initializer == match.node;
+  }
+  ZC_EXPECT(subjectIsBound);
+  ZC_EXPECT(returnsMatchResult);
+}
+
+ZC_TEST("Recursive HIR preserves live references and writes beside an unused binding") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn entry() -> i32 {
+  let dead = 99;
+  let first = 40;
+  mut count = first;
+  let next = count + first;
+  count = next;
+  return count;
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& body = ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body));
+  ZC_REQUIRE(body.statements.size() == 6);
+  const auto& first = initializedLocal(module, body.statements[1]);
+  const auto& count = initializedLocal(module, body.statements[2]);
+  const auto& next = initializedLocal(module, body.statements[3]);
+  ZC_EXPECT(
+      ZC_REQUIRE_NONNULL(module.localReferences(ZC_REQUIRE_NONNULL(count.initializer))).local ==
+      first.local);
+  const auto& addition =
+      ZC_REQUIRE_NONNULL(module.primitiveBinaryOperations(ZC_REQUIRE_NONNULL(next.initializer)));
+  ZC_EXPECT(addition.operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(addition.left)).local == count.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(addition.right)).local == first.local);
+  const auto& write = ZC_REQUIRE_NONNULL(module.localWrites(body.statements[4]));
+  ZC_EXPECT(write.kind == HirLocalWriteKind::Overwrite);
+  ZC_EXPECT(write.local == count.local);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(write.value)).local == next.local);
+  const auto& returned = ZC_REQUIRE_NONNULL(module.returns(body.statements[5]));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(module.localReferences(returned.value)).local == count.local);
+}
+
 ZC_TEST("Recursive HIR keeps ordered array elements and scoped match arm guards") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn sum(seed: i32) -> i32 {
@@ -335,21 +509,29 @@ fn probe(values: [i32; 2], index: i32) -> i32 {
 )zom"_zc);
 }
 
-ZC_TEST("Recursive HIR declines value scopes without a trailing expression") {
-  expectRecursiveCapabilityDrain(R"zom(
+ZC_TEST("Recursive HIR publishes Unit value scopes without a trailing expression") {
+  for (auto source : {
+           R"zom(
 fn probe(enabled: bool) {
   if (!enabled) { return; }
   let value = scope {};
   return;
 }
-)zom"_zc);
-  expectRecursiveCapabilityDrain(R"zom(
+)zom"_zc,
+           R"zom(
 fn probe(enabled: bool) {
   if (!enabled) { return; }
   let value = scope { let temporary = 7; };
   return;
 }
-)zom"_zc);
+)zom"_zc,
+       }) {
+    mir::MirPipelineProbe probe(source);
+    ZC_REQUIRE(probe.checked());
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.hirModuleCount() == 1);
+    ZC_EXPECT(probe.mirModuleCount() == 1);
+  }
 }
 
 ZC_TEST("Recursive HIR declines a composed cast without publishing a partial module") {

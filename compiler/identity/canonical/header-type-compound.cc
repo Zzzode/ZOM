@@ -89,6 +89,10 @@ CanonicalHeaderTypeSyntax CanonicalHeaderTypeSyntax::object(
 
 CanonicalHeaderTypeSyntax CanonicalHeaderTypeSyntax::tuple(
     zc::Vector<CanonicalHeaderTypeSyntax>&& elements) {
+  if (elements.empty()) {
+    return CanonicalHeaderTypeSyntax(
+        makeData(detail::PredefinedTypeData{PredefinedTypeKind::Unit}));
+  }
   return CanonicalHeaderTypeSyntax(makeData(detail::TupleTypeData{zc::mv(elements)}));
 }
 

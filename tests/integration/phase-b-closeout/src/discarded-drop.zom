@@ -1,0 +1,27 @@
+import core::marker::{Copy};
+
+fn entry(target: *mut i32, count: i32) -> i32 {
+  make(target, 4);
+  let first = unsafe { *target };
+  for (let index: i32 = 1; index <= count; index = index + 1) {
+    make(target, index);
+  }
+  return first;
+}
+
+struct Parcel {
+  target: *mut i32,
+  digit: i32,
+
+  deinit() {
+    unsafe {
+      let target = this.target;
+      *target = *target * 10 + this.digit;
+    };
+  }
+}
+impl !Copy for Parcel;
+
+fn make(target: *mut i32, digit: i32) -> Parcel {
+  return Parcel { target: target, digit: digit };
+}

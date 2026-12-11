@@ -73,16 +73,12 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(LocalFieldProjection, localFieldProjections, type)
     TYPE_CASE(ParameterReference, parameterReferences, type)
     TYPE_CASE(ParameterFieldProjection, parameterFieldProjections, type)
-    TYPE_CASE(ParameterReborrow, parameterReborrows, type)
-    TYPE_CASE(LocalBorrow, localBorrows, type)
     TYPE_CASE(Borrow, borrows, type)
     TYPE_CASE(Dereference, dereferences, type)
     TYPE_CASE(FieldProjection, fieldProjections, type)
     TYPE_CASE(IndexProjection, indexProjections, type)
     TYPE_CASE(DirectCall, calls, resultType)
     TYPE_CASE(ReceiverCall, receiverCalls, resultType)
-    TYPE_CASE(IndirectCall, indirectCalls, resultType)
-    TYPE_CASE(ClosureAddress, closureAddresses, functionType)
     TYPE_CASE(ClosureEnvironment, closureEnvironments, type)
     TYPE_CASE(ClosureCall, closureCalls, resultType)
     TYPE_CASE(FunctionAddress, functionAddresses, functionType)
@@ -100,10 +96,6 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
 }
 
 zc::Maybe<MirOperand> FunctionBuilder::read(MirPlace place) {
-  // A closure call can carry a separate environment in its physical signature.
-  if (place.projections().size() == 0 && closureCarriers.contains(place.local().ordinal())) {
-    return MirOperand::move(zc::mv(place));
-  }
   const auto type = typeData(place.resultType());
   // A marker proof for the hidden value describes its capabilities. Built MIR
   // transfers the owned existential carrier by move.
@@ -362,7 +354,6 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::ClosureCall:
     case HirNodeKind::ClosureEnvironment:
     case HirNodeKind::ReceiverCall:
-    case HirNodeKind::IndirectCall:
     case HirNodeKind::FunctionValueCall:
     case HirNodeKind::TaskSpawn:
     case HirNodeKind::TaskJoin:

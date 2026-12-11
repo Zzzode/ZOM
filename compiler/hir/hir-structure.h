@@ -174,10 +174,10 @@ struct HirStructure final {
     ZC_IF_SOME(id, target) { edge(id, pools); }
   }
 
-  bool argument(const HirDirectCallArgument& argument, bool indirect) const {
+  bool argument(const HirDirectCallArgument& argument) const {
     if (!typeExists(argument.type)) return false;
     if (argument.expression != zc::none) {
-      return !indirect && argument.field == zc::none && argument.local == zc::none &&
+      return argument.field == zc::none && argument.local == zc::none &&
              argument.parameter == zc::none && argument.value == zc::none &&
              argument.comparisonOperation == zc::none && !argument.comparisonOperandType.isValid();
     }
@@ -191,9 +191,6 @@ struct HirStructure final {
              typeExists(argument.comparisonOperandType);
     }
     if (argument.comparisonOperandType.isValid()) return false;
-    if (indirect && argument.value != zc::none && argument.parameter != zc::none) {
-      return argument.local == zc::none && argument.field == zc::none;
-    }
     const unsigned carriers = unsigned(argument.local != zc::none) +
                               unsigned(argument.parameter != zc::none) +
                               unsigned(argument.value != zc::none);

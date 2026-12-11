@@ -1,0 +1,27 @@
+struct Pair { left: i32, right: i32 }
+
+fn digit(trace: &mut i32, value: i32) -> i32 {
+  *trace = *trace * 10 + value;
+  return *trace;
+}
+
+fn pair(trace: &mut i32) -> Pair {
+  return Pair { left: digit(&mut *trace, 2), right: digit(&mut *trace, 4) };
+}
+
+fn identity<T>(value: T) -> T { return value; }
+
+fn discardValues(trace: &mut i32) {
+  pair(&mut *trace);
+  (0, identity(1));
+  identity(5);
+  identity<i32>(digit(&mut *trace, 6));
+  [1, 2];
+  5 + 7;
+}
+
+fn entry() -> i32 {
+  mut trace: i32 = 0;
+  discardValues(&mut trace);
+  return trace;
+}

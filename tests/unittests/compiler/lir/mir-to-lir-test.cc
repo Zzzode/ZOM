@@ -144,6 +144,51 @@ const Local& bodyLocal(const Function& function, uint32_t ordinal) {
   return function.locals()[index];
 }
 
+ZC_TEST("Ownership and LIR clean a discarded call result before an implicit Unit return") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() {} }
+impl !Copy for Parcel;
+fn make(value: i32) -> Parcel { return Parcel { value: value }; }
+fn discard(value: i32) {
+  make(value);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& discard = sourceFunction(fixture, module, "discard"_zc);
+  const auto& make = sourceFunction(fixture, module, "make"_zc);
+  const auto destructor = definitionOfKind(fixture, identity::DefinitionKind::Destructor);
+  size_t ownershipDrops = 0;
+  for (const auto& action : closureDropActions(fixture.sessionRef())) {
+    if (action.owner != discard.owner() || action.deinitializer != destructor) continue;
+    ZC_EXPECT(action.beforeStatement != zc::none);
+    ZC_EXPECT(!action.conditional);
+    ++ownershipDrops;
+  }
+  ZC_EXPECT(ownershipDrops == 1);
+
+  const auto makeIndex = functionIndex(module, make.owner());
+  const auto destructorIndex = functionIndex(module, destructor);
+  size_t resultCalls = 0;
+  size_t destructorCalls = 0;
+  for (const auto& block : discard.blocks()) {
+    const auto& call = block.terminator();
+    if (call.kind() != TerminatorKind::Call) continue;
+    if (call.calleeIndex() == makeIndex) {
+      ZC_EXPECT(call.hasCallDestination());
+      ++resultCalls;
+    }
+    if (call.calleeIndex() == destructorIndex) {
+      ZC_EXPECT(!call.hasCallDestination());
+      ++destructorCalls;
+    }
+  }
+  ZC_EXPECT(resultCalls == 1);
+  ZC_EXPECT(destructorCalls == 1);
+  ZC_EXPECT(discard.returnCarrier() == ValueType::unit());
+  ZC_EXPECT(ending(discard, TerminatorKind::ReturnVoid).kind() == TerminatorKind::ReturnVoid);
+}
+
 ZC_TEST("A consuming closure transfers its tuple and branches around each moved field's drop") {
   const mir::MirPipelineFixture fixture(R"zom(
 import core::marker::{Copy};
@@ -448,25 +493,39 @@ fn entry() -> i32 { return classify(Color::Green); }
   ZC_EXPECT(classify.parameters()[0].carrier() == integer(IntegerBitWidth::Bit32));
   const auto& call = ending(entry, TerminatorKind::Call);
   ZC_REQUIRE(call.callArguments().size() == 1);
-  ZC_REQUIRE(call.callArguments()[0].isConstant());
-  ZC_EXPECT(call.callArguments()[0].constantValue().bits() == 20);
+  const auto& argument = operation(entry, StatementKind::Assign);
+  ZC_REQUIRE(!call.callArguments()[0].isConstant() && argument.value().isConstant());
+  ZC_EXPECT(argument.destinationOrdinal() == call.callArguments()[0].localOrdinal());
+  ZC_EXPECT(argument.value().constantValue().bits() == 20);
   uint32_t greenTargets = 0;
   for (const auto& block : classify.blocks()) {
-    for (const auto& condition : block.statements()) {
-      if (condition.kind() != StatementKind::Compare || !condition.right().isConstant() ||
-          condition.right().constantValue().bits() != 20)
-        continue;
-      ZC_EXPECT(condition.comparisonOp() == ComparisonOp::Eq);
-      ZC_EXPECT(condition.left().localOrdinal() == classify.parameters()[0].ordinal());
-      const auto& branch = block.terminator();
-      ZC_REQUIRE(branch.kind() == TerminatorKind::CondBranch);
-      ZC_EXPECT(branch.conditionOrdinal() == condition.destinationOrdinal());
-      ZC_REQUIRE(branch.condTrueTarget().ordinal() <= classify.blocks().size());
-      const auto selected = classify.blocks()[branch.condTrueTarget().ordinal() - 1].statements();
-      ZC_REQUIRE(selected.size() == 1);
-      ZC_REQUIRE(selected[0].kind() == StatementKind::Assign && selected[0].value().isConstant());
-      ZC_EXPECT(selected[0].value().constantValue().bits() == 42);
-      ++greenTargets;
+    const auto& branch = block.terminator();
+    if (branch.kind() != TerminatorKind::SwitchInt) continue;
+    for (const auto& arm : branch.switchArms()) {
+      if (arm.bits != 20) continue;
+      const auto parameter = classify.parameters()[0].ordinal();
+      bool readsParameter = branch.switchDiscriminantOrdinal() == parameter;
+      for (const auto& statement : block.statements()) {
+        if (statement.kind() == StatementKind::Assign && !statement.value().isConstant() &&
+            statement.destinationOrdinal() == branch.switchDiscriminantOrdinal() &&
+            statement.value().localOrdinal() == parameter) {
+          readsParameter = true;
+        }
+      }
+      ZC_EXPECT(readsParameter);
+      auto target = arm.target;
+      for (size_t step = 0; step < classify.blocks().size(); ++step) {
+        ZC_REQUIRE(target.ordinal() <= classify.blocks().size());
+        const auto& selected = classify.blocks()[target.ordinal() - 1].terminator();
+        if (selected.kind() == TerminatorKind::Goto) {
+          target = selected.gotoTarget();
+          continue;
+        }
+        ZC_REQUIRE(selected.kind() == TerminatorKind::ReturnInteger);
+        ZC_EXPECT(selected.returnIntegerValue().bits() == 42);
+        ++greenTargets;
+        break;
+      }
     }
   }
   ZC_EXPECT(greenTargets == 1);
@@ -506,17 +565,29 @@ fn entry() -> i32 {
   ZC_EXPECT(value.fields()[1].constantValue().bits() == 41);
 
   size_t tagExtractions = 0;
-  size_t payloadExtractions = 0;
+  size_t payloadLoads = 0;
   for (const auto& block : pick.blocks()) {
+    uint32_t parameterAddress = 0;
     for (const auto& statement : block.statements()) {
-      if (statement.kind() != StatementKind::ExtractField) continue;
-      ZC_EXPECT(statement.sourceOrdinal() == pick.parameters()[0].ordinal());
-      if (statement.fieldIndex() == 0) ++tagExtractions;
-      if (statement.fieldIndex() == 1) ++payloadExtractions;
+      if (statement.kind() == StatementKind::ExtractField) {
+        ZC_EXPECT(statement.sourceOrdinal() == pick.parameters()[0].ordinal());
+        ZC_EXPECT(statement.fieldIndex() == 0);
+        ++tagExtractions;
+      }
+      if (statement.kind() == StatementKind::TakeAddress &&
+          statement.sourceOrdinal() == pick.parameters()[0].ordinal()) {
+        parameterAddress = statement.destinationOrdinal();
+      }
+      if (statement.kind() == StatementKind::LoadField) {
+        ZC_EXPECT(parameterAddress != 0 && statement.basePointerOrdinal() == parameterAddress);
+        ZC_EXPECT(statement.fieldOffsetBytes() == 4);
+        ZC_EXPECT(bodyLocal(pick, statement.destinationOrdinal()).carrier() == fields[1].type);
+        ++payloadLoads;
+      }
     }
   }
   ZC_EXPECT(tagExtractions >= 1);
-  ZC_EXPECT(payloadExtractions == 3);
+  ZC_EXPECT(payloadLoads == 3);
 }
 
 constexpr auto kDispatchProgram = R"zom(

@@ -320,12 +320,45 @@ HirBuildContext::RecursiveBodyBuilder::indirectWriteTarget(ast::NodeId source) c
   return zc::none;
 }
 
-HirNodeId HirBuildContext::RecursiveBodyBuilder::cachedIndex(const Local& cache,
-                                                             ir::CompactSpan sourceSpan) {
+HirNodeId HirBuildContext::RecursiveBodyBuilder::temporaryReference(const Local& temporary,
+                                                                    ir::CompactSpan sourceSpan) {
   const auto node = output.allocNode({});
-  output.add(
-      HirLocalReferenceExpression{node, cache.id, cache.type, HirValueCategory::Place, sourceSpan});
+  output.add(HirLocalReferenceExpression{node, temporary.id, temporary.type,
+                                         HirValueCategory::Place, sourceSpan});
   return node;
+}
+
+HirNodeId HirBuildContext::RecursiveBodyBuilder::updateValue(ast::NodeId source,
+                                                             identity::SemanticTypeId type) {
+  const auto parts = writeParts(tree.node(source));
+  if (parts == zc::none) return {};
+  const auto target = ZC_ASSERT_NONNULL(parts).target;
+  if (!tree.contains(target) || tree.node(target).kind != SyntaxKind::IdentExpr ||
+      type != nodeType(target)) {
+    return {};
+  }
+  const auto sourceSpan = span(source);
+  const auto scope = output.allocNode(source);
+  StatementList statements;
+  zc::Maybe<Local> previous;
+  if (tree.node(source).kind == SyntaxKind::PostfixExpression) {
+    const auto declaration = output.allocNode({});
+    const auto value = expression(target);
+    if (!value.isValid()) return {};
+    const auto id = hirLocalId(nextLocal++);
+    output.add(HirLocalBinding{declaration, id, type, value, sourceSpan, span(target)});
+    previous = Local{id, type, false};
+    statements.add(declaration);
+  }
+  const auto assignment = write(source);
+  if (!assignment.isValid()) return {};
+  statements.add(assignment);
+  const auto value = previous != zc::none
+                         ? temporaryReference(ZC_ASSERT_NONNULL(previous), sourceSpan)
+                         : expression(target);
+  if (!value.isValid()) return {};
+  output.add(HirScopeExpression{scope, zc::mv(statements), value, type, sourceSpan});
+  return scope;
 }
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
@@ -337,15 +370,43 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   const bool generic = target == zc::none && indirect == zc::none;
   if (generic && !mutableCapture(write.target)) return {};
   const auto type = nodeType(write.target);
+  auto writeKind = HirLocalWriteKind::Overwrite;
   ZC_IF_SOME(destination, target) {
     if (destination.local != zc::none) {
-      if (!ZC_ASSERT_NONNULL(destination.local).mutableBinding) return {};
+      const auto& local = ZC_ASSERT_NONNULL(destination.local);
+      if (!local.mutableBinding) {
+        if (destination.field != zc::none || destination.index || write.operation != zc::none ||
+            !local.declarator || child(local.declarator, ast::kVariableDeclaratorInitWord)) {
+          return {};
+        }
+        writeKind = HirLocalWriteKind::Initialize;
+      } else if (local.declarator && !child(local.declarator, ast::kVariableDeclaratorInitWord) &&
+                 !destination.index && write.operation == zc::none) {
+        const auto ordinal = local.id.ordinal();
+        const bool written = writtenLocals.contains(ordinal);
+        ZC_IF_SOME(field, destination.field) {
+          auto& fields = writtenFields.findOrCreate(
+              ordinal, [ordinal] { return decltype(writtenFields)::Entry{ordinal, {}}; });
+          if (!written && !fields.contains(field) && loopDepth == 0) {
+            writeKind = HirLocalWriteKind::Initialize;
+          }
+          fields.findOrCreate(field, [field] { return field; });
+        } else {
+          if (!written && writtenFields.find(ordinal) == zc::none && loopDepth == 0) {
+            writeKind = HirLocalWriteKind::Initialize;
+          }
+          if (!written) writtenLocals.insert(ordinal);
+        }
+      }
     } else if (destination.parameter == zc::none || destination.field == zc::none) {
       return {};
     }
   }
   ZC_IF_SOME(checkedPlace, checked.places().entryFor(write.target)) {
-    if (!checkedPlace.value.mutablePlace || checkedPlace.value.type != type) { return {}; }
+    if ((!checkedPlace.value.mutablePlace && writeKind != HirLocalWriteKind::Initialize) ||
+        checkedPlace.value.type != type) {
+      return {};
+    }
   }
   if (write.value && nodeType(write.value) != type) return {};
   ZC_IF_SOME(operation, write.operation) {
@@ -380,7 +441,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   if (generic && !destinationPlace.isValid()) return {};
   HirNodeId index;
   if (subscriptSource) {
-    index = indexCache != zc::none ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
+    index = indexCache != zc::none ? temporaryReference(ZC_ASSERT_NONNULL(indexCache), indexSpan)
                                    : expression(subscriptSource);
     if (!index.isValid()) return {};
   }
@@ -397,7 +458,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   ZC_IF_SOME(operation, write.operation) {
     const auto binary = output.allocNode({});
     const auto subscript = indexCache != zc::none
-                               ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
+                               ? temporaryReference(ZC_ASSERT_NONNULL(indexCache), indexSpan)
                                : HirNodeId{};
     HirNodeId left;
     ZC_IF_SOME(destination, indirect) {
@@ -452,9 +513,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   }
   const auto& destination = ZC_ASSERT_NONNULL(target);
   ZC_IF_SOME(local, destination.local) {
-    output.add(HirLocalWriteStatement{node, local.id, destination.field, type, value,
-                                      HirLocalWriteKind::Overwrite, span(source), valueSpan,
-                                      index});
+    output.add(HirLocalWriteStatement{node, local.id, destination.field, type, value, writeKind,
+                                      span(source), valueSpan, index});
   } else {
     output.add(HirParameterFieldWriteStatement{
         node, ZC_ASSERT_NONNULL(destination.parameter).key.clone(), destination.baseType,

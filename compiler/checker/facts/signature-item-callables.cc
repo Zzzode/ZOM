@@ -24,6 +24,20 @@ namespace detail {
 
 namespace {
 
+zc::OneOf<identity::SemanticTypeId, identity::IdentityInvariant> internUnitType(
+    type::SemanticTypeStore& semanticTypes) {
+  auto admitted = semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::Unit}));
+  if (admitted.is<identity::IdentityInvariant>()) {
+    return zc::mv(admitted.get<identity::IdentityInvariant>());
+  }
+  auto interned = semanticTypes.intern(zc::mv(admitted.get<type::semantic::CanonicalTypeData>()));
+  if (interned.is<identity::IdentityInvariant>()) {
+    return zc::mv(interned.get<identity::IdentityInvariant>());
+  }
+  return interned.get<type::SemanticTypeInterned>().id;
+}
+
 /// \brief The single edition that admits declaration-level intrinsics. The
 /// gate is fail-closed: an absent edition cannot reach this phase because the
 /// manifest parser rejects a missing edition key, an unsupported edition is
@@ -317,17 +331,11 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
     ZC_IF_SOME(value, builtReturn) { returnSemanticType = value.type; }
   } else {
     if (unitType == zc::none) {
-      auto admitted = input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
-          type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::Unit}));
-      if (admitted.is<identity::IdentityInvariant>()) {
-        return buildReject(zc::mv(admitted.get<identity::IdentityInvariant>()));
+      auto resolved = internUnitType(input.semanticTypes);
+      if (resolved.is<identity::IdentityInvariant>()) {
+        return buildReject(zc::mv(resolved.get<identity::IdentityInvariant>()));
       }
-      auto interned =
-          input.semanticTypes.intern(zc::mv(admitted.get<type::semantic::CanonicalTypeData>()));
-      if (interned.is<identity::IdentityInvariant>()) {
-        return buildReject(zc::mv(interned.get<identity::IdentityInvariant>()));
-      }
-      unitType = interned.get<type::SemanticTypeInterned>().id;
+      unitType = resolved.get<identity::SemanticTypeId>();
     }
     ZC_IF_SOME(value, unitType) { returnSemanticType = value; }
   }
@@ -509,24 +517,31 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
     }
     if (!closureParametersAdmitted) { continue; }
     const ast::NodeId returnType(closureSyntax.payload.words[returnWord]);
-    if (!tree.contains(returnType)) { continue; }
-    SourceTypeBuilder closureTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
-                                         zc::ArrayPtr<const identity::GenericParameterId>{},
-                                         sourceFailures, zc::none, zc::none,
-                                         input.importedSignatures, false, &input.markerShapes);
-    auto closureReturn = closureTypeBuilder.build(returnType);
-    if (closureReturn == zc::none) {
-      if (sourceFailures.empty()) {
-        return buildReject(
-            checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, returnType.value));
+    identity::SemanticTypeId closureReturnType;
+    if (tree.contains(returnType)) {
+      SourceTypeBuilder closureTypeBuilder(input.boundModule, input.identities, input.semanticTypes,
+                                           zc::ArrayPtr<const identity::GenericParameterId>{},
+                                           sourceFailures, zc::none, zc::none,
+                                           input.importedSignatures, false, &input.markerShapes);
+      auto closureReturn = closureTypeBuilder.build(returnType);
+      if (closureReturn == zc::none) {
+        if (sourceFailures.empty()) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module,
+                                              returnType.value));
+        }
+        continue;
       }
-      continue;
-    }
-    zc::Maybe<identity::SemanticTypeId> closureReturnType;
-    ZC_IF_SOME(builtReturnType, closureReturn) { closureReturnType = builtReturnType.type; }
-    if (closureReturnType == zc::none) {
-      return buildReject(
-          checkerInvariant(CheckerInvariantKind::InvalidFact, module, returnType.value));
+      closureReturnType = ZC_ASSERT_NONNULL(closureReturn).type;
+    } else {
+      const auto bodyWord =
+          isFunctionExpression ? ast::kFunctionExpressionBodyWord : ast::kLambdaExpressionBodyWord;
+      const ast::NodeId body(closureSyntax.payload.words[bodyWord]);
+      if (!tree.contains(body) || tree.node(body).kind != ast::SyntaxKind::BlockStmt) continue;
+      auto resolved = internUnitType(input.semanticTypes);
+      if (resolved.is<identity::IdentityInvariant>()) {
+        return buildReject(zc::mv(resolved.get<identity::IdentityInvariant>()));
+      }
+      closureReturnType = resolved.get<identity::SemanticTypeId>();
     }
     SignatureScope closureScope(ModuleDefinitionSignatureScope{});
     if (closure.record.owners().size() != 0) {
@@ -550,8 +565,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildClosureSignatures(
             zc::Vector<SignatureModifier>(), zc::Vector<NormalizedAttributeFact>(),
             SemanticSignaturePayload(CallableSignature{
                 zc::Vector<GenericParameterSignature>(), zc::Maybe<ReceiverSignature>{},
-                zc::mv(closureParameters), ZC_ASSERT_NONNULL(closureReturnType),
-                zc::Maybe<identity::SemanticTypeId>{}, zc::mv(noAbi), zc::mv(noIntrinsic)}),
+                zc::mv(closureParameters), closureReturnType, zc::Maybe<identity::SemanticTypeId>{},
+                zc::mv(noAbi), zc::mv(noIntrinsic)}),
             closure.source.clone()},
         SignatureDefinitionRequirement{closure.definition, identity::DefinitionKind::Closure,
                                        zc::Array<uint8_t>()},

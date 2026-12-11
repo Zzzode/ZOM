@@ -388,6 +388,12 @@ bool isEmittableScalarLiteral(ast::SyntaxKind kind) noexcept {
   }
 }
 
+bool isUnitValueLiteral(const ast::Node& syntax) noexcept {
+  return syntax.kind == ast::SyntaxKind::UnitLiteral ||
+         (syntax.kind == ast::SyntaxKind::TupleLiteral &&
+          syntax.payload.words[ast::kTupleLiteralElemsSizeWord] == 0);
+}
+
 zc::Maybe<type::semantic::PrimitiveKind> scalarLiteralPrimitiveKind(ast::SyntaxKind kind) noexcept {
   switch (kind) {
     case ast::SyntaxKind::BoolLiteral:
@@ -672,8 +678,11 @@ FactEmissionResult FactEmitter::emit(const FactEmissionInput& input) {
       primitive = type::semantic::PrimitiveKind::Char;
       literal = checked::CanonicalLiteral::character(value);
     }
-  } else if (syntax.kind == ast::SyntaxKind::UnitLiteral) {
-    if (!payloadHasOnlyWords(syntax, ast::kUnitLiteralPayloadWordCount)) {
+  } else if (isUnitValueLiteral(syntax)) {
+    const auto wordCount = syntax.kind == ast::SyntaxKind::UnitLiteral
+                               ? ast::kUnitLiteralPayloadWordCount
+                               : ast::kTupleLiteralPayloadWordCount;
+    if (!payloadHasOnlyWords(syntax, wordCount)) {
       return rejectInvariant(
           signature::CheckerInvariantKind::InvalidFact, input.module, actualPreorder, zc::none,
           input.node, input.checkedNode.sourceSpan.clone(), factPath(CheckedFactGroup::Literal));

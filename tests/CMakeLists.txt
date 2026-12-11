@@ -151,6 +151,56 @@ foreach(case_name IN ITEMS classify skip_and_stop labeled_loops compose_calls
   endif()
 endforeach()
 
+set(ZOM_PHASE_B_CLOSEOUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/phase-b-closeout")
+set(ZOM_PHASE_B_CLOSEOUT_MANIFEST "${ZOM_PHASE_B_CLOSEOUT_DIR}/Zom.toml")
+set(ZOM_PHASE_B_CLOSEOUT_NATIVE_ARGS)
+foreach(case_entry IN ITEMS empty_bodies:41 empty_control:43 implicit_unit:124 nested_control:44
+                            discarded_values:246 lexical_cleanup:45 recursive_calls:46)
+  string(REPLACE ":" ";" case_fields "${case_entry}")
+  list(GET case_fields 0 case_name)
+  list(GET case_fields 1 expected_exit)
+  add_test(
+    NAME phase-b-closeout-${case_name}-mir
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir
+            --manifest-path "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}"
+            --package phase_b_closeout --bin "${case_name}")
+  set_tests_properties(phase-b-closeout-${case_name}-mir
+                       PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(phase-b-closeout-${case_name}-mir)
+  endif()
+  list(APPEND ZOM_PHASE_B_CLOSEOUT_NATIVE_ARGS --run-case
+       "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}::phase_b_closeout::${case_name}::${expected_exit}")
+endforeach()
+add_test(
+  NAME phase-b-closeout-diagnostics
+  COMMAND ${Python3_EXECUTABLE} "${ZOM_PHASE_B_CLOSEOUT_DIR}/check-diagnostics.py"
+          "$<TARGET_FILE:zomc>" "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}")
+set_tests_properties(phase-b-closeout-diagnostics
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(phase-b-closeout-diagnostics)
+endif()
+if(ZOM_ENABLE_LLVM_BACKEND)
+  add_test(
+    NAME phase-b-closeout-native
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-run.py"
+            --zomc "$<TARGET_FILE:zomc>" ${ZOM_PHASE_B_CLOSEOUT_NATIVE_ARGS}
+            --reject-case "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}::phase_b_closeout::discarded_drop")
+  set_tests_properties(phase-b-closeout-native
+                       PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 300)
+  add_test(
+    NAME phase-b-closeout-native-drop
+    COMMAND ${Python3_EXECUTABLE} "${ZOM_PHASE_B_CLOSEOUT_DIR}/check-discarded-drop.py"
+            "$<TARGET_FILE:zomc>" "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}" "${CMAKE_C_COMPILER}")
+  set_tests_properties(phase-b-closeout-native-drop
+                       PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(phase-b-closeout-native)
+    add_coverage_to_test(phase-b-closeout-native-drop)
+  endif()
+endif()
+
 set(ZOM_COMPOSITE_RVALUES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/composite-rvalues")
 set(ZOM_COMPOSITE_RVALUES_MANIFEST "${ZOM_COMPOSITE_RVALUES_DIR}/Zom.toml")
 foreach(case_name IN ITEMS nested_tuples runtime_enum enum_evaluation_order function_values combined)

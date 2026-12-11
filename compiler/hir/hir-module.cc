@@ -302,14 +302,13 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     });
   };
   auto leaf = [](const auto&) { return true; };
-  auto verifyArgs = [&](const auto& record, bool indirect = false) {
+  auto verifyArgs = [&](const auto& record) {
     uint32_t previous = record.node.ordinal();
     if constexpr (requires { record.receiver; }) {
       if (record.receiver.isValid()) previous = record.receiver.ordinal();
     }
     for (const auto& argument : record.arguments) {
-      if (!sources.contains(argument.sourceSpan) || !structure.argument(argument, indirect))
-        return false;
+      if (!sources.contains(argument.sourceSpan) || !structure.argument(argument)) return false;
       ZC_IF_SOME(expression, argument.expression) {
         if (expression.ordinal() <= previous) return false;
         previous = expression.ordinal();
@@ -358,7 +357,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                entry.function = node.definition;
                structure.edge(node.body, Block);
                structure.optionalEdge(node.unsafeBlock, UnsafeBlock);
-               structure.optionalEdge(node.writeUnsafeBlock, UnsafeBlock);
                for (const auto& parameter : node.parameters) {
                  if (!sources.contains(parameter.sourceSpan) ||
                      !structure.addParameter(node.node, parameter))
@@ -393,6 +391,12 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
   }
   ZC_IF_SOME(invalid, registerPool(table.scopeStatements(), ScopeStatement, [&](const auto& node) {
                verifyStatements(node.statements);
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.discards(), Discard, [&](const auto& node) {
+               structure.edge(node.value, kExpression);
                return true;
              })) {
     return invalid;
@@ -532,21 +536,9 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
              })) {
     return invalid;
   }
-  ZC_IF_SOME(invalid,
-             registerPool(table.rawPointerWrites(), RawPointerWrite, [&](const auto& node) {
-               structure.edge(node.value);
-               return structure.typeExists(node.pointerType);
-             })) {
-    return invalid;
-  }
   ZC_IF_SOME(invalid, registerPool(table.parameterReferences(), ParameterReference, leaf)) {
     return invalid;
   }
-  auto borrow = [&](const auto& node) { return structure.typeExists(node.sourceType); };
-  ZC_IF_SOME(invalid, registerPool(table.parameterReborrows(), ParameterReborrow, borrow)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.localBorrows(), LocalBorrow, borrow)) { return invalid; }
   ZC_IF_SOME(invalid, registerPool(table.borrows(), Borrow, [&](const auto& node) {
                const auto result = hirIndirection(types, node.type);
                structure.edge(node.place, kPlace, HirEdgeType::Any, node.sourceType);
@@ -712,8 +704,7 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                }
                for (size_t index = 0; index < node.arguments.size(); ++index) {
                  const auto& argument = node.arguments[index];
-                 if (!sources.contains(argument.sourceSpan) ||
-                     !structure.argument(argument, false) ||
+                 if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
                      argument.type != callable.parameters[index] ||
                      argument.expression == zc::none ||
                      !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
@@ -722,11 +713,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                  }
                }
                return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.closureAddresses(), ClosureAddress, [&](const auto& node) {
-               return structure.defines(node.closure, module);
              })) {
     return invalid;
   }
@@ -763,8 +749,8 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                                   HirEdgeType::Any, node.environmentType);
                    auto previous = node.environment.ordinal();
                    for (const auto& argument : node.arguments) {
-                     if (!sources.contains(argument.sourceSpan) ||
-                         !structure.argument(argument, false) || argument.expression == zc::none ||
+                     if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
+                         argument.expression == zc::none ||
                          !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
                                          argument.type)) {
                        return false;
@@ -780,12 +766,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                auto previous = node.place.ordinal();
                return previous > node.node.ordinal() &&
                       orderedOperand(node.value, previous, node.type);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.indirectCalls(), IndirectCall, [&](const auto& node) {
-               structure.edge(node.function, LocalReference);
-               return structure.defines(node.callee, module) && verifyArgs(node, true);
              })) {
     return invalid;
   }
@@ -835,9 +815,7 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                    }
                  }
                }
-               const auto tailKinds =
-                   kExpression | (node.statements.empty() ? uint64_t{RawPointerWrite} : 0);
-               structure.edge(node.body, tailKinds, HirEdgeType::Any, node.type);
+               structure.edge(node.body, kExpression, HirEdgeType::Any, node.type);
                return true;
              })) {
     return invalid;
@@ -870,7 +848,9 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                    if (statement == node.update) return false;
                  }
                  structure.edge(node.update, LocalWrite | ParameterWrite | ScopeStatement | Call |
-                                                 ReceiverCall | DereferenceWrite);
+                                                 ReceiverCall | DereferenceWrite | PlaceWrite |
+                                                 Discard | FunctionValueCall | ClosureCall |
+                                                 UnsafeStatement);
                }
                if (node.breakCondition.isValid())
                  structure.edge(node.breakCondition, kExpression, HirEdgeType::Bool);
@@ -1131,9 +1111,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
       return projection.node.ordinal();
     }
   }
-  for (const auto& borrow : table.localBorrows()) {
-    if (!structure.localReference(borrow.node, borrow.local)) return borrow.node.ordinal();
-  }
   auto parameterUse = [&](const auto& records) -> zc::Maybe<uint32_t> {
     for (const auto& record : records) {
       if (!structure.parameterReference(record.node, record.parameter))
@@ -1144,13 +1121,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
   ZC_IF_SOME(invalid, parameterUse(table.parameterReferences())) { return invalid; }
   ZC_IF_SOME(invalid, parameterUse(table.parameterFieldProjections())) { return invalid; }
   ZC_IF_SOME(invalid, parameterUse(table.parameterFieldWrites())) { return invalid; }
-  ZC_IF_SOME(invalid, parameterUse(table.rawPointerWrites())) { return invalid; }
-  ZC_IF_SOME(invalid, parameterUse(table.parameterReborrows())) { return invalid; }
-  for (const auto& record : table.parameterReborrows()) {
-    ZC_IF_SOME(alias, record.sourceAlias) {
-      if (!structure.localReference(record.node, alias)) return record.node.ordinal();
-    }
-  }
   for (const auto& call : table.receiverCalls()) {
     if (call.receiver.isValid()) continue;
     // A shared self-call forwards the enclosing function's receiver parameter.
@@ -1171,23 +1141,13 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
           if (!structure.localReference(record.node, local)) return record.node.ordinal();
         }
         ZC_IF_SOME(parameter, argument.parameter) {
-          if (argument.value == zc::none) {
-            if (!structure.parameterReference(record.node, parameter)) return record.node.ordinal();
-            continue;
-          }
-          // An indirect-call literal can name its callee's declared parameter.
-          const auto owner = structure.parameters.find(parameter.bytes());
-          if (owner == zc::none ||
-              structure.nodes[ZC_ASSERT_NONNULL(owner).ordinal()].function != record.callee) {
-            return record.node.ordinal();
-          }
+          if (!structure.parameterReference(record.node, parameter)) return record.node.ordinal();
         }
       }
     }
     return zc::none;
   };
   ZC_IF_SOME(invalid, callUses(table.calls())) { return invalid; }
-  ZC_IF_SOME(invalid, callUses(table.indirectCalls())) { return invalid; }
   return callUses(table.receiverCalls());
 }
 

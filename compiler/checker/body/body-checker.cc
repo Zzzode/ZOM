@@ -208,6 +208,9 @@ BodyCheckingResult BodyCheckingContext::check() {
   if (auto result = checkStmt(syntaxTree.root()); !result.matched()) {
     return zc::mv(result).takeRejection();
   }
+  if (auto result = checkReturnPaths(); !result.matched()) {
+    return zc::mv(result).takeRejection();
+  }
   if (auto result = buildClosureCaptures(); !result.matched()) {
     return zc::mv(result).takeRejection();
   }

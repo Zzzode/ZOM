@@ -802,7 +802,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           }
         }
       }
-      if (isScalarLiteral(syntax.kind)) {
+      if (isScalarLiteral(syntax.kind) || scalar_literal::isUnitValueLiteral(syntax)) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Literal, node, key);
       } else if (syntax.kind == ast::SyntaxKind::ArrayLiteral ||
                  syntax.kind == ast::SyntaxKind::TupleLiteral ||
@@ -1024,7 +1024,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           production = BodyProductionKind::ArrayLiteral;
           break;
         case ast::SyntaxKind::TupleLiteral:
-          production = BodyProductionKind::TupleLiteral;
+          production = scalar_literal::isUnitValueLiteral(syntax)
+                           ? BodyProductionKind::ScalarLiteral
+                           : BodyProductionKind::TupleLiteral;
           break;
         case ast::SyntaxKind::BinaryExpr: {
           const auto operation =

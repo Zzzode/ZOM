@@ -125,11 +125,9 @@ struct MonoBodyRejection final {
 /// \brief Enforces residual-key absence, scalar carrier membership, and
 /// ownership triviality on one substituted instance body.
 ///
-/// Every type slot must be an admitted primitive (i32 or bool) that is not a
-/// Reference or RawPointer and must not mention one of the callee's generic
-/// parameter keys; the body must contain zero BorrowCreation, zero
-/// UnsafeScopeBoundary, and zero Deinitialize statements; every call edge must
-/// carry the no-activation effect.
+/// Parameters admit i32, i64, or bool. Other slots also admit Unit.
+/// Temp storage can be deinitialized as a whole place. Borrow creation,
+/// unsafe boundaries, and call receiver activation fail validation.
 ZC_NODISCARD zc::Maybe<MonoBodyRejection> validateInstanceBody(
     const mir::MirFunction& body, zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys,
     const type::SemanticTypeStore& semanticTypes) noexcept;
