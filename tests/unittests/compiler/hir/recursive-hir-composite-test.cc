@@ -5,7 +5,9 @@
 
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-graph.h"
+#include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
+#include "compiler/hir/hir-shape-internal.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 
 namespace zomlang::compiler::hir {
@@ -735,6 +737,122 @@ fn run(seed: i32) -> i32 {
     const auto rejected = detail::verifyHirClosureAuthority(malformed, checked, bound.definitions(),
                                                             signatures, types);
     ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == construction.ordinal());
+  }
+}
+
+ZC_TEST("HIR scalar closure shapes retain capture and copy provenance") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn directAlias() -> i32 {
+  let seed: i32 = 40;
+  let f = fn() -> i32 { return seed + 2; };
+  return f();
+}
+fn copiedCaptures() -> i32 {
+  let left: i32 = 20;
+  let right: i32 = 22;
+  let f = () -> i32 => left + right;
+  let g = f;
+  let h = g;
+  return h();
+}
+fn copiedLiteralArgument() -> i32 {
+  let seed: i32 = 40;
+  let f = fn(delta: i32) -> i32 { return seed + delta; };
+  let g = f;
+  return g(2);
+}
+fn directLiteralArgument() -> i32 {
+  let seed: i32 = 40;
+  let f = (delta: i32) -> i32 => seed + delta;
+  return f(2);
+}
+fn namedArgument(input: i32) -> i32 {
+  let seed: i32 = 40;
+  let f = (delta: i32) -> i32 => seed + delta;
+  let g = f;
+  return g(input);
+}
+fn independentCopies() -> i32 {
+  let seed: i32 = 42;
+  let f = fn() -> i32 { return seed; };
+  let g = f;
+  let h = f;
+  return h();
+}
+fn runtimeCapture(input: i32) -> i32 {
+  let seed: i32 = input;
+  let f = fn() -> i32 { return seed; };
+  let g = f;
+  return g();
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& tree = ZC_REQUIRE_NONNULL(identities.boundModule(module.module())).tree();
+  const auto& source = tree.node(tree.root());
+  const auto declarations = tree.list({source.payload.words[ast::kSourceFileStatementsFirstWord],
+                                       source.payload.words[ast::kSourceFileStatementsSizeWord]});
+
+  struct ExpectedShape final {
+    size_t captures;
+    size_t copies;
+    size_t arguments;
+    bool directAlias = false;
+  };
+  const ExpectedShape expectedShapes[] = {
+      {1, 0, 0, true}, {2, 2, 0}, {1, 1, 1}, {1, 0, 1}, {}, {}, {},
+  };
+  const auto expectations = zc::ArrayPtr<const ExpectedShape>(expectedShapes);
+  ZC_REQUIRE(declarations.size() == expectations.size());
+  for (size_t index = 0; index < declarations.size(); ++index) {
+    const auto declaration = ZC_REQUIRE_NONNULL(detail::statementItem(tree, declarations[index]));
+    const auto& function = tree.node(declaration);
+    ZC_REQUIRE(function.kind == ast::SyntaxKind::FunctionDecl);
+    const ast::NodeId body(function.payload.words[ast::kFunctionDeclBodyWord]);
+    const auto& block = tree.node(body);
+    const ast::NodeList statements{block.payload.words[ast::kBlockStmtStmtsFirstWord],
+                                   block.payload.words[ast::kBlockStmtStmtsSizeWord]};
+    const auto items = tree.list(statements);
+    const auto returned = ZC_REQUIRE_NONNULL(detail::statementItem(tree, items.back()));
+    const ast::NodeId call(tree.node(returned).payload.words[ast::kReturnStmtValueWord]);
+    const auto result = detail::closureCallReturnShape({tree, body, statements, returned, call});
+    const auto& expected = expectations[index];
+    if (expected.captures == 0) {
+      ZC_EXPECT(result == zc::none);
+      continue;
+    }
+
+    const auto& shape = ZC_REQUIRE_NONNULL(result);
+    ZC_EXPECT(shape.returnsCapturingClosureAliasCall == expected.directAlias);
+    ZC_EXPECT(shape.returnsCapturingClosureValueCall == !expected.directAlias);
+    ZC_EXPECT(shape.body == body);
+    ZC_EXPECT(shape.returnStatement == returned);
+    ZC_EXPECT(shape.value == call);
+    ZC_REQUIRE(shape.capturedLocals.size() == expected.captures);
+    ZC_REQUIRE(shape.closureValueCopies.size() == expected.copies);
+    ZC_REQUIRE(shape.closureValueCallArguments.size() == expected.arguments);
+    for (size_t capture = 0; capture < expected.captures; ++capture) {
+      ZC_EXPECT(shape.capturedLocals[capture].let ==
+                ZC_REQUIRE_NONNULL(detail::statementItem(tree, items[capture])));
+    }
+    ZC_EXPECT(shape.closureAliasLet ==
+              ZC_REQUIRE_NONNULL(detail::statementItem(tree, items[expected.captures])));
+    auto previousPattern = shape.closureAliasPattern;
+    for (size_t index = 0; index < expected.copies; ++index) {
+      const auto& copy = shape.closureValueCopies[index];
+      ZC_EXPECT(copy.let == ZC_REQUIRE_NONNULL(
+                                detail::statementItem(tree, items[expected.captures + index + 1])));
+      ZC_EXPECT(detail::matchesLocalReference(tree, previousPattern, copy.initializer));
+      previousPattern = copy.pattern;
+    }
+    const auto& words = tree.node(call).payload.words;
+    ZC_EXPECT(detail::matchesLocalReference(tree, previousPattern,
+                                            ast::NodeId(words[ast::kCallExpressionCalleeWord])));
+    const auto arguments = tree.list(
+        {words[ast::kCallExpressionArgsFirstWord], words[ast::kCallExpressionArgsSizeWord]});
+    ZC_EXPECT(shape.closureValueCallArguments.asPtr() == arguments);
   }
 }
 
