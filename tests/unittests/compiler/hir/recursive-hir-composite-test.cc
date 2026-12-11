@@ -738,6 +738,207 @@ fn run(seed: i32) -> i32 {
   }
 }
 
+ZC_TEST("HIR verifies frame-local closure environment transport and mutable places") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn run() -> i32 {
+  mut left: i32 = 2;
+  mut right: i32 = 4;
+  let first = fn(delta: i32) -> i32 { left += delta; return left; };
+  let second = fn(delta: i32) -> i32 { right += delta; return right; };
+  return first(1) + second(2);
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  auto authority = session.materializeCheckerIdentityAuthority();
+  const auto& identities = ZC_REQUIRE_NONNULL(authority);
+  const auto& bound = ZC_REQUIRE_NONNULL(identities.boundModule(module.module()));
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  ZC_REQUIRE(module.closureEnvironments().size() == 2);
+  ZC_REQUIRE(module.closureCalls().size() == 2);
+  const auto& first = module.closureEnvironments()[0];
+  const auto& second = module.closureEnvironments()[1];
+  ZC_REQUIRE(first.type == second.type);
+  ZC_REQUIRE(first.captures.size() == 1);
+  ZC_REQUIRE(module.expressions().size() != 0);
+  const auto& scalar = module.expressions()[0];
+  const auto& capture = first.captures[0];
+  ZC_REQUIRE(scalar.type == capture.type);
+  ZC_REQUIRE(capture.mode == checker::checked::CaptureMode::MutableReference);
+  const auto& firstCall = module.closureCalls()[0];
+  const auto& secondCall = module.closureCalls()[1];
+  ZC_REQUIRE(firstCall.environmentPointerType == secondCall.environmentPointerType);
+  zc::Maybe<const HirFunctionDeclaration&> caller;
+  for (const auto& function : module.functions()) {
+    if (function.parameters.empty()) caller = function;
+  }
+  const auto& source = ZC_REQUIRE_NONNULL(caller);
+  const auto span = source.sourceSpan;
+  const auto capturedId = ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(1));
+  const auto environmentId = ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(2));
+  const auto otherLocalId = ZC_REQUIRE_NONNULL(HirLocalId::fromOrdinal(3));
+
+  enum class Case {
+    DirectEnvironment,
+    StoredEnvironment,
+    EmptyEnvironment,
+    OutOfOrderCapture,
+    ImmutableCapture,
+    WrongEnvironmentPointer,
+    OutOfOrderArgument,
+    MissingEnvironmentLocal,
+    WrongClosureOrigin,
+    EscapingEnvironment,
+    MutableWrite,
+    ImmutableWrite,
+    OutOfOrderWrite,
+  };
+  for (const auto test :
+       {Case::DirectEnvironment, Case::StoredEnvironment, Case::EmptyEnvironment,
+        Case::OutOfOrderCapture, Case::ImmutableCapture, Case::WrongEnvironmentPointer,
+        Case::OutOfOrderArgument, Case::MissingEnvironmentLocal, Case::WrongClosureOrigin,
+        Case::EscapingEnvironment, Case::MutableWrite, Case::ImmutableWrite,
+        Case::OutOfOrderWrite}) {
+    detail::HirNodeBuilder candidate;
+    const auto function = candidate.allocateNode({});
+    const auto block = candidate.allocateNode({});
+    const auto captured = candidate.allocateNode({});
+    const auto initializer = candidate.allocateNode({});
+    zc::Vector<HirNodeId> statements;
+    statements.add(captured);
+    auto addScalar = [&](HirNodeId node) {
+      candidate.table.add(HirScalarLiteralExpression{node, scalar.type, scalar.value.clone(),
+                                                     HirValueCategory::Value, span});
+    };
+    auto addReference = [&](HirNodeId node, HirLocalId local, identity::SemanticTypeId type) {
+      candidate.table.add(
+          HirLocalReferenceExpression{node, local, type, HirValueCategory::Place, span});
+    };
+    const auto addLocal = [&](HirNodeId node, HirLocalId local, identity::SemanticTypeId type,
+                              HirNodeId value, bool mutating) {
+      candidate.table.add(HirLocalBinding{node, local, type, value, span, span, {}, mutating});
+    };
+    addScalar(initializer);
+    addLocal(captured, capturedId, scalar.type, initializer, test != Case::ImmutableCapture);
+
+    const bool direct = test == Case::DirectEnvironment;
+    const bool escaping = test == Case::EscapingEnvironment;
+    const auto environmentStorage = direct ? HirNodeId{} : candidate.allocateNode({});
+    auto environment = direct ? HirNodeId{} : candidate.allocateNode({});
+    auto capturePlace = direct ? HirNodeId{} : candidate.allocateNode({});
+    if (!direct) statements.add(environmentStorage);
+    const auto returned = candidate.allocateNode({});
+    const auto call = candidate.allocateNode({});
+    if (direct) {
+      environment = candidate.allocateNode({});
+      capturePlace = candidate.allocateNode({});
+    }
+    if (!direct) addLocal(environmentStorage, environmentId, first.type, environment, true);
+    addReference(capturePlace, capturedId, scalar.type);
+    const auto passedEnvironment = direct ? environment : candidate.allocateNode({});
+    if (!direct) {
+      const auto local = test == Case::MissingEnvironmentLocal ? otherLocalId : environmentId;
+      addReference(passedEnvironment, local, first.type);
+    }
+    const auto argument = candidate.allocateNode({});
+    addScalar(argument);
+
+    zc::Vector<HirClosureCapture> captures;
+    if (test != Case::EmptyEnvironment) {
+      const auto place = test == Case::OutOfOrderCapture ? captured : capturePlace;
+      captures.add(HirClosureCapture{place, capture.type, capture.fieldType, capture.mode});
+    }
+    candidate.table.add(HirClosureEnvironmentExpression{environment, first.closure, first.type,
+                                                        zc::mv(captures), span});
+
+    zc::Vector<HirDirectCallArgument> arguments;
+    const auto argumentExpression = test == Case::OutOfOrderArgument ? passedEnvironment : argument;
+    arguments.add(HirDirectCallArgument{scalar.type,
+                                        zc::none,
+                                        zc::none,
+                                        zc::none,
+                                        zc::none,
+                                        zc::none,
+                                        span,
+                                        {},
+                                        argumentExpression});
+    const auto callee = test == Case::WrongClosureOrigin ? second.closure : first.closure;
+    const auto pointer = test == Case::WrongEnvironmentPointer ? capture.fieldType
+                                                               : firstCall.environmentPointerType;
+    candidate.table.add(HirClosureCallExpression{call, callee, passedEnvironment, first.type,
+                                                 pointer, scalar.type, zc::mv(arguments), span,
+                                                 false});
+
+    HirNodeId write;
+    if (test == Case::MutableWrite || test == Case::ImmutableWrite ||
+        test == Case::OutOfOrderWrite) {
+      const auto destination = candidate.allocateNode({});
+      const auto initial = candidate.allocateNode({});
+      write = candidate.allocateNode({});
+      const auto place = candidate.allocateNode({});
+      const auto value = candidate.allocateNode({});
+      addLocal(destination, otherLocalId, scalar.type, initial, test != Case::ImmutableWrite);
+      addScalar(initial);
+      addReference(place, otherLocalId, scalar.type);
+      addScalar(value);
+      candidate.table.add(HirPlaceWriteStatement{
+          write, place, scalar.type, test == Case::OutOfOrderWrite ? place : value, span, span});
+      statements.add(destination);
+      statements.add(write);
+    }
+
+    auto returnedValue = call;
+    auto resultType = scalar.type;
+    if (escaping) {
+      statements.add(call);
+      returnedValue = candidate.allocateNode({});
+      resultType = first.type;
+      addReference(returnedValue, environmentId, resultType);
+    }
+    statements.add(returned);
+    candidate.table.add(HirReturnStatement{returned, resultType, returnedValue, span});
+    candidate.table.add(HirBlockStatement{block, zc::mv(statements), span});
+    candidate.table.add(HirFunctionDeclaration{function,
+                                               source.definition,
+                                               resultType,
+                                               {},
+                                               zc::none,
+                                               source.visibility.clone(),
+                                               source.linkage,
+                                               span,
+                                               block,
+                                               zc::none});
+
+    const auto rejected = detail::verifyHirStructure(candidate, module.sourceFiles(), bound.tree(),
+                                                     module.module(), identities, types);
+    switch (test) {
+      case Case::DirectEnvironment:
+      case Case::StoredEnvironment:
+      case Case::MutableWrite:
+        ZC_EXPECT(rejected == zc::none);
+        break;
+      case Case::EmptyEnvironment:
+      case Case::OutOfOrderCapture:
+      case Case::ImmutableCapture:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == environment.ordinal());
+        break;
+      case Case::WrongEnvironmentPointer:
+      case Case::OutOfOrderArgument:
+      case Case::MissingEnvironmentLocal:
+      case Case::WrongClosureOrigin:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == call.ordinal());
+        break;
+      case Case::EscapingEnvironment:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == returned.ordinal());
+        break;
+      case Case::ImmutableWrite:
+      case Case::OutOfOrderWrite:
+        ZC_EXPECT(ZC_REQUIRE_NONNULL(rejected) == write.ordinal());
+        break;
+    }
+  }
+}
+
 ZC_TEST("HIR keeps the checked destructor write for a moved closure field") {
   const mir::MirPipelineFixture fixture(R"zom(
 import core::marker::{Copy};
