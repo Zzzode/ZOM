@@ -125,7 +125,9 @@ CheckOutcome BodyCheckingContext::checkMatch(const BodyProductionSite& site, Typ
   if (profile == MatchFactProfile::BooleanSelect && type != boolType) {
     return BodyCheckingResult(attachRecoveryLedger(
         rejectMatchScrutineePatternMismatch(site, ZC_ASSERT_NONNULL(ordinal),
-                                            ZC_ASSERT_NONNULL(type), ZC_ASSERT_NONNULL(boolType)),
+                                            ZC_ASSERT_NONNULL(type),
+                                            checked::CheckerDisplayArgument(checked::TypeDisplayArg{
+                                                ZC_ASSERT_NONNULL(boolType), {}})),
         input, factStoreBrands));
   }
   zc::Vector<ast::NodeId> unguarded;
@@ -243,10 +245,13 @@ CheckOutcome BodyCheckingContext::checkPattern(ast::NodeId node, identity::Seman
   const auto& syntax = syntaxTree.node(node);
   const auto& words = syntax.payload.words;
   checked::PatternConstructor constructor(checked::WildcardPattern{});
-  const auto mismatch = [&](identity::SemanticTypeId other) -> CheckOutcome {
-    return BodyCheckingResult(
-        attachRecoveryLedger(rejectMatchScrutineePatternMismatch(site, ownerOrdinal, type, other),
-                             input, factStoreBrands));
+  const auto rejectMismatch = [&](checked::CheckerDisplayArgument&& pattern) -> CheckOutcome {
+    return BodyCheckingResult(attachRecoveryLedger(
+        rejectMatchScrutineePatternMismatch(site, ownerOrdinal, type, zc::mv(pattern)), input,
+        factStoreBrands));
+  };
+  const auto mismatch = [&](identity::SemanticTypeId other) {
+    return rejectMismatch(checked::CheckerDisplayArgument(checked::TypeDisplayArg{other, {}}));
   };
   switch (syntax.kind) {
     case ast::SyntaxKind::IdentifierPattern:
@@ -310,11 +315,15 @@ CheckOutcome BodyCheckingContext::checkPattern(ast::NodeId node, identity::Seman
       const ast::NodeList elements{words[ast::kTuplePatternPatsFirstWord],
                                    words[ast::kTuplePatternPatsSizeWord]};
       const auto data = lookupTypeData(input, type);
-      if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<type::semantic::TupleTypeData>()) {
-        return mismatch(type);
+      if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<type::semantic::TupleTypeData>() ||
+          ZC_ASSERT_NONNULL(data).get<type::semantic::TupleTypeData>().elements.size() !=
+              elements.size) {
+        zc::Vector<checked::PatternConstructor> patterns;
+        patterns.add(checked::PatternConstructor(checked::TuplePattern{elements.size}));
+        return rejectMismatch(
+            checked::CheckerDisplayArgument(checked::PatternsDisplayArg{zc::mv(patterns)}));
       }
       const auto& tuple = ZC_ASSERT_NONNULL(data).get<type::semantic::TupleTypeData>();
-      if (tuple.elements.size() != elements.size) return mismatch(type);
       const auto children = syntaxTree.list(elements);
       for (size_t index = 0; index < children.size(); ++index) {
         if (auto result =
@@ -385,11 +394,13 @@ CheckOutcome BodyCheckingContext::checkStructPattern(const BodyProductionSite& s
                               : zc::none;
   if (definition == zc::none || ZC_ASSERT_NONNULL(definition).record().name() != name ||
       ZC_ASSERT_NONNULL(definition).record().kind() != identity::DefinitionKind::Struct) {
-    const auto patternType =
-        probeSourceType(input.boundModule, input.identities, input.semanticTypes, path,
-                        &input.importedSignatures, &input.signatureFacts);
+    auto writtenName = identity::DeclaredDefinitionName::fromSource(name);
+    if (writtenName == zc::none) return rejectUnsupported(site);
     return BodyCheckingResult(attachRecoveryLedger(
-        rejectMatchScrutineePatternMismatch(site, ownerOrdinal, type, patternType.orDefault(type)),
+        rejectMatchScrutineePatternMismatch(
+            site, ownerOrdinal, type,
+            checked::CheckerDisplayArgument(
+                checked::DeclaredDefinitionNameDisplayArg{zc::mv(ZC_ASSERT_NONNULL(writtenName))})),
         input, factStoreBrands));
   }
 
