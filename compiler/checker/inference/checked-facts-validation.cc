@@ -912,8 +912,11 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::InvalidDynUpcast:
     case DiagID::ErrorPropagateOutsideRaises:
     case DiagID::ArrayElementTypeMismatch:
-    case DiagID::MatchScrutineePatternMismatch:
       return argumentKinds(arguments, Kind::Type, Kind::Type);
+    case DiagID::MatchScrutineePatternMismatch:
+      return argumentKinds(arguments, Kind::Type, Kind::Type) ||
+             argumentKinds(arguments, Kind::Type, Kind::DeclaredDefinitionName) ||
+             argumentKinds(arguments, Kind::Type, Kind::Patterns);
     case DiagID::CannotUnifyTypes:
       return argumentKinds(arguments, Kind::Type, Kind::Type, Kind::ConstraintContext);
     case DiagID::ErrorUnwrapNonUnion:

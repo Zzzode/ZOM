@@ -177,19 +177,15 @@ checked::CheckedFactsSourceRejected rejectInvalidDynUpcast(const BodyProductionS
   return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
 }
 
-// ZOM4133: a match scrutinee type does not match the pattern type. Both
-// display arguments are types, matching the checked-facts projector contract
-// (Type, Type).
+// ZOM4133 carries the scrutinee type and the type or shape of the pattern.
 checked::CheckedFactsSourceRejected rejectMatchScrutineePatternMismatch(
     const BodyProductionSite& site, uint32_t ownerPreorder, identity::SemanticTypeId scrutineeType,
-    identity::SemanticTypeId patternType) {
+    checked::CheckerDisplayArgument&& pattern) {
   zc::Maybe<identity::SemanticIdentifier> noScrutineeAlias;
-  zc::Maybe<identity::SemanticIdentifier> noPatternAlias;
   zc::Vector<checked::CheckerDisplayArgument> arguments;
   arguments.add(checked::CheckerDisplayArgument(
       checked::TypeDisplayArg{scrutineeType, zc::mv(noScrutineeAlias)}));
-  arguments.add(checked::CheckerDisplayArgument(
-      checked::TypeDisplayArg{patternType, zc::mv(noPatternAlias)}));
+  arguments.add(zc::mv(pattern));
   zc::Vector<checked::CheckerNoteRef> notes;
   zc::Maybe<checked::TypeErrorId> noRecovery;
   zc::Vector<checked::CheckerFailureRef> failures;

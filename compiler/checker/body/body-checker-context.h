@@ -1191,12 +1191,10 @@ checked::CheckedFactsSourceRejected rejectInvalidDynUpcast(const BodyProductionS
                                                            identity::SemanticTypeId source,
                                                            identity::SemanticTypeId target);
 
-// ZOM4133: a match scrutinee type does not match the pattern type. Both
-// display arguments are types, matching the checked-facts projector contract
-// (Type, Type).
+// ZOM4133 carries the scrutinee type and the type or shape of the pattern.
 checked::CheckedFactsSourceRejected rejectMatchScrutineePatternMismatch(
     const BodyProductionSite& site, uint32_t ownerPreorder, identity::SemanticTypeId scrutineeType,
-    identity::SemanticTypeId patternType);
+    checked::CheckerDisplayArgument&& pattern);
 
 // ZOM4036: a call supplies a different number of arguments than the resolved
 // callee declares. Both display arguments are plain counts, matching the

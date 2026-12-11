@@ -11,7 +11,8 @@ namespace {
 
 using diagnostics::DiagID;
 
-void expectSurfaceRejection(zc::StringPtr source, DiagID diagnostic, size_t count = 1) {
+void expectSurfaceRejection(zc::StringPtr source, DiagID diagnostic, size_t count = 1,
+                            zc::ArrayPtr<const zc::StringPtr> expectedArguments = {}) {
   mir::MirPipelineProbe probe(source);
   ZC_REQUIRE(probe.parsed());
   ZC_REQUIRE(probe.bound());
@@ -21,6 +22,14 @@ void expectSurfaceRejection(zc::StringPtr source, DiagID diagnostic, size_t coun
   ZC_EXPECT(probe.mirModuleCount() == 0);
   ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostic));
   ZC_EXPECT(probe.diagnosticCount(diagnostic) == count);
+  if (expectedArguments.size() == 0) return;
+  const auto diagnostics = ZC_REQUIRE_NONNULL(probe.diagnostics()).authoritative().diagnostics();
+  ZC_REQUIRE(diagnostics.size() == 1);
+  const auto actual = diagnostics[0].arguments();
+  ZC_REQUIRE(actual.size() == expectedArguments.size());
+  for (size_t index = 0; index < actual.size(); ++index) {
+    ZC_EXPECT(actual[index] == expectedArguments[index]);
+  }
 }
 
 ZC_TEST("Guarded nested patterns leave their constructors uncovered") {
@@ -193,6 +202,148 @@ fn classify(input: Choice<i32>) -> i32 {
   ZC_REQUIRE(payload[0].children.size() == 2);
   ZC_EXPECT(payload[0].children[0].type == match.type);
   ZC_EXPECT(payload[1].type == match.type);
+}
+
+ZC_TEST("Struct matching diagnoses its nominal type and each selected field") {
+  const zc::StringPtr expected[] = {"app::Actual"_zc, "Other"_zc};
+  expectSurfaceRejection(R"zom(
+struct Actual { value: i32 }
+struct Other { value: i32 }
+fn choose(value: Actual) -> i32 {
+  return match (value) {
+    when Other { value } => value;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch, 1, zc::arrayPtr(expected));
+
+  expectSurfaceRejection(R"zom(
+struct Pair { value: i32 }
+fn choose(value: Pair) -> i32 {
+  return match (value) {
+    when Pair { value: first, value: second } => first + second;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::DuplicateStructField);
+
+  expectSurfaceRejection(R"zom(
+struct Pair { value: i32 }
+fn choose(value: Pair) -> i32 {
+  return match (value) {
+    when Pair { missing: _ } => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::UnknownStructField);
+
+  expectSurfaceRejection(R"zom(
+struct Input { ready: bool }
+fn choose(value: Input) -> i32 {
+  return match (value) {
+    when Input { ready: 1 } => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch);
+}
+
+ZC_TEST("Struct rest bindings fail closed before publishing pattern facts") {
+  expectSurfaceRejection(R"zom(
+struct Pair { first: i32, second: i32 }
+fn choose(value: Pair) -> i32 {
+  return match (value) {
+    when Pair { first, ...rest } => first;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Nested constructor diagnostics reach the mismatched enum and tuple payload") {
+  expectSurfaceRejection(R"zom(
+enum Input { Reading(bool), Missing }
+fn choose(value: Input) -> i32 {
+  return match (value) {
+    when Input::Reading(1) => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch);
+
+  expectSurfaceRejection(R"zom(
+fn choose(value: (bool, i32)) -> i32 {
+  return match (value) {
+    when (1, other) => other;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch);
+}
+
+ZC_TEST("For-in requires a fixed array and a binding of its element type") {
+  const zc::StringPtr expected[] = {"i32"_zc, "(..arity=2)"_zc};
+  expectSurfaceRejection(R"zom(
+fn choose(values: [i32; 2]) -> i32 {
+  for (let (left, right) in values) { return left + right; }
+  return 0;
+}
+)zom"_zc,
+                         DiagID::MatchScrutineePatternMismatch, 1, zc::arrayPtr(expected));
+
+  expectSurfaceRejection(R"zom(
+fn choose(values: [i32]) -> i32 {
+  for (let value in values) { return value; }
+  return 0;
+}
+)zom"_zc,
+                         DiagID::FunctionBodySemanticsUnavailable);
+}
+
+ZC_TEST("Signed patterns diagnose narrowed and default integer range errors") {
+  expectSurfaceRejection(R"zom(
+fn choose(value: i16) -> i32 {
+  return match (value) {
+    when -32769 => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::BodyLiteralOutOfRange);
+
+  expectSurfaceRejection(R"zom(
+fn choose(value: i64) -> i32 {
+  return match (value) {
+    when -9223372036854775809 => 1;
+    default => 0;
+  };
+}
+)zom"_zc,
+                         DiagID::BodyLiteralOutOfRange);
+}
+
+ZC_TEST("A repeated third boolean arm retains each general match arm") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn choose(flag: bool) -> i32 {
+  return match (flag) {
+    when true => 1;
+    when false => 2;
+    when true => 3;
+  };
+}
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.matchExpressions().size() == 1);
+  const auto& match = module.matchExpressions()[0];
+  ZC_REQUIRE(match.arms.size() == 3);
+  ZC_EXPECT(!match.defaultArm.isValid());
 }
 
 ZC_TEST("Structured control flow preserves each compound assignment operation") {
