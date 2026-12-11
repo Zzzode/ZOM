@@ -8,6 +8,7 @@ set(MIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/mir-fn-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-calls.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-places.cc
 )
 

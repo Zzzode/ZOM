@@ -77,6 +77,94 @@ const Statement& operation(const Function& function, StatementKind kind) {
   ZC_FAIL_REQUIRE("missing lowered statement");
 }
 
+ZC_TEST("Tuple fields retain their order and carriers across a function boundary") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn pair(value: i32) -> (bool, i32) { return (true, value); }
+fn entry() -> i32 {
+  let value = pair(23);
+  return value.1;
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& pair = sourceFunction(fixture, module, "pair"_zc);
+  const auto fields = module.aggregateTypes().fields(pair.returnCarrier());
+  ZC_REQUIRE(fields.size() == 2);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit1));
+  ZC_EXPECT(fields[1].type == integer(IntegerBitWidth::Bit32));
+  zc::Vector<uint32_t> inserted;
+  for (const auto& block : pair.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::InsertField) inserted.add(statement.fieldIndex());
+    }
+  }
+  ZC_REQUIRE(inserted.size() == 2);
+  ZC_EXPECT(inserted[0] == 0);
+  ZC_EXPECT(inserted[1] == 1);
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  ZC_EXPECT(operation(entry, StatementKind::ExtractField).fieldIndex() == 1);
+}
+
+ZC_TEST("A runtime enum stores its discriminant and each dynamic payload field") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Sample { Empty, Pair(i32, bool) }
+fn wrap(value: i32, flag: bool) -> Sample { return Sample::Pair(value, flag); }
+fn empty() -> Sample { return Sample::Empty; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& wrap = sourceFunction(fixture, module, "wrap"_zc);
+  const auto fields = module.aggregateTypes().fields(wrap.returnCarrier());
+  ZC_REQUIRE(fields.size() == 3);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[2].type == integer(IntegerBitWidth::Bit1));
+  bool tag = false;
+  bool first = false;
+  bool second = false;
+  for (const auto& block : wrap.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::InsertField) continue;
+      const auto& operand = statement.storedValue();
+      if (statement.fieldIndex() == 0) {
+        tag = operand.isConstant() && operand.constantValue().bits() == 1;
+      } else if (statement.fieldIndex() == 1) {
+        first = !operand.isConstant();
+      } else if (statement.fieldIndex() == 2) {
+        second = !operand.isConstant();
+      }
+    }
+  }
+  ZC_EXPECT(tag);
+  ZC_EXPECT(first);
+  ZC_EXPECT(second);
+  const auto& empty = sourceFunction(fixture, module, "empty"_zc);
+  ZC_EXPECT(empty.returnCarrier() == wrap.returnCarrier());
+  const auto& emptyTag = operation(empty, StatementKind::InsertField);
+  ZC_EXPECT(emptyTag.fieldIndex() == 0);
+  ZC_REQUIRE(emptyTag.storedValue().isConstant());
+  ZC_EXPECT(emptyTag.storedValue().constantValue().bits() == 0);
+}
+
+ZC_TEST("A returned named function keeps its symbol and can be called through its carrier") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn twice(value: i32) -> i32 { return value * 2; }
+fn pick() -> fn(i32) -> i32 { return twice; }
+fn entry() -> i32 { return (pick())(21); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& pick = sourceFunction(fixture, module, "pick"_zc);
+  const auto& twice = sourceFunction(fixture, module, "twice"_zc);
+  const auto& address = operation(pick, StatementKind::FunctionSymbolAddr);
+  ZC_REQUIRE(address.functionSymbolOrdinal() != 0);
+  ZC_REQUIRE(address.functionSymbolOrdinal() <= module.functions().size());
+  ZC_EXPECT(module.functions()[address.functionSymbolOrdinal() - 1].owner() == twice.owner());
+  ZC_EXPECT(pick.returnCarrier() == ValueType::pointer(0));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto& call = ending(entry, TerminatorKind::IndirectCall);
+  ZC_REQUIRE(call.indirectParameterCarriers().size() == 1);
+  ZC_EXPECT(call.indirectParameterCarriers()[0] == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(call.indirectReturnCarrier() == integer(IntegerBitWidth::Bit32));
+}
+
 ZC_TEST("MIR to LIR uses declaration order for nominal fields and preserves projected reads") {
   const mir::MirPipelineFixture fixture(R"zom(
 struct Point { x: i32, y: i32, }

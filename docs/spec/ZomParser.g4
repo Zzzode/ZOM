@@ -1690,6 +1690,7 @@ callExpr
     | callExpr LT typeArgList genericClose LPAREN expressionList? RPAREN
       (RAISES typeExpr)?                                                                  # exprGenericCall
     | callExpr OPTIONAL_CHAIN LPAREN expressionList? RPAREN (RAISES typeExpr)?             # exprOptionalCall
+    | callExpr {_input.LT(1).getText().matches("\\.[0-9]+")}? DECIMAL_LITERAL                 # exprTupleProjection
     | callExpr PERIOD declaredDefinitionName                                              # exprMember
     | callExpr colonColon declaredDefinitionName                                          # exprQualifiedMember
     | callExpr OPTIONAL_CHAIN declaredDefinitionName                                      # exprOptionalMember

@@ -77,6 +77,19 @@ CheckOutcome BodyCheckingContext::checkChildren(ast::NodeId node, TypeHint expec
       // The call owns method selection and argument diagnostics. Check the
       // receiver now and publish the callee's member fact after selection.
       result = checkChildren(child);
+    } else if (syntax.kind == ast::SyntaxKind::TupleLiteral && expectedType != zc::none) {
+      const auto data = lookupTypeData(input, ZC_ASSERT_NONNULL(expectedType));
+      TypeHint hint;
+      if (data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::TupleTypeData>()) {
+        const ast::NodeList elements{syntax.payload.words[ast::kTupleLiteralElemsFirstWord],
+                                     syntax.payload.words[ast::kTupleLiteralElemsSizeWord]};
+        const auto& types = ZC_ASSERT_NONNULL(data).get<type::semantic::TupleTypeData>().elements;
+        const auto nodes = syntaxTree.list(elements);
+        for (size_t index = 0; index < nodes.size() && index < types.size(); ++index) {
+          if (nodes[index] == child) hint = types[index];
+        }
+      }
+      result = checkExpr(child, hint);
     } else if (syntax.kind == ast::SyntaxKind::ConditionalExpr &&
                child != ast::NodeId(syntax.payload.words[ast::kConditionalExprCondWord])) {
       result = checkExpr(child, expectedType);

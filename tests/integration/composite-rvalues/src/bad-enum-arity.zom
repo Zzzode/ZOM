@@ -1,0 +1,4 @@
+enum Event { Pair(i32, i32) }
+fn entry() -> Event {
+  return Event::Pair(1);
+}

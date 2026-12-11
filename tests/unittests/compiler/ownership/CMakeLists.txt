@@ -3,6 +3,9 @@ add_ztest_unit_test(
   LIBRARIES driver)
 add_ztest_unit_test(facts-ownership-budget-test facts/ownership-budget-test.cc LIBRARIES ownership)
 add_ztest_unit_test(facts-ownership-capture-test facts/ownership-capture-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  facts-ownership-composite-test facts/ownership-composite-test.cc
+  LIBRARIES driver)
 add_ztest_unit_test(facts-ownership-escape-test facts/ownership-escape-test.cc LIBRARIES ownership)
 add_ztest_unit_test(
   facts-ownership-facts-oracle-test facts/ownership-facts-oracle-test.cc

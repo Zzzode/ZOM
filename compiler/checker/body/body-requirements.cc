@@ -7,6 +7,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/ast/tuple-projection.h"
 #include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/checker/body/body-checker-context.h"
@@ -579,54 +580,17 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       if (tree.contains(discriminant)) { mark(discriminant, EnumDiscriminant); }
     }
   });
-  // Collect callee MemberExpression nodes of enum tuple-variant construction
-  // calls (`Result::Ok(41)`). The constructor callee is a type-namespace
-  // reference resolved by the binder, not a value reference; the body checker
-  // must not classify it as an EnumVariantValue production site or require
-  // Literal/Member/Place facts for it. The CallExpression itself is classified
-  // as EnumVariantConstruction and carries only a NodeType requirement. A unit
-  // variant is a value, not a callable, so only TupleVariant definitions admit
-  // the construction shape and a call on a unit variant keeps its existing
-  // ConcreteMethodCall rejection.
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
-    if (syntax.kind != ast::SyntaxKind::CallExpression) return;
-    const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
-    if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
-      return;
-    }
-    const auto& member = tree.node(callee);
-    if (static_cast<ast::MemberAccessKind>(
-            member.payload.words[ast::kMemberExpressionAccessWord]) !=
-        ast::MemberAccessKind::Qualified) {
-      return;
-    }
-    const ast::NodeId object(member.payload.words[ast::kMemberExpressionObjectWord]);
-    if (!tree.contains(object) || tree.node(object).kind != ast::SyntaxKind::IdentExpr) { return; }
-    const auto baseDefinition = resolvedDefinition(boundModule.bindings(), object);
-    if (baseDefinition == zc::none) return;
-    const auto enumDefId = ZC_ASSERT_NONNULL(baseDefinition);
-    bool baseIsEnum = false;
-    for (const auto& definition : boundModule.definitions().definitions()) {
-      if (definition.definition == enumDefId) {
-        baseIsEnum = definition.record.kind() == identity::DefinitionKind::Enum;
-        break;
+  // A payload constructor publishes an aggregate, not a dispatch site.
+  if (buildInput.signatureFacts != nullptr) {
+    ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+      if (syntax.kind == ast::SyntaxKind::CallExpression &&
+          enumPayloadConstructor(boundModule, buildInput.identities,
+                                 buildInput.signatureFacts->signatures(),
+                                 buildInput.importedSignatures, node) != zc::none) {
+        mark(ast::NodeId(syntax.payload.words[ast::kCallExpressionCalleeWord]), ConstructionCallee);
       }
-    }
-    if (!baseIsEnum) return;
-    const auto propertyName =
-        tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
-    for (const auto& definition : boundModule.definitions().definitions()) {
-      if (definition.record.kind() != identity::DefinitionKind::EnumVariant ||
-          definition.record.name() != propertyName) {
-        continue;
-      }
-      if (tree.contains(definition.node) &&
-          tree.node(definition.node).kind == ast::SyntaxKind::TupleVariant) {
-        mark(callee, ConstructionCallee);
-      }
-      break;
-    }
-  });
+    });
+  }
   // Collect for-in collection nodes: an ArrayLiteral that is the collection
   // of a ForInStatement has no declared type and needs no NodeType fact; the
   // for-in binding's type is resolved from the first element's NodeType fact.
@@ -721,6 +685,11 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
       checked::CheckedNodeKey bindingKey{static_cast<uint32_t>(syntax.kind), ordinal,
                                          ZC_ASSERT_NONNULL(span).clone()};
       addNodeRequirement(nodeRequirements, CheckedFactGroup::NodeType, node, bindingKey);
+      return;
+    }
+    // A positional selector is syntax metadata, so it has no value facts.
+    if (syntax.kind == ast::SyntaxKind::IntLiteral &&
+        ast::tupleProjectionIndex(tree, tree.parentOf(node)) == node) {
       return;
     }
     const bool bodyNode = (isExpression(syntax.kind) || isPattern(syntax.kind) ||
@@ -945,6 +914,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
           }
         }
+      } else if (ast::tupleProjectionIndex(tree, node)) {
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
       } else if (syntax.kind == ast::SyntaxKind::IndexExpression) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Call, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
@@ -1057,7 +1028,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           break;
         }
         case ast::SyntaxKind::IndexExpression:
-          production = BodyProductionKind::ReadIndex;
+          production = ast::tupleProjectionIndex(tree, node) ? BodyProductionKind::TupleProjection
+                                                             : BodyProductionKind::ReadIndex;
           break;
         case ast::SyntaxKind::StructLiteralExpr:
           production = BodyProductionKind::StructLiteral;

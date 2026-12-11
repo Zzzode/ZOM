@@ -1,0 +1,26 @@
+enum Event { Empty, Pair(i32, i32) }
+
+fn appendDigit(trace: &mut i32, digit: i32) -> i32 {
+  *trace = *trace * 10 + digit;
+  return *trace;
+}
+
+fn makeEvent(trace: &mut i32) -> Event {
+  return Event::Pair(appendDigit(&mut *trace, 2), appendDigit(&mut *trace, 7));
+}
+
+fn discardEvent(trace: &mut i32) {
+  Event::Pair(appendDigit(&mut *trace, 2), appendDigit(&mut *trace, 7));
+}
+
+fn emptyEvent() -> Event { return Event::Empty; }
+
+fn entry() -> i32 {
+  mut trace: i32 = 0;
+  mut discarded: i32 = 0;
+  let empty = emptyEvent();
+  let event = makeEvent(&mut trace);
+  discardEvent(&mut discarded);
+  if (trace == discarded) { return trace; }
+  return 1;
+}

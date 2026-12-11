@@ -16,6 +16,7 @@
 
 #include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/init-internal.h"
@@ -176,20 +177,20 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
     for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
       const auto& statement = block.statements[ordinal];
       if (statement.kind() != mir::MirStatementKind::Assign) continue;
-      const auto rvalueKind = statement.assignmentValue().value.kind();
+      const auto& rvalue = statement.assignmentValue().value;
+      const auto rvalueKind = rvalue.kind();
       if (rvalueKind != mir::MirRvalueKind::Use &&
           rvalueKind != mir::MirRvalueKind::NominalAggregate &&
+          rvalueKind != mir::MirRvalueKind::TupleAggregate &&
           rvalueKind != mir::MirRvalueKind::Comparison &&
           rvalueKind != mir::MirRvalueKind::Arithmetic &&
           rvalueKind != mir::MirRvalueKind::FunctionAddress) {
         continue;
       }
       ++expectedPlans;
-      const bool hasTwoOperands = rvalueKind == mir::MirRvalueKind::Comparison ||
-                                  rvalueKind == mir::MirRvalueKind::Arithmetic;
       const MirEventKey initialization{
           MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)},
-          hasTwoOperands ? 3u : 2u};
+          aggregate_detail::assignmentCommitOrdinal(rvalue)};
       if (!hasInitializationPlan(overlay, initialization,
                                  statement.assignmentValue().destination)) {
         return false;
@@ -792,6 +793,10 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
                 return zc::none;
             } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
               if (!appendOperand(rvalue.extractFieldValue().source, 0)) return zc::none;
+            } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
+              if (!aggregate_detail::visitAggregateOperands(rvalue, appendOperand)) {
+                return zc::none;
+              }
             } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
               if (!appendSourceFailure(
                       builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
@@ -806,11 +811,7 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
                 const auto parent =
                     mir::MirPlace(assignment.destination.local(), assignment.destination.rootType(),
                                   zc::mv(address), projection.inputType());
-                const uint32_t destinationOrdinal =
-                    rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
-                            rvalue.kind() == mir::MirRvalueKind::Comparison
-                        ? 3
-                        : 2;
+                const auto destinationOrdinal = aggregate_detail::assignmentCommitOrdinal(rvalue);
                 if (!appendSourceFailure(
                         builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
                         ZC_ASSERT_NONNULL(facts), point, parent, statement.sourceSpan(),

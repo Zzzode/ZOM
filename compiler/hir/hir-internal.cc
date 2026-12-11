@@ -553,15 +553,6 @@ bool isEnumConstructionCall(const ast::Tree& tree, ast::NodeId node) {
   return tree.contains(object) && tree.node(object).kind == ast::SyntaxKind::IdentExpr;
 }
 
-zc::Vector<ast::NodeId> enumConstructionInitializerNodes(const ast::Tree& tree) {
-  zc::Vector<ast::NodeId> nodes;
-  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
-    if (syntax.kind != ast::SyntaxKind::CallExpression) return;
-    if (isEnumConstructionCall(tree, node)) { nodes.add(node); }
-  });
-  return nodes;
-}
-
 // Returns the innermost executable definition whose AST subtree contains
 // `node`, or none. Innermost is the definition with the deepest owner chain
 // (nested function declarations nest their ranges), mirroring the body

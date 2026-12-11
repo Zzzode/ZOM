@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/init-internal.h"
 
@@ -240,6 +241,14 @@ bool applyRvalue(const mir::MirFunction& function, const MovePathFunction& paths
     // A code pointer reads no owner local; only the destination becomes
     // initialized through the assign event.
     return true;
+  }
+  if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
+    return aggregate_detail::visitAggregateOperands(
+        rvalue, [&](const mir::MirOperand& operand, uint32_t ordinal) {
+          MirEventKey source = event;
+          source.operandOrdinal += ordinal;
+          return applyOperand(function, paths, operand, zc::mv(source), states);
+        });
   }
   const auto& aggregate = rvalue.nominalAggregateValue();
   if (!aggregate.definition.isValid() || !aggregate.type.isValid()) return false;

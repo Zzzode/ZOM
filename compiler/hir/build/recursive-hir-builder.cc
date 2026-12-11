@@ -142,9 +142,10 @@ identity::SemanticTypeId HirBuildContext::RecursiveBodyBuilder::primitive(Primit
   return result.get<type::SemanticTypeInterned>().id;
 }
 
-bool HirBuildContext::RecursiveBodyBuilder::isStruct(identity::DefId definition) const {
+bool HirBuildContext::RecursiveBodyBuilder::hasDefinitionKind(identity::DefId definition,
+                                                              identity::DefinitionKind kind) const {
   ZC_IF_SOME(authority, context.registries.definition(definition)) {
-    return authority.record().kind() == identity::DefinitionKind::Struct;
+    return authority.record().kind() == kind;
   }
   return false;
 }
@@ -160,7 +161,23 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
   }
   if (data.is<type::semantic::NominalTypeData>()) {
     const auto& nominal = data.get<type::semantic::NominalTypeData>();
-    return nominal.arguments.empty() && isStruct(nominal.definition);
+    return nominal.arguments.empty() &&
+           (hasDefinitionKind(nominal.definition, identity::DefinitionKind::Struct) ||
+            hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum));
+  }
+  if (data.is<type::semantic::TupleTypeData>()) {
+    for (const auto element : data.get<type::semantic::TupleTypeData>().elements) {
+      if (!supportsValueType(element)) return false;
+    }
+    return true;
+  }
+  if (data.is<type::semantic::FunctionTypeData>()) {
+    const auto& function = data.get<type::semantic::FunctionTypeData>();
+    if (function.raises != zc::none || !supportsValueType(function.success)) return false;
+    for (const auto parameter : function.parameters) {
+      if (!supportsValueType(parameter)) return false;
+    }
+    return true;
   }
   if (data.is<type::semantic::FixedArrayTypeData>()) {
     return supportsValueType(data.get<type::semantic::FixedArrayTypeData>().element);

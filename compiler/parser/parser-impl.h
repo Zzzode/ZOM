@@ -464,8 +464,6 @@ struct Parser::Impl {
   ast::NodeList parseFunctionTypeParameters(ParserSyntaxFactory& builder, size_t start,
                                             size_t end) const;
 
-  ast::NodeId parseTupleTypeRange(ParserSyntaxFactory& builder, size_t start, size_t end) const;
-
   ast::NodeId parseTupleTypeTail(ParserSyntaxFactory& builder, size_t start, size_t end,
                                  ast::NodeId first, TokenCursor cursor) const;
 

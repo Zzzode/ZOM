@@ -218,6 +218,8 @@ MirRvalue::MirRvalue(MirUseRvalue&& value) noexcept : value(zc::mv(value)) {}
 
 MirRvalue::MirRvalue(MirNominalAggregateRvalue&& value) noexcept : value(zc::mv(value)) {}
 
+MirRvalue::MirRvalue(MirTupleAggregateRvalue&& value) noexcept : value(zc::mv(value)) {}
+
 MirRvalue::MirRvalue(MirComparisonRvalue&& value) noexcept : value(zc::mv(value)) {}
 
 MirRvalue::MirRvalue(MirArithmeticRvalue&& value) noexcept : value(zc::mv(value)) {}
@@ -239,6 +241,11 @@ MirRvalue MirRvalue::use(MirOperand&& operand) noexcept {
 MirRvalue MirRvalue::nominalAggregate(identity::DefId definition, identity::SemanticTypeId type,
                                       zc::Vector<MirNominalAggregateElement>&& elements) noexcept {
   return MirRvalue(MirNominalAggregateRvalue{definition, type, zc::mv(elements)});
+}
+
+MirRvalue MirRvalue::tupleAggregate(identity::SemanticTypeId type,
+                                    zc::Vector<MirOperand>&& elements) noexcept {
+  return MirRvalue(MirTupleAggregateRvalue{type, zc::mv(elements)});
 }
 
 MirRvalue MirRvalue::comparison(MirComparisonOperator op, MirOperand&& left, MirOperand&& right,
@@ -311,6 +318,12 @@ MirRvalue MirRvalue::clone() const {
     const auto& address = value.get<MirFunctionAddressRvalue>();
     return MirRvalue::functionAddress(address.function, address.resultType);
   }
+  if (value.is<MirTupleAggregateRvalue>()) {
+    const auto& tuple = value.get<MirTupleAggregateRvalue>();
+    zc::Vector<MirOperand> elements;
+    for (const auto& element : tuple.elements) { elements.add(element.clone()); }
+    return tupleAggregate(tuple.type, zc::mv(elements));
+  }
   const auto& aggregate = value.get<MirNominalAggregateRvalue>();
   zc::Vector<MirNominalAggregateElement> elements;
   for (const auto& element : aggregate.elements) {
@@ -328,6 +341,7 @@ MirRvalueKind MirRvalue::kind() const noexcept {
   if (value.is<MirExtractFieldRvalue>()) return MirRvalueKind::ExtractField;
   if (value.is<MirDiscriminantRvalue>()) return MirRvalueKind::Discriminant;
   if (value.is<MirFunctionAddressRvalue>()) return MirRvalueKind::FunctionAddress;
+  if (value.is<MirTupleAggregateRvalue>()) return MirRvalueKind::TupleAggregate;
   return MirRvalueKind::NominalAggregate;
 }
 
@@ -335,6 +349,10 @@ const MirUseRvalue& MirRvalue::useValue() const { return value.get<MirUseRvalue>
 
 const MirNominalAggregateRvalue& MirRvalue::nominalAggregateValue() const {
   return value.get<MirNominalAggregateRvalue>();
+}
+
+const MirTupleAggregateRvalue& MirRvalue::tupleAggregateValue() const {
+  return value.get<MirTupleAggregateRvalue>();
 }
 
 const MirComparisonRvalue& MirRvalue::comparisonValue() const {

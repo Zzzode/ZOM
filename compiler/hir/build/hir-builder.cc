@@ -653,15 +653,7 @@ HirFactCollection HirBuildContext::collect() {
       return rejectDynErase(entry.key, entry.value.sourceSpan);
     }
   }
-  // Enum tuple-variant construction calls (`Result::Ok(41)`) produce no
-  // coercion fact; their dead-erase seeds are identified directly from the
-  // AST. A construction whose binding is never read is filtered before MIR;
-  // a live construction lowers to a nominal aggregate.
-  for (const auto node : enumConstructionInitializerNodes(bound.tree())) {
-    if (isDeadErasedInitializer(bound.tree(), bound.definitions(), node)) {
-      deadEraseInitializers.add(node);
-    }
-  }
+  const auto compositeBodyOwners = collectCompositeBodyOwners();
   // Call arguments and aggregate fields carry embedded erasure adjustments.
   for (const auto& callEntry : facts.calls().entries()) {
     for (const auto& argument : callEntry.value.invocation.arguments) {
@@ -998,7 +990,6 @@ HirFactCollection HirBuildContext::collect() {
         if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
         continue;
       }
-      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
       const auto collectRecursive = [&] {
         FunctionReturnShape sourceBody;
         sourceBody.body = ast::NodeId(
@@ -1007,6 +998,12 @@ HirFactCollection HirBuildContext::collect() {
         return collectRecursiveBody(
             {definition, sourceBody, signaturePtr, ordinal, rootSlot, isMethod});
       };
+      if (compositeBodyOwners.contains(definition.definition)) {
+        auto collected = collectRecursive();
+        if (collected.is<HirBuildResult>()) return zc::mv(collected).get<HirBuildResult>();
+        continue;
+      }
+      auto bodyShape = functionReturnShape(tree, tree.node(definition.node));
       // An inherent member has no module-scope signature root (its root
       // authorization belongs to the enclosing nominal), so only an ordinary
       // function requires one.

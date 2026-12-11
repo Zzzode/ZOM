@@ -195,15 +195,39 @@ bool FunctionBuilder::receiverCall(const hir::HirReceiverCallExpression& call,
 bool FunctionBuilder::indirectCall(const hir::HirIndirectCallExpression& call,
                                    MirPlace destination) {
   auto callee = operand(call.function);
-  zc::Vector<MirOperand> arguments;
   if (callee == zc::none) return !fallsThrough;
-  if (!appendArguments(arguments, call.arguments)) return false;
+  return codePointerCall(zc::mv(ZC_ASSERT_NONNULL(callee)), call.arguments, zc::mv(destination),
+                         call.sourceSpan);
+}
+
+bool FunctionBuilder::functionValueCall(const hir::HirFunctionValueCallExpression& call,
+                                        MirPlace destination) {
+  auto callee = operand(call.function, call.functionType);
+  if (callee == zc::none) return !fallsThrough;
+  for (const auto& argument : call.arguments) {
+    ZC_IF_SOME(expression, argument.expression) {
+      if (hasEvaluationEffects(expression)) {
+        callee = capture(zc::mv(ZC_ASSERT_NONNULL(callee)), call.functionType, span(call.function));
+        if (callee == zc::none) return false;
+        break;
+      }
+    }
+  }
+  return codePointerCall(zc::mv(ZC_ASSERT_NONNULL(callee)), call.arguments.asPtr(),
+                         zc::mv(destination), call.sourceSpan);
+}
+
+bool FunctionBuilder::codePointerCall(
+    MirOperand callee, zc::ArrayPtr<const hir::HirDirectCallArgument> sourceArguments,
+    MirPlace destination, CompactSpan source) {
+  zc::Vector<MirOperand> arguments;
+  if (!appendArguments(arguments, sourceArguments)) return false;
   if (!fallsThrough) return true;
-  prepareRepeatedDestination(destination, call.sourceSpan);
+  prepareRepeatedDestination(destination, source);
   const auto next = ctx.reserveBlock(scope);
-  ctx.terminateBlock(MirTerminator::codePointerCall(
-      zc::mv(ZC_ASSERT_NONNULL(callee)), zc::mv(arguments), MirCallEffect::noActivation(),
-      zc::mv(destination), next, zc::none, call.sourceSpan));
+  ctx.terminateBlock(MirTerminator::codePointerCall(zc::mv(callee), zc::mv(arguments),
+                                                    MirCallEffect::noActivation(),
+                                                    zc::mv(destination), next, zc::none, source));
   ctx.selectBlock(next);
   return true;
 }

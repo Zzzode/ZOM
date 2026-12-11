@@ -45,6 +45,7 @@ struct DynMethodTarget final {
   identity::DefId interface;
   identity::DefId method;
 };
+struct IndirectTarget final {};
 struct PrimitiveTarget final {
   PrimitiveOperation operation;
 };
@@ -58,6 +59,7 @@ public:
   explicit DispatchTarget(WitnessMethodTarget value) noexcept : value(value) {}
   explicit DispatchTarget(DynMethodTarget value) noexcept : value(value) {}
   explicit DispatchTarget(PrimitiveTarget value) noexcept : value(value) {}
+  explicit DispatchTarget(IndirectTarget value) noexcept : value(value) {}
   DispatchTarget(DispatchTarget&&) noexcept = default;
   DispatchTarget& operator=(DispatchTarget&&) noexcept = default;
   ZC_DISALLOW_COPY(DispatchTarget);
@@ -66,7 +68,7 @@ public:
 
 private:
   zc::OneOf<DirectTarget, ConcreteMethodTarget, ImplMethodTarget, WitnessMethodTarget,
-            DynMethodTarget, PrimitiveTarget>
+            DynMethodTarget, PrimitiveTarget, IndirectTarget>
       value;
 };
 

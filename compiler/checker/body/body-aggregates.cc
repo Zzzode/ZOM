@@ -442,29 +442,6 @@ CheckOutcome BodyCheckingContext::checkArrayLiteral(const BodyProductionSite& si
       zc::none, site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Aggregate)));
 }
 
-CheckOutcome BodyCheckingContext::checkTupleLiteral(const BodyProductionSite& site,
-                                                    TypeHint& producedType) {
-  auto built = buildTupleLiteral(input, site.node, nodeTypes.asPtr());
-  if (built == zc::none) {
-    ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
-      return zc::mv(drained);
-    }
-    return BodyCheckingResult(rejectInvariant(
-        signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-        zc::none, site.node, site.key.sourceSpan.clone(), factPath(CheckedFactGroup::Aggregate)));
-  }
-  ZC_IF_SOME(value, built) {
-    producedType = value.type;
-    aggregates.add(checked::AggregateFactMap::Entry{
-        site.node,
-        checked::CheckedAggregateFact{site.node, checked::AggregateKind(checked::TupleAggregate{}),
-                                      value.type, zc::mv(value.elements),
-                                      site.key.sourceSpan.clone()},
-        zc::Array<uint8_t>()});
-  }
-  return {};
-}
-
 CheckOutcome BodyCheckingContext::checkEnumVariantValue(const BodyProductionSite& site,
                                                         TypeHint& producedType) {
   // A qualified enum variant access `Enum::Variant`. The variant must be

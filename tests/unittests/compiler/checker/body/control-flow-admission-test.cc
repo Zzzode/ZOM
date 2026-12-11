@@ -152,9 +152,11 @@ ZC_TEST("Discarded expression statements require an admitted call target and arg
   const mir::MirPipelineFixture sharedReference(
       "fn consume(x: &i32) {} fn exercise(value: i32) { consume(&value); }"_zc);
   ZC_EXPECT(sharedReference.builtMir().functions().size() == 2);
+  const mir::MirPipelineFixture callback("fn exercise(fun: fn() -> i32) { fun(); }"_zc);
+  ZC_EXPECT(callback.builtMir().functions().size() == 1);
   expectSurfaceRejection("fn consume() {} fn exercise() { let f = fn() { consume(); }; }"_zc,
                          effect);
-  expectSurfaceRejection("fn exercise(fun: fn() -> i32) { fun(); }"_zc, effect);
+  expectSurfaceRejection("enum Choice { Empty } fn exercise() { Choice::Empty(); }"_zc, effect);
   expectSurfaceRejection("fn consume<T>(value: T) {} fn exercise() { consume(1); }"_zc, effect);
 }
 

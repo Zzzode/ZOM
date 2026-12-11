@@ -1,0 +1,4 @@
+fn entry() -> i32 {
+  let pair = (1, true);
+  return pair.2;
+}

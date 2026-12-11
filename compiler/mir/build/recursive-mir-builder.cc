@@ -541,6 +541,12 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::UnsafeBlock: {
       auto value = operand(node, type);
       if (value == zc::none) return !fallsThrough;
+      const auto& source = ZC_ASSERT_NONNULL(value);
+      if (source.kind() != MirOperandKind::Constant && source.place().projections().size() == 0 &&
+          destination.projections().size() == 0 &&
+          closureCarriers.contains(source.place().local().ordinal())) {
+        closureCarriers.insert(destination.local().ordinal());
+      }
       assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(value))), initialization,
              span);
       return true;
@@ -601,6 +607,15 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::Aggregate:
       return aggregate(ZC_ASSERT_NONNULL(module.aggregates(node)), zc::mv(destination),
                        initialization, span);
+    case HirNodeKind::TupleAggregate:
+      return tupleAggregate(ZC_ASSERT_NONNULL(module.tupleAggregates(node)), zc::mv(destination),
+                            initialization, span);
+    case HirNodeKind::TupleProjection:
+      return tupleProjection(ZC_ASSERT_NONNULL(module.tupleProjections(node)), zc::mv(destination),
+                             initialization, span);
+    case HirNodeKind::EnumConstruction:
+      return enumConstruction(ZC_ASSERT_NONNULL(module.enumConstructions(node)),
+                              zc::mv(destination), initialization, span);
     case HirNodeKind::DynUpcastExpression: {
       const auto& upcast = ZC_ASSERT_NONNULL(module.dynUpcasts(node));
       if (upcast.type != type) return unsupported(span);
@@ -653,11 +668,19 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     }
     case HirNodeKind::ClosureAddress: {
       const auto& value = ZC_ASSERT_NONNULL(module.closureAddresses(node));
+      closureCarriers.insert(destination.local().ordinal());
       assign(zc::mv(destination), MirRvalue::functionAddress(value.closure, value.functionType),
              initialization, span);
       return true;
     }
+    case HirNodeKind::FunctionAddress: {
+      const auto& value = ZC_ASSERT_NONNULL(module.functionAddresses(node));
+      assign(zc::mv(destination), MirRvalue::functionAddress(value.function, value.functionType),
+             initialization, span);
+      return true;
+    }
     case HirNodeKind::DirectCall:
+    case HirNodeKind::FunctionValueCall:
     case HirNodeKind::ReceiverCall: {
       if (initialization == MirInitializationKind::Overwrite ||
           destination.projections().size() != 0) {
@@ -673,6 +696,9 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
         return true;
       }
       ZC_IF_SOME(call, module.calls(node)) { return directCall(call, zc::mv(destination)); }
+      ZC_IF_SOME(call, module.functionValueCalls(node)) {
+        return functionValueCall(call, zc::mv(destination));
+      }
       return receiverCall(ZC_ASSERT_NONNULL(module.receiverCalls(node)), zc::mv(destination));
     }
     case HirNodeKind::IndirectCall:

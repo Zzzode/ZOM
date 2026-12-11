@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/ast/tuple-projection.h"
 #include "compiler/checker/facts/dispatch-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
@@ -54,8 +55,19 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
   const auto kind = tree.node(source).kind;
   const auto type = nodeType(source);
   if (kind == SyntaxKind::IndexExpression) {
+    if (ast::tupleProjectionIndex(tree, source)) return tupleProjection(source, type);
     ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
     return {};
+  }
+  if (kind == SyntaxKind::IdentExpr &&
+      hirType<type::semantic::FunctionTypeData>(context.checkedTypes, type) != zc::none &&
+      resolvedDefinition(bindingsMetadata, source) != zc::none) {
+    return functionAddress(source, type);
+  }
+  if (kind == SyntaxKind::MemberExpression) {
+    const auto access = static_cast<ast::MemberAccessKind>(
+        tree.node(source).payload.words[ast::kMemberExpressionAccessWord]);
+    if (access == ast::MemberAccessKind::Qualified) return enumValue(source, type);
   }
   if (kind == SyntaxKind::IdentExpr || kind == SyntaxKind::ThisExpr ||
       kind == SyntaxKind::MemberExpression) {
@@ -73,6 +85,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
     case SyntaxKind::StructLiteralExpr:
     case SyntaxKind::ArrayLiteral:
       return aggregate(source, type);
+    case SyntaxKind::TupleLiteral:
+      return tupleAggregate(source, type);
     case SyntaxKind::CallExpression:
       return call(source, type);
     case SyntaxKind::ScopeExpression:
@@ -220,7 +234,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::aggregate(ast::NodeId source,
   }
   if (!kind.is<checker::checked::NominalAggregate>()) return {};
   const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
-  if (!isStruct(definition)) return {};
+  if (!hasDefinitionKind(definition, identity::DefinitionKind::Struct)) return {};
 
   const auto node = output.allocNode(source);
   zc::Vector<HirEvaluatedAggregateElement> elements;
@@ -273,6 +287,7 @@ bool HirBuildContext::RecursiveBodyBuilder::appendArguments(
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
                                                       identity::SemanticTypeId type) {
+  if (checked.aggregates().entryFor(source) != zc::none) return enumConstruction(source, type);
   const auto typed = checked.calls().entryFor(source);
   const auto dispatched = dispatch(source);
   if (typed == zc::none || dispatched == zc::none || !supportsValueType(type) ||
@@ -283,6 +298,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   const auto& plan = ZC_ASSERT_NONNULL(dispatched);
   const auto& selected = invocation.selected.variant();
   const auto& target = plan.target.variant();
+  if (target.is<checker::dispatch::IndirectTarget>() &&
+      selected.is<checker::checked::IndirectCallable>()) {
+    return functionValueCall(source, invocation, plan);
+  }
   const auto node = output.allocNode(source);
   zc::Vector<HirDirectCallArgument> arguments;
 

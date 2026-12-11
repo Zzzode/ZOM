@@ -1,0 +1,44 @@
+[package]
+name = "composite_rvalues"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "nested_tuples"
+path = "src/nested-tuples.zom"
+
+[[bin]]
+name = "runtime_enum"
+path = "src/runtime-enum.zom"
+
+[[bin]]
+name = "enum_evaluation_order"
+path = "src/enum-evaluation-order.zom"
+
+[[bin]]
+name = "function_values"
+path = "src/function-values.zom"
+
+[[bin]]
+name = "combined"
+path = "src/combined.zom"
+
+[[bin]]
+name = "bad_tuple_index"
+path = "src/bad-tuple-index.zom"
+
+[[bin]]
+name = "bad_enum_arity"
+path = "src/bad-enum-arity.zom"
+
+[[bin]]
+name = "bad_enum_type"
+path = "src/bad-enum-type.zom"
+
+[[bin]]
+name = "bad_callable_arity"
+path = "src/bad-callable-arity.zom"
+
+[[bin]]
+name = "bad_callable_type"
+path = "src/bad-callable-type.zom"

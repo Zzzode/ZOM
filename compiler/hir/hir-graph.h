@@ -8,10 +8,28 @@
 #include <cstdint>
 
 #include "compiler/hir/hir-module.h"
+#include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::hir::detail {
 
 struct HirNodeBuilder;
+class HirNodeTable;
+
+template <typename Data>
+zc::Maybe<const Data&> hirType(const type::SemanticTypeStore& types,
+                               identity::SemanticTypeId type) {
+  const auto lookup = types.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.template is<Data>()) return zc::none;
+  return data.template get<Data>();
+}
+
+bool functionValueMatches(const type::semantic::FunctionTypeData& type,
+                          const checker::signature::CallableSignature& signature);
+
+bool supportsFunctionValueResult(const type::SemanticTypeStore& types,
+                                 identity::SemanticTypeId type);
 
 struct HirIndirection final {
   identity::SemanticTypeId pointee;
@@ -67,19 +85,25 @@ enum HirPool : uint64_t {
   DereferenceWrite = poolBit(HirNodeKind::DereferenceWrite),
   FieldProjection = poolBit(HirNodeKind::FieldProjection),
   IndexProjection = poolBit(HirNodeKind::IndexProjection),
+  TupleAggregate = poolBit(HirNodeKind::TupleAggregate),
+  TupleProjection = poolBit(HirNodeKind::TupleProjection),
+  EnumConstruction = poolBit(HirNodeKind::EnumConstruction),
+  FunctionAddress = poolBit(HirNodeKind::FunctionAddress),
+  FunctionValueCall = poolBit(HirNodeKind::FunctionValueCall),
 };
 
 constexpr uint64_t kExpression =
     Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference |
     ParameterReborrow | LocalBorrow | Call | ClosureAddress | IndirectCall | ReceiverCall |
     TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression | LocalIndex |
-    DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection;
+    DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection | TupleAggregate |
+    TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection;
-constexpr uint64_t kStatement = Block | Return | Local | LocalWrite | ParameterWrite |
-                                RawPointerWrite | Call | IndirectCall | ReceiverCall | UnsafeBlock |
-                                Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
-                                UnsafeStatement | DereferenceWrite;
+constexpr uint64_t kStatement =
+    Block | Return | Local | LocalWrite | ParameterWrite | RawPointerWrite | Call | IndirectCall |
+    ReceiverCall | UnsafeBlock | Loop | ConditionalWrite | ScopeStatement | If | LoopJump |
+    UnsafeStatement | DereferenceWrite | EnumConstruction | FunctionValueCall;
 
 enum class HirEdgeType : uint8_t { Any, Bool, I64, IntegerIndex, TaskHandle };
 
@@ -113,5 +137,10 @@ zc::Maybe<uint32_t> verifyHirStructure(const HirNodeBuilder& builder,
                                        identity::ModuleId module,
                                        const checker::CheckerIdentityAuthority& identities,
                                        const type::SemanticTypeStore& types);
+
+zc::Maybe<uint32_t> verifyHirCompositeSignatures(
+    const HirNodeTable& table, zc::ArrayPtr<const checker::signature::SemanticSignature> local,
+    zc::ArrayPtr<const checker::signature::SemanticSignature> visible,
+    const type::SemanticTypeStore& types);
 
 }  // namespace zomlang::compiler::hir::detail

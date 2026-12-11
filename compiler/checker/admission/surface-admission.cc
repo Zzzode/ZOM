@@ -16,6 +16,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/ast/tuple-projection.h"
 #include "compiler/checker/operator-kind.h"
 
 namespace zomlang::compiler::ownership {
@@ -138,6 +139,42 @@ bool insideCallableBody(const ast::Tree& tree, ast::NodeId node) {
   return false;
 }
 
+bool isLocalPayloadConstructor(const checker::CheckerBoundModuleView& boundModule,
+                               ast::NodeId receiver, ast::IdentId property) {
+  const auto& tree = boundModule.tree();
+  if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) {
+    return false;
+  }
+  for (const auto& resolution : boundModule.bindings().nodeBindings()) {
+    if (resolution.node != receiver || !resolution.value.is<binder::BoundNameResolution>()) {
+      continue;
+    }
+    const auto& target =
+        resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
+    if (!target.is<binder::DefinitionBindingTarget>()) return false;
+    const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
+    for (const auto& candidate : boundModule.definitions().definitions()) {
+      if (candidate.definition != definition) continue;
+      const auto& declaration = tree.node(candidate.node);
+      if (declaration.kind != ast::SyntaxKind::EnumDeclaration) return false;
+      const ast::NodeId variants(declaration.payload.words[ast::kEnumDeclarationVariantsIdWord]);
+      if (!tree.contains(variants)) return false;
+      const auto& list = tree.node(variants);
+      const ast::NodeList entries{list.payload.words[ast::kEnumVariantListVariantsFirstWord],
+                                  list.payload.words[ast::kEnumVariantListVariantsSizeWord]};
+      for (const auto variant : tree.list(entries)) {
+        const auto& syntax = tree.node(variant);
+        if (syntax.kind == ast::SyntaxKind::TupleVariant &&
+            ast::IdentId(syntax.payload.words[ast::kTupleVariantNameWord]) == property) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
                              ast::NodeId callId) {
   const auto& tree = boundModule.tree();
@@ -150,12 +187,21 @@ bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
                                 call.payload.words[ast::kCallExpressionArgsSizeWord]};
   if (!tree.contains(arguments)) return false;
   const auto& syntax = tree.node(callee);
+  if (syntax.kind == ast::SyntaxKind::CallExpression || ast::tupleProjectionIndex(tree, callee) ||
+      syntax.kind == ast::SyntaxKind::ConditionalExpr) {
+    return insideCallableBody(tree, callId);
+  }
   if (syntax.kind == ast::SyntaxKind::MemberExpression) {
     const ast::NodeId receiver(syntax.payload.words[ast::kMemberExpressionObjectWord]);
-    return static_cast<ast::MemberAccessKind>(
-               syntax.payload.words[ast::kMemberExpressionAccessWord]) ==
-               ast::MemberAccessKind::Dot &&
-           tree.contains(receiver) &&
+    const auto access =
+        static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]);
+    if (access == ast::MemberAccessKind::Qualified) {
+      return insideCallableBody(tree, callId) &&
+             isLocalPayloadConstructor(
+                 boundModule, receiver,
+                 ast::IdentId(syntax.payload.words[ast::kMemberExpressionPropertyWord]));
+    }
+    return access == ast::MemberAccessKind::Dot && tree.contains(receiver) &&
            (tree.node(receiver).kind == ast::SyntaxKind::IdentExpr ||
             tree.node(receiver).kind == ast::SyntaxKind::ThisExpr);
   }
@@ -166,6 +212,10 @@ bool isAdmittedDiscardedCall(const checker::CheckerBoundModuleView& boundModule,
     }
     const auto& target =
         resolution.value.get<binder::BoundNameResolution>().canonicalTarget.value();
+    if (target.is<binder::OwnerLocalBindingTarget>() ||
+        target.is<binder::CallableParameterBindingTarget>()) {
+      return true;
+    }
     if (!target.is<binder::DefinitionBindingTarget>()) continue;
     const auto definition = target.get<binder::DefinitionBindingTarget>().definition;
     for (const auto& candidate : boundModule.definitions().definitions()) {

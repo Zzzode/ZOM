@@ -1,0 +1,4 @@
+enum Event { Value(i32) }
+fn entry() -> Event {
+  return Event::Value(false);
+}

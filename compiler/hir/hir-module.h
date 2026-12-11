@@ -173,6 +173,36 @@ struct HirNominalAggregateExpression final {
   zc::Vector<HirEvaluatedAggregateElement> evaluatedElements{};
 };
 
+/// \brief One structural tuple whose elements are evaluated in source order.
+struct HirTupleAggregateExpression final {
+  HirNodeId node;
+  identity::SemanticTypeId type;
+  zc::Vector<HirNodeId> elements;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief An element of an evaluated tuple value.
+struct HirTupleProjectionExpression final {
+  HirNodeId node;
+  HirNodeId object;
+  uint32_t index;
+  identity::SemanticTypeId tupleType;
+  identity::SemanticTypeId type;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A variant tag and its payload initializers in source order.
+struct HirEnumConstructionExpression final {
+  HirNodeId node;
+  identity::DefId definition;
+  identity::DefId variant;
+  identity::SemanticTypeId type;
+  zc::Vector<HirEvaluatedAggregateElement> elements;
+  identity::SemanticTypeId tagType;
+  checker::checked::CanonicalConstValue tag;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One function-owned local binding with a layer-local identity.
 struct HirLocalBinding final {
   HirNodeId node;
@@ -416,6 +446,24 @@ struct HirIndirectCallExpression final {
   HirNodeId node;
   HirNodeId function;
   identity::DefId callee;
+  identity::SemanticTypeId resultType;
+  zc::Vector<HirDirectCallArgument> arguments;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief The address of a named function with a structural function type.
+struct HirFunctionAddressExpression final {
+  HirNodeId node;
+  identity::DefId function;
+  identity::SemanticTypeId functionType;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief A call through a function value evaluated before the arguments.
+struct HirFunctionValueCallExpression final {
+  HirNodeId node;
+  HirNodeId function;
+  identity::SemanticTypeId functionType;
   identity::SemanticTypeId resultType;
   zc::Vector<HirDirectCallArgument> arguments;
   ir::CompactSpan sourceSpan;

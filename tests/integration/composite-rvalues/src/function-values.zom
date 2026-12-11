@@ -1,0 +1,19 @@
+fn increment(value: i32) -> i32 { return value + 1; }
+fn triple(value: i32) -> i32 { return value * 3; }
+
+fn select(tripling: bool) -> fn(i32) -> i32 {
+  if (tripling) { return triple; }
+  return increment;
+}
+
+fn apply(operation: fn(i32) -> i32, value: i32) -> i32 {
+  return operation(value);
+}
+
+fn entry() -> i32 {
+  let local = increment;
+  let first = apply(local, 11);
+  let selected = select(true);
+  let second = selected(8);
+  return first + second + (select(false))(5);
+}

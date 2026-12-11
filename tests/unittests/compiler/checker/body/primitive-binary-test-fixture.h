@@ -150,8 +150,9 @@ public:
       importedSignatures = zc::mv(moduleImportedViews[index]);
     }
 
-    auto inventoryResult =
-        BodyFactRequirementInventoryBuilder::build({boundModule(), identities, semanticTypes()});
+    auto inventoryResult = BodyFactRequirementInventoryBuilder::build(
+        {boundModule(), identities, semanticTypes(), &verifiedSignatureFacts(),
+         &importedSignatureView()});
     ZC_REQUIRE(inventoryResult.is<VerifiedBodyFactRequirementInventory>());
     bodyRequirements = zc::mv(inventoryResult).get<VerifiedBodyFactRequirementInventory>();
   }

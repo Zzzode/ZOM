@@ -14,6 +14,7 @@
 
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/mir/mir-unsafe-scopes.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/overlay/overlay-internal.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/hash.h"
@@ -159,6 +160,11 @@ bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
     case mir::MirRvalueKind::NominalAggregate:
       for (const auto& element : rvalue.nominalAggregateValue().elements) {
         if (operandHasRawPointerDereference(element.operand, semanticTypes)) return true;
+      }
+      return false;
+    case mir::MirRvalueKind::TupleAggregate:
+      for (const auto& element : rvalue.tupleAggregateValue().elements) {
+        if (operandHasRawPointerDereference(element, semanticTypes)) return true;
       }
       return false;
     case mir::MirRvalueKind::Comparison:
@@ -455,6 +461,12 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
               if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
             } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
               if (!emitOperand(rvalue.extractFieldValue().source)) return zc::none;
+            } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
+              if (!aggregate_detail::visitAggregateOperands(
+                      rvalue, [&](const mir::MirOperand& operand, uint32_t) {
+                        return emitOperand(operand);
+                      }))
+                return zc::none;
             } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
               zc::Vector<EventRole> operandRoles;
               operandRoles.add(EventRole::OperandRead);
@@ -484,6 +496,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 nextOrdinal};
             if (rvalue.kind() == mir::MirRvalueKind::Use ||
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
+                rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {

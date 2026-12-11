@@ -8,10 +8,12 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-borrows.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-call-resolution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-calls.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-diagnostics.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential-erasure.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-expressions.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-function-values.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-requirements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
@@ -28,6 +30,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/coherence-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/cross-module-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/dispatch-facts.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/dispatch-facts-revision.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/nominal-substitution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc
