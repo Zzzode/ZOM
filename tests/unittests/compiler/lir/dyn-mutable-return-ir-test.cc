@@ -403,6 +403,46 @@ fn replace(first: First, replacement: Second) {
   ZC_EXPECT(replacement.tables.size() == 1);
 }
 
+ZC_TEST("Dyn writes preserve discarded inherent calls with Unit and value results") {
+  const MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct First {
+  tag: i32,
+  fn touch(this) -> () {}
+  fn amount(this) -> i32 { return 21; }
+}
+struct Second { tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return 17; } }
+impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
+fn replace(first: First, replacement: Second) {
+  let other = First { tag: 13 };
+  mut drawn: dyn Drawable = first;
+  other.touch();
+  other.amount();
+  drawn = replacement;
+}
+)zom"_zc);
+  const auto hir = fixture.sessionRef().getVerifiedHirModules();
+  ZC_REQUIRE(hir.size() == 1);
+  ZC_REQUIRE(hir[0].receiverCalls().size() == 2);
+  ZC_REQUIRE(hir[0].discards().size() == 1);
+  ZC_EXPECT(hir[0].discards()[0].value == hir[0].receiverCalls()[1].node);
+
+  const auto& built = builtFunction(fixture, "replace"_zc);
+  const auto counts = erasures(built);
+  ZC_EXPECT(counts.initializations == 1 && counts.overwrites == 1);
+  const auto module = lowerVerified(fixture);
+  const auto& function = loweredFunction(module, built);
+  const auto& firstCall = terminator(function, TerminatorKind::Call);
+  const auto& secondCall = targetBlock(function, firstCall.callNormalTarget()).terminator();
+  ZC_REQUIRE(secondCall.kind() == TerminatorKind::Call);
+  const auto& completed = targetBlock(function, secondCall.callNormalTarget());
+  ZC_EXPECT(completed.terminator().kind() == TerminatorKind::ReturnVoid);
+  ErasureSlots replacement;
+  collectErasureSlots(replacement, completed);
+  ZC_EXPECT(replacement.tables.size() == 1);
+}
+
 ZC_TEST("Mutable existential writes handle closed generic, associated, and marker constraints") {
   const MirPipelineFixture fixture(R"zom(
 interface Producer<T> { type Item; fn produce(this, item: T) -> T; }

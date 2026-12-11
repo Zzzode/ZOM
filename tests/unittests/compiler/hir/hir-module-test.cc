@@ -6507,6 +6507,25 @@ ZC_TEST("HIR pipeline lowers a forced-unwrap call return with one argument") {
   ZC_EXPECT(module.returns()[1].value == call.node);
 }
 
+ZC_TEST("HIR error unwrap forwards its caller parameter") {
+  HirPipelineFixture fixture(
+      "fn fetch(value: i32) -> i32 raises str { return value; }\n"
+      "fn entry(value: i32) -> i32 raises bool { return fetch(value)!!; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 2);
+  const auto& fetch = module.functions()[0];
+  const auto& entry = module.functions()[1];
+  ZC_REQUIRE(entry.parameters.size() == 1);
+  ZC_REQUIRE(module.calls().size() == 1);
+  const auto& call = module.calls()[0];
+  ZC_EXPECT(call.callee == fetch.definition);
+  ZC_REQUIRE(call.arguments.size() == 1);
+  ZC_EXPECT(call.arguments[0].value == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(call.arguments[0].parameter) == entry.parameters[0].key);
+  ZC_EXPECT(entry.returnsErrorUnwrapCall);
+  ZC_EXPECT(armReturn(module, entry.body).value == call.node);
+}
+
 ZC_TEST("HIR pipeline lowers a for-loop accumulator body") {
   HirPipelineFixture fixture(
       "fn entry() -> i32 {\n"
@@ -7137,8 +7156,8 @@ ZC_TEST("HIR pipeline drains a generic method call on an instantiated nominal") 
   ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
 }
 
-ZC_TEST("HIR task spawn and join retain argument carriers and handle locals") {
-  constexpr auto taskCore = R"zom(
+driver::CoreSourceInput taskHirCoreSource() {
+  constexpr auto source = R"zom(
 module task;
 import marker::{Copy};
 
@@ -7154,6 +7173,11 @@ fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;
 #[zom::intrinsic(role = task_join)]
 fn __zom_task_join(handle: i64) -> i64;
 )zom"_zc;
+  return driver::CoreSourceInput{zc::heapString("core.task"_zc), zc::heapString("core/task.zom"_zc),
+                                 zc::heapArray<zc::byte>(source.asBytes())};
+}
+
+ZC_TEST("HIR task spawn and join retain argument carriers and handle locals") {
   HirPipelineFixture fixture(
       R"zom(
 import core::task::{Task};
@@ -7173,6 +7197,14 @@ fn parameterized(seed: i64) -> i64 {
   return result;
 }
 
+fn wrapped() -> i64 {
+  {
+    let work = spawn compute(21);
+    let result = work.join();
+    return result;
+  }
+}
+
 class Runner {
   public fn run() -> i64 {
     let work = spawn compute(21);
@@ -7181,11 +7213,10 @@ class Runner {
   }
 }
 )zom"_zc,
-      driver::CoreSourceInput{zc::heapString("core.task"_zc), zc::heapString("core/task.zom"_zc),
-                              zc::heapArray<zc::byte>(taskCore.asBytes())});
+      taskHirCoreSource());
   const auto& module = fixture.hirModule();
-  ZC_REQUIRE(module.taskSpawns().size() == 3);
-  ZC_REQUIRE(module.taskJoins().size() == 3);
+  ZC_REQUIRE(module.taskSpawns().size() == 4);
+  ZC_REQUIRE(module.taskJoins().size() == 4);
   const auto dumped = module.dump();
   const auto& dump = ZC_REQUIRE_NONNULL(dumped);
   const auto entry = module.taskSpawns()[0].entryCallee;
@@ -7200,13 +7231,89 @@ class Runner {
     ZC_EXPECT(dump.contains(zc::str("task-spawn h"_zc, spawn.node.ordinal(), " callee="_zc)));
     ZC_EXPECT(dump.contains(zc::str(" arg=h"_zc, spawn.argument.ordinal(), " result="_zc)));
   }
-  ZC_EXPECT(literalArguments == 1);
+  ZC_EXPECT(literalArguments == 2);
   ZC_EXPECT(localArguments == 1);
   ZC_EXPECT(parameterArguments == 1);
   for (const auto& join : module.taskJoins()) {
     ZC_EXPECT(module.localReferences(join.handle) != zc::none);
     ZC_EXPECT(dump.contains(zc::str("task-join h"_zc, join.node.ordinal(), " callee="_zc)));
     ZC_EXPECT(dump.contains(zc::str(" handle=h"_zc, join.handle.ordinal(), " result="_zc)));
+  }
+}
+
+ZC_TEST("HIR fails closed when task statements do not preserve the handle and answer chain") {
+  constexpr auto prefix = R"zom(
+import core::task::{Task};
+fn compute(x: i64) -> i64 { return x + x; }
+)zom"_zc;
+  constexpr zc::StringPtr bodies[] = {
+      R"zom(fn run() -> i64 {
+  let first = spawn compute(21);
+  let firstAnswer = first.join();
+  let second = spawn compute(22);
+  let secondAnswer = second.join();
+  return secondAnswer;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  let handle = spawn compute(21);
+  handle.join();
+  return 41;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  let handle = spawn compute(21);
+  let answer = handle.join();
+  return 41;
+})zom"_zc,
+      R"zom(fn run() {
+  let handle = spawn compute(21);
+  let answer = handle.join();
+  1;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  let handle = spawn compute(21);
+  let answer = handle.join();
+  let copy = answer;
+  return copy;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  compute(2);
+  let handle = spawn compute(21);
+  let answer = handle.join();
+  return answer;
+})zom"_zc,
+      R"zom(fn run(seed: i64) -> i64 {
+  let data = seed;
+  let handle = spawn compute(data);
+  let answer = handle.join();
+  return answer;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  let unused: i64 = 21;
+  let handle = spawn compute(21);
+  let answer = handle.join();
+  return answer;
+})zom"_zc,
+      R"zom(fn run() -> i64 {
+  let seed: i64 = 21, extra: i64 = 2;
+  let handle = spawn compute(seed);
+  let answer = handle.join();
+  return answer;
+})zom"_zc,
+  };
+  for (auto body : bodies) {
+    identity::SemanticContextFactory contextFactory;
+    basic::LangOptions languageOptions;
+    basic::CompilerOptions compilerOptions;
+    driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
+    const auto source = zc::str(prefix, body);
+    ZC_EXPECT(!HirPipelineFixture::prepareCheckedSession(session, source, taskHirCoreSource()));
+    ZC_EXPECT(session.getIncidents().empty());
+    ZC_EXPECT(session.getVerifiedHirModules().size() == 0);
+    ZC_REQUIRE(session.finalizeDiagnostics());
+    const auto facts = ZC_REQUIRE_NONNULL(session.getDiagnostics()).authoritative().diagnostics();
+    ZC_REQUIRE(facts.size() == 1);
+    ZC_EXPECT(facts[0].code() == diagnostics::DiagID::FunctionBodySemanticsUnavailable);
+    ZC_EXPECT(facts[0].primary().range().byteStart == prefix.size());
   }
 }
 

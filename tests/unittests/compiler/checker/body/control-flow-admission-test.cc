@@ -522,6 +522,7 @@ fn exercise() {
 
   constexpr auto voidReturn = DiagID::VoidReturnSemanticsUnavailable;
   expectSurfaceRejection("fn exercise(value: i32 | bool) { return; }"_zc, voidReturn);
+  expectSurfaceRejection("fn exercise() -> i32 { return; }"_zc, voidReturn);
   expectSurfaceRejection("fn exercise(enabled: bool) { while (enabled) { return 1; } }"_zc,
                          DiagID::ControlFlowSemanticsUnavailable);
 
@@ -543,6 +544,13 @@ ZC_TEST("Non-Unit function and closure fallthrough diagnose the missing value") 
                          1, zc::arrayPtr(expected));
   expectSurfaceRejection("fn answer() { let missing = fn() -> i32 {}; }"_zc, mismatch, 1,
                          zc::arrayPtr(expected));
+  expectSurfaceRejection(R"zom(
+alias Number = i32;
+fn answer(flag: bool) -> Number {
+  if (flag) { return; } else { return; }
+}
+)zom"_zc,
+                         mismatch, 1, zc::arrayPtr(expected));
   expectSurfaceRejection(R"zom(
 fn answer(flag: bool) -> i32 {
   match (flag) {
@@ -586,6 +594,129 @@ fn answer(flag: bool) -> i32 {
 }
 )zom"_zc,
                          mismatch);
+}
+
+ZC_TEST("An enclosing return in an evaluated condition prevents fallthrough") {
+  const mir::MirPipelineFixture returns(R"zom(
+fn fromIf() -> i32 {
+  if (scope { return 42; false }) {}
+}
+fn fromWhile() -> i32 {
+  while (scope { return 42; false }) {}
+}
+fn fromDoWhile() -> i32 {
+  do {} while (scope { return 42; false });
+}
+fn fromMatch() -> i32 {
+  match (scope { return 42; true }) {
+    when true => {}
+    when false => {}
+  }
+}
+fn fromMatchValue() -> i32 {
+  let value = match (scope { return 42; true }) {
+    when true => 1;
+    when false => 0;
+  };
+}
+fn fromMatchGuard(value: bool) -> i32 {
+  match (value) {
+    when _ if scope { return 42; true } => {}
+    default => { return 42; }
+  }
+}
+fn fromMatchValueGuard(value: bool) -> i32 {
+  return match (value) {
+    when _ if scope { return 42; true } => 1;
+    default => 42;
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(returns.builtMir().functions().size() == 7);
+  for (const auto& function : returns.builtMir().functions()) {
+    bool returnsValue = false;
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
+        returnsValue |= block.terminator.returnValue().value != zc::none;
+      }
+    }
+    ZC_EXPECT(returnsValue);
+  }
+}
+
+ZC_TEST("An enclosing return in an operand prevents evaluation of later operands") {
+  const mir::MirPipelineFixture returns(R"zom(
+fn add(first: i32, second: i32) -> i32 {
+  return first + second;
+}
+fn fromArgument() -> i32 {
+  add(scope { return 42; 0 }, 3);
+}
+fn fromShortCircuit(flag: bool) -> i32 {
+  scope { return 42; false } && flag;
+}
+fn fromForInit() -> i32 {
+  for (scope { return 42; 0 }; false;) {}
+}
+fn fromForInCollection() -> i32 {
+  for (let value in scope { return 42; [1, 2] }) {}
+}
+)zom"_zc);
+  ZC_REQUIRE(returns.builtMir().functions().size() == 5);
+  for (const auto& function : returns.builtMir().functions()) {
+    for (const auto& block : function.blocks) {
+      ZC_EXPECT(block.terminator.kind() != mir::MirTerminatorKind::Call);
+    }
+  }
+}
+
+ZC_TEST("Loop exits distinguish conditionless continuation from a labeled break") {
+  const mir::MirPipelineFixture continuous(R"zom(
+fn answer(flag: bool) -> i32 {
+  do { if (flag) { return 42; } } while (true);
+}
+)zom"_zc);
+  ZC_EXPECT(continuous.builtMir().functions().size() == 1);
+
+  const zc::StringPtr expected[] = {"i32"_zc, "unit"_zc};
+  expectSurfaceRejection(R"zom(
+fn answer() -> i32 {
+  outer: inner: for (;;) { break outer; }
+}
+)zom"_zc,
+                         DiagID::TypeCheckerTypeMismatch, 1, zc::arrayPtr(expected));
+}
+
+ZC_TEST("Discarded expressions respect destructor and closure boundaries") {
+  const mir::MirPipelineFixture source(R"zom(
+struct Guard {
+  deinit() { while (false) {} return; }
+}
+fn exercise() -> i32 {
+  for (;;) {
+    let f = fn() { -1; };
+    let lambda = () => { +1; };
+    f();
+    lambda();
+    return 42;
+  }
+}
+)zom"_zc);
+  ZC_EXPECT(source.builtMir().functions().size() == 4);
+
+  constexpr auto expression = DiagID::ExpressionStatementSemanticsUnavailable;
+  expectSurfaceRejection("fn observe() {} struct Guard { init() { observe(); } }"_zc, expression);
+  expectSurfaceRejection("fn outer() { fn inner() { 42; } }"_zc, expression);
+  expectSurfaceRejection("fn fetch() -> i32 raises str { return 42; } fn waste() { fetch()!!; }"_zc,
+                         DiagID::FunctionBodySemanticsUnavailable);
+
+  mir::MirPipelineProbe module("fn observe() {} for (observe(); false;) {}"_zc);
+  ZC_REQUIRE(module.parsed());
+  ZC_REQUIRE(module.bound());
+  ZC_EXPECT(!module.checked());
+  ZC_EXPECT(module.incidentCount() == 0);
+  ZC_EXPECT(module.diagnosticCount(DiagID::ControlFlowSemanticsUnavailable) == 1);
+  ZC_EXPECT(module.diagnosticCount(expression) == 1);
 }
 
 }  // namespace

@@ -699,6 +699,22 @@ fn entry() -> i32 {
   ZC_EXPECT(closureSignatures == 1);
 }
 
+ZC_TEST("SignatureFactsBuilder reports an invalid closure result through source diagnostics") {
+  constexpr zc::StringPtr source = R"zom(class RecoveryOwner {}
+interface Result {
+  fn read(this);
+}
+fn entry() {
+  let callback = fn() -> dyn Result<Missing = i32> {};
+}
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding);
+}
+
 // A two-parameter closure publishes two synthesized keys at ordinary positions
 // zero and one.
 ZC_TEST("SignatureFactsBuilder publishes a two-parameter non-capturing closure signature") {

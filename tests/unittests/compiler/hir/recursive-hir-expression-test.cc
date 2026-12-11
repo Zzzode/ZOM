@@ -20,6 +20,17 @@ void expectRecursiveCapabilityDrain(zc::StringPtr source) {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
+ZC_TEST("Error return rejects a computed or substituted call without an incident") {
+  expectRecursiveCapabilityDrain(R"zom(
+fn fetch(value: i32) -> i32 raises str { return value; }
+fn entry(value: i32) -> i32 raises bool { return fetch(value + 1)!!; }
+)zom"_zc);
+  expectRecursiveCapabilityDrain(R"zom(
+fn fetch<T>(value: T) -> T raises str { return value; }
+fn entry(value: i32) -> i32 raises bool { return fetch(value)!!; }
+)zom"_zc);
+}
+
 uint8_t checkedSmallInteger(const checker::checked::CanonicalConstValue& value) {
   const auto& integer = ZC_REQUIRE_NONNULL(value.integerValue());
   ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
