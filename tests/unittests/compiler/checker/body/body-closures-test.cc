@@ -166,6 +166,87 @@ fn entry() -> i32 {
   ZC_EXPECT(composed == 3);
 }
 
+ZC_TEST("BodyClosures.PublishPlacesForNestedProjections") {
+  PrimitiveBinaryFixture fixture(R"zom(
+struct Cell { mut value: i32 }
+struct Grid { mut cells: [Cell; 2] }
+fn entry(index: i32) -> i32 {
+  mut grid = Grid { cells: [Cell { value: 40 }, Cell { value: 20 }] };
+  let matrix = ([1, 2], true);
+  let view = &grid;
+  let read = () -> i32 => view.cells[index].value + matrix.0[index];
+  let before = read();
+  let advance = fn () -> i32 {
+    grid.cells[index].value += 1;
+    return grid.cells[index].value;
+  };
+  return before + advance();
+}
+)zom"_zc,
+                                 true);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  size_t borrowedFields = 0;
+  size_t writableFields = 0;
+  size_t tupleIndexes = 0;
+  for (const auto& entry : facts.places().entries()) {
+    const auto& place = entry.value;
+    const auto& projections = place.projections;
+    if (projections.size() == 2 && projections[0].variant().is<checked::TupleIndexProjection>()) {
+      ++tupleIndexes;
+      ZC_EXPECT(projections[1].variant().is<checked::IndexProjection>());
+    }
+    if (projections.size() != 3) continue;
+    ZC_EXPECT(projections[0].variant().is<checked::FieldProjection>());
+    ZC_EXPECT(projections[1].variant().is<checked::IndexProjection>());
+    ZC_EXPECT(projections[2].variant().is<checked::FieldProjection>());
+    if (place.root.variant().is<checked::DereferencePlaceRoot>()) {
+      ++borrowedFields;
+      ZC_EXPECT(!place.mutablePlace);
+    } else {
+      ZC_EXPECT(place.root.variant().is<checked::OwnerLocalPlaceRoot>());
+      if (place.mutablePlace) ++writableFields;
+    }
+  }
+  ZC_EXPECT(borrowedFields == 1);
+  ZC_EXPECT(writableFields == 2);
+  ZC_EXPECT(tupleIndexes == 1);
+}
+
+ZC_TEST("BodyClosures.InferBorrowedReceiverCaptures") {
+  constexpr auto source = R"zom(
+struct Counter {
+  mut value: i32,
+  mutating fn add(this, amount: i32) -> i32 {
+    this.value += amount;
+    return this.value;
+  }
+  fn peek(this) -> i32 { return this.value; }
+}
+fn entry() -> i32 {
+  mut state = Counter { value: 32 };
+  let other = Counter { value: 1 };
+  let apply = fn (step: i32) -> i32 {
+    state.add(step + 0);
+    return other.peek();
+  };
+  return apply(10);
+}
+)zom"_zc;
+  PrimitiveBinaryFixture fixture(source, true);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.captures().entries().size() == 2);
+  for (const auto& entry : facts.captures().entries()) {
+    const auto& capture = entry.value;
+    const auto name = sourceTextAt(source, capture.sourceSpan);
+    if (name == "state"_zc) {
+      ZC_EXPECT(capture.mode == checked::CaptureMode::MutableReference);
+    } else {
+      ZC_EXPECT(name == "other"_zc);
+      ZC_EXPECT(capture.mode == checked::CaptureMode::SharedReference);
+    }
+  }
+}
+
 ZC_TEST("BodyClosures.PublishBareFunctionValuesFromBlockAndArrow") {
   PrimitiveBinaryFixture fixture(R"zom(
 fn choose() -> fn(i32, i32, i32, i32) -> i32 {
@@ -223,6 +304,19 @@ ZC_TEST("BodyClosures.RejectEscapingAndUnsupportedSignatures") {
        Error::TypeCheckerTypeMismatch()},
       {"fn f() -> i32 { let closure = () -> bool => 3; return 0; }"_zc,
        Error::TypeCheckerTypeMismatch()},
+      {"struct Row { values: [i32; 2] }"
+       "fn f(i: i32) -> i32 { mut row = Row { values: [1, 2] }; "
+       "let change = fn () -> i32 { row.values[i] += 1; return row.values[i]; }; "
+       "return change(); }"_zc,
+       Error::CannotMutateImmutableVariable()},
+      {"fn f() -> i32 { mut x: i32 = 1; "
+       "let change = fn () use [x] -> i32 { x += 1; return x; }; return change(); }"_zc,
+       Error::FunctionBodySemanticsUnavailable()},
+      {"struct Parcel { mut value: i32, deinit() { this.value = 0; } }"
+       "fn consume(parcel: Parcel) -> i32 { return parcel.value; }"
+       "fn f() -> i32 { let parcel = Parcel { value: 1 }; "
+       "let take = fn () use [&parcel] -> i32 { return consume(parcel); }; return take(); }"_zc,
+       Error::FunctionBodySemanticsUnavailable()},
   };
   for (const auto& test : cases) {
     PrimitiveBinaryFixture fixture(test.source, true);

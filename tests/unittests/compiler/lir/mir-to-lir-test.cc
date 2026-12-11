@@ -6,6 +6,7 @@
 
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mono/instance-set.h"
+#include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/ztest/test.h"
@@ -14,6 +15,34 @@ namespace zomlang::compiler::lir {
 namespace {
 
 ValueType integer(IntegerBitWidth width) { return ZC_REQUIRE_NONNULL(ValueType::integer(width)); }
+
+zc::Vector<ClosureDropAction> closureDropActions(const driver::CompilerSession& session) {
+  using ownership::DropDischargeKind;
+  using ownership::LogicalDropDeclaredAction;
+  using ownership::MirPointKind;
+  zc::Vector<ClosureDropAction> actions;
+  for (const auto& module : session.getVerifiedExecutableMirModules()) {
+    for (const auto& drop : module.discharges()) {
+      if (!drop.nativeClosureDrop || drop.kind != DropDischargeKind::LogicalDrop) continue;
+      const auto& point = drop.event.location.point;
+      const bool statement = point.kind() == MirPointKind::BeforeStatement;
+      ZC_REQUIRE(statement || point.kind() == MirPointKind::Exit);
+      const auto block = statement ? point.beforeStatementValue().block : point.exitValue().block;
+      zc::Maybe<uint32_t> beforeStatement;
+      if (statement) beforeStatement = point.beforeStatementValue().ordinal;
+      for (const auto& component : drop.components) {
+        ZC_IF_SOME(action, component.action) {
+          if (!action.is<LogicalDropDeclaredAction>()) continue;
+          actions.add(ClosureDropAction{drop.event.location.owner, block, beforeStatement,
+                                        component.place.place,
+                                        action.get<LogicalDropDeclaredAction>().deinitializer,
+                                        drop.mode == ownership::facts::DropPlanMode::Open});
+        }
+      }
+    }
+  }
+  return actions;
+}
 
 LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true) {
   const auto& session = fixture.sessionRef();
@@ -33,11 +62,13 @@ LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeI
       "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
       target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(target != zc::none);
+  const auto drops = closureDropActions(session);
   return MirToLirLowering::lowerModule(
       fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target),
       instances.asPtr(),
       LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
-                       session.getFrozenCoherenceView(), session.getImportedSignatureViews()});
+                       session.getFrozenCoherenceView(), session.getImportedSignatureViews(),
+                       drops.asPtr()});
 }
 
 Module requireModule(LoweringResult&& result) {
@@ -75,6 +106,178 @@ const Statement& operation(const Function& function, StatementKind kind) {
     }
   }
   ZC_FAIL_REQUIRE("missing lowered statement");
+}
+
+uint32_t functionIndex(const Module& module, identity::DefId owner) {
+  const auto functions = module.functions();
+  for (uint32_t index = 0; index < functions.size(); ++index) {
+    if (functions[index].owner() == owner) return index;
+  }
+  ZC_FAIL_REQUIRE("missing lowered identity");
+}
+
+identity::DefId definitionOfKind(const mir::MirPipelineFixture& fixture,
+                                 identity::DefinitionKind kind) {
+  for (const auto& source : fixture.builtMir().functions()) {
+    if (source.sourceDefinitionKind == kind) return source.owner;
+  }
+  ZC_FAIL_REQUIRE("missing MIR definition kind");
+}
+
+bool writesFlag(const BasicBlock& block, uint32_t flag, uint64_t value) {
+  for (const auto& statement : block.statements()) {
+    if (statement.kind() != StatementKind::Assign || statement.destinationOrdinal() != flag ||
+        !statement.value().isConstant()) {
+      continue;
+    }
+    const auto& constant = statement.value().constantValue();
+    if (constant.carrier() == integer(IntegerBitWidth::Bit1) && constant.bits() == value)
+      return true;
+  }
+  return false;
+}
+
+const Local& bodyLocal(const Function& function, uint32_t ordinal) {
+  ZC_REQUIRE(ordinal > function.parameters().size());
+  const auto index = ordinal - function.parameters().size() - 1;
+  ZC_REQUIRE(index < function.locals().size());
+  return function.locals()[index];
+}
+
+ZC_TEST("A consuming closure transfers its tuple and branches around each moved field's drop") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn consume(parcel: Parcel) -> i32 { return parcel.value; }
+fn deliver(preferFirst: bool) -> i32 {
+  let first = Parcel { value: 20 };
+  let second = Parcel { value: 22 };
+  let close = fn(useFirst: bool) -> i32 {
+    mut result: i32 = 0;
+    if (useFirst) {
+      let transferred = consume(first);
+      result = transferred;
+    } else {
+      result = consume(second);
+    }
+    return result;
+  };
+  return close(preferFirst);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto closureIndex =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Closure));
+  const auto destructorIndex =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  const auto& closure = module.functions()[closureIndex];
+  ZC_REQUIRE(closure.parameters().size() == 2);
+  ZC_EXPECT(closure.parameters()[0].carrier() == ValueType::pointer(0));
+  ZC_EXPECT(closure.parameters()[1].carrier() == integer(IntegerBitWidth::Bit1));
+
+  const auto& caller = sourceFunction(fixture, module, "deliver"_zc);
+  const auto& call = ending(caller, TerminatorKind::Call);
+  ZC_EXPECT(call.calleeIndex() == closureIndex);
+  ZC_REQUIRE(call.callArguments().size() == 2);
+  ZC_REQUIRE(!call.callArguments()[0].isConstant());
+  ZC_EXPECT(bodyLocal(caller, call.callArguments()[0].localOrdinal()).carrier() ==
+            ValueType::pointer(0));
+  size_t secondTupleSlot = 0;
+  for (const auto& block : caller.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::InsertField && statement.fieldIndex() == 1)
+        ++secondTupleSlot;
+    }
+  }
+  ZC_EXPECT(secondTupleSlot == 1);
+
+  size_t movedTuples = 0;
+  for (const auto& item : closure.blocks()[0].statements()) {
+    if (item.kind() != StatementKind::LoadField) continue;
+    const auto carrier = bodyLocal(closure, item.destinationOrdinal()).carrier();
+    if (carrier.kind() != ValueTypeKind::Aggregate) continue;
+    ZC_EXPECT(module.aggregateTypes().fields(carrier).size() == 2);
+    ++movedTuples;
+  }
+  ZC_EXPECT(movedTuples == 1);
+  zc::Vector<uint32_t> flags;
+  size_t offsetPointers = 0;
+  for (const auto& block : closure.blocks()) {
+    const auto& branch = block.terminator();
+    if (branch.kind() != TerminatorKind::CondBranch) continue;
+    const auto& drop = closure.blocks()[branch.condTrueTarget().ordinal() - 1];
+    const auto& invoke = drop.terminator();
+    if (invoke.kind() != TerminatorKind::Call || invoke.calleeIndex() != destructorIndex) continue;
+    ZC_EXPECT(!invoke.hasCallDestination());
+    ZC_EXPECT(invoke.callNormalTarget() == branch.condFalseTarget());
+    ZC_REQUIRE(invoke.callArguments().size() == 1);
+    ZC_REQUIRE(!invoke.callArguments()[0].isConstant());
+    const auto address = invoke.callArguments()[0].localOrdinal();
+    for (const auto& statement : drop.statements()) {
+      if (statement.kind() == StatementKind::OffsetAddress &&
+          statement.destinationOrdinal() == address)
+        ++offsetPointers;
+    }
+    const auto flag = branch.conditionOrdinal();
+    ZC_EXPECT(!flags.contains(flag));
+    flags.add(flag);
+    ZC_EXPECT(writesFlag(closure.blocks()[0], flag, 0));
+    ZC_EXPECT(writesFlag(closure.blocks()[0], flag, 1));
+    ZC_EXPECT(writesFlag(drop, flag, 0));
+    bool clearedBeforeTransfer = false;
+    for (const auto& candidate : closure.blocks()) {
+      const auto& term = candidate.terminator();
+      if (term.kind() == TerminatorKind::Call && term.calleeIndex() != destructorIndex &&
+          writesFlag(candidate, flag, 0)) {
+        clearedBeforeTransfer = true;
+      }
+    }
+    ZC_EXPECT(clearedBeforeTransfer);
+  }
+  ZC_EXPECT(flags.size() == 2);
+  ZC_EXPECT(offsetPointers == 1);
+}
+
+ZC_TEST("Taking the early branch drops the capture source at its lexical exit") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn consume(parcel: Parcel) -> i32 { return parcel.value; }
+fn deliver(early: bool) -> i32 {
+  {
+    let parcel = Parcel { value: 42 };
+    if (early) { return parcel.value; }
+    let close = () -> i32 => consume(parcel);
+    return close();
+  }
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto destructorIndex =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  const auto& caller = sourceFunction(fixture, module, "deliver"_zc);
+  size_t lexicalDrops = 0;
+  for (const auto& action : closureDropActions(fixture.sessionRef())) {
+    if (action.owner == caller.owner() && action.beforeStatement != zc::none) {
+      ZC_EXPECT(!action.conditional);
+      ZC_EXPECT(action.deinitializer == module.functions()[destructorIndex].owner());
+      ++lexicalDrops;
+    }
+  }
+  ZC_EXPECT(lexicalDrops == 1);
+  size_t calls = 0;
+  for (const auto& block : caller.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::Call || term.calleeIndex() != destructorIndex) continue;
+    ++calls;
+    ZC_EXPECT(!term.hasCallDestination());
+    ZC_REQUIRE(term.callArguments().size() == 1);
+    ZC_EXPECT(caller.blocks()[term.callNormalTarget().ordinal() - 1].terminator().kind() ==
+              TerminatorKind::ReturnLocal);
+  }
+  ZC_EXPECT(calls == 1);
 }
 
 ZC_TEST("Tuple fields retain their order and carriers across a function boundary") {
