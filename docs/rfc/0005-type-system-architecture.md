@@ -546,8 +546,9 @@ TypeData =
 `FieldPresence` tags are `Required = 0x01`, `Optional = 0x02`. Every record
 field encodes in declaration order.
 
-`Tuple` has at least two elements; `()` is `Primitive(Unit)` and a parenthesized
-single type is its inner type. `Object` fields sort by the RFC 0011 canonical
+`Tuple` stores one or more elements. A one-element semantic tuple represents
+a single-field closure environment. In source, `()` is `Primitive(Unit)` and
+a parenthesized single type is its inner type. `Object` fields sort by the RFC 0011 canonical
 encoding of `name` and reject duplicate names. Field mutability and optional
 presence participate in identity. Postfix `T[]` is `DynamicArray(T)`, bracketed
 `[T]` is `Slice(T)`, and `[T; N]` or `T[N]` is `FixedArray(T, N)` after the

@@ -1,0 +1,22 @@
+struct Pair { first: i32, second: i32 }
+enum Reading { Empty, Present(i32) }
+
+fn inc(value: i32) -> i32 { return value + 1; }
+
+fn exercise(base: i32, shift: i32) -> i32 {
+  let pair = Pair { first: base, second: shift };
+  let tuple = (base + 1, shift + 1);
+  let values = [base + 2, shift + 2];
+  let reading = Reading::Present(base + 3);
+  let function = inc;
+  let compute = fn(offset: i32) -> i32 {
+    let measured = match (reading) {
+      when Reading::Empty => 0;
+      when Reading::Present(value) => value;
+    };
+    return function(base + shift + pair.first + tuple.1 + values[0] + measured + offset);
+  };
+  return compute(7);
+}
+
+fn entry() -> i32 { return exercise(4, 6); }

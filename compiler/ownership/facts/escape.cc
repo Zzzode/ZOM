@@ -297,45 +297,47 @@ zc::Maybe<zc::Vector<EscapeFact>> deriveStoreEscapes(
   return escapes;
 }
 
-/// \brief Derives one ClosureCapture escape per captured reference.
-///
-/// Each capture of a reference value escapes through the constructed closure:
-/// the kind names the closure move path and closure region, the origin routes
-/// Direct from the captured reference's root, and the proof requires the
-/// origin to be contained at the construction point. The admitted subset
-/// admits no closures, so the capture inventory is empty and this derives no
-/// rows.
+/// \brief Checks that each borrowed capture's loan is live at construction.
 zc::Maybe<zc::Vector<EscapeFact>> deriveCaptureEscapes(
-    const VerifiedCaptureFacts& captures, const VerifiedReferenceDefinitions& references,
+    const VerifiedCaptureFacts& captures, const VerifiedLoanFacts& loans,
     zc::ArrayPtr<const RegionMembership> memberships) {
   zc::Vector<EscapeFact> escapes;
   for (const auto& capture : captures.captures()) {
-    const ReferenceDefinition* captured = nullptr;
-    for (const auto& definition : references.definitions()) {
-      if (sameMovePath(definition.destination, capture.captured)) {
-        captured = &definition;
-        break;
+    ZC_IF_SOME(region, capture.capturedRegion) {
+      const auto& issue = region.loanValue().loan.issue;
+      zc::Maybe<const LoanFact&> loan;
+      for (const auto& candidate : loans.loans()) {
+        if (candidate.issue == issue) loan = candidate;
       }
-    }
-    // A captured value that is not a verified reference cannot route a
-    // reference origin; the admitted subset admits no captures at all, so
-    // reaching here means the capture inventory drifted from the reference
-    // inventory and the derivation fails closed.
-    if (captured == nullptr) return zc::none;
-    auto fact =
-        directEscapeFact(*captured,
-                         EscapeKind::closureCaptureEscape(
-                             MovePathKey{capture.closure.owner, capture.closure.place.clone()},
-                             capture.closureRegion.clone()),
-                         memberships);
-    if (fact == zc::none) return zc::none;
-    ZC_IF_SOME(value, fact) {
-      value.key = capture.construction;
-      value.source = MovePathKey{capture.captured.owner, capture.captured.place.clone()};
+      if (loan == zc::none) return zc::none;
+      const auto& verified = ZC_ASSERT_NONNULL(loan);
+      const auto required = Point::beforeEvent(capture.construction);
+      bool contained = false;
+      for (const auto& membership : memberships) {
+        if (membership.region == region && membership.point == required) contained = true;
+      }
+      if (!contained || !sameMovePath(verified.source, capture.captured) ||
+          verified.activeFrom.kind() != PointKind::AfterEvent) {
+        return zc::none;
+      }
+      zc::Vector<EscapeOriginCause> origins;
+      origins.add(EscapeOriginCause{
+          ReferenceOrigin{
+              ReferenceRoot{region.clone(),
+                            MovePathKey{verified.source.owner, verified.source.place.clone()},
+                            issue},
+              region.clone(), verified.activeFrom.afterEventValue().event},
+          EscapeOriginRoute::direct()});
       zc::Vector<Point> requiredPoints;
-      requiredPoints.add(Point::beforeEvent(capture.construction));
-      value.proof = EscapeProof::contained(zc::mv(requiredPoints));
-      escapes.add(zc::mv(value));
+      requiredPoints.add(required);
+      escapes.add(EscapeFact{capture.operand,
+                             MovePathKey{capture.captured.owner, capture.captured.place.clone()},
+                             EscapeKind::closureCaptureEscape(
+                                 MovePathKey{capture.closure.owner, capture.closure.place.clone()},
+                                 capture.closureRegion.clone()),
+                             zc::mv(origins),
+                             {},
+                             EscapeProof::contained(zc::mv(requiredPoints))});
     }
   }
   return escapes;
@@ -343,12 +345,11 @@ zc::Maybe<zc::Vector<EscapeFact>> deriveCaptureEscapes(
 
 /// \brief Derives the complete escape inventory for the admitted subset.
 ///
-/// Return escapes come from verified reference definitions, Store escapes from
-/// reference stores in the event overlay (not yet admitted), and
-/// ClosureCapture escapes from verified capture facts (empty until closures
-/// reach MIR). The admitted subset produces only Return escapes.
+/// Return escapes come from verified reference definitions and capture escapes
+/// come from verified capture and loan facts.
 zc::Maybe<zc::Vector<EscapeFact>> derive(const VerifiedReferenceDefinitions& references,
                                          const VerifiedCaptureFacts& captures,
+                                         const VerifiedLoanFacts& loans,
                                          zc::ArrayPtr<const RegionMembership> memberships,
                                          const mir::VerifiedBuiltMir& builtMir,
                                          const VerifiedOwnershipEventOverlay& overlay) {
@@ -356,7 +357,7 @@ zc::Maybe<zc::Vector<EscapeFact>> derive(const VerifiedReferenceDefinitions& ref
   if (returns == zc::none) return zc::none;
   auto stores = deriveStoreEscapes(builtMir, overlay, references, memberships);
   if (stores == zc::none) return zc::none;
-  auto captured = deriveCaptureEscapes(captures, references, memberships);
+  auto captured = deriveCaptureEscapes(captures, loans, memberships);
   if (captured == zc::none) return zc::none;
   zc::Vector<EscapeFact> escapes;
   ZC_IF_SOME(values, returns) {
@@ -463,7 +464,7 @@ ir::IrOperationResult<VerifiedEscapeFacts> EscapeBuilder::build(
     return reject<VerifiedEscapeFacts>(builtMir, identities,
                                        ir::IrFailureKind::InputRevisionMismatch, 0);
   }
-  auto escapes = derive(references, captures, memberships.memberships(), builtMir, overlay);
+  auto escapes = derive(references, captures, loans, memberships.memberships(), builtMir, overlay);
   if (escapes == zc::none) {
     return reject<VerifiedEscapeFacts>(builtMir, identities,
                                        ir::IrFailureKind::InvalidOwnershipProof, 1);

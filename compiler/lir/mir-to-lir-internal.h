@@ -26,6 +26,8 @@ class TypeData;
 
 namespace zomlang::compiler::lir::detail {
 
+inline constexpr uint32_t kMaxNativeFixedArrayLength = 64;
+
 using checker::signature::CanonicalConstValue;
 using checker::signature::SemanticSignature;
 using identity::DefId;

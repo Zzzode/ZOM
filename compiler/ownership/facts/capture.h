@@ -30,18 +30,19 @@ namespace zomlang::compiler::ownership::facts {
 
 /// \brief One capture boundary: one value captured by one closure construction.
 ///
-/// `construction` is the closure construction event. `closure` is the move path
-/// of the constructed closure value and `captured` is the move path of the
-/// captured value. `closureRegion` is the ClosureValueRegion introduced by the
-/// construction event and `capturedRegion` is the region of the captured value
-/// at the capture point. The boundary records that the captured value's region
-/// must outlive the closure value's region.
+/// `construction` is the environment's commit event and `operand` is the
+/// source event for this slot. `captured` identifies the defining frame's
+/// source place. For a reference capture, `capturedRegion` names the loan the
+/// environment carries. Value captures own their environment fields.
 struct CaptureFact final {
   MirEventKey construction;
+  MirEventKey operand;
+  identity::DefId definition;
+  checker::checked::CaptureMode mode;
   MovePathKey closure;
   MovePathKey captured;
   RegionKey closureRegion;
-  RegionKey capturedRegion;
+  zc::Maybe<RegionKey> capturedRegion;
 };
 
 /// \brief Immutable capture inventory bound to one verified ownership input snapshot.
@@ -69,11 +70,7 @@ private:
   friend class CaptureBuilder;
 };
 
-/// \brief Derives capture facts for the admitted closure subset.
-///
-/// Closures are not yet admitted by surface admission, so the builder derives
-/// an empty inventory for every input snapshot. The derivation activates here
-/// once closure construction reaches MIR.
+/// \brief Derives and verifies one capture fact for each MIR environment field.
 class CaptureBuilder final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedCaptureFacts> build(

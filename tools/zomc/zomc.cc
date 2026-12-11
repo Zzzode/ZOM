@@ -99,7 +99,7 @@ void CompilerMain::addCompilationPolicyOptions(zc::MainBuilder& builder) {
       .addOption({"allow-dollar-identifiers"}, ZC_BIND_METHOD(*this, enableDollarIdentifiers),
                  "Allow dollar signs in identifiers")
       .addOption({"experimental-captures"}, ZC_BIND_METHOD(*this, enableExperimentalCaptures),
-                 "Enable the experimental single-Copy-scalar capturing-closure slice")
+                 "Accepted for compatibility. Closure captures are enabled by default")
       .addOption({"no-regex-literals"}, ZC_BIND_METHOD(*this, disableRegexLiterals),
                  "Disable regex literal syntax")
       .expectZeroOrMoreArgs("<source>", ZC_BIND_METHOD(*this, rejectPositionalSource))
@@ -333,13 +333,7 @@ zc::MainBuilder::Validity CompilerMain::enableDollarIdentifiers() {
   return true;
 }
 
-// Session-scoped experimental gate only: deliberately not copied onto the
-// package request, so it stays out of the canonical request, crate identity,
-// and every persisted artifact.
-zc::MainBuilder::Validity CompilerMain::enableExperimentalCaptures() {
-  langOpts.experimentalCaptures = true;
-  return true;
-}
+zc::MainBuilder::Validity CompilerMain::enableExperimentalCaptures() { return true; }
 
 zc::MainBuilder::Validity CompilerMain::disableRegexLiterals() {
   langOpts.supportRegexLiterals = false;

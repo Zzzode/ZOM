@@ -767,11 +767,9 @@ ZC_TEST("SemanticTypeStore.RejectsForeignDefinition") {
 // Invalid closed-value rejection
 // ---------------------------------------------------------------------------
 
-ZC_TEST("SemanticTypeStore.RejectsTupleWithOneElement") {
+ZC_TEST("SemanticTypeStore.RejectsEmptyTuple") {
   TypeStoreFixture fixture;
-  auto i32 = fixture.internPrimitive(PrimitiveKind::I32);
   zc::Vector<identity::SemanticTypeId> elements;
-  elements.add(i32);
   auto result = fixture.store().canonicalizeClosed(TypeData(TupleTypeData{zc::mv(elements)}));
   ZC_REQUIRE(result.is<identity::IdentityInvariant>());
   const auto& invariant = result.get<identity::IdentityInvariant>();

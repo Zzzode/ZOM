@@ -42,7 +42,8 @@ zc::Maybe<const checker::dispatch::DispatchFact&> HirBuildContext::RecursiveBody
   ZC_IF_SOME(key, context.checkedNodeKey(tree, source)) {
     ZC_IF_SOME(index, context.findDispatchFact(key)) {
       const auto& row = context.dispatchRows[index];
-      if (row.owner != zc::none && ZC_ASSERT_NONNULL(row.owner) == function.definition) {
+      if (row.owner == function.definition ||
+          (closureDispatchOwner != zc::none && row.owner == closureDispatchOwner)) {
         return row.fact;
       }
     }
@@ -57,7 +58,14 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
   if (kind == SyntaxKind::IndexExpression) {
     if (ast::tupleProjectionIndex(tree, source)) return tupleProjection(source, type);
     ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
-    return {};
+    const auto object = child(source, ast::kIndexExpressionObjectWord);
+    ZC_IF_SOME(parameterId, resolvedCallableParameter(bindingsMetadata, object)) {
+      if (parameter(parameterId) != zc::none &&
+          context.bound.definitions().closureDefinition(function.definition) == zc::none) {
+        return {};
+      }
+    }
+    return projectedPlace(source, type);
   }
   if (kind == SyntaxKind::IdentExpr &&
       hirType<type::semantic::FunctionTypeData>(context.checkedTypes, type) != zc::none &&
@@ -76,6 +84,9 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
   if (!supportsValueType(type)) return {};
   if (isScalarLiteral(kind)) return literal(source, type);
   switch (kind) {
+    case SyntaxKind::FunctionExpression:
+    case SyntaxKind::LambdaExpression:
+      return closureAddress(source, type);
     case SyntaxKind::BinaryExpr:
       return binary(source, type);
     case SyntaxKind::UnaryExpression:
@@ -292,17 +303,19 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
       selected.is<checker::checked::IndirectCallable>()) {
     return functionValueCall(source, invocation, plan);
   }
-  const auto node = output.allocNode(source);
-  zc::Vector<HirDirectCallArgument> arguments;
-
   if (target.is<checker::dispatch::DirectTarget>() &&
       selected.is<checker::checked::DirectCallable>()) {
     const auto callee = target.get<checker::dispatch::DirectTarget>().callee;
     if (callee != selected.get<checker::checked::DirectCallable>().callee ||
-        invocation.receiver != zc::none || plan.receiver != zc::none ||
-        !appendArguments(invocation, plan, arguments)) {
+        invocation.receiver != zc::none || plan.receiver != zc::none) {
       return {};
     }
+    if (context.bound.definitions().closureDefinition(callee) != zc::none) {
+      return closureCall(source, callee, invocation, plan);
+    }
+    const auto node = output.allocNode(source);
+    zc::Vector<HirDirectCallArgument> arguments;
+    if (!appendArguments(invocation, plan, arguments)) return {};
     ZC_IF_SOME(signature, context.lookupSignature(callee)) {
       if (!signature.payload.variant().is<checker::signature::CallableSignature>() ||
           signature.payload.variant().get<checker::signature::CallableSignature>().intrinsic !=
@@ -315,6 +328,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
     return node;
   }
 
+  const auto node = output.allocNode(source);
+  zc::Vector<HirDirectCallArgument> arguments;
   identity::DefId callee;
   if (target.is<checker::dispatch::ConcreteMethodTarget>() &&
       selected.is<checker::checked::ConcreteMethodCallable>()) {

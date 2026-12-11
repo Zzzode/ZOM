@@ -35,7 +35,8 @@ class CanonicalTargetSpec;
 
 namespace zomlang::compiler::mir {
 struct MirFunction;
-}
+class MirPlace;
+}  // namespace zomlang::compiler::mir
 
 namespace zomlang::compiler::type {
 class SemanticTypeStore;
@@ -50,12 +51,23 @@ struct InstanceBody final {
   zc::ArrayPtr<const uint8_t> identityFrame;
 };
 
+/// \brief A verified destructor action at a scope exit or function return.
+struct ClosureDropAction final {
+  identity::DefId owner;
+  mir::MirBlockId block;
+  zc::Maybe<uint32_t> beforeStatement;
+  const mir::MirPlace& place;
+  identity::DefId deinitializer;
+  bool conditional;
+};
+
 /// \brief Verified declaration and implementation metadata used by ABI layout.
 struct LoweringMetadata final {
   zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> signatures;
   zc::Maybe<const checker::CheckerIdentityAuthority&> identities;
   zc::Maybe<const checker::coherence::FrozenCoherenceView&> coherence;
   zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> imports = {};
+  zc::ArrayPtr<const ClosureDropAction> closureDrops = {};
 };
 
 struct UnsupportedFeature final {

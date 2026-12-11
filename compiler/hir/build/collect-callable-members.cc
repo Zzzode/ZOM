@@ -30,9 +30,15 @@ zc::Maybe<HirBuildResult> HirBuildContext::CallableBodyCollector::collectParamet
   const auto& member = context.facts.members().entries()[memberSlot].value;
   const auto& place = context.facts.places().entries()[placeSlot].value;
   const auto& root = place.root.variant();
+  const auto objectType = context.facts.nodeTypes().entries()[objectTypeSlot].value;
+  const auto lookup = context.checkedTypes.get(objectType);
+  if (context.facts.captures().entries().size() != 0 &&
+      root.is<checker::checked::DereferencePlaceRoot>() && lookup.is<type::SemanticTypeLookup>() &&
+      lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ReferenceTypeData>()) {
+    return unsupportedBody();
+  }
   if (member.node != shape.value || member.memberType != valueType ||
-      member.adjustment != zc::none ||
-      context.facts.nodeTypes().entries()[objectTypeSlot].value != member.receiverType ||
+      member.adjustment != zc::none || objectType != member.receiverType ||
       place.type != valueType || !place.movable ||
       !root.is<checker::checked::CallableParameterPlaceRoot>() || place.projections.size() != 1 ||
       !place.projections[0].variant().is<checker::checked::FieldProjection>() ||

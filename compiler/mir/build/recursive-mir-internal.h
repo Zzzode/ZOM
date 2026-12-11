@@ -43,6 +43,7 @@ private:
     MirLocalId id;
     SemanticTypeId type;
     bool patternBinding = false;
+    bool moveCaptured = false;
   };
 
   struct PatternBinding final {
@@ -137,6 +138,11 @@ private:
   bool receiverCall(const hir::HirReceiverCallExpression& call, MirPlace destination);
   bool indirectCall(const hir::HirIndirectCallExpression& call, MirPlace destination);
   bool functionValueCall(const hir::HirFunctionValueCallExpression& call, MirPlace destination);
+  bool enterClosureEnvironment();
+  bool closureEnvironment(const hir::HirClosureEnvironmentExpression& environment,
+                          MirPlace destination, MirInitializationKind initialization);
+  bool closureCall(const hir::HirClosureCallExpression& call, MirPlace destination);
+  bool placeWrite(const hir::HirPlaceWriteStatement& write);
   bool codePointerCall(MirOperand callee, zc::ArrayPtr<const hir::HirDirectCallArgument> arguments,
                        MirPlace destination, CompactSpan source);
   bool appendArguments(zc::Vector<MirOperand>& operands,
@@ -162,6 +168,9 @@ private:
   zc::Maybe<CompactSpan> guardSpan;
   zc::HashMap<uint32_t, bool> expressionEffects;
   zc::HashSet<uint32_t> closureCarriers;
+  zc::HashSet<uint32_t> closureEnvironmentLocals;
+  zc::Maybe<MirPlace> ownedClosureEnvironment;
+  bool closureBody = false;
   zc::Vector<zc::Vector<Local>> lexicalLocals;
   zc::HashSet<uint32_t> repeatedLocals;
   size_t loopDepth = 0;

@@ -5,7 +5,6 @@
 
 #include "compiler/hir/hir-internal.h"
 
-#include "compiler/basic/sort.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-shape.h"
@@ -752,22 +751,6 @@ zc::Maybe<binder::OwnerLocalBindingId> ownerLocalBindingForPattern(
     if (result != zc::none) return zc::none;
     result = local.binding;
   }
-  return result;
-}
-
-zc::Vector<const checker::checked::CheckedCaptureFact*> sortedClosureCaptureFacts(
-    const checker::checked::CaptureFactMap& captures,
-    const binder::AnonymousOwnerLocalKey& closureKey) {
-  zc::Vector<const checker::checked::CheckedCaptureFact*> result;
-  for (const auto& entry : captures.entries()) {
-    if (entry.value.closure != closureKey) { continue; }
-    if (!entry.value.target.value().is<binder::OwnerLocalBindingTarget>()) { continue; }
-    result.add(&entry.value);
-  }
-  basic::stableSort(result.asPtr(), [](const auto* left, const auto* right) {
-    return left->target.value().template get<binder::OwnerLocalBindingTarget>().binding.index() <
-           right->target.value().template get<binder::OwnerLocalBindingTarget>().binding.index();
-  });
   return result;
 }
 

@@ -241,6 +241,10 @@ MirRvalue::MirRvalue(MirTupleAggregateRvalue&& value) noexcept : value(zc::mv(va
 
 MirRvalue::MirRvalue(MirArrayAggregateRvalue&& value) noexcept : value(zc::mv(value)) {}
 
+MirRvalue::MirRvalue(MirClosureEnvironment&& value) noexcept : value(zc::mv(value)) {}
+
+MirRvalue::MirRvalue(MirTakeClosureEnvironment&& value) noexcept : value(zc::mv(value)) {}
+
 MirRvalue::MirRvalue(MirComparisonRvalue&& value) noexcept : value(zc::mv(value)) {}
 
 MirRvalue::MirRvalue(MirArithmeticRvalue&& value) noexcept : value(zc::mv(value)) {}
@@ -272,6 +276,17 @@ MirRvalue MirRvalue::tupleAggregate(identity::SemanticTypeId type,
 MirRvalue MirRvalue::arrayAggregate(identity::SemanticTypeId type,
                                     zc::Vector<MirOperand>&& elements) noexcept {
   return MirRvalue(MirArrayAggregateRvalue{type, zc::mv(elements)});
+}
+
+MirRvalue MirRvalue::closureEnvironment(identity::DefId closure, zc::Vector<MirOperand>&& elements,
+                                        zc::Vector<checker::checked::CaptureMode>&& modes,
+                                        identity::SemanticTypeId resultType) noexcept {
+  return MirRvalue(MirClosureEnvironment{closure, resultType, zc::mv(elements), zc::mv(modes)});
+}
+
+MirRvalue MirRvalue::takeClosureEnvironment(MirPlace&& source) noexcept {
+  const auto resultType = source.resultType();
+  return MirRvalue(MirTakeClosureEnvironment{zc::mv(source), resultType});
 }
 
 MirRvalue MirRvalue::comparison(MirComparisonOperator op, MirOperand&& left, MirOperand&& right,
@@ -354,6 +369,18 @@ MirRvalue MirRvalue::clone() const {
     return isTuple ? tupleAggregate(type, zc::mv(elements))
                    : arrayAggregate(type, zc::mv(elements));
   }
+  if (value.is<MirClosureEnvironment>()) {
+    const auto& environment = closureEnvironmentValue();
+    zc::Vector<MirOperand> elements(environment.elements.size());
+    zc::Vector<checker::checked::CaptureMode> modes(environment.modes.size());
+    for (const auto& element : environment.elements) elements.add(element.clone());
+    for (const auto mode : environment.modes) modes.add(mode);
+    return closureEnvironment(environment.closure, zc::mv(elements), zc::mv(modes),
+                              environment.resultType);
+  }
+  if (value.is<MirTakeClosureEnvironment>()) {
+    return takeClosureEnvironment(takeClosureEnvironmentValue().source.clone());
+  }
   const auto& aggregate = value.get<MirNominalAggregateRvalue>();
   zc::Vector<MirNominalAggregateElement> elements;
   for (const auto& element : aggregate.elements) {
@@ -373,6 +400,8 @@ MirRvalueKind MirRvalue::kind() const noexcept {
   if (value.is<MirFunctionAddressRvalue>()) return MirRvalueKind::FunctionAddress;
   if (value.is<MirTupleAggregateRvalue>()) return MirRvalueKind::TupleAggregate;
   if (value.is<MirArrayAggregateRvalue>()) return MirRvalueKind::ArrayAggregate;
+  if (value.is<MirClosureEnvironment>()) return MirRvalueKind::ClosureEnvironment;
+  if (value.is<MirTakeClosureEnvironment>()) return MirRvalueKind::TakeClosureEnvironment;
   return MirRvalueKind::NominalAggregate;
 }
 
@@ -388,6 +417,14 @@ const MirTupleAggregateRvalue& MirRvalue::tupleAggregateValue() const {
 
 const MirArrayAggregateRvalue& MirRvalue::arrayAggregateValue() const {
   return value.get<MirArrayAggregateRvalue>();
+}
+
+const MirClosureEnvironment& MirRvalue::closureEnvironmentValue() const {
+  return value.get<MirClosureEnvironment>();
+}
+
+const MirTakeClosureEnvironment& MirRvalue::takeClosureEnvironmentValue() const {
+  return value.get<MirTakeClosureEnvironment>();
 }
 
 const MirComparisonRvalue& MirRvalue::comparisonValue() const {
@@ -619,6 +656,9 @@ MirCallEffect::MirCallEffect(MirNoActivationCallEffect value) noexcept : value(v
 
 MirCallEffect::MirCallEffect(MirActivateMutableReceiverCallEffect value) noexcept : value(value) {}
 
+MirCallEffect::MirCallEffect(MirConsumeClosureEnvironmentCallEffect value) noexcept
+    : value(value) {}
+
 MirCallEffect MirCallEffect::noActivation() noexcept {
   return MirCallEffect(MirNoActivationCallEffect{});
 }
@@ -627,14 +667,26 @@ MirCallEffect MirCallEffect::activateMutableReceiver(MirLocalId temporary) noexc
   return MirCallEffect(MirActivateMutableReceiverCallEffect{temporary});
 }
 
+MirCallEffect MirCallEffect::consumeClosureEnvironment(MirLocalId environment) noexcept {
+  return MirCallEffect(MirConsumeClosureEnvironmentCallEffect{environment});
+}
+
 MirCallEffect MirCallEffect::clone() const noexcept {
-  if (kind() == MirCallEffectKind::NoActivation) return noActivation();
-  return activateMutableReceiver(value.get<MirActivateMutableReceiverCallEffect>().temporary);
+  ZC_IF_SOME(temporary, activatedMutableReceiver()) { return activateMutableReceiver(temporary); }
+  ZC_IF_SOME(environment, consumedClosureEnvironment()) {
+    return consumeClosureEnvironment(environment);
+  }
+  return noActivation();
 }
 
 MirCallEffectKind MirCallEffect::kind() const noexcept {
-  return value.is<MirNoActivationCallEffect>() ? MirCallEffectKind::NoActivation
-                                               : MirCallEffectKind::ActivateMutableReceiver;
+  if (value.is<MirActivateMutableReceiverCallEffect>()) {
+    return MirCallEffectKind::ActivateMutableReceiver;
+  }
+  if (value.is<MirConsumeClosureEnvironmentCallEffect>()) {
+    return MirCallEffectKind::ConsumeClosureEnvironment;
+  }
+  return MirCallEffectKind::NoActivation;
 }
 
 bool MirCallEffect::commitsOnNormalEdge() const noexcept {
@@ -644,6 +696,11 @@ bool MirCallEffect::commitsOnNormalEdge() const noexcept {
 zc::Maybe<MirLocalId> MirCallEffect::activatedMutableReceiver() const noexcept {
   if (kind() != MirCallEffectKind::ActivateMutableReceiver) return zc::none;
   return value.get<MirActivateMutableReceiverCallEffect>().temporary;
+}
+
+zc::Maybe<MirLocalId> MirCallEffect::consumedClosureEnvironment() const noexcept {
+  if (!value.is<MirConsumeClosureEnvironmentCallEffect>()) return zc::none;
+  return value.get<MirConsumeClosureEnvironmentCallEffect>().environment;
 }
 
 MirTerminator MirTerminator::call(MirCallableIdentity&& callee, zc::Vector<MirOperand>&& arguments,

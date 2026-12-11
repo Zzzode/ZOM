@@ -20,6 +20,7 @@
 #include "compiler/ownership/facts/capture.h"
 #include "compiler/ownership/facts/inputs.h"
 #include "compiler/ownership/facts/paths.h"
+#include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
@@ -214,7 +215,7 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(zc::StringP
 
 class CapturePipelineFixture final {
 public:
-  explicit CapturePipelineFixture(zc::StringPtr sourceText)
+  explicit CapturePipelineFixture(zc::StringPtr sourceText, bool accepted = true)
       : session(contextFactory, languageOptions, compilerOptions) {
     auto registry = targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
@@ -230,9 +231,10 @@ public:
     ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
     ZC_REQUIRE(session.parseSources());
     ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(session.checkSources());
-    ZC_REQUIRE(!session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
+    ZC_REQUIRE(session.checkSources() == accepted);
+    ZC_REQUIRE(session.hasDiagnosticErrors() != accepted);
+    ZC_REQUIRE(session.getIncidents().empty());
+    ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == (accepted ? 1u : 0u));
   }
 
   const mir::VerifiedBuiltMir& builtMir() const {
@@ -247,19 +249,26 @@ public:
     return session.getOwnershipCheckedMirModules()[0].eventOverlay();
   }
 
+  zc::ArrayPtr<const DropDischargeRecord> discharges() const {
+    return session.getVerifiedExecutableMirModules()[0].discharges();
+  }
+
+  size_t countDiagnostic(diagnostics::DiagID code) {
+    ZC_REQUIRE(session.finalizeDiagnostics());
+    size_t found = 0;
+    for (const auto& diagnostic :
+         ZC_REQUIRE_NONNULL(session.getDiagnostics()).authoritative().diagnostics()) {
+      if (diagnostic.code() == code) ++found;
+    }
+    return found;
+  }
+
 private:
   basic::LangOptions languageOptions;
   basic::CompilerOptions compilerOptions;
   identity::SemanticContextFactory contextFactory;
   driver::CompilerSession session;
 };
-
-/// Asserts that a rejected ownership operation published exactly one invariant
-/// failure of the expected kind and produced no verified ownership output.
-// Closures are not yet admitted by surface admission, so every admitted
-// function produces an empty capture inventory. The builder derives the empty
-// inventory and the verifier independently confirms it; the session pipeline
-// publishes it through the verified ownership inputs bundle.
 
 ZC_TEST("Ownership capture derivation produces no captures for a scalar function") {
   CapturePipelineFixture fixture("fn entry() -> i32 { return 0; }"_zc);
@@ -278,15 +287,137 @@ ZC_TEST("Ownership capture derivation produces no captures for a reborrow functi
   ZC_EXPECT(inputs.captures().captures().size() == 0);
 }
 
-// The verifier independently reconstructs the expected (empty) inventory. A
-// candidate that carries a capture the reconstruction cannot derive must be
-// rejected as an invalid ownership proof.
+ZC_TEST("Ownership verifies by-value, shared, and mutable environment slots") {
+  CapturePipelineFixture fixture(
+      "fn read(value: &i32) -> i32 { return *value; }\n"
+      "fn calculate(offset: i32) -> i32 {\n"
+      "  let addend: i32 = 5;\n"
+      "  mut counter: i32 = 7;\n"
+      "  let update = fn(step: i32) -> i32 {\n"
+      "    counter += step;\n"
+      "    return counter + read(&addend) + offset;\n"
+      "  };\n"
+      "  let first = update(3);\n"
+      "  let second = update(4);\n"
+      "  return first + second + counter;\n"
+      "}"_zc);
+  const auto& inputs = fixture.inputs();
+  const auto captures = inputs.captures().captures();
+  ZC_REQUIRE(captures.size() == 3);
+  size_t copied = 0;
+  size_t shared = 0;
+  size_t exclusive = 0;
+  for (uint32_t index = 0; index < captures.size(); ++index) {
+    const auto& capture = captures[index];
+    ZC_EXPECT(capture.definition == captures[0].definition);
+    ZC_EXPECT(capture.construction == captures[0].construction);
+    ZC_EXPECT(capture.operand.operandOrdinal == index);
+    if (capture.mode == checker::checked::CaptureMode::Copy) {
+      ++copied;
+      ZC_EXPECT(capture.capturedRegion == zc::none);
+    } else {
+      ZC_REQUIRE(capture.capturedRegion != zc::none);
+      ZC_EXPECT(ZC_ASSERT_NONNULL(capture.capturedRegion).isLoan());
+      shared += capture.mode == checker::checked::CaptureMode::SharedReference;
+      exclusive += capture.mode == checker::checked::CaptureMode::MutableReference;
+    }
+  }
+  ZC_EXPECT(copied == 1);
+  ZC_EXPECT(shared == 1);
+  ZC_EXPECT(exclusive == 1);
+  const auto escapes = inputs.escapes().escapes();
+  ZC_REQUIRE(escapes.size() == 2);
+  for (const auto& escape : escapes) {
+    ZC_EXPECT(escape.kind.isClosureCapture());
+    ZC_EXPECT(escape.proof.isContained());
+  }
+}
 
-// Every ownership candidate carries the semantic-context brand, context
-// fingerprint, module identity, built/overlay revisions, and borrow-evidence
-// revision that bind it to its inputs. Tampering any one lineage field must
-// make the independent verifier reject the candidate with an input revision
-// mismatch, publishing the rejection instead of an ownership output.
+ZC_TEST("Ownership drops the unmoved component of a partial closure environment") {
+  CapturePipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn consume(parcel: Parcel) -> i32 { return parcel.value; }\n"
+      "fn entry() -> i32 {\n"
+      "  let first = Parcel { value: 20 };\n"
+      "  let second = Parcel { value: 22 };\n"
+      "  let deliver = fn(useFirst: bool) -> i32 {\n"
+      "    if (useFirst) { return consume(first) + 22; }\n"
+      "    return consume(second) + 20;\n"
+      "  };\n"
+      "  return deliver(true);\n"
+      "}"_zc);
+  const auto captures = fixture.inputs().captures().captures();
+  ZC_REQUIRE(captures.size() == 2);
+  for (const auto& capture : captures) {
+    ZC_EXPECT(capture.mode == checker::checked::CaptureMode::Move);
+    ZC_EXPECT(capture.capturedRegion == zc::none);
+  }
+  zc::Vector<uint32_t> droppedSlots;
+  for (const auto& discharge : fixture.discharges()) {
+    if (discharge.event.location.owner != captures[0].definition) continue;
+    ZC_EXPECT(discharge.nativeClosureDrop);
+    ZC_REQUIRE(discharge.components.size() == 1);
+    const auto& component = discharge.components[0];
+    ZC_REQUIRE(component.action != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(component.action).is<LogicalDropDeclaredAction>());
+    ZC_EXPECT(discharge.mode == facts::DropPlanMode::Closed);
+    const auto projections = component.place.place.projections();
+    ZC_REQUIRE(projections.size() == 1);
+    ZC_REQUIRE(projections[0].kind() == mir::MirProjectionKind::PositionalField);
+    const auto slot = projections[0].positionalFieldValue().index;
+    ZC_EXPECT(!droppedSlots.contains(slot));
+    droppedSlots.add(slot);
+  }
+  ZC_EXPECT(droppedSlots.size() == 2);
+}
+
+ZC_TEST("Conditional capture consumption retains an open drop at the join") {
+  CapturePipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn consume(parcel: Parcel) -> i32 { return parcel.value; }\n"
+      "fn entry() -> i32 {\n"
+      "  let parcel = Parcel { value: 42 };\n"
+      "  let deliver = fn(enabled: bool) -> i32 {\n"
+      "    mut result: i32 = 42;\n"
+      "    if (enabled) { result = consume(parcel); }\n"
+      "    return result;\n"
+      "  };\n"
+      "  return deliver(true);\n"
+      "}"_zc);
+  const auto captures = fixture.inputs().captures().captures();
+  ZC_REQUIRE(captures.size() == 1);
+  size_t closureDrops = 0;
+  size_t parameterDrops = 0;
+  for (const auto& discharge : fixture.discharges()) {
+    if (!discharge.nativeClosureDrop) continue;
+    if (discharge.event.location.owner == captures[0].definition) {
+      ZC_EXPECT(discharge.mode == facts::DropPlanMode::Open);
+      ++closureDrops;
+    } else if (discharge.components[0].subject.introduction.location.point.kind() ==
+               MirPointKind::Entry) {
+      ZC_EXPECT(discharge.mode == facts::DropPlanMode::Closed);
+      ++parameterDrops;
+    }
+  }
+  ZC_EXPECT(closureDrops == 1);
+  ZC_EXPECT(parameterDrops == 1);
+}
+
+ZC_TEST("A live mutable capture rejects reads of its outer binding") {
+  CapturePipelineFixture fixture(
+      "fn entry() -> i32 {\n"
+      "  mut value: i32 = 7;\n"
+      "  let change = fn(step: i32) -> i32 { value += step; return value; };\n"
+      "  let old: i32 = value;\n"
+      "  return change(5) + old;\n"
+      "}"_zc,
+      false);
+  ZC_EXPECT(fixture.countDiagnostic(diagnostics::DiagID::SharedBorrowConflicts) == 1);
+}
 
 }  // namespace
 }  // namespace zomlang::compiler::ownership

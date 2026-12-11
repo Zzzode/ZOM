@@ -47,8 +47,8 @@ compiler incident phase.
   `CondBranch`, `ReturnLocal`, `Call`, `ReturnAggregate`, `ReturnVoid`,
   `ReturnString`, `Unreachable`, `IndirectCall`, and `ExternCall`.
   Each terminator stores its active payload in a `zc::OneOf`.
-- Hard bounds are explicit: `kMaxCallArguments = 64` and
-  `kMaxAggregateReturnSlots = 64`.
+- External call arguments and direct aggregate return slots each have a limit of 64.
+  Internal calls and structural aggregates use indexed argument and field lists.
 - `lir-store.h` defines the 16-byte `ValueType`. A scalar embeds its carrier,
   and an aggregate carries an ID from the owning module's interned aggregate
   table. The lowerer interns the ordered field slice in the module it returns.

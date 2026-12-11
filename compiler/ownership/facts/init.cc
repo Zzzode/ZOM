@@ -46,10 +46,11 @@ bool canStartStorage(const MovePathFunction& paths, const MovePathKey& root,
 }
 
 bool canEndStorage(const MovePathFunction& paths, const MovePathKey& root,
-                   const zc::Vector<InitializationPathState>& states) {
+                   const zc::Vector<InitializationPathState>& states, bool dropsAtExit) {
   for (size_t index = 0; index < paths.facts.size(); ++index) {
-    if (isPathWithin(root.place, paths.facts[index].key.place) &&
-        states[index].state != InitializationState::uninitialized()) {
+    if (!isPathWithin(root.place, paths.facts[index].key.place)) continue;
+    if (dropsAtExit ? !states[index].state.storageLive
+                    : states[index].state != InitializationState::uninitialized()) {
       return false;
     }
   }
@@ -173,6 +174,17 @@ bool hasInitializationPlan(const FunctionEventOverlay& overlay, const MirEventKe
 bool hasCompleteInitializationPlans(const mir::MirFunction& function,
                                     const FunctionEventOverlay& overlay) {
   size_t expectedPlans = 0;
+  for (const auto& plan : overlay.logicalDropPlans) {
+    if (plan.initialization.location.point.kind() != MirPointKind::Entry) continue;
+    const auto ordinal = plan.initialization.operandOrdinal;
+    if (ordinal >= function.locals.size()) return false;
+    const auto& parameter = function.locals[ordinal];
+    if (parameter.kind != mir::MirLocalKind::Parameter || plan.root.local() != parameter.id ||
+        plan.root.projections().size() != 0 || plan.components.empty()) {
+      return false;
+    }
+    ++expectedPlans;
+  }
   for (const auto& block : function.blocks) {
     for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
       const auto& statement = block.statements[ordinal];
@@ -180,6 +192,7 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
       const auto& rvalue = statement.assignmentValue().value;
       const auto rvalueKind = rvalue.kind();
       if (rvalueKind != mir::MirRvalueKind::Use &&
+          !aggregate_detail::isClosureEnvironmentAssignment(rvalue) &&
           rvalueKind != mir::MirRvalueKind::NominalAggregate &&
           rvalueKind != mir::MirRvalueKind::TupleAggregate &&
           rvalueKind != mir::MirRvalueKind::ArrayAggregate &&
@@ -408,6 +421,16 @@ bool transferBlock(const mir::MirFunction& function, const MovePathFunction& pat
   for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
     if (!applyOperand(function, paths, call.arguments[ordinal],
                       eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal),
+                      states)) {
+      return false;
+    }
+  }
+  // The leading argument's borrow checks availability. The call takes the
+  // referent's ownership so later uses and exit cleanup see the moved state.
+  ZC_IF_SOME(environment, aggregate_detail::consumedEnvironmentPlace(function, call)) {
+    if (!applyOperand(function, paths, mir::MirOperand::move(zc::mv(environment)),
+                      eventAt(function.owner, MirPoint::beforeTerminator(block.id),
+                              static_cast<uint32_t>(call.arguments.size())),
                       states)) {
       return false;
     }
@@ -796,6 +819,12 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
             const auto& rvalue = assignment.value;
             if (rvalue.kind() == mir::MirRvalueKind::Use) {
               if (!appendOperand(rvalue.useValue().operand, 0)) return zc::none;
+            } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+              if (!appendOperand(
+                      mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone()),
+                      0)) {
+                return zc::none;
+              }
             } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
               const auto& binary = rvalue.arithmeticValue();
               if (!appendOperand(binary.left, 0) || !appendOperand(binary.right, 1))
@@ -866,8 +895,9 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
           }
         }
       } else if (block.terminator.kind() == mir::MirTerminatorKind::Call) {
+        const auto& call = block.terminator.callValue();
         uint32_t argumentOrdinal = 0;
-        for (const auto& argument : block.terminator.callValue().arguments) {
+        for (const auto& argument : call.arguments) {
           if (!appendSourceFailure(builtMir.sourceFiles(), function,
                                    ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
                                    point, argument, block.terminator.sourceSpan(),

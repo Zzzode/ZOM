@@ -730,6 +730,59 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
              })) {
     return invalid;
   }
+  ZC_IF_SOME(invalid,
+             registerPool(table.closureEnvironments(), ClosureEnvironment,
+                          [&](const HirClosureEnvironmentExpression& node) {
+                            if (!structure.defines(node.closure, module) || node.captures.empty())
+                              return false;
+                            auto previous = node.node.ordinal();
+                            for (const auto& capture : node.captures) {
+                              if (capture.place.ordinal() <= previous ||
+                                  !structure.typeExists(capture.fieldType))
+                                return false;
+                              previous = capture.place.ordinal();
+                              structure.edge(capture.place, kPlace, HirEdgeType::Any, capture.type);
+                            }
+                            return true;
+                          })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(
+                 table.closureCalls(), ClosureCall, [&](const HirClosureCallExpression& node) {
+                   const auto pointer = hirIndirection(types, node.environmentPointerType);
+                   if (!structure.defines(node.closure, module) || pointer == zc::none ||
+                       ZC_ASSERT_NONNULL(pointer).isRawPointer ||
+                       ZC_ASSERT_NONNULL(pointer).pointee != node.environmentType ||
+                       ZC_ASSERT_NONNULL(pointer).mutability !=
+                           type::semantic::Mutability::Mutable ||
+                       node.environment.ordinal() <= node.node.ordinal()) {
+                     return false;
+                   }
+                   structure.edge(node.environment, ClosureEnvironment | LocalReference,
+                                  HirEdgeType::Any, node.environmentType);
+                   auto previous = node.environment.ordinal();
+                   for (const auto& argument : node.arguments) {
+                     if (!sources.contains(argument.sourceSpan) ||
+                         !structure.argument(argument, false) || argument.expression == zc::none ||
+                         !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
+                                         argument.type)) {
+                       return false;
+                     }
+                   }
+                   return true;
+                 })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.placeWrites(), PlaceWrite, [&](const HirPlaceWriteStatement& node) {
+               structure.edge(node.place, kPlace, HirEdgeType::Any, node.type);
+               auto previous = node.place.ordinal();
+               return previous > node.node.ordinal() &&
+                      orderedOperand(node.value, previous, node.type);
+             })) {
+    return invalid;
+  }
   ZC_IF_SOME(invalid, registerPool(table.indirectCalls(), IndirectCall, [&](const auto& node) {
                structure.edge(node.function, LocalReference);
                return structure.defines(node.callee, module) && verifyArgs(node, true);
@@ -968,7 +1021,9 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
         structure.locals.find(key) != zc::none) {
       return local.node.ordinal();
     }
-    structure.locals.insert(key, HirStructure::LocalStorage{local.type, local.mutableBinding, {}});
+    structure.locals.insert(
+        key, HirStructure::LocalStorage{
+                 local.type, local.mutableBinding, {}, local.initializer.orDefault(HirNodeId{})});
   }
   const auto registerArmBindings = [&](const auto& matches) -> zc::Maybe<uint32_t> {
     for (const auto& node : matches) {
@@ -991,6 +1046,29 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     const bool writing = borrow.mutability == type::semantic::Mutability::Mutable;
     if (!structure.borrowablePlace(borrow.place, writing, identities)) return borrow.node.ordinal();
   }
+  for (const auto& environment : table.closureEnvironments()) {
+    for (const auto& capture : environment.captures) {
+      const bool mutating = capture.mode == checker::checked::CaptureMode::MutableReference;
+      if (!structure.borrowablePlace(capture.place, mutating, identities))
+        return environment.node.ordinal();
+    }
+  }
+  for (const auto& call : table.closureCalls()) {
+    auto origin = call.environment;
+    ZC_IF_SOME(reference, table.localReferences(call.environment)) {
+      const auto local = structure.findLocal(call.environment, reference.local);
+      if (local == zc::none || ZC_ASSERT_NONNULL(local).type != reference.type)
+        return call.node.ordinal();
+      origin = ZC_ASSERT_NONNULL(local).initializer;
+    }
+    const auto environment = table.closureEnvironments(origin);
+    if (environment == zc::none || ZC_ASSERT_NONNULL(environment).closure != call.closure)
+      return call.node.ordinal();
+  }
+  for (const auto& write : table.placeWrites()) {
+    if (!structure.borrowablePlace(write.place, true, identities)) return write.node.ordinal();
+  }
+  ZC_IF_SOME(invalid, structure.verifyClosureEnvironmentUses()) { return invalid; }
   for (const auto& field : table.fieldProjections()) {
     if (structure.isReference(field.type) && structure.crossesRawPointer(field.object))
       return field.node.ordinal();
@@ -1153,6 +1231,21 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                      checked.localSignatureFacts().signatures(),
                                      checked.ownModuleInterface().signatures(), retainedIdentities,
                                      semanticTypeStore, retainedBoundModule.tree())) {
+    return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                        ir::IrFailureKind::InvalidFact, module, retainedIdentities,
+                                        invalid);
+  }
+  ZC_IF_SOME(invalid, verifyHirClosureAuthority(candidate.impl->nodes.table, checked.checkedFacts(),
+                                                retainedBoundModule.definitions(),
+                                                checked.localSignatureFacts().signatures(),
+                                                semanticTypeStore)) {
+    return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                        ir::IrFailureKind::InvalidFact, module, retainedIdentities,
+                                        invalid);
+  }
+  ZC_IF_SOME(invalid, verifyHirMoveCaptureLocals(
+                          candidate.impl->nodes, checked.checkedFacts().captures(),
+                          retainedBoundModule.definitions(), retainedBoundModule.tree())) {
     return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                         ir::IrFailureKind::InvalidFact, module, retainedIdentities,
                                         invalid);

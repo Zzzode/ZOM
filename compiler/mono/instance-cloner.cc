@@ -138,6 +138,26 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       return tuple ? MirRvalue::tupleAggregate(type, zc::mv(elements))
                    : MirRvalue::arrayAggregate(type, zc::mv(elements));
     }
+    case mir::MirRvalueKind::ClosureEnvironment: {
+      const auto& environment = rvalue.closureEnvironmentValue();
+      auto type = environment.resultType;
+      if (!walk.mapType(type)) return zc::none;
+      zc::Vector<MirOperand> elements(environment.elements.size());
+      zc::Vector<checker::checked::CaptureMode> modes(environment.modes.size());
+      for (const auto& element : environment.elements) {
+        auto operand = substituteOperand(element, walk);
+        if (operand == zc::none) return zc::none;
+        elements.add(zc::mv(ZC_ASSERT_NONNULL(operand)));
+      }
+      for (const auto mode : environment.modes) modes.add(mode);
+      return MirRvalue::closureEnvironment(environment.closure, zc::mv(elements), zc::mv(modes),
+                                           type);
+    }
+    case mir::MirRvalueKind::TakeClosureEnvironment: {
+      auto source = substitutePlace(rvalue.takeClosureEnvironmentValue().source, walk);
+      if (source == zc::none) return zc::none;
+      return MirRvalue::takeClosureEnvironment(zc::mv(ZC_ASSERT_NONNULL(source)));
+    }
     case mir::MirRvalueKind::Comparison: {
       const auto& comparison = rvalue.comparisonValue();
       auto left = substituteOperand(comparison.left, walk);
@@ -398,6 +418,20 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
       const auto& array = rvalue.arrayAggregateValue();
       callback(array.type);
       for (const auto& element : array.elements) { forEachOperandTypeSlot(element, callback); }
+      return;
+    }
+    case mir::MirRvalueKind::ClosureEnvironment: {
+      const auto& environment = rvalue.closureEnvironmentValue();
+      callback(environment.resultType);
+      for (const auto& element : environment.elements) {
+        forEachOperandTypeSlot(element, callback);
+      }
+      return;
+    }
+    case mir::MirRvalueKind::TakeClosureEnvironment: {
+      const auto& environment = rvalue.takeClosureEnvironmentValue();
+      forEachPlaceTypeSlot(environment.source, callback);
+      callback(environment.resultType);
       return;
     }
     case mir::MirRvalueKind::Comparison: {

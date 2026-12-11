@@ -83,6 +83,8 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(ReceiverCall, receiverCalls, resultType)
     TYPE_CASE(IndirectCall, indirectCalls, resultType)
     TYPE_CASE(ClosureAddress, closureAddresses, functionType)
+    TYPE_CASE(ClosureEnvironment, closureEnvironments, type)
+    TYPE_CASE(ClosureCall, closureCalls, resultType)
     TYPE_CASE(FunctionAddress, functionAddresses, functionType)
     TYPE_CASE(FunctionValueCall, functionValueCalls, resultType)
     TYPE_CASE(TaskSpawn, taskSpawns, resultType)
@@ -163,6 +165,10 @@ zc::Maybe<MirPlace> FunctionBuilder::dereferenced(HirNodeId node, SemanticTypeId
     return zc::none;
   }
   ZC_IF_SOME(source, placeOrTemporary(node, type)) {
+    if (ownedClosureEnvironment != zc::none && !parameters.empty() &&
+        source.local() == parameters[0].id && source.projections().size() == 0) {
+      return ZC_ASSERT_NONNULL(ownedClosureEnvironment).clone();
+    }
     return project(source, MirProjection::dereference(type, referent));
   }
   return zc::none;
@@ -216,7 +222,7 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
       return indexed(base, value.index, value.type);
     }
   }
-  if (guardAliases.size() != 0) {
+  if (guardAliases.size() != 0 || closureBody) {
     ZC_IF_SOME(value, module.tupleProjections(node)) {
       ZC_IF_SOME(base, place(value.object)) {
         return project(base,
@@ -353,6 +359,8 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
   bool effectful = false;
   switch (module.lookupHirNodeKind(node).orDefault(HirNodeKind::Invalid)) {
     case HirNodeKind::DirectCall:
+    case HirNodeKind::ClosureCall:
+    case HirNodeKind::ClosureEnvironment:
     case HirNodeKind::ReceiverCall:
     case HirNodeKind::IndirectCall:
     case HirNodeKind::FunctionValueCall:

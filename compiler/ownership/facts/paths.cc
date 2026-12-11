@@ -175,6 +175,17 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
     return rvalue.functionAddressValue().function.isValid() &&
            rvalue.functionAddressValue().resultType.isValid();
   }
+  if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+    return matchesPlace(function, rvalue.takeClosureEnvironmentValue().source);
+  }
+  if (rvalue.kind() == mir::MirRvalueKind::ClosureEnvironment) {
+    const auto& environment = rvalue.closureEnvironmentValue();
+    return environment.closure.isValid() && environment.resultType.isValid() &&
+           aggregate_detail::visitAggregateOperands(rvalue,
+                                                    [&](const mir::MirOperand& operand, uint32_t) {
+                                                      return validOperand(function, operand);
+                                                    });
+  }
   if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
       rvalue.kind() == mir::MirRvalueKind::ArrayAggregate) {
     const auto type = rvalue.kind() == mir::MirRvalueKind::TupleAggregate
@@ -404,6 +415,7 @@ zc::Maybe<MovePathKey> cloneKey(const MovePathKey& key) {
 }
 
 zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
+                                           const FunctionEventOverlay& overlay,
                                            const checker::CheckerIdentityAuthority& identities) {
   if (!validateFunction(function)) return zc::none;
   zc::Vector<mir::MirPlace> paths;
@@ -438,6 +450,8 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
             if (!appendOperand(value.extractFieldValue().source)) return zc::none;
           } else if (value.kind() == mir::MirRvalueKind::Discriminant) {
             if (!appendPlace(paths, value.discriminantValue().source)) return zc::none;
+          } else if (value.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+            if (!appendPlace(paths, value.takeClosureEnvironmentValue().source)) return zc::none;
           } else if (value.kind() == mir::MirRvalueKind::ErrorUnion) {
             if (!appendOperand(value.errorUnionValue().payload)) return zc::none;
           } else if (aggregate_detail::aggregateOperandCount(value) != zc::none) {
@@ -576,6 +590,22 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
     }
   }
 
+  for (const auto& plan : overlay.logicalDropPlans) {
+    const auto& point = plan.initialization.location.point;
+    if (point.kind() != MirPointKind::Entry) {
+      if (point.kind() != MirPointKind::BeforeStatement) continue;
+      const auto& site = point.beforeStatementValue();
+      const auto& statement = function.blocks[site.block.ordinal() - 1].statements[site.ordinal];
+      if (statement.kind() != mir::MirStatementKind::Assign ||
+          !aggregate_detail::isClosureEnvironmentAssignment(statement.assignmentValue().value)) {
+        continue;
+      }
+    }
+    for (const auto& component : plan.components) {
+      if (!appendPlace(paths, component.place)) return zc::none;
+    }
+  }
+
   zc::Vector<MovePathFact> facts;
   for (const auto& path : paths) {
     zc::Maybe<MovePathKey> parent;
@@ -697,11 +727,17 @@ bool validateFunction(const mir::MirFunction& function) {
 }
 
 zc::Maybe<zc::Vector<MovePathFunction>> derive(
-    const mir::VerifiedBuiltMir& builtMir, const checker::CheckerIdentityAuthority& identities) {
+    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
+    const checker::CheckerIdentityAuthority& identities) {
   zc::Vector<MovePathFunction> functions;
   for (const auto& function : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(function)) continue;
-    auto paths = deriveFunction(function, identities);
+    zc::Maybe<const FunctionEventOverlay&> functionOverlay;
+    for (const auto& events : overlay.functions()) {
+      if (events.owner == function.owner) functionOverlay = events;
+    }
+    if (functionOverlay == zc::none) return zc::none;
+    auto paths = deriveFunction(function, ZC_ASSERT_NONNULL(functionOverlay), identities);
     if (paths == zc::none) return zc::none;
     ZC_IF_SOME(value, paths) { functions.add(zc::mv(value)); }
   }
@@ -795,7 +831,7 @@ ir::IrOperationResult<VerifiedMovePaths> MovePathBuilder::build(
     return reject<VerifiedMovePaths>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
                                      0);
   }
-  auto functions = derive(builtMir, identities);
+  auto functions = derive(builtMir, overlay, identities);
   if (functions == zc::none) {
     return reject<VerifiedMovePaths>(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof,
                                      1);

@@ -243,13 +243,6 @@ bool HirBuildContext::isRecursiveBodyEligible(
   for (const auto& parameter : callable.parameters) {
     if (parameter.hasDefault) return false;
   }
-  // Recursive function bodies do not create anonymous callable storage. The
-  // owning body declines before any separate closure body is materialized.
-  for (const auto& closure : bound.definitions().anonymousEntities()) {
-    ZC_IF_SOME(owner, closure.key.owner().definitionKey()) {
-      if (owner == definition.key) return false;
-    }
-  }
   return true;
 }
 

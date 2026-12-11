@@ -209,10 +209,6 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
       lowerDirectScalarLocalCallFunction(zc::mv(value), fnCtx);
       continue;
     }
-    if (value.shape.is<CapturingClosureAliasCallReturn>()) {
-      lowerCapturingClosureAliasCallFunction(zc::mv(value), fnCtx);
-      continue;
-    }
     if (value.shape.is<ClosureValueCallReturn>()) {
       lowerClosureValueCallReturnFunction(zc::mv(value), fnCtx);
       continue;

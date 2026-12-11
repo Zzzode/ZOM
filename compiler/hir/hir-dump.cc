@@ -545,6 +545,35 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     }
     append(output, "\n"_zc);
   }
+  for (const auto& environment : hir.closureEnvironments()) {
+    append(output, zc::str("closure-environment h", environment.node.ordinal()));
+    if (!appendDefinition(" def="_zc, environment.closure) ||
+        !appendType(" type="_zc, environment.type)) {
+      return zc::none;
+    }
+    for (const auto& capture : environment.captures) {
+      append(output, zc::str(" capture=h", capture.place.ordinal(), "/",
+                             static_cast<unsigned>(capture.mode)));
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& call : hir.closureCalls()) {
+    append(output, zc::str("closure-call h", call.node.ordinal(), " environment=h",
+                           call.environment.ordinal()));
+    if (!appendDefinition(" def="_zc, call.closure) ||
+        !appendType(" result="_zc, call.resultType)) {
+      return zc::none;
+    }
+    for (const auto& argument : call.arguments) {
+      append(output, zc::str(" argument=h", ZC_ASSERT_NONNULL(argument.expression).ordinal()));
+    }
+    if (call.consumesEnvironment) append(output, " consumes"_zc);
+    append(output, "\n"_zc);
+  }
+  for (const auto& write : hir.placeWrites()) {
+    append(output, zc::str("place-write h", write.node.ordinal(), " place=h", write.place.ordinal(),
+                           " value=h", write.value.ordinal(), "\n"));
+  }
   if (!dumpHirMatchAndArrays(hir, identities, types, output)) return zc::none;
   return zc::str(output.releaseAsArray());
 }

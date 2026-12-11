@@ -1,0 +1,8 @@
+fn entry() -> i32 {
+  let value: i32 = 1;
+  let update = fn() -> i32 {
+    value += 2;
+    return value;
+  };
+  return update();
+}

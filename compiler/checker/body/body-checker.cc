@@ -168,105 +168,12 @@ BodyCheckingResult BodyCheckingContext::check() {
     return zc::mv(taskWhitelistResult);
   }
 
-  // RFC 0058 B1/B2: behind the default-off experimental gate, an ordered set of
-  // one or two inferred by-value Copy scalar captures per block-body
-  // function-expression closure is admitted and published as one capture fact
-  // per captured binding. Every other capture (three or more captures,
-  // captured parameters, references, moves, mutation, comparisons, explicit
-  // `use []`, escape) keeps the capability drain below. The `captures` vector
-  // stays empty unless the flag is on and every requirement is admitted.
-  zc::Maybe<binder::AnonymousOwnerLocalKey> firstRejectedCaptureClosure;
-  bool capturesAllAdmitted = input.experimentalCaptures;
-  if (input.experimentalCaptures) {
-    for (const auto& requirement : input.requirements.captureRequirements()) {
-      const auto& closureKey = requirement.key.closure;
-      // Classify each closure once; its whole admitted set is published
-      // together in canonical order.
-      bool alreadyClassified = false;
-      for (const auto& existing : captures) {
-        if (existing.value.closure == closureKey) {
-          alreadyClassified = true;
-          break;
-        }
-      }
-      if (alreadyClassified) { continue; }
-      zc::Maybe<zc::Vector<AdmittedScalarCapture>> admittedSet;
-      for (const auto& entity : input.boundModule.definitions().anonymousEntities()) {
-        if (entity.key == closureKey) {
-          admittedSet = admittedScalarCaptureSet(input, entity.key, entity.node);
-          break;
-        }
-      }
-      if (admittedSet == zc::none) {
-        capturesAllAdmitted = false;
-        if (firstRejectedCaptureClosure == zc::none) {
-          firstRejectedCaptureClosure = closureKey.clone();
-        }
-        continue;
-      }
-      for (const auto& captured : ZC_ASSERT_NONNULL(admittedSet)) {
-        auto capturedSpan =
-            parsedModule.spanFor(input.boundModule.tree().node(captured.referenceNode).range);
-        if (capturedSpan == zc::none) {
-          return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
-                                 zc::none, captured.referenceNode, zc::none,
-                                 factPath(CheckedFactGroup::Capture));
-        }
-        auto captureKey = checked::CaptureKey{closureKey.clone(),
-                                              binder::BindingTarget::ownerLocal(captured.binding)};
-        zc::Vector<checked::PlaceProjection> projections;
-        captures.add(checked::CaptureFactMap::Entry{
-            captureKey.clone(),
-            checked::CheckedCaptureFact{
-                closureKey.clone(), captureKey.target.clone(),
-                checked::CheckedPlaceFact{
-                    captured.referenceNode,
-                    checked::PlaceRoot(checked::OwnerLocalPlaceRoot{captured.binding}),
-                    zc::mv(projections), captured.type, /*mutablePlace=*/false,
-                    /*movable=*/true},
-                checked::CaptureMode::Copy, checked::CaptureOrigin::Inferred, captured.type,
-                ZC_ASSERT_NONNULL(capturedSpan).clone()},
-            zc::Array<uint8_t>()});
-      }
-    }
+  if (auto result = checkClosureUses(); !result.matched()) {
+    return zc::mv(result).takeRejection();
   }
 
-  if (input.requirements.captureRequirements().size() != 0 && !capturesAllAdmitted) {
-    // An explicit `use [...]` clause or an inferred free-variable capture this
-    // slice cannot lower is legal source it drains as a capability rejection
-    // (ZOM4125 inside an inherent method, ZOM4099 otherwise) instead of
-    // reaching the MissingRequiredFact invariant, which surfaces to the user as
-    // an internal compiler error. When the gate admitted some requirements but
-    // not all, the span targets the first closure that stayed outside the
-    // slice.
-    const auto& closure = firstRejectedCaptureClosure != zc::none
-                              ? ZC_ASSERT_NONNULL(firstRejectedCaptureClosure)
-                              : input.requirements.captureRequirements()[0].key.closure;
-    for (const auto& entity : input.boundModule.definitions().anonymousEntities()) {
-      if (entity.key != closure) { continue; }
-      const auto& tree = input.boundModule.tree();
-      if (!tree.contains(entity.node)) { break; }
-      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, entity.node)) {
-        ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
-          BodyProductionSite site{
-              entity.node,
-              checked::CheckedNodeKey{static_cast<uint32_t>(tree.node(entity.node).kind),
-                                      ownerOrdinal, entity.source.clone()},
-              CheckedFactGroup::NodeType, BodyProductionKind::Unsupported};
-          ZC_IF_SOME(drained, drainUnsupportedBodyConstruct(site, input, factStoreBrands)) {
-            return zc::mv(drained);
-          }
-        }
-      }
-      break;
-    }
-    zc::Maybe<identity::DefId> closureOwner;
-    ZC_IF_SOME(ownerKey, closure.owner().definitionKey()) {
-      ZC_IF_SOME(owner, input.identities.definition(ownerKey)) { closureOwner = owner.handle(); }
-    }
-    return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
-                           zc::mv(closureOwner), zc::none, zc::none,
-                           factPath(CheckedFactGroup::Capture));
+  if (auto result = checkCaptureMutations(); !result.matched()) {
+    return zc::mv(result).takeRejection();
   }
 
   // Capability gate for concrete methods supplied by a standalone `impl`
@@ -299,6 +206,9 @@ BodyCheckingResult BodyCheckingContext::check() {
   }
 
   if (auto result = checkStmt(syntaxTree.root()); !result.matched()) {
+    return zc::mv(result).takeRejection();
+  }
+  if (auto result = buildClosureCaptures(); !result.matched()) {
     return zc::mv(result).takeRejection();
   }
   return publish();

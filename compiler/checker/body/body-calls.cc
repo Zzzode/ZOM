@@ -36,6 +36,8 @@ bool isComposedArgument(const ast::Node& syntax) {
     case ast::SyntaxKind::TupleLiteral:
     case ast::SyntaxKind::ArrayLiteral:
     case ast::SyntaxKind::MatchExpr:
+    case ast::SyntaxKind::LambdaExpression:
+    case ast::SyntaxKind::FunctionExpression:
     case ast::SyntaxKind::ScopeExpression:
     case ast::SyntaxKind::UnsafeBlockExpr:
       return true;
@@ -456,12 +458,14 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       const ast::NodeList failedArguments{
           failedCall.payload.words[ast::kCallExpressionArgsFirstWord],
           failedCall.payload.words[ast::kCallExpressionArgsSizeWord]};
-      if (tree.contains(callee) && tree.node(callee).kind == ast::SyntaxKind::IdentExpr &&
-          tree.contains(failedTypeArguments) && failedTypeArguments.empty() &&
-          tree.contains(failedArguments)) {
+      if (tree.contains(callee) && tree.contains(failedTypeArguments) &&
+          failedTypeArguments.empty() && tree.contains(failedArguments)) {
         auto resolved = directCallableShape(input, callee);
         ZC_IF_SOME(callable, resolved) {
           if (failedArguments.size != callable.parameters.size()) {
+            if (closureInitializer(input, callee) != zc::none) {
+              return rejectClosureArity(site, callable, tree.list(failedArguments));
+            }
             ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
               ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
                 return BodyCheckingResult(attachRecoveryLedger(

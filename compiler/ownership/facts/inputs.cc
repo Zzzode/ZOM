@@ -556,10 +556,16 @@ bool verifyOwnershipStructure(
     const auto index = at(capture.construction.location.owner);
     if (index == zc::none) return false;
     const auto& view = ZC_ASSERT_NONNULL(index);
-    if (!view.events.contains(capture.construction) || !view.hasPlace(capture.closure) ||
-        !view.hasPlace(capture.captured) || !view.hasRegion(capture.closureRegion) ||
-        !view.hasRegion(capture.capturedRegion)) {
+    const bool borrowed = capture.mode == checker::checked::CaptureMode::SharedReference ||
+                          capture.mode == checker::checked::CaptureMode::MutableReference;
+    if (!view.events.contains(capture.construction) || !view.events.contains(capture.operand) ||
+        !view.hasPlace(capture.closure) || !view.hasPlace(capture.captured) ||
+        !view.hasRegion(capture.closureRegion) ||
+        borrowed != (capture.capturedRegion != zc::none)) {
       return false;
+    }
+    ZC_IF_SOME(region, capture.capturedRegion) {
+      if (!region.isLoan() || !view.hasRegion(region)) return false;
     }
   }
   for (const auto& escape : escapes.escapes()) {

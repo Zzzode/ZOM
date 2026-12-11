@@ -319,20 +319,6 @@ bool implMethodReceiverIsBorrowed(const BodyCheckingInput& input, identity::DefI
   return false;
 }
 
-zc::Maybe<identity::DefId> returnValueOwner(const CheckerBoundModuleView& boundModule,
-                                            ast::NodeId value) {
-  const auto& tree = boundModule.tree();
-  const auto parent = tree.parentOf(value);
-  if (!tree.contains(parent)) { return zc::none; }
-  const auto& syntax = tree.node(parent);
-  if (syntax.kind != ast::SyntaxKind::ReturnStmt ||
-      ast::NodeId(syntax.payload.words[ast::kReturnStmtValueWord]) != value) {
-    return zc::none;
-  }
-
-  return enclosingBodyOwner(boundModule, value);
-}
-
 zc::Maybe<identity::SemanticTypeId> callableSuccess(const signature::VerifiedSignatureFacts& facts,
                                                     identity::DefId callable) {
   zc::Maybe<identity::SemanticTypeId> result;
@@ -544,107 +530,109 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalReferenceType(
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
   const auto binding = resolvedOwnerLocal(input.boundModule.bindings(), node);
   if (binding == zc::none) return zc::none;
-  ZC_IF_SOME(value, binding) {
-    const auto initializer = ownerLocalInitializer(input.boundModule, value);
-    const auto& tree = input.boundModule.tree();
-    ZC_IF_SOME(initializerNode, initializer) {
-      // An annotated owner local binds to its declared annotation type. The
-      // definition-type production independently verifies the initializer
-      // meets that annotation (a concrete-to-dyn erasure coerces at the
-      // initializer site), so every later reference must see the bound
-      // annotation rather than the initializer's raw type. Reading the
-      // initializer node type here would let a reference to an erased
-      // `let a: dyn I = c` flow as the concrete type, fabricating a second
-      // erasure or accepting an unsound dyn-to-concrete move.
-      auto declared = ownerLocalInitializerDeclaredType(input.boundModule, input.identities,
-                                                        input.semanticTypes, initializerNode,
-                                                        &input.importedSignatures);
-      if (declared != zc::none) { return declared; }
-      // A tuple-destructure sub-binding (`let (a, b) = (e0, e1);`) has the
-      // tuple literal as its initializer, but the sub-binding's type is the
-      // element type at the corresponding index, not the tuple type. The
-      // pattern path `[0, index]` (0 = tuple element domain) carries the
-      // element index.
-      if (tree.contains(initializerNode) &&
-          tree.node(initializerNode).kind == ast::SyntaxKind::TupleLiteral) {
-        for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
-          if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
-            continue;
-          }
-          const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
-          if (patternSite.patternPath.size() >= 2 && patternSite.patternPath[0] == 0) {
-            const uint32_t elementIndex = patternSite.patternPath[1];
-            const auto& tupleLiteral = tree.node(initializerNode);
-            const ast::NodeList elems{tupleLiteral.payload.words[ast::kTupleLiteralElemsFirstWord],
-                                      tupleLiteral.payload.words[ast::kTupleLiteralElemsSizeWord]};
-            if (tree.contains(elems) && elementIndex < elems.size) {
-              const auto element = tree.list(elems)[elementIndex];
-              for (const auto& entry : nodeTypes) {
-                if (entry.key == element) return entry.value;
-              }
+  return ownerLocalBindingType(input, ZC_ASSERT_NONNULL(binding), nodeTypes);
+}
+
+zc::Maybe<identity::SemanticTypeId> ownerLocalBindingType(
+    const BodyCheckingInput& input, binder::OwnerLocalBindingId value,
+    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes) {
+  const auto initializer = ownerLocalInitializer(input.boundModule, value);
+  const auto& tree = input.boundModule.tree();
+  ZC_IF_SOME(initializerNode, initializer) {
+    // An annotated owner local binds to its declared annotation type. The
+    // definition-type production independently verifies the initializer
+    // meets that annotation (a concrete-to-dyn erasure coerces at the
+    // initializer site), so every later reference must see the bound
+    // annotation rather than the initializer's raw type. Reading the
+    // initializer node type here would let a reference to an erased
+    // `let a: dyn I = c` flow as the concrete type, fabricating a second
+    // erasure or accepting an unsound dyn-to-concrete move.
+    auto declared =
+        ownerLocalInitializerDeclaredType(input.boundModule, input.identities, input.semanticTypes,
+                                          initializerNode, &input.importedSignatures);
+    if (declared != zc::none) { return declared; }
+    // A tuple-destructure sub-binding (`let (a, b) = (e0, e1);`) has the
+    // tuple literal as its initializer, but the sub-binding's type is the
+    // element type at the corresponding index, not the tuple type. The
+    // pattern path `[0, index]` (0 = tuple element domain) carries the
+    // element index.
+    if (tree.contains(initializerNode) &&
+        tree.node(initializerNode).kind == ast::SyntaxKind::TupleLiteral) {
+      for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+        if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
+          continue;
+        }
+        const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
+        if (patternSite.patternPath.size() >= 2 && patternSite.patternPath[0] == 0) {
+          const uint32_t elementIndex = patternSite.patternPath[1];
+          const auto& tupleLiteral = tree.node(initializerNode);
+          const ast::NodeList elems{tupleLiteral.payload.words[ast::kTupleLiteralElemsFirstWord],
+                                    tupleLiteral.payload.words[ast::kTupleLiteralElemsSizeWord]};
+          if (tree.contains(elems) && elementIndex < elems.size) {
+            const auto element = tree.list(elems)[elementIndex];
+            for (const auto& entry : nodeTypes) {
+              if (entry.key == element) return entry.value;
             }
           }
         }
       }
-      for (const auto& entry : nodeTypes) {
-        if (entry.key == initializerNode) { return entry.value; }
-      }
-      // Shape probes can query a binding before expression checking reaches
-      // its initializer. Resolve the supported structural cases there.
-      if (tree.contains(initializerNode) &&
-          tree.node(initializerNode).kind == ast::SyntaxKind::BinaryExpr) {
-        return unannotatedBinaryInitializerType(input, initializerNode, nodeTypes, 0);
-      }
-      if (tree.contains(initializerNode) &&
-          tree.node(initializerNode).kind == ast::SyntaxKind::ScopeExpression) {
-        return scopeValueType(input, initializerNode, nodeTypes);
-      }
-      if (tree.contains(initializerNode) &&
-          tree.node(initializerNode).kind == ast::SyntaxKind::CallExpression) {
-        return taskJoinInitializerType(input, initializerNode, nodeTypes);
-      }
+    }
+    for (const auto& entry : nodeTypes) {
+      if (entry.key == initializerNode) { return entry.value; }
+    }
+    // Shape probes can query a binding before expression checking reaches
+    // its initializer. Resolve the supported structural cases there.
+    if (tree.contains(initializerNode) &&
+        tree.node(initializerNode).kind == ast::SyntaxKind::BinaryExpr) {
+      return unannotatedBinaryInitializerType(input, initializerNode, nodeTypes, 0);
+    }
+    if (tree.contains(initializerNode) &&
+        tree.node(initializerNode).kind == ast::SyntaxKind::ScopeExpression) {
+      return scopeValueType(input, initializerNode, nodeTypes);
+    }
+    if (tree.contains(initializerNode) &&
+        tree.node(initializerNode).kind == ast::SyntaxKind::CallExpression) {
+      return taskJoinInitializerType(input, initializerNode, nodeTypes);
+    }
+    return zc::none;
+  }
+  // RFC 0057 slice 1b: a closure parameter has no initializer; the binder
+  // materializes it on the owner-local rail with a DeclarationDefinitionSite
+  // at the FunctionParameterDecl. Its reference type is the parameter's
+  // closed source annotation.
+  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+    if (local.binding != value || !local.site.value().is<binder::DeclarationDefinitionSite>()) {
+      continue;
+    }
+    const auto parameterNode = local.site.value().get<binder::DeclarationDefinitionSite>().node;
+    if (!tree.contains(parameterNode) ||
+        tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl) {
+      continue;
+    }
+    const ast::NodeId annotation(
+        tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
+    if (!tree.contains(annotation)) return zc::none;
+    return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
+                           &input.importedSignatures, &input.signatureFacts);
+  }
+  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+    if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
+      continue;
+    }
+    const auto& site = local.site.value().get<binder::PatternBindingSite>();
+    if (!tree.contains(site.introducer)) { return zc::none; }
+    const auto kind = tree.node(site.introducer).kind;
+    if (kind == ast::SyntaxKind::MatchArmStmt || kind == ast::SyntaxKind::MatchArmExpr ||
+        kind == ast::SyntaxKind::ForInStatement) {
+      ZC_IF_SOME(type, factEntry(nodeTypes, local.node)) { return type.value; }
       return zc::none;
     }
-    // RFC 0057 slice 1b: a closure parameter has no initializer; the binder
-    // materializes it on the owner-local rail with a DeclarationDefinitionSite
-    // at the FunctionParameterDecl. Its reference type is the parameter's
-    // closed source annotation.
-    for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
-      if (local.binding != value || !local.site.value().is<binder::DeclarationDefinitionSite>()) {
-        continue;
-      }
-      const auto parameterNode = local.site.value().get<binder::DeclarationDefinitionSite>().node;
-      if (!tree.contains(parameterNode) ||
-          tree.node(parameterNode).kind != ast::SyntaxKind::FunctionParameterDecl) {
-        continue;
-      }
-      const ast::NodeId annotation(
-          tree.node(parameterNode).payload.words[ast::kFunctionParameterDeclTyWord]);
-      if (!tree.contains(annotation)) return zc::none;
-      return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
-                             &input.importedSignatures, &input.signatureFacts);
-    }
-    for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
-      if (local.binding != value || !local.site.value().is<binder::PatternBindingSite>()) {
-        continue;
-      }
-      const auto& site = local.site.value().get<binder::PatternBindingSite>();
-      if (!tree.contains(site.introducer)) { return zc::none; }
-      const auto kind = tree.node(site.introducer).kind;
-      if (kind == ast::SyntaxKind::MatchArmStmt || kind == ast::SyntaxKind::MatchArmExpr ||
-          kind == ast::SyntaxKind::ForInStatement) {
-        ZC_IF_SOME(type, factEntry(nodeTypes, local.node)) { return type.value; }
-        return zc::none;
-      }
-      if (tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
-        return zc::none;
-      }
-      const ast::NodeId annotation(
-          tree.node(site.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
-      if (!tree.contains(annotation)) return zc::none;
-      return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
-                             &input.importedSignatures, &input.signatureFacts);
-    }
+    if (tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) { return zc::none; }
+    const ast::NodeId annotation(
+        tree.node(site.introducer).payload.words[ast::kVariableDeclaratorTyWord]);
+    if (!tree.contains(annotation)) return zc::none;
+    return probeSourceType(input.boundModule, input.identities, input.semanticTypes, annotation,
+                           &input.importedSignatures, &input.signatureFacts);
   }
   return zc::none;
 }
@@ -755,8 +743,14 @@ bool isUpdateOperand(const ast::Tree& tree, ast::NodeId node) {
 }
 
 bool isMutableOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId reference) {
-  const auto binding = resolvedOwnerLocal(boundModule.bindings(), reference);
-  if (binding == zc::none) return false;
+  ZC_IF_SOME(binding, resolvedOwnerLocal(boundModule.bindings(), reference)) {
+    return isMutableOwnerLocalBinding(boundModule, binding);
+  }
+  return false;
+}
+
+bool isMutableOwnerLocalBinding(const CheckerBoundModuleView& boundModule,
+                                binder::OwnerLocalBindingId binding) {
   const auto& tree = boundModule.tree();
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (local.binding != binding || !local.site.value().is<binder::PatternBindingSite>()) {
@@ -1153,12 +1147,32 @@ LocalWriteRegistry buildLocalWriteRegistry(const CheckerBoundModuleView& boundMo
   return registry;
 }
 
+namespace {
+
+bool isMutableProjectedOwnerLocal(const CheckerBoundModuleView& boundModule, ast::NodeId base) {
+  const auto& tree = boundModule.tree();
+  while (tree.contains(base)) {
+    const auto& syntax = tree.node(base);
+    if (syntax.kind == ast::SyntaxKind::MemberExpression &&
+        static_cast<ast::MemberAccessKind>(
+            syntax.payload.words[ast::kMemberExpressionAccessWord]) == ast::MemberAccessKind::Dot) {
+      base = ast::NodeId(syntax.payload.words[ast::kMemberExpressionObjectWord]);
+    } else if (syntax.kind == ast::SyntaxKind::IndexExpression) {
+      base = ast::NodeId(syntax.payload.words[ast::kIndexExpressionObjectWord]);
+    } else {
+      return syntax.kind == ast::SyntaxKind::IdentExpr && isMutableOwnerLocal(boundModule, base);
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool isSimpleOwnerLocalFieldWrite(const CheckerBoundModuleView& boundModule,
                                   ast::NodeId assignment) {
   const auto& tree = boundModule.tree();
   const auto base = dotWriteObject(tree, assignment);
-  return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
-         isMutableOwnerLocal(boundModule, base);
+  return isMutableProjectedOwnerLocal(boundModule, base);
 }
 
 bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {
@@ -1170,8 +1184,7 @@ bool isSimpleArrayElementWrite(const CheckerBoundModuleView& boundModule, ast::N
   const auto& indexSyntax = tree.node(target);
   const ast::NodeId base(indexSyntax.payload.words[ast::kIndexExpressionObjectWord]);
   const ast::NodeId index(indexSyntax.payload.words[ast::kIndexExpressionIndexWord]);
-  return tree.contains(base) && tree.node(base).kind == ast::SyntaxKind::IdentExpr &&
-         tree.contains(index) && isMutableOwnerLocal(boundModule, base);
+  return tree.contains(index) && isMutableProjectedOwnerLocal(boundModule, base);
 }
 
 bool isSimpleReceiverFieldWrite(const CheckerBoundModuleView& boundModule, ast::NodeId assignment) {

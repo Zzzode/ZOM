@@ -1204,8 +1204,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                     ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority),
                     stagedSignatureFacts[factIndex], stagedImportedSignatureViews[factIndex],
                     coherence, *impl->semanticTypeStore, inventory,
-                    crateEntry.key().semanticOptions(), &impl->frontend.intrinsicRoleRegistry,
-                    impl->langOpts.experimentalCaptures},
+                    crateEntry.key().semanticOptions(), &impl->frontend.intrinsicRoleRegistry},
                 factStoreBrands);
             if (bodyResult.is<checker::body::BodyTypeAnnotationsRejected>()) {
               auto rejected = zc::mv(bodyResult).get<checker::body::BodyTypeAnnotationsRejected>();

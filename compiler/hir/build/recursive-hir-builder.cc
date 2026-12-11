@@ -84,6 +84,7 @@ HirFactCollection HirBuildContext::lowerRecursiveBody(PendingFunctionDeclaration
     for (size_t position = 0; position < transfers.size(); ++position) {
       index.controlTransfers.insert(transfers[position].node.value, position);
     }
+    index.moveCapturedBindings = moveCaptureBindingSlots(facts.captures(), module);
     recursiveBodyIndex = zc::mv(index);
   }
   return RecursiveBodyBuilder(*this, function, ctx).build();
@@ -91,16 +92,30 @@ HirFactCollection HirBuildContext::lowerRecursiveBody(PendingFunctionDeclaration
 
 HirFactCollection HirBuildContext::RecursiveBodyBuilder::build() {
   const auto declaration = output.allocNode(function.sourceNode);
-  const auto body = supportsValueType(function.resultType) ? block(function.bodyNode) : HirNodeId{};
+  HirNodeId body;
+  if (supportsValueType(function.resultType) && prepareClosure()) {
+    body = function.closureExpressionBody ? closureExpressionBody(function.closureExpressionBody)
+                                          : block(function.bodyNode);
+  }
   if (!body.isValid()) {
     return rejectHirCapability<HirModuleCandidate>(
         function.definition, context.registries, ir::IrFailureKind::UnsupportedSourceConstruct,
         context.sourceFiles.expand(function.declarationSpan));
   }
-  output.add(HirFunctionDeclaration{declaration, function.definition, function.resultType,
-                                    zc::mv(function.parameters), zc::mv(function.receiver),
-                                    zc::mv(function.visibility), function.linkage,
-                                    function.declarationSpan, body, zc::none});
+  auto lowered = HirFunctionDeclaration{declaration,
+                                        function.definition,
+                                        function.resultType,
+                                        zc::mv(function.parameters),
+                                        zc::mv(function.receiver),
+                                        zc::mv(function.visibility),
+                                        function.linkage,
+                                        function.declarationSpan,
+                                        body,
+                                        zc::none};
+  ZC_IF_SOME(layout, environment) {
+    if (layout.consumes) lowered.ownedClosureEnvironment = layout.type;
+  }
+  output.add(zc::mv(lowered));
   return CollectedHirFacts{};
 }
 
@@ -129,6 +144,7 @@ zc::ArrayPtr<const ast::NodeId> HirBuildContext::RecursiveBodyBuilder::blockItem
 }
 
 identity::SemanticTypeId HirBuildContext::RecursiveBodyBuilder::nodeType(ast::NodeId source) const {
+  if (isDestructorReceiver(source)) return ZC_ASSERT_NONNULL(function.receiver).type;
   ZC_IF_SOME(entry, checked.nodeTypes().entryFor(source)) { return entry.value; }
   return {};
 }
@@ -268,6 +284,15 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
     }
     const auto binding = ownerLocalBindingForPattern(context.bound.definitions(), pattern, tree);
     if (binding == zc::none) return false;
+    const bool mutableBinding =
+        forInitializer || declarationKind == ast::BindingDeclarationKind::Mut;
+    if (initializer && context.closureEnvironments.size() != 0) {
+      ZC_IF_SOME(lowered, appendCapturingBinding(ZC_ASSERT_NONNULL(binding), pattern, initializer,
+                                                 mutableBinding, statements)) {
+        if (!lowered) return false;
+        continue;
+      }
+    }
     auto type = nodeType(pattern);
     if (!type.isValid() && initializer) type = nodeType(initializer);
     // For a late binding the checker may record the declared type on its
@@ -292,11 +317,18 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
       value = lowered;
       valueSpan = span(initializer);
     }
-    const bool mutableBinding =
-        forInitializer || declarationKind == ast::BindingDeclarationKind::Mut;
-    locals.insert(ZC_ASSERT_NONNULL(binding).index(), Local{localId, type, mutableBinding});
-    output.add(
-        HirLocalBinding{node, localId, type, value, span(pattern), valueSpan, {}, mutableBinding});
+    const auto id = ZC_ASSERT_NONNULL(binding);
+    locals.insert(id.index(), Local{localId, type, mutableBinding});
+    const auto& moved = ZC_ASSERT_NONNULL(context.recursiveBodyIndex).moveCapturedBindings;
+    output.add(HirLocalBinding{node,
+                               localId,
+                               type,
+                               value,
+                               span(pattern),
+                               valueSpan,
+                               {},
+                               mutableBinding,
+                               id.belongsTo(context.module) && moved.contains(id.index())});
     statements.add(node);
   }
   return true;

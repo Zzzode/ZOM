@@ -33,7 +33,6 @@ LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
     "compiler/checker/body/body-types.cc": 2426,
     "compiler/diagnostics/fact/diagnostic-fact.cc": 1787,
     "compiler/driver/session/package-workspace.cc": 1708,
-    "compiler/hir/build/collect-closure-bodies.cc": 2045,
     "compiler/hir/build/collect-loop-facts.cc": 1671,
     "compiler/interface/module-interface.cc": 1955,
     "compiler/lexer/lexer.cc": 1542,

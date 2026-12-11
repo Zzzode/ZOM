@@ -1,0 +1,18 @@
+fn exercise(base: i32) -> i32 {
+  let outer = fn(seed: i32) -> i32 {
+    let inner = (increment: i32) -> i32 => base + seed + increment;
+    let values = [inner(1), inner(2), inner(3)];
+    mut total: i32 = 0;
+    for (value in values) {
+      match (value) {
+        when 12 => total += 15;
+        when other if other > 12 => total += other;
+        default => total += value;
+      }
+    }
+    return total;
+  };
+  return outer(6);
+}
+
+fn entry() -> i32 { return exercise(5); }

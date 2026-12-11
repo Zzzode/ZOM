@@ -1,0 +1,15 @@
+import core::marker::{Copy};
+
+struct Reading { value: i32 }
+impl !Copy for Reading;
+
+fn inspect(reading: &Reading) -> i32 { return reading.value; }
+
+fn measure(reading: Reading) -> i32 {
+  let add = fn(offset: i32) use [&reading] -> i32 {
+    return inspect(&reading) + offset;
+  };
+  return add(2) + add(4);
+}
+
+fn entry() -> i32 { return measure(Reading { value: 18 }); }

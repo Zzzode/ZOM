@@ -142,14 +142,6 @@ void addNodeRequirement(zc::Vector<checked::NodeFactRequirement>& requirements,
   requirements.add(checked::NodeFactRequirement{group, node, cloneNodeKey(key)});
 }
 
-bool hasCapture(zc::ArrayPtr<const checked::CaptureFactRequirement> requirements,
-                const checked::CaptureKey& key) {
-  for (const auto& requirement : requirements) {
-    if (requirement.key == key) return true;
-  }
-  return false;
-}
-
 bool addOperatorRequirements(const ast::Node& syntax, ast::NodeId node,
                              const checked::CheckedNodeKey& key,
                              zc::Vector<checked::NodeFactRequirement>& requirements) {
@@ -506,7 +498,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
 
   zc::Vector<checked::NodeFactRequirement> nodeRequirements;
   zc::Vector<checked::DefinitionFactRequirement> definitionRequirements;
-  zc::Vector<checked::CaptureFactRequirement> captureRequirements;
+  auto captureRequirements = closureCaptureRequirements(boundModule);
   zc::Vector<BodyProductionSite> productionSites;
   zc::Maybe<checked::CheckedFactsInvariantRejected> failure;
   uint32_t schemaPreorder = 0;
@@ -913,7 +905,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Index, node, key);
         if (!isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node) &&
-            !isBorrowOperand(tree, node)) {
+            !isBorrowOperand(tree, node) && !isProjectionBase(tree, node)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::MarkerObligation, node, key);
         }
       } else if (isPattern(syntax.kind) && !((syntax.kind == ast::SyntaxKind::IdentifierPattern ||
@@ -1159,12 +1151,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           break;
         case ast::SyntaxKind::LambdaExpression:
         case ast::SyntaxKind::FunctionExpression:
-          // RFC 0057 slice 1: a fully annotated, non-raising, non-generic,
-          // zero-capture closure literal produces its structural function
-          // type. Both closure spellings (the paren-arrow lambda and the
-          // `fn` function expression) bind as DefinitionKind::Closure. The
-          // shape validator rejects every other closure so it keeps the
-          // existing capability drain at the literal.
           production = BodyProductionKind::ClosureValue;
           break;
         default:
@@ -1197,23 +1183,6 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         break;
     }
   }
-  for (const auto& closure : boundModule.bindings().closureFreeVariables()) {
-    for (const auto& variable : closure.variables) {
-      checked::CaptureKey key{closure.closure.clone(), variable.target.clone()};
-      if (!hasCapture(captureRequirements.asPtr(), key)) {
-        captureRequirements.add(checked::CaptureFactRequirement{zc::mv(key)});
-      }
-    }
-  }
-  for (const auto& closure : boundModule.bindings().explicitClosureCaptures()) {
-    for (const auto& capture : closure.captures) {
-      checked::CaptureKey key{closure.closure.clone(), capture.target.clone()};
-      if (!hasCapture(captureRequirements.asPtr(), key)) {
-        captureRequirements.add(checked::CaptureFactRequirement{zc::mv(key)});
-      }
-    }
-  }
-
   return VerifiedBodyFactRequirementInventory(zc::heap<VerifiedBodyFactRequirementInventory::Impl>(
       boundModule.semanticContext(), boundModule.module(), parsedModule.contentDigest(),
       parsedModule.receipt(), zc::mv(coverage), zc::mv(nodeRequirements),

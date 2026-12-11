@@ -177,6 +177,14 @@ endif()
 
 set(ZOM_MATCH_AND_ARRAYS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/match-and-arrays")
 set(ZOM_MATCH_AND_ARRAYS_MANIFEST "${ZOM_MATCH_AND_ARRAYS_DIR}/Zom.toml")
+set(ZOM_CLOSURES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/closures-and-captures")
+set(ZOM_CLOSURES_MANIFEST "${ZOM_CLOSURES_DIR}/Zom.toml")
+
+add_test(
+  NAME closures-and-captures-diagnostics
+  COMMAND ${Python3_EXECUTABLE} "${ZOM_CLOSURES_DIR}/check-diagnostics.py"
+          "$<TARGET_FILE:zomc>" "${ZOM_CLOSURES_MANIFEST}")
+set_tests_properties(closures-and-captures-diagnostics PROPERTIES LABELS "cli" TIMEOUT 120)
 foreach(case_name IN ITEMS enum_arms guarded_patterns binding_ownership runtime_array array_loops
                            combined)
   add_test(
@@ -715,6 +723,20 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-run.py"
       --zomc
       "$<TARGET_FILE:zomc>"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::function_values::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::copy_captures::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::mutable_captures::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::shared_capture::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::move_capture::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::nested_closures::42"
+      --run-case
+      "${ZOM_CLOSURES_MANIFEST}::closures_and_captures::conditional_drop::42"
       --run-case
       "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}::unsafe_and_borrows::local_borrows::42"
       --run-case

@@ -1,7 +1,7 @@
-// RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_lambda_three_statement_sequential_neg_01.zom > %t 2>&1
+// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_lambda_three_statement_sequential_neg_01.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// RFC 0059 D176 negative: a two-binding block-body lambda exceeds the one-binding sequential-local slice. The owning function keeps one capability diagnostic with no internal incident.
+// A block-body lambda can initialize two sequential locals and use both in its body.
 
-// CHECK: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NOT: Error
 // CHECK-NOT: internal compiler error

@@ -15,6 +15,7 @@
 #include "compiler/ownership/facts/resources.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
 
@@ -620,6 +621,7 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                                                const mir::VerifiedBuiltMir& builtMir,
                                                const VerifiedOwnershipEventOverlay& overlay) {
   zc::Vector<ResourceFunction> functions;
+  const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   for (const auto& mirFunction : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(mirFunction)) continue;
     zc::Maybe<const FunctionEventOverlay&> overlayFunction;
@@ -667,8 +669,9 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
               if (transfer != zc::none) {
                 ZC_IF_SOME(transferValue, transfer) {
                   const auto source = MovePathKey{mirFunction.owner, transferValue.source.clone()};
+                  const auto resource = resourceAt(facts, transfers, castRoutes, source);
                   if (isParameterRootTransfer(plan, component, transferValue) &&
-                      parameterOrdinal != zc::none) {
+                      parameterOrdinal != zc::none && (!scopedDropPlans || resource == zc::none)) {
                     ZC_IF_SOME(entryOrdinal, parameterOrdinal) {
                       introduction = MirEventKey{MirLocation{mirFunction.owner, MirPoint::entry()},
                                                  entryOrdinal};
@@ -679,7 +682,6 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                                        transferValue.event});
                     }
                   } else {
-                    auto resource = resourceAt(facts, transfers, castRoutes, source);
                     if (resource == zc::none) {
                       // A parameter root moved through a type-changing cast
                       // introduces the resource at the parameter entry and
@@ -739,6 +741,16 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                     expectedRequirement, component.dropAction, component.declarationOrdinal});
               }
               ZC_IF_SOME(ordinal, factOrdinal) {
+                if (scopedDropPlans && expectedRequirement == DropRequirement::Logical) {
+                  zc::Vector<DropPlanComponent> components;
+                  components.add(DropPlanComponent{ordinal, component.dropAction});
+                  dropPlans.add(DropPlan{
+                      DropResourceSubject{plan.initialization,
+                                          MovePathKey{mirFunction.owner, component.place.clone()},
+                                          component.valueType},
+                      DropPlanMode::Open, zc::mv(components)});
+                  continue;
+                }
                 if (rootSubject == zc::none && samePlace(component.place, plan.root)) {
                   rootSubject = facts[ordinal].subject.clone();
                 }

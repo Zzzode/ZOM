@@ -1,0 +1,26 @@
+fn select(block: bool) -> fn(i32, i32, i32, i32) -> i32 {
+  if (block) {
+    return fn(a: i32, b: i32, c: i32, d: i32) -> i32 {
+      let values = [a, b, c, d];
+      mut result: i32 = 0;
+      for (value in values) {
+        result += match (value) {
+          when 0 => 4;
+          when item if item > 10 => item - 1;
+          default => value;
+        };
+      }
+      return result;
+    };
+  }
+  return (a: i32, b: i32, c: i32, d: i32) -> i32 => (a + b) * (c + d);
+}
+
+fn apply(operation: fn(i32, i32, i32, i32) -> i32) -> i32 {
+  return operation(2, 3, 0, 6);
+}
+
+fn entry() -> i32 {
+  let sum = select(true);
+  return apply(sum) + apply(select(false)) - 3;
+}

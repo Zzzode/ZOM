@@ -49,6 +49,7 @@ private:
 
   ir::CompactSpan span(ast::NodeId source) const;
   identity::SemanticTypeId nodeType(ast::NodeId source) const;
+  bool isDestructorReceiver(ast::NodeId source) const;
   identity::SemanticTypeId primitive(type::semantic::PrimitiveKind kind);
   bool supportsValueType(identity::SemanticTypeId type) const;
   bool hasDefinitionKind(identity::DefId definition, identity::DefinitionKind kind) const;
@@ -78,6 +79,7 @@ private:
   HirNodeId loop(ast::NodeId source);
   HirNodeId loopJump(ast::NodeId source);
   HirNodeId returnStatement(ast::NodeId source);
+  HirNodeId closureExpressionBody(ast::NodeId source);
   HirNodeId effect(ast::NodeId source);
   HirNodeId write(ast::NodeId source);
   zc::Maybe<IndirectWriteTarget> indirectWriteTarget(ast::NodeId source) const;
@@ -102,6 +104,22 @@ private:
   HirNodeId enumConstruction(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId enumValue(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId functionAddress(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId closureAddress(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId closureEnvironmentValue(ast::NodeId source, identity::DefId closure,
+                                    const ClosureEnvironment& environment);
+  HirNodeId closureCall(ast::NodeId source, identity::DefId closure,
+                        const checker::checked::CheckedCallEnvelope& invocation,
+                        const checker::dispatch::DispatchFact& plan);
+  zc::Maybe<bool> appendCapturingBinding(binder::OwnerLocalBindingId binding, ast::NodeId pattern,
+                                         ast::NodeId initializer, bool mutableBinding,
+                                         StatementList& statements);
+  zc::Maybe<const HirParameter&> closureParameter(binder::OwnerLocalBindingId binding) const;
+  bool prepareClosure();
+  zc::Maybe<size_t> captureSlot(const binder::BindingTarget& target) const;
+  zc::Maybe<binder::BindingTarget> closureBindingTarget(ast::NodeId source) const;
+  HirNodeId capturePlace(ast::NodeId source, const binder::BindingTarget& target);
+  HirNodeId closureBindingPlace(ast::NodeId source, const binder::BindingTarget& target);
+  bool mutableCapture(ast::NodeId source) const;
   HirNodeId functionValueCall(ast::NodeId source,
                               const checker::checked::CheckedCallEnvelope& invocation,
                               const checker::dispatch::DispatchFact& plan);
@@ -124,6 +142,14 @@ private:
   const binder::ImmutableBindingMetadata& bindingsMetadata;
   const checker::checked::VerifiedCheckedFacts& checked;
   zc::HashMap<uint32_t, Local> locals;
+  struct ClosureLocal final {
+    identity::DefId closure;
+    HirLocalId environment;
+  };
+  zc::HashMap<uint32_t, ClosureLocal> closureLocals;
+  zc::HashMap<uint32_t, size_t> closureParameters;
+  zc::Maybe<const ClosureEnvironment&> environment;
+  zc::Maybe<identity::DefId> closureDispatchOwner;
   zc::Vector<ast::NodeId> activeControlTargets;
   uint32_t nextLocal = 1;
 };

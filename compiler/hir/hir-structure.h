@@ -59,6 +59,7 @@ struct HirStructure final {
     identity::SemanticTypeId type;
     bool mutableBinding;
     HirNodeId bindingScope;
+    HirNodeId initializer{};
   };
 
   const type::SemanticTypeStore& types;
@@ -337,6 +338,10 @@ struct HirStructure final {
         place = index.object;
         continue;
       }
+      ZC_IF_SOME(field, table.tupleProjections(place)) {
+        place = field.object;
+        continue;
+      }
       return false;
     }
   }
@@ -393,8 +398,36 @@ struct HirStructure final {
         place = index.object;
         continue;
       }
+      ZC_IF_SOME(field, table.tupleProjections(place)) {
+        place = field.object;
+        continue;
+      }
       return false;
     }
+  }
+
+  zc::Maybe<uint32_t> verifyClosureEnvironmentUses() const {
+    if (table.closureEnvironments().size() == 0) return zc::none;
+    zc::HashSet<uint32_t> references;
+    for (const auto& reference : table.localReferences()) {
+      ZC_IF_SOME(local, findLocal(reference.node, reference.local)) {
+        if (table.closureEnvironments(local.initializer) != zc::none)
+          references.insert(reference.node.ordinal());
+      }
+    }
+    for (uint32_t ordinal = 1; ordinal < nodes.size(); ++ordinal) {
+      const auto& node = nodes[ordinal];
+      for (size_t index = node.edgeBegin; index < node.edgeEnd; ++index) {
+        const auto target = edges[index].target.ordinal();
+        if (target >= nodes.size()) return ordinal;
+        const bool useAsEnvironment = node.pool == ClosureCall && index == node.edgeBegin;
+        if (references.contains(target) && !useAsEnvironment) return ordinal;
+        if (nodes[target].pool == ClosureEnvironment && !useAsEnvironment && node.pool != Local) {
+          return ordinal;
+        }
+      }
+    }
+    return zc::none;
   }
 };
 

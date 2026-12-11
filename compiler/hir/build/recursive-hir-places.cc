@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/ast/tuple-projection.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/hir/build/recursive-hir-builder.h"
@@ -101,6 +102,10 @@ HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
       if (storage != zc::none && ZC_ASSERT_NONNULL(storage).type == type) {
         return Place{storage, zc::none, zc::none, {}, type, type};
       }
+      const auto parameter = closureParameter(binding);
+      if (parameter != zc::none && ZC_ASSERT_NONNULL(parameter).type == type) {
+        return Place{zc::none, parameter, zc::none, {}, type, type};
+      }
     }
     ZC_IF_SOME(id, resolvedCallableParameter(bindingsMetadata, source)) {
       const auto storage = parameter(id);
@@ -113,6 +118,9 @@ HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
   if (kind == SyntaxKind::ThisExpr) {
     ZC_IF_SOME(receiver, function.receiver) {
       if (receiver.type != type) return zc::none;
+      if (isDestructorReceiver(source)) {
+        return Place{zc::none, receiver, zc::none, {}, type, type};
+      }
       for (const auto& binding : bindingsMetadata.thisBindings()) {
         if (binding.expression != source) continue;
         const auto storage = parameter(binding.binding.receiverParameter);
@@ -196,8 +204,14 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::placeExpression(ast::NodeId sou
   ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
   const auto type = nodeType(source);
   if (!tree.contains(source) || !supportsValueType(type)) return {};
+  if (tree.node(source).kind == SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(target, closureBindingTarget(source)) { return capturePlace(source, target); }
+  }
   if (isDereference(tree, source)) {
     return dereference(source, child(source, ast::kUnaryExpressionOperandWord), type);
+  }
+  if (environment != zc::none && ast::tupleProjectionIndex(tree, source)) {
+    return tupleProjection(source, type);
   }
   return projectedPlace(source, type);
 }
@@ -320,7 +334,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   const auto& write = ZC_ASSERT_NONNULL(parts);
   const auto target = place(write.target);
   const auto indirect = target == zc::none ? indirectWriteTarget(write.target) : zc::none;
-  if (target == zc::none && indirect == zc::none) return {};
+  const bool generic = target == zc::none && indirect == zc::none;
+  if (generic && !mutableCapture(write.target)) return {};
   const auto type = nodeType(write.target);
   ZC_IF_SOME(destination, target) {
     if (destination.local != zc::none) {
@@ -361,6 +376,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   }
 
   const auto node = output.allocNode(source);
+  const auto destinationPlace = generic ? placeExpression(write.target) : HirNodeId{};
+  if (generic && !destinationPlace.isValid()) return {};
   HirNodeId index;
   if (subscriptSource) {
     index = indexCache != zc::none ? cachedIndex(ZC_ASSERT_NONNULL(indexCache), indexSpan)
@@ -394,6 +411,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
         output.add(HirFieldProjectionExpression{left, dereferenced, field, destination.pointee,
                                                 type, targetSpan});
       }
+    } else if (generic) {
+      left = destinationPlace;
     } else {
       left = readPlace(write.target, ZC_ASSERT_NONNULL(target), subscript);
     }
@@ -424,6 +443,11 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
     output.add(HirDereferenceWriteStatement{node, address, destination.field, addressType, type,
                                             value, destination.isRawPointer, span(source),
                                             valueSpan});
+    return node;
+  }
+  if (generic) {
+    output.add(
+        HirPlaceWriteStatement{node, destinationPlace, type, value, span(source), valueSpan});
     return node;
   }
   const auto& destination = ZC_ASSERT_NONNULL(target);

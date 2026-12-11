@@ -124,7 +124,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     if (!aggregateTypes.contains(declaration.returnCarrier())) {
       return fault(LirVerificationFaultKind::ReturnCarrierMismatch, kFunctionLevel);
     }
-    if (declaration.parameterCarriers().size() > kMaxCallArguments) {
+    if (declaration.parameterCarriers().size() > kMaxExternCallArguments) {
       return fault(LirVerificationFaultKind::TerminatorArity, kFunctionLevel);
     }
     for (const auto carrier : declaration.parameterCarriers()) {

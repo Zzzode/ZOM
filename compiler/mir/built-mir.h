@@ -257,6 +257,8 @@ enum class MirRvalueKind : uint8_t {
   Discriminant = 0x09,
   TupleAggregate = 0x0a,
   ArrayAggregate = 0x0b,
+  ClosureEnvironment = 0x0c,
+  TakeClosureEnvironment = 0x0d,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -323,6 +325,20 @@ struct MirTupleAggregateRvalue final {
 struct MirArrayAggregateRvalue final {
   identity::SemanticTypeId type;
   zc::Vector<MirOperand> elements;
+};
+
+/// \brief The concrete frame storage for a closure's canonical capture set.
+struct MirClosureEnvironment final {
+  identity::DefId closure;
+  identity::SemanticTypeId resultType;
+  zc::Vector<MirOperand> elements;
+  zc::Vector<checker::checked::CaptureMode> modes;
+};
+
+/// \brief Receives the tuple transferred through a consuming closure's entry pointer.
+struct MirTakeClosureEnvironment final {
+  MirPlace source;
+  identity::SemanticTypeId resultType;
 };
 struct MirComparisonRvalue final {
   MirComparisonOperator op;
@@ -414,6 +430,11 @@ public:
                                                zc::Vector<MirOperand>&& elements) noexcept;
   ZC_NODISCARD static MirRvalue arrayAggregate(identity::SemanticTypeId type,
                                                zc::Vector<MirOperand>&& elements) noexcept;
+  ZC_NODISCARD static MirRvalue closureEnvironment(
+      identity::DefId closure, zc::Vector<MirOperand>&& elements,
+      zc::Vector<checker::checked::CaptureMode>&& modes,
+      identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirRvalue takeClosureEnvironment(MirPlace&& source) noexcept;
   ZC_NODISCARD static MirRvalue comparison(MirComparisonOperator op, MirOperand&& left,
                                            MirOperand&& right,
                                            identity::SemanticTypeId resultType) noexcept;
@@ -438,6 +459,8 @@ public:
   ZC_NODISCARD const MirNominalAggregateRvalue& nominalAggregateValue() const;
   ZC_NODISCARD const MirTupleAggregateRvalue& tupleAggregateValue() const;
   ZC_NODISCARD const MirArrayAggregateRvalue& arrayAggregateValue() const;
+  ZC_NODISCARD const MirClosureEnvironment& closureEnvironmentValue() const;
+  ZC_NODISCARD const MirTakeClosureEnvironment& takeClosureEnvironmentValue() const;
   ZC_NODISCARD const MirComparisonRvalue& comparisonValue() const;
   ZC_NODISCARD const MirArithmeticRvalue& arithmeticValue() const;
   ZC_NODISCARD const MirEraseRvalue& eraseValue() const;
@@ -451,6 +474,8 @@ private:
   explicit MirRvalue(MirNominalAggregateRvalue&& value) noexcept;
   explicit MirRvalue(MirTupleAggregateRvalue&& value) noexcept;
   explicit MirRvalue(MirArrayAggregateRvalue&& value) noexcept;
+  explicit MirRvalue(MirClosureEnvironment&& value) noexcept;
+  explicit MirRvalue(MirTakeClosureEnvironment&& value) noexcept;
   explicit MirRvalue(MirComparisonRvalue&& value) noexcept;
   explicit MirRvalue(MirArithmeticRvalue&& value) noexcept;
   explicit MirRvalue(MirEraseRvalue&& value) noexcept;
@@ -460,7 +485,8 @@ private:
   explicit MirRvalue(MirFunctionAddressRvalue&& value) noexcept;
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
             MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
-            MirDiscriminantRvalue, MirTupleAggregateRvalue, MirArrayAggregateRvalue>
+            MirDiscriminantRvalue, MirTupleAggregateRvalue, MirArrayAggregateRvalue,
+            MirClosureEnvironment, MirTakeClosureEnvironment>
       value;
 };
 
@@ -576,11 +602,15 @@ struct MirUnreachableTerminator final {};
 enum class MirCallEffectKind : uint8_t {
   NoActivation = 0x01,
   ActivateMutableReceiver = 0x02,
+  ConsumeClosureEnvironment = 0x03,
 };
 
 struct MirNoActivationCallEffect final {};
 struct MirActivateMutableReceiverCallEffect final {
   MirLocalId temporary;
+};
+struct MirConsumeClosureEnvironmentCallEffect final {
+  MirLocalId environment;
 };
 
 enum class MirCallableIdentityKind : uint8_t {
@@ -638,15 +668,20 @@ public:
 
   ZC_NODISCARD static MirCallEffect noActivation() noexcept;
   ZC_NODISCARD static MirCallEffect activateMutableReceiver(MirLocalId temporary) noexcept;
+  ZC_NODISCARD static MirCallEffect consumeClosureEnvironment(MirLocalId environment) noexcept;
   ZC_NODISCARD MirCallEffect clone() const noexcept;
   ZC_NODISCARD MirCallEffectKind kind() const noexcept;
   ZC_NODISCARD bool commitsOnNormalEdge() const noexcept;
   ZC_NODISCARD zc::Maybe<MirLocalId> activatedMutableReceiver() const noexcept;
+  ZC_NODISCARD zc::Maybe<MirLocalId> consumedClosureEnvironment() const noexcept;
 
 private:
   explicit MirCallEffect(MirNoActivationCallEffect value) noexcept;
   explicit MirCallEffect(MirActivateMutableReceiverCallEffect value) noexcept;
-  zc::OneOf<MirNoActivationCallEffect, MirActivateMutableReceiverCallEffect> value;
+  explicit MirCallEffect(MirConsumeClosureEnvironmentCallEffect value) noexcept;
+  zc::OneOf<MirNoActivationCallEffect, MirActivateMutableReceiverCallEffect,
+            MirConsumeClosureEnvironmentCallEffect>
+      value;
 };
 
 struct MirCallTerminator final {

@@ -1,7 +1,8 @@
-// RUN: cd %corpus && ! %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_four_parameter_nested_binary_expression_body_neg_01.zom > %t 2>&1
+// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_four_parameter_nested_binary_expression_body_neg_01.zom > %t 2>&1
 // RUN: %FileCheck %s --input-file %t
 
-// RFC 0059 negative: a nested three-leaf arithmetic closure over four declared parameters exceeds the parameter cap of three and keeps one capability diagnostic with no internal incident. The call passes four arguments so the capability gate is the observed wall, not an argument-count diagnostic.
+// A four-parameter expression-body closure can combine all four parameters in nested
+// arithmetic.
 
-// CHECK: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NOT: Error
 // CHECK-NOT: internal compiler error

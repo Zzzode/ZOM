@@ -1,0 +1,72 @@
+[package]
+name = "closures_and_captures"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "function_values"
+path = "src/function-values.zom"
+
+[[bin]]
+name = "copy_captures"
+path = "src/copy-captures.zom"
+
+[[bin]]
+name = "mutable_captures"
+path = "src/mutable-captures.zom"
+
+[[bin]]
+name = "shared_capture"
+path = "src/shared-capture.zom"
+
+[[bin]]
+name = "move_capture"
+path = "src/move-capture.zom"
+
+[[bin]]
+name = "nested_closures"
+path = "src/nested-closures.zom"
+
+[[bin]]
+name = "conditional_drop"
+path = "src/conditional-drop.zom"
+
+[[bin]]
+name = "escaping_capture"
+path = "src/escaping-capture.zom"
+
+[[bin]]
+name = "immutable_capture"
+path = "src/immutable-capture.zom"
+
+[[bin]]
+name = "use_after_capture"
+path = "src/use-after-capture.zom"
+
+[[bin]]
+name = "call_twice"
+path = "src/call-twice.zom"
+
+[[bin]]
+name = "bad_arity"
+path = "src/bad-arity.zom"
+
+[[bin]]
+name = "bad_type"
+path = "src/bad-type.zom"
+
+[[bin]]
+name = "generic_closure"
+path = "src/generic-closure.zom"
+
+[[bin]]
+name = "raising_closure"
+path = "src/raising-closure.zom"
+
+[[bin]]
+name = "unannotated_closure"
+path = "src/unannotated-closure.zom"
+
+[[bin]]
+name = "conflicting_capture"
+path = "src/conflicting-capture.zom"

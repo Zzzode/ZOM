@@ -260,16 +260,58 @@ const facts::InitializationFunction* findInitialization(
 /// is live-and-initialized. The initialization builder records one
 /// `MirPoint::exit(block, Return)` fact per return block; the subject is
 /// discharged at that exit when the fact's state is initialized.
-bool initializedAtReturnExit(const facts::InitializationFunction& initialization,
-                             const facts::MovePathKey& place, mir::MirBlockId exitBlock) {
+facts::InitializationState stateAt(const facts::InitializationFunction& initialization,
+                                   const facts::MovePathKey& place, const MirPoint& point) {
   for (const auto& fact : initialization.facts) {
-    if (fact.point.kind() != MirPointKind::Exit) continue;
-    const auto& exitPoint = fact.point.exitValue();
-    if (exitPoint.kind != MirExitKind::Return || exitPoint.block != exitBlock) continue;
-    if (!sameMovePath(fact.key, place)) continue;
-    return fact.state == facts::InitializationState::initialized();
+    if (fact.point == point && sameMovePath(fact.key, place)) return fact.state;
   }
-  return false;
+  return facts::InitializationState::dead();
+}
+
+bool endsScopedStorage(const mir::MirBasicBlock& block, uint32_t ordinal, mir::MirLocalId local) {
+  const auto& current = block.statements[ordinal];
+  if (current.kind() == mir::MirStatementKind::Deinitialize &&
+      current.deinitializeValue().destination.local() == local &&
+      current.deinitializeValue().destination.projections().size() == 0 &&
+      ordinal + 1 < block.statements.size()) {
+    const auto& next = block.statements[ordinal + 1];
+    return next.kind() == mir::MirStatementKind::StorageDead && next.storageLocal() == local;
+  }
+  return current.kind() == mir::MirStatementKind::StorageDead && current.storageLocal() == local;
+}
+
+/// \brief Schedules component cleanup at lexical death or a frame exit.
+void appendScopedDischarges(const facts::DropPlan& plan, const facts::ResourceFact& resource,
+                            const mir::MirFunction& function,
+                            const facts::InitializationFunction& initialization,
+                            zc::ArrayPtr<const mir::MirBlockId> exits,
+                            zc::Vector<DropDischargeRecord>& discharges) {
+  const auto& place = plan.subject.origin;
+  const auto append = [&](MirPoint point) {
+    const auto state = stateAt(initialization, place, point);
+    if (!state.mayBeInitialized) return;
+    const MirEventKey event{MirLocation{function.owner, point}, 0};
+    for (const auto& discharge : discharges) {
+      if (discharge.event == event && sameMovePath(discharge.place, place)) return;
+    }
+    zc::Vector<DropDischargeComponent> components;
+    components.add(DropDischargeComponent{facts::MovePathKey{place.owner, place.place.clone()},
+                                          resource.subject.clone(), plan.subject.originType,
+                                          plan.components[0].action, resource.declarationOrdinal});
+    const auto mode =
+        state.mustBeInitialized ? facts::DropPlanMode::Closed : facts::DropPlanMode::Open;
+    discharges.add(DropDischargeRecord{event, facts::MovePathKey{place.owner, place.place.clone()},
+                                       DropDischargeKind::LogicalDrop, mode, zc::mv(components),
+                                       zc::none, true});
+  };
+  for (const auto& block : function.blocks) {
+    for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+      if (endsScopedStorage(block, ordinal, place.place.local())) {
+        append(MirPoint::beforeStatement(block.id, ordinal));
+      }
+    }
+  }
+  for (const auto exit : exits) { append(MirPoint::exit(exit, MirExitKind::Return)); }
 }
 
 zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
@@ -303,6 +345,16 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
 
     for (const auto& plan : plans) {
       if (plan.components.size() == 0) return zc::none;
+      if (plan.mode == facts::DropPlanMode::Open) {
+        const auto ordinal = plan.components[0].factOrdinal;
+        if (initFunction == nullptr || plan.components.size() != 1 || ordinal >= facts.size()) {
+          return zc::none;
+        }
+        discharged[ordinal] = true;
+        appendScopedDischarges(plan, facts[ordinal], *mirFunction, *initFunction, exits.asPtr(),
+                               discharges);
+        continue;
+      }
       for (size_t index = 0; index < plan.components.size(); ++index) {
         const auto factOrdinal = plan.components[index].factOrdinal;
         if (factOrdinal >= facts.size()) return zc::none;
@@ -381,13 +433,12 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
         const auto subjectPlace =
             facts::MovePathKey{plan.subject.origin.owner, plan.subject.origin.place.clone()};
         for (const auto exitBlock : exits) {
-          if (initFunction != nullptr &&
-              !initializedAtReturnExit(*initFunction, subjectPlace, exitBlock)) {
+          const auto point = MirPoint::exit(exitBlock, MirExitKind::Return);
+          if (initFunction != nullptr && stateAt(*initFunction, subjectPlace, point) !=
+                                             facts::InitializationState::initialized()) {
             continue;
           }
-          MirEventKey event{
-              MirLocation{resourceFunction.owner, MirPoint::exit(exitBlock, MirExitKind::Return)},
-              0};
+          MirEventKey event{MirLocation{resourceFunction.owner, point}, 0};
           discharges.add(DropDischargeRecord{
               event, facts::MovePathKey{subjectPlace.owner, subjectPlace.place.clone()},
               DropDischargeKind::LogicalDrop, plan.mode, buildComponents(), zc::none});
