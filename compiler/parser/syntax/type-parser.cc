@@ -303,19 +303,7 @@ ast::NodeList Parser::Impl::parseFunctionTypeParameters(ParserSyntaxFactory& bui
   return builder.makeList(params.asPtr());
 }
 
-ast::NodeId Parser::Impl::parseTupleTypeRange(ParserSyntaxFactory& builder, size_t start,
-                                              size_t end) const {
-  return parseTupleTypeTail(builder, start, end, ast::NodeId(), tokenCursorAt(start + 1));
-}
-
-// Parses the element list of a tuple type. `first` is either empty (parse
-// every element from `cursor`) or an element the caller already built, in
-// which case `cursor` sits just past it. The caller reaches this with a
-// pre-built element only after parsing a compound first element to find the
-// true boundary; restarting the element loop there would build a second copy
-// of that subtree and leave the first copy unreachable, which breaks every
-// later schema-preorder consumer (a tree walk that does not reach every node
-// cannot assign a dense ordinal range).
+// Continue a tuple type from its first parsed element and the following comma.
 ast::NodeId Parser::Impl::parseTupleTypeTail(ParserSyntaxFactory& builder, size_t start, size_t end,
                                              ast::NodeId first, TokenCursor cursor) const {
   zc::Vector<ast::NodeId> elems;
@@ -778,72 +766,33 @@ Parser::Impl::TypeParseResult Parser::Impl::parseParenthesizedOrTupleType(
     return TypeParseResult();
   }
 
-  // RFC 0002: Cursor-driven disambiguation between tuple and parenthesized type.
-  // Instead of pre-scanning for a comma with consumeBalancedTypeUntil, we use
-  // boundary detection to find the first element's end, then inspect the following
-  // token to decide the production.
-  if (start + 1 == closeParen) {
-    // Empty tuple: ()
-    const ast::NodeId tuple = parseTupleTypeRange(builder, start, closeParen + 1);
-    if (tuple) { cursor.moveTo(closeParen + 1); }
+  cursor.advance();
+  if (cursor.position() == closeParen) {
+    cursor.advance();
+    return TypeParseResult{
+        builder.makeTupleTypeExpr(rangeFor(start, cursor.position()), builder.makeList({})),
+        cursor.position()};
+  }
+
+  // Parse the first type once. Its following delimiter decides whether it
+  // stands alone or starts a tuple, including when it has an arrow or union.
+  TypeParseResult first = parseTypeExpression(builder, cursor, closeParen);
+  if (!first.node) return first;
+  if (cursor.position() < closeParen &&
+      (cursor.peek() == ast::SyntaxKind::Comma || cursor.peek() == ast::SyntaxKind::DotDotDot)) {
+    const ast::NodeId tuple =
+        parseTupleTypeTail(builder, start, closeParen + 1, first.node, cursor);
+    if (tuple) cursor.moveTo(closeParen + 1);
     return TypeParseResult{tuple, tuple ? cursor.position() : start};
   }
-
-  const size_t innerStart = start + 1;
-
-  // Find the boundary of the first type-like construct (boundary detection per RFC 0002).
-  // consumeTypeLike does not create AST nodes - it only locates the boundary.
-  const size_t firstElemEnd = consumeTypeLike(innerStart, closeParen);
-
-  if (firstElemEnd > innerStart && firstElemEnd < closeParen) {
-    const ast::SyntaxKind afterFirst = kindAt(firstElemEnd);
-    if (afterFirst == ast::SyntaxKind::Comma || afterFirst == ast::SyntaxKind::DotDotDot) {
-      // Simple first element followed by comma or '...' - tuple type.
-      const ast::NodeId tuple = parseTupleTypeRange(builder, start, closeParen + 1);
-      if (tuple) { cursor.moveTo(closeParen + 1); }
-      return TypeParseResult{tuple, tuple ? cursor.position() : start};
-    }
-    if (afterFirst == ast::SyntaxKind::Bar || afterFirst == ast::SyntaxKind::Ampersand ||
-        afterFirst == ast::SyntaxKind::Arrow) {
-      // First element is a compound type (union, intersection, function).
-      // Fall back to parseTypeExpression to find the true element boundary.
-      cursor.moveTo(innerStart);
-      TypeParseResult firstElem = parseTypeExpression(builder, cursor, closeParen);
-      if (!firstElem.node) { return TypeParseResult(); }
-      if (cursor.position() < closeParen && (cursor.peek() == ast::SyntaxKind::Comma ||
-                                             cursor.peek() == ast::SyntaxKind::DotDotDot)) {
-        // Continue the tuple from the element already built. Restarting the
-        // element loop at `start` would build this subtree a second time and
-        // strand the first copy outside the reachable tree.
-        const ast::NodeId tuple =
-            parseTupleTypeTail(builder, start, closeParen + 1, firstElem.node, cursor);
-        if (tuple) { cursor.moveTo(closeParen + 1); }
-        return TypeParseResult{tuple, tuple ? cursor.position() : start};
-      }
-      // Single compound element - parenthesized type.
-      if (cursor.position() != closeParen) {
-        diagnosticEngine.report<diagnostics::DiagID::UnexpectedTokenExpected>(
-            diagnosticLoc(cursor.position()));
-        return TypeParseResult();
-      }
-      cursor.moveTo(closeParen + 1);
-      firstElem.next = cursor.position();
-      return firstElem;
-    }
-  }
-
-  // Single simple element consumed to the closing paren - parenthesized type.
-  cursor.moveTo(innerStart);
-  TypeParseResult inner = parseTypeExpression(builder, cursor, closeParen);
-  if (!inner.node) { return inner; }
   if (cursor.position() != closeParen) {
     diagnosticEngine.report<diagnostics::DiagID::UnexpectedTokenExpected>(
         diagnosticLoc(cursor.position()));
     return TypeParseResult();
   }
-  cursor.moveTo(closeParen + 1);
-  inner.next = cursor.position();
-  return inner;
+  cursor.advance();
+  first.next = cursor.position();
+  return first;
 }
 
 Parser::Impl::TypeParseResult Parser::Impl::parseBracketedType(ParserSyntaxFactory& builder,

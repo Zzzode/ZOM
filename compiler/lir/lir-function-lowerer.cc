@@ -117,6 +117,7 @@ private:
   bool assignment(const mir::MirAssignmentStatement& assignment);
   bool rvalue(uint32_t destination, const mir::MirRvalue& value);
   bool construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value);
+  bool constructTuple(uint32_t destination, const mir::MirTupleAggregateRvalue& value);
   bool erase(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
              SemanticTypeId targetType);
   bool upcastExistential(uint32_t destination, const mir::MirOperand& value,
@@ -329,6 +330,17 @@ bool FunctionLowerer::write(const mir::MirPlace& destination, Operand&& value) {
 }
 
 bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value) {
+  const auto carrier = local(destination);
+  if (carrier == zc::none) { return false; }
+  if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Integer && module.isTagged(value.type)) {
+    if (value.elements.size() != 1) { return false; }
+    const auto index = module.aggregateIndex(value, 0);
+    if (index == zc::none || ZC_ASSERT_NONNULL(index) != 0) { return false; }
+    auto tag = operand(value.elements[0].operand);
+    if (tag == zc::none) { return false; }
+    statements.add(Statement::assign(destination, zc::mv(ZC_ASSERT_NONNULL(tag))));
+    return true;
+  }
   ZC_IF_SOME(constant, module.aggregateConstant(value)) {
     statements.add(Statement::assign(destination, Operand::constant(zc::mv(constant))));
     return true;
@@ -344,6 +356,26 @@ bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggre
     statements.add(Statement::insertField(destination, destination, ZC_ASSERT_NONNULL(field),
                                           zc::mv(ZC_ASSERT_NONNULL(argument))));
   }
+  return true;
+}
+
+bool FunctionLowerer::constructTuple(uint32_t destination,
+                                     const mir::MirTupleAggregateRvalue& value) {
+  const auto carrier = module.carrier(value.type);
+  if (carrier == zc::none || carrier != local(destination) ||
+      ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
+      module.layouts.fields(ZC_ASSERT_NONNULL(carrier)).size() != value.elements.size()) {
+    return false;
+  }
+  auto fields = arguments(value.elements.asPtr());
+  if (fields == zc::none) { return false; }
+  const auto construction = temporary(ZC_ASSERT_NONNULL(carrier));
+  statements.add(Statement::zeroInitialize(construction));
+  uint32_t index = 0;
+  for (auto& field : ZC_ASSERT_NONNULL(fields)) {
+    statements.add(Statement::insertField(construction, construction, index++, zc::mv(field)));
+  }
+  statements.add(Statement::assign(destination, Operand::localUse(construction)));
   return true;
 }
 
@@ -505,6 +537,8 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::NominalAggregate:
       return construct(destination, value.nominalAggregateValue());
+    case mir::MirRvalueKind::TupleAggregate:
+      return constructTuple(destination, value.tupleAggregateValue());
     case mir::MirRvalueKind::Erase: {
       const auto& erasure = value.eraseValue();
       return erase(destination, erasure.source, erasure.sourceType, erasure.targetType);

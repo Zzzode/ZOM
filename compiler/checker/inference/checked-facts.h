@@ -355,6 +355,7 @@ struct DynMethodCallable final {
   identity::DefId interface;
   identity::DefId method;
 };
+struct IndirectCallable final {};
 struct PrimitiveCallable final {
   checker::PrimitiveOperation operation;
 };
@@ -367,6 +368,7 @@ public:
   explicit SelectedCallable(WitnessMethodCallable value) noexcept : value(value) {}
   explicit SelectedCallable(DynMethodCallable value) noexcept : value(value) {}
   explicit SelectedCallable(PrimitiveCallable value) noexcept : value(value) {}
+  explicit SelectedCallable(IndirectCallable value) noexcept : value(value) {}
   SelectedCallable(SelectedCallable&&) noexcept = default;
   SelectedCallable& operator=(SelectedCallable&&) noexcept = default;
   ZC_DISALLOW_COPY(SelectedCallable);
@@ -374,7 +376,7 @@ public:
 
 private:
   zc::OneOf<DirectCallable, ConcreteMethodCallable, ImplMethodCallable, WitnessMethodCallable,
-            DynMethodCallable, PrimitiveCallable>
+            DynMethodCallable, PrimitiveCallable, IndirectCallable>
       value;
 };
 

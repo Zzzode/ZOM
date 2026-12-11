@@ -982,6 +982,26 @@ Parser::Impl::ExpressionParseResult Parser::Impl::parsePostfixExpressionAt(
       continue;
     }
 
+    // A dot followed immediately by digits is one numeric token. In
+    // postfix position its original spelling identifies a tuple projection.
+    if (kind == ast::SyntaxKind::FloatLiteral) {
+      const auto range = tokenAt(cursor).getRange();
+      const auto text = range.getText(sourceMgr);
+      bool tupleIndex = text.size() > 1 && text[0] == '.';
+      for (size_t pos = 1; tupleIndex && pos < text.size(); ++pos) {
+        tupleIndex = text[pos] >= '0' && text[pos] <= '9';
+      }
+      if (tupleIndex) {
+        const auto index = builder.makeIntLiteral(
+            source::SourceRange(range.getStart().getAdvancedLoc(1), range.getEnd()), 10,
+            builder.internBigInt(text.slice(1)));
+        current = {builder.makeIndexExpression(rangeFor(start, cursor + 1), current.node, index),
+                   cursor + 1};
+        cursor = current.next;
+        continue;
+      }
+    }
+
     if (kind == ast::SyntaxKind::Period || kind == ast::SyntaxKind::ColonColon ||
         (kind == ast::SyntaxKind::QuestionDot && cursor + 1 < limit &&
          isPropertyNameLike(kindAt(cursor + 1)))) {

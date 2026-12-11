@@ -664,6 +664,12 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     }
     return true;
   };
+  auto orderedOperand = [&](HirNodeId value, uint32_t& previous, identity::SemanticTypeId type) {
+    if (value.ordinal() <= previous) return false;
+    previous = value.ordinal();
+    structure.edge(value, kExpression, HirEdgeType::Any, type);
+    return true;
+  };
   auto verifyStatements = [&](const auto& statements) {
     for (auto statement : statements) structure.edge(statement, kStatement);
   };
@@ -964,6 +970,89 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                return structure.definition(node.callee) && structure.typeExists(node.calleeType) &&
                       (node.substitution == zc::none) == (node.witnesses == zc::none) &&
                       verifyArgs(node);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.tupleAggregates(), TupleAggregate, [&](const auto& node) {
+               const auto type = hirType<type::semantic::TupleTypeData>(types, node.type);
+               if (type == zc::none) return false;
+               const auto& elements = ZC_ASSERT_NONNULL(type).elements;
+               if (elements.size() != node.elements.size()) return false;
+               auto previous = node.node.ordinal();
+               for (size_t index = 0; index < elements.size(); ++index) {
+                 if (!orderedOperand(node.elements[index], previous, elements[index])) return false;
+               }
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.tupleProjections(), TupleProjection, [&](const auto& node) {
+               const auto tuple = hirType<type::semantic::TupleTypeData>(types, node.tupleType);
+               if (tuple == zc::none) return false;
+               const auto& elements = ZC_ASSERT_NONNULL(tuple).elements;
+               auto previous = node.node.ordinal();
+               return node.index < elements.size() && elements[node.index] == node.type &&
+                      orderedOperand(node.object, previous, node.tupleType);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.enumConstructions(), EnumConstruction, [&](const auto& node) {
+               const auto nominal = hirType<type::semantic::NominalTypeData>(types, node.type);
+               if (nominal == zc::none ||
+                   ZC_ASSERT_NONNULL(nominal).definition != node.definition ||
+                   !ZC_ASSERT_NONNULL(nominal).arguments.empty() ||
+                   !isI32SemanticType(types, node.tagType) || node.tag.integerValue() == zc::none ||
+                   !structure.definition(node.variant)) {
+                 return false;
+               }
+               auto previous = node.node.ordinal();
+               for (const auto& element : node.elements) {
+                 if (!sources.contains(element.sourceSpan) || element.field != node.definition ||
+                     !structure.typeExists(element.type) ||
+                     !orderedOperand(element.expression, previous, element.type)) {
+                   return false;
+                 }
+               }
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.functionAddresses(), FunctionAddress, [&](const auto& node) {
+               const auto type =
+                   hirType<type::semantic::FunctionTypeData>(types, node.functionType);
+               return type != zc::none && ZC_ASSERT_NONNULL(type).raises == zc::none &&
+                      structure.definition(node.function);
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.functionValueCalls(), FunctionValueCall, [&](const auto& node) {
+               const auto type =
+                   hirType<type::semantic::FunctionTypeData>(types, node.functionType);
+               if (type == zc::none) return false;
+               const auto& callable = ZC_ASSERT_NONNULL(type);
+               auto previous = node.node.ordinal();
+               if (callable.raises != zc::none || callable.success != node.resultType ||
+                   callable.parameters.size() != node.arguments.size() ||
+                   !supportsFunctionValueResult(types, node.resultType) ||
+                   !orderedOperand(node.function, previous, node.functionType)) {
+                 return false;
+               }
+               for (size_t index = 0; index < node.arguments.size(); ++index) {
+                 const auto& argument = node.arguments[index];
+                 if (!sources.contains(argument.sourceSpan) ||
+                     !structure.argument(argument, false) ||
+                     argument.type != callable.parameters[index] ||
+                     argument.expression == zc::none ||
+                     !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
+                                     argument.type)) {
+                   return false;
+                 }
+               }
+               return true;
              })) {
     return invalid;
   }
@@ -1283,6 +1372,14 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
   ZC_IF_SOME(invalid, verifyHirStructure(candidate.impl->nodes, candidate.impl->sourceFiles,
                                          retainedBoundModule.tree(), module, retainedIdentities,
                                          semanticTypeStore)) {
+    return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                        ir::IrFailureKind::InvalidFact, module, retainedIdentities,
+                                        invalid);
+  }
+  ZC_IF_SOME(invalid, verifyHirCompositeSignatures(
+                          candidate.impl->nodes.table, checked.localSignatureFacts().signatures(),
+                          checked.ownModuleInterface().signatures().definitions.asPtr(),
+                          semanticTypeStore)) {
     return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                         ir::IrFailureKind::InvalidFact, module, retainedIdentities,
                                         invalid);

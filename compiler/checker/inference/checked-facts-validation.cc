@@ -639,7 +639,7 @@ bool validSelectedCallable(const SelectedCallable& selected, const CheckedFactsC
     }
     return false;
   }
-  return variant.is<PrimitiveCallable>();
+  return variant.is<PrimitiveCallable>() || variant.is<IndirectCallable>();
 }
 
 bool validDynReceiver(const CheckedArgumentFact& receiver, ReceiverMode mode,
@@ -686,6 +686,28 @@ bool validCallEnvelope(const CheckedCallEnvelope& invocation,
   if (hasReceiver != (invocation.receiverMode != zc::none) ||
       hasReceiver != (invocation.receiverAdjustment != zc::none)) {
     return false;
+  }
+  if (invocation.selected.variant().is<IndirectCallable>()) {
+    using type::semantic::FunctionTypeData;
+    const auto lookup = input.semanticTypes.get(invocation.calleeType);
+    if (hasReceiver || invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
+        invocation.raises != zc::none || !lookup.is<type::SemanticTypeLookup>()) {
+      return false;
+    }
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    if (!data.is<FunctionTypeData>()) return false;
+    const auto& function = data.get<FunctionTypeData>();
+    if (function.raises != zc::none || function.success != invocation.successType ||
+        function.parameters.size() != invocation.arguments.size()) {
+      return false;
+    }
+    for (size_t index = 0; index < function.parameters.size(); ++index) {
+      const auto& argument = invocation.arguments[index];
+      if (argument.sourceType != function.parameters[index] ||
+          argument.parameterType != function.parameters[index] || argument.adjustment != zc::none) {
+        return false;
+      }
+    }
   }
   if (invocation.selected.variant().is<DynMethodCallable>() &&
       (!hasReceiver || invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
@@ -912,6 +934,11 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::GenericConcreteDynErasureUnsupported:
       return argumentKinds(arguments, Kind::Type, Kind::Definition);
     case DiagID::MemberNotFound:
+      if (argumentKinds(arguments, Kind::Literal, Kind::Type)) {
+        return arguments[0].variant().get<LiteralDisplayArg>().literal.tag() ==
+               signature::CanonicalConstValueTag::String;
+      }
+      return argumentKinds(arguments, Kind::Identifier, Kind::Type);
     case DiagID::AmbiguousAssociatedTypeProjection:
       return argumentKinds(arguments, Kind::Identifier, Kind::Type);
     case DiagID::CheckerNonExhaustiveMatch:
@@ -1066,9 +1093,10 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
     case DiagID::CannotDereferenceType:
       return matches(Stage::Body, Producer::Dereference, Class::InvalidOperation, true);
     case DiagID::MemberNotFound:
-      // A member lookup fails either at a call site or while resolving a match
-      // arm's enum pattern; both report the same name-resolution error at the
-      // stage that performed the lookup.
+      if (argumentKinds(failure.arguments.asPtr(), DisplayArgumentKind::Literal,
+                        DisplayArgumentKind::Type)) {
+        return matches(Stage::Body, Producer::Inference, Class::InvalidOperation, true);
+      }
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true) ||
              matches(Stage::Exhaustiveness, Producer::Exhaustiveness, Class::InvalidOperation,
                      true);

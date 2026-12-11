@@ -97,12 +97,21 @@ private:
               zc::Maybe<MirOperand> evaluatedLeft = zc::none);
   bool aggregate(const hir::HirNominalAggregateExpression& value, MirPlace destination,
                  MirInitializationKind initialization, CompactSpan span);
+  bool tupleAggregate(const hir::HirTupleAggregateExpression& value, MirPlace destination,
+                      MirInitializationKind initialization, CompactSpan source);
+  bool tupleProjection(const hir::HirTupleProjectionExpression& value, MirPlace destination,
+                       MirInitializationKind initialization, CompactSpan source);
+  bool enumConstruction(const hir::HirEnumConstructionExpression& value, MirPlace destination,
+                        MirInitializationKind initialization, CompactSpan source);
   bool erase(HirNodeId source, const hir::HirErasureRecord& erasure, MirPlace destination,
              MirInitializationKind initialization, CompactSpan span);
   bool unwrap(const hir::HirReturnStatement& value);
   bool directCall(const hir::HirDirectCallExpression& call, MirPlace destination);
   bool receiverCall(const hir::HirReceiverCallExpression& call, MirPlace destination);
   bool indirectCall(const hir::HirIndirectCallExpression& call, MirPlace destination);
+  bool functionValueCall(const hir::HirFunctionValueCallExpression& call, MirPlace destination);
+  bool codePointerCall(MirOperand callee, zc::ArrayPtr<const hir::HirDirectCallArgument> arguments,
+                       MirPlace destination, CompactSpan source);
   bool appendArguments(zc::Vector<MirOperand>& operands,
                        zc::ArrayPtr<const hir::HirDirectCallArgument> arguments);
   bool borrow(MirPlace destination, MirPlace source, MirBorrowKind kind, CompactSpan span);
@@ -123,6 +132,7 @@ private:
   zc::Vector<Local> parameters;
   zc::HashMap<uint32_t, Local> locals;
   zc::HashMap<uint32_t, bool> expressionEffects;
+  zc::HashSet<uint32_t> closureCarriers;
   zc::Vector<zc::Vector<Local>> lexicalLocals;
   zc::HashSet<uint32_t> repeatedLocals;
   size_t loopDepth = 0;

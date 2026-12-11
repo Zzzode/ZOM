@@ -420,6 +420,7 @@ struct MarkerProofEngine::Impl final {
       : boundModule(zc::mv(input.impl->boundModule)),
         identities(input.impl->identities),
         policy(input.impl->policy),
+        copyMarker(input.impl->standardMarkers.definition(source::core::CoreSemanticRole::Copy)),
         localSignatures(input.impl->localSignatures),
         importedSignatures(input.impl->importedSignatures),
         coherence(input.impl->coherence),
@@ -575,6 +576,9 @@ struct MarkerProofEngine::Impl final {
     } else if (data.is<type::semantic::RawPointerTypeData>()) {
       const auto& pointer = data.get<type::semantic::RawPointerTypeData>();
       if (!allowsRawPointer(markerPolicy, pointer.mutability)) return MarkerProofUnsatisfied{};
+    } else if (data.is<type::semantic::FunctionTypeData>()) {
+      // A bare function value carries only a code address.
+      if (marker != copyMarker) return MarkerProofUnsatisfied{};
     } else if (data.is<type::semantic::ExistentialTypeData>()) {
       auto markers = requiredExistentialMarkers(data.get<type::semantic::ExistentialTypeData>());
       if (markers == zc::none || !ZC_ASSERT_NONNULL(markers).contains(marker)) {
@@ -758,6 +762,7 @@ struct MarkerProofEngine::Impl final {
   CheckerBoundModuleView boundModule;
   const CheckerIdentityAuthority& identities;
   const signature::VerifiedMarkerPolicyRegistry& policy;
+  const identity::DefId copyMarker;
   const signature::VerifiedSignatureFacts& localSignatures;
   const cross_module::ImportedSignatureView& importedSignatures;
   const coherence::FrozenCoherenceView& coherence;

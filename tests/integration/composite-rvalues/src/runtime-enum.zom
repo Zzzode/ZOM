@@ -1,0 +1,22 @@
+enum Reading { Current(i32), Previous(i32) }
+
+fn compute(sample: i32) -> i32 { return sample * 3; }
+
+fn packageReading(sample: i32, current: bool) -> Reading {
+  if (current) {
+    return Reading::Current(compute(sample));
+  }
+  let previous = sample + 2;
+  return Reading::Previous(previous);
+}
+
+fn unpack(reading: Reading) -> i32 {
+  match reading {
+    when Reading::Current(value) => { return value; }
+    when Reading::Previous(value) => { return value; }
+  }
+}
+
+fn entry() -> i32 {
+  return unpack(packageReading(11, true)) + unpack(packageReading(12, false));
+}

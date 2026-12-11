@@ -31,7 +31,6 @@ LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
     "compiler/binder/stable/stable-binding-codec.cc": 2507,
     "compiler/checker/body/body-call-resolution.cc": 2163,
     "compiler/checker/body/body-types.cc": 2426,
-    "compiler/checker/facts/dispatch-facts.cc": 1594,
     "compiler/diagnostics/fact/diagnostic-fact.cc": 1787,
     "compiler/driver/session/package-workspace.cc": 1708,
     "compiler/hir/build/collect-closure-bodies.cc": 2045,

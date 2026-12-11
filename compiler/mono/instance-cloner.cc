@@ -118,6 +118,18 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       }
       return MirRvalue::nominalAggregate(aggregate.definition, type, zc::mv(elements));
     }
+    case mir::MirRvalueKind::TupleAggregate: {
+      const auto& tuple = rvalue.tupleAggregateValue();
+      auto type = tuple.type;
+      if (!walk.mapType(type)) return zc::none;
+      zc::Vector<MirOperand> elements;
+      for (const auto& element : tuple.elements) {
+        auto operand = substituteOperand(element, walk);
+        if (operand == zc::none) return zc::none;
+        elements.add(zc::mv(ZC_ASSERT_NONNULL(operand)));
+      }
+      return MirRvalue::tupleAggregate(type, zc::mv(elements));
+    }
     case mir::MirRvalueKind::Comparison: {
       const auto& comparison = rvalue.comparisonValue();
       auto left = substituteOperand(comparison.left, walk);
@@ -366,6 +378,12 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
       for (const auto& element : aggregate.elements) {
         forEachOperandTypeSlot(element.operand, callback);
       }
+      return;
+    }
+    case mir::MirRvalueKind::TupleAggregate: {
+      const auto& tuple = rvalue.tupleAggregateValue();
+      callback(tuple.type);
+      for (const auto& element : tuple.elements) { forEachOperandTypeSlot(element, callback); }
       return;
     }
     case mir::MirRvalueKind::Comparison: {

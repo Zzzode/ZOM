@@ -51,7 +51,7 @@ private:
   identity::SemanticTypeId nodeType(ast::NodeId source) const;
   identity::SemanticTypeId primitive(type::semantic::PrimitiveKind kind);
   bool supportsValueType(identity::SemanticTypeId type) const;
-  bool isStruct(identity::DefId definition) const;
+  bool hasDefinitionKind(identity::DefId definition, identity::DefinitionKind kind) const;
   ast::NodeId child(ast::NodeId source, uint32_t word) const;
   ast::NodeId unwrapStatement(ast::NodeId source) const;
   zc::ArrayPtr<const ast::NodeId> blockItems(ast::NodeId block) const;
@@ -82,6 +82,14 @@ private:
   HirNodeId projectedPlace(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId conditional(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId aggregate(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId tupleAggregate(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId tupleProjection(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId enumConstruction(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId enumValue(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId functionAddress(ast::NodeId source, identity::SemanticTypeId type);
+  HirNodeId functionValueCall(ast::NodeId source,
+                              const checker::checked::CheckedCallEnvelope& invocation,
+                              const checker::dispatch::DispatchFact& plan);
   HirNodeId call(ast::NodeId source, identity::SemanticTypeId type);
   HirNodeId scopeExpression(ast::NodeId source, identity::SemanticTypeId type, bool isUnsafe);
   HirNodeId unsafeStatement(ast::NodeId source);

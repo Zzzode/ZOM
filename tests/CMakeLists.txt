@@ -151,6 +151,30 @@ foreach(case_name IN ITEMS classify skip_and_stop labeled_loops compose_calls
   endif()
 endforeach()
 
+set(ZOM_COMPOSITE_RVALUES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/composite-rvalues")
+set(ZOM_COMPOSITE_RVALUES_MANIFEST "${ZOM_COMPOSITE_RVALUES_DIR}/Zom.toml")
+foreach(case_name IN ITEMS nested_tuples runtime_enum enum_evaluation_order function_values combined)
+  add_test(
+    NAME composite-rvalues-${case_name}-cli
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir
+            --manifest-path "${ZOM_COMPOSITE_RVALUES_MANIFEST}"
+            --package composite_rvalues --bin "${case_name}")
+  set_tests_properties(composite-rvalues-${case_name}-cli
+                       PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(composite-rvalues-${case_name}-cli)
+  endif()
+endforeach()
+add_test(
+  NAME composite-rvalues-diagnostics-cli
+  COMMAND ${Python3_EXECUTABLE} "${ZOM_COMPOSITE_RVALUES_DIR}/check-diagnostics.py"
+          "$<TARGET_FILE:zomc>" "${ZOM_COMPOSITE_RVALUES_MANIFEST}")
+set_tests_properties(composite-rvalues-diagnostics-cli
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(composite-rvalues-diagnostics-cli)
+endif()
+
 set(ZOM_UNSAFE_AND_BORROWS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/unsafe-and-borrows")
 set(ZOM_UNSAFE_AND_BORROWS_MANIFEST "${ZOM_UNSAFE_AND_BORROWS_DIR}/Zom.toml")
 foreach(case_name IN ITEMS local_borrows reference_arguments reborrows_and_fields
@@ -1196,6 +1220,16 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::aggregate_updates::26"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::indexed_updates::63"
+      --run-case
+      "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::nested_tuples::43"
+      --run-case
+      "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::runtime_enum::47"
+      --run-case
+      "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::enum_evaluation_order::27"
+      --run-case
+      "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::function_values::42"
+      --run-case
+      "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::combined::61"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

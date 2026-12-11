@@ -107,6 +107,13 @@ TypeHint BodyCheckingContext::expectedChild(ast::NodeId node) const {
           if (index < callable.parameters.size()) return callable.parameters[index];
           break;
         }
+        ZC_IF_SOME(type, indirectCalleeType(parent)) {
+          ZC_IF_SOME(data, lookupTypeData(input, type)) {
+            const auto& parameters = data.get<type::semantic::FunctionTypeData>().parameters;
+            if (index < parameters.size()) return parameters[index];
+            break;
+          }
+        }
         ZC_IF_SOME(callable, concreteMethodCallShape(input, parent, nodeTypes.asPtr())) {
           if (index < callable.parameters.size()) return callable.parameters[index];
           break;
@@ -228,6 +235,9 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
       }
       return checkDirectCall(site, producedType);
     case ast::SyntaxKind::IndexExpression:
+      if (site.production == BodyProductionKind::TupleProjection) {
+        return checkTupleProjection(site, producedType);
+      }
       return checkReadIndex(site, producedType);
     case ast::SyntaxKind::BinaryExpr:
       return checkPrimitiveBinaryOperation(site, producedType);

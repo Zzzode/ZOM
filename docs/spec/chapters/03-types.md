@@ -232,7 +232,8 @@ let (name, age, isActive) = person;
 let (x, y) = point;
 ```
 
-Tuple elements are positional and have no labels. Two tuple types are equal
+Tuple elements are positional and have no labels. A dot followed by a zero-based
+decimal index projects an element, as in `person.1`. Two tuple types are equal
 when they have the same number of elements and corresponding element types are
 equal in order. Named fields use object, struct, or class types.
 

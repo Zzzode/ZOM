@@ -261,11 +261,6 @@ bool isMaterializedEraseInitializer(const ast::Tree& tree,
                                     const checker::checked::VerifiedCheckedFacts& facts,
                                     ast::NodeId initializerNode);
 
-/// Collects the initializer nodes of enum tuple-variant construction calls
-/// (`Enum::Variant(args)`). Unread bindings can be erased, and live
-/// construction lowers to a nominal aggregate.
-zc::Vector<ast::NodeId> enumConstructionInitializerNodes(const ast::Tree& tree);
-
 /// True when `node` is a call expression whose callee is a qualified member
 /// access naming an enum variant (`Enum::Variant(args)`).
 bool isEnumConstructionCall(const ast::Tree& tree, ast::NodeId node);

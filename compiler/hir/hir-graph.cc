@@ -9,6 +9,35 @@
 
 namespace zomlang::compiler::hir::detail {
 
+bool functionValueMatches(const type::semantic::FunctionTypeData& type,
+                          const checker::signature::CallableSignature& signature) {
+  if (signature.receiver != zc::none || !signature.genericParameters.empty() ||
+      signature.raises != zc::none || signature.abi != zc::none ||
+      signature.intrinsic != zc::none || type.raises != zc::none ||
+      signature.success != type.success || signature.parameters.size() != type.parameters.size()) {
+    return false;
+  }
+  for (size_t index = 0; index < type.parameters.size(); ++index) {
+    if (signature.parameters[index].type != type.parameters[index]) return false;
+  }
+  return true;
+}
+
+bool supportsFunctionValueResult(const type::SemanticTypeStore& types,
+                                 identity::SemanticTypeId type) {
+  // Code-pointer calls have no definition-specific return-borrow relation.
+  if (hirType<type::semantic::ReferenceTypeData>(types, type) != zc::none) return false;
+  ZC_IF_SOME(tuple, hirType<type::semantic::TupleTypeData>(types, type)) {
+    for (const auto element : tuple.elements) {
+      if (!supportsFunctionValueResult(types, element)) return false;
+    }
+  }
+  ZC_IF_SOME(array, hirType<type::semantic::FixedArrayTypeData>(types, type)) {
+    return supportsFunctionValueResult(types, array.element);
+  }
+  return true;
+}
+
 zc::Maybe<HirIndirection> hirIndirection(const type::SemanticTypeStore& types,
                                          identity::SemanticTypeId type) {
   auto lookup = types.get(type);

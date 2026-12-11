@@ -1,0 +1,24 @@
+enum Signal { Measured(i32), Estimated(i32) }
+
+fn scale(value: i32) -> i32 { return value * 7; }
+
+fn prepare(value: i32) -> (fn(i32) -> i32, i32) {
+  return (scale, value);
+}
+
+fn measure(job: (fn(i32) -> i32, i32)) -> Signal {
+  let operation = job.0;
+  return Signal::Measured(operation(job.1));
+}
+
+fn extract(signal: Signal) -> i32 {
+  match signal {
+    when Signal::Measured(value) => { return value; }
+    when Signal::Estimated(value) => { return value; }
+  }
+}
+
+fn entry() -> i32 {
+  let pair = (measure(prepare(8)), 5);
+  return extract(pair.0) + pair.1;
+}

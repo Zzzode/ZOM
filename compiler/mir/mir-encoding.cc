@@ -156,6 +156,15 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
     return encodeDefinition(encoder, address.function, identities) &&
            encodeType(encoder, address.resultType, semanticTypes);
   }
+  if (value.kind() == MirRvalueKind::TupleAggregate) {
+    const auto& tuple = value.tupleAggregateValue();
+    if (!encodeType(encoder, tuple.type, semanticTypes)) return false;
+    encoder.encodeSequenceSize(tuple.elements.size());
+    for (const auto& element : tuple.elements) {
+      if (!encodeOperand(encoder, element, module, identities, semanticTypes)) return false;
+    }
+    return true;
+  }
   const auto& aggregate = value.nominalAggregateValue();
   if (!encodeDefinition(encoder, aggregate.definition, identities) ||
       !encodeType(encoder, aggregate.type, semanticTypes)) {

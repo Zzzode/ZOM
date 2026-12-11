@@ -604,6 +604,10 @@ private:
       return encodeDefinition(encoder, method.interface) &&
              encodeDefinition(encoder, method.method);
     }
+    if (value.is<IndirectCallable>()) {
+      encoder.encodeUint8(0x07);
+      return true;
+    }
     if (!value.is<PrimitiveCallable>()) return false;
     const auto operation = value.get<PrimitiveCallable>().operation;
     if (!enumInRange(operation, PrimitiveOperation::UnaryPlus, PrimitiveOperation::NullCoalesce)) {

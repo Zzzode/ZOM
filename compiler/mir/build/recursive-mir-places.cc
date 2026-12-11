@@ -62,6 +62,9 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     return ZC_ASSERT_NONNULL(module.accessor(node)).member;
     TYPE_CASE(ScalarLiteral, expressions, type)
     TYPE_CASE(Aggregate, aggregates, type)
+    TYPE_CASE(TupleAggregate, tupleAggregates, type)
+    TYPE_CASE(TupleProjection, tupleProjections, type)
+    TYPE_CASE(EnumConstruction, enumConstructions, type)
     TYPE_CASE(DynUpcastExpression, dynUpcasts, type)
     TYPE_CASE(LocalReference, localReferences, type)
     TYPE_CASE(LocalIndexProjection, localIndexProjections, type)
@@ -78,6 +81,8 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(ReceiverCall, receiverCalls, resultType)
     TYPE_CASE(IndirectCall, indirectCalls, resultType)
     TYPE_CASE(ClosureAddress, closureAddresses, functionType)
+    TYPE_CASE(FunctionAddress, functionAddresses, functionType)
+    TYPE_CASE(FunctionValueCall, functionValueCalls, resultType)
     TYPE_CASE(TaskSpawn, taskSpawns, resultType)
     TYPE_CASE(TaskJoin, taskJoins, resultType)
     TYPE_CASE(UnsafeBlock, unsafeBlocks, type)
@@ -91,6 +96,10 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
 }
 
 zc::Maybe<MirOperand> FunctionBuilder::read(MirPlace place) {
+  // A closure call can carry a separate environment in its physical signature.
+  if (place.projections().size() == 0 && closureCarriers.contains(place.local().ordinal())) {
+    return MirOperand::move(zc::mv(place));
+  }
   const auto type = typeData(place.resultType());
   // A marker proof for the hidden value describes its capabilities. Built MIR
   // transfers the owned existential carrier by move.
@@ -330,6 +339,7 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::DirectCall:
     case HirNodeKind::ReceiverCall:
     case HirNodeKind::IndirectCall:
+    case HirNodeKind::FunctionValueCall:
     case HirNodeKind::TaskSpawn:
     case HirNodeKind::TaskJoin:
     case HirNodeKind::ScopeExpression:
@@ -356,6 +366,9 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::FieldProjection:
       effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.fieldProjections(node)).object);
       break;
+    case HirNodeKind::TupleProjection:
+      effectful = hasEvaluationEffects(ZC_ASSERT_NONNULL(module.tupleProjections(node)).object);
+      break;
     case HirNodeKind::IndexProjection: {
       const auto& value = ZC_ASSERT_NONNULL(module.indexProjections(node));
       effectful = hasEvaluationEffects(value.object) || hasEvaluationEffects(value.index);
@@ -376,6 +389,22 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::Aggregate:
       for (const auto& field : ZC_ASSERT_NONNULL(module.aggregates(node)).evaluatedElements) {
         if (hasEvaluationEffects(field.expression)) {
+          effectful = true;
+          break;
+        }
+      }
+      break;
+    case HirNodeKind::TupleAggregate:
+      for (const auto element : ZC_ASSERT_NONNULL(module.tupleAggregates(node)).elements) {
+        if (hasEvaluationEffects(element)) {
+          effectful = true;
+          break;
+        }
+      }
+      break;
+    case HirNodeKind::EnumConstruction:
+      for (const auto& element : ZC_ASSERT_NONNULL(module.enumConstructions(node)).elements) {
+        if (hasEvaluationEffects(element.expression)) {
           effectful = true;
           break;
         }

@@ -238,6 +238,7 @@ enum class MirRvalueKind : uint8_t {
   ExtractField = 0x07,
   FunctionAddress = 0x08,
   Discriminant = 0x09,
+  TupleAggregate = 0x0a,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -292,6 +293,12 @@ struct MirNominalAggregateRvalue final {
   identity::DefId definition;
   identity::SemanticTypeId type;
   zc::Vector<MirNominalAggregateElement> elements;
+};
+
+/// \brief Structural tuple construction in element order.
+struct MirTupleAggregateRvalue final {
+  identity::SemanticTypeId type;
+  zc::Vector<MirOperand> elements;
 };
 struct MirComparisonRvalue final {
   MirComparisonOperator op;
@@ -357,13 +364,11 @@ struct MirDiscriminantRvalue final {
   identity::SemanticTypeId resultType;
 };
 
-/// \brief Function-address rvalue for a non-capturing closure value (RFC 0057
-/// slice 1b).
+/// \brief Function-address rvalue for a bare callable value.
 ///
 /// Materializes the address of a module-local function definition as a bare
-/// code pointer. The result type is the closure's structural function type; it
-/// lowers to an opaque pointer carrier. The pointed-to function takes no
-/// hidden environment parameter, so only non-capturing closures may name it.
+/// code pointer. The result is the callable's structural function type and
+/// lowers to an opaque pointer carrier without an environment parameter.
 /// These bytes flow through `encodeRvalue`; changing a field is a codec change.
 struct MirFunctionAddressRvalue final {
   identity::DefId function;
@@ -381,6 +386,8 @@ public:
   ZC_NODISCARD static MirRvalue nominalAggregate(
       identity::DefId definition, identity::SemanticTypeId type,
       zc::Vector<MirNominalAggregateElement>&& elements) noexcept;
+  ZC_NODISCARD static MirRvalue tupleAggregate(identity::SemanticTypeId type,
+                                               zc::Vector<MirOperand>&& elements) noexcept;
   ZC_NODISCARD static MirRvalue comparison(MirComparisonOperator op, MirOperand&& left,
                                            MirOperand&& right,
                                            identity::SemanticTypeId resultType) noexcept;
@@ -403,6 +410,7 @@ public:
   ZC_NODISCARD MirRvalueKind kind() const noexcept;
   ZC_NODISCARD const MirUseRvalue& useValue() const;
   ZC_NODISCARD const MirNominalAggregateRvalue& nominalAggregateValue() const;
+  ZC_NODISCARD const MirTupleAggregateRvalue& tupleAggregateValue() const;
   ZC_NODISCARD const MirComparisonRvalue& comparisonValue() const;
   ZC_NODISCARD const MirArithmeticRvalue& arithmeticValue() const;
   ZC_NODISCARD const MirEraseRvalue& eraseValue() const;
@@ -414,6 +422,7 @@ public:
 private:
   explicit MirRvalue(MirUseRvalue&& value) noexcept;
   explicit MirRvalue(MirNominalAggregateRvalue&& value) noexcept;
+  explicit MirRvalue(MirTupleAggregateRvalue&& value) noexcept;
   explicit MirRvalue(MirComparisonRvalue&& value) noexcept;
   explicit MirRvalue(MirArithmeticRvalue&& value) noexcept;
   explicit MirRvalue(MirEraseRvalue&& value) noexcept;
@@ -423,7 +432,7 @@ private:
   explicit MirRvalue(MirFunctionAddressRvalue&& value) noexcept;
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
             MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
-            MirDiscriminantRvalue>
+            MirDiscriminantRvalue, MirTupleAggregateRvalue>
       value;
 };
 
@@ -649,14 +658,10 @@ struct MirIndirectCallTerminator final {
   zc::Maybe<MirBlockId> unwindTarget;
 };
 
-/// \brief One call through a bare code-pointer operand (RFC 0057 slice 1b).
+/// \brief One call through a bare code-pointer operand.
 ///
-/// The function operand holds the address produced by a FunctionAddress
-/// rvalue (a non-capturing closure value); unlike the dyn-dispatch
-/// IndirectCall terminator it carries no interface, method, or existential
-/// receiver. The callee signature is the structural function type of the
-/// pointer's origin, so argument and destination carriers are validated
-/// against that type rather than a vtable slot.
+/// The structural type of the function operand specifies the call signature,
+/// including when the operand was passed across a function boundary.
 struct MirCodePointerCallTerminator final {
   MirOperand function;
   zc::Vector<MirOperand> arguments;

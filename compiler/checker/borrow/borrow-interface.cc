@@ -288,6 +288,7 @@ ClassifyResult classifyType(identity::SemanticTypeId typeId, const BorrowInterfa
   switch (data.tag()) {
     case TypeDataTag::Primitive:
     case TypeDataTag::RawPointer:
+    case TypeDataTag::Function:
       return BorrowShape::NoRegion;
     case TypeDataTag::Reference:
       return BorrowShape::DirectRootRegion;
@@ -298,7 +299,6 @@ ClassifyResult classifyType(identity::SemanticTypeId typeId, const BorrowInterfa
       }
       return BorrowShape::ParametricRegion;
     }
-    case TypeDataTag::Function:
     case TypeDataTag::InterfaceBound:
     case TypeDataTag::InterfaceSelf:
       return BorrowShape::OpaqueRegion;
@@ -396,11 +396,17 @@ ClassifyResult classifyType(identity::SemanticTypeId typeId, const BorrowInterfa
                                       nominalType.arguments[index]});
         }
         activeNominals.add(nominalType.definition);
+        ZC_DEFER(activeNominals.removeLast());
         BorrowShape result = BorrowShape::NoRegion;
+        const auto addComponent = [&](identity::SemanticTypeId component) -> ClassifyResult {
+          auto classified =
+              classifyType(component, input, nested.asPtr(), activeNominals, owner, ordinal);
+          if (classified.is<BorrowShape>()) result = join(result, classified.get<BorrowShape>());
+          return classified;
+        };
         for (const auto field : payload.fields) {
           auto fieldSignature = findSignature(field, input);
           if (fieldSignature == zc::none) {
-            activeNominals.removeLast();
             zc::Maybe<identity::DefId> ownerValue = owner;
             return checkerFailure(input, signature::CheckerInvariantKind::MissingRequiredFact,
                                   zc::mv(ownerValue), zc::none, ordinal);
@@ -408,22 +414,31 @@ ClassifyResult classifyType(identity::SemanticTypeId typeId, const BorrowInterfa
           identity::SemanticTypeId fieldType;
           ZC_IF_SOME(fieldValue, fieldSignature) {
             if (!fieldValue.payload.variant().is<signature::ValueSignature>()) {
-              activeNominals.removeLast();
               zc::Maybe<identity::DefId> ownerValue = owner;
               return checkerFailure(input, signature::CheckerInvariantKind::InvalidFact,
                                     zc::mv(ownerValue), zc::none, ordinal);
             }
             fieldType = fieldValue.payload.variant().get<signature::ValueSignature>().type;
           }
-          auto classified =
-              classifyType(fieldType, input, nested.asPtr(), activeNominals, owner, ordinal);
-          if (!classified.is<BorrowShape>()) {
-            activeNominals.removeLast();
-            return classified;
-          }
-          result = join(result, classified.get<BorrowShape>());
+          auto classified = addComponent(fieldType);
+          if (!classified.is<BorrowShape>()) return classified;
         }
-        activeNominals.removeLast();
+        for (const auto variant : payload.variants) {
+          const auto signature = findSignature(variant, input);
+          if (signature == zc::none) {
+            return checkerFailure(input, signature::CheckerInvariantKind::MissingRequiredFact,
+                                  zc::Maybe<identity::DefId>(owner), zc::none, ordinal);
+          }
+          const auto& variantPayload = ZC_ASSERT_NONNULL(signature).payload.variant();
+          if (!variantPayload.is<signature::EnumVariantSignature>()) {
+            return checkerFailure(input, signature::CheckerInvariantKind::InvalidFact,
+                                  zc::Maybe<identity::DefId>(owner), zc::none, ordinal);
+          }
+          for (const auto type : variantPayload.get<signature::EnumVariantSignature>().payload) {
+            auto classified = addComponent(type);
+            if (!classified.is<BorrowShape>()) return classified;
+          }
+        }
         return result;
       }
       ZC_UNREACHABLE

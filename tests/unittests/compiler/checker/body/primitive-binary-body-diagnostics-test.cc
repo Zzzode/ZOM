@@ -448,8 +448,7 @@ ZC_TEST("BodyCallDiagnostics.CheckEnumPayloadArityAndTypeIndependently") {
   expectBodyFailure(
       "enum Result { Ok(i32), Err }\n"
       "fn f() -> Result { let r: Result = Result::Ok(true); return r; }\n"_zc,
-      Error::TypeCheckerTypeMismatch(), Producer::Inference, "Result::Ok(true)"_zc,
-      zc::arrayPtr(mismatch));
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "true"_zc, zc::arrayPtr(mismatch));
 }
 
 ZC_TEST("BodyCallDiagnostics.RetainRaisingResidualAndEnclosingContract") {

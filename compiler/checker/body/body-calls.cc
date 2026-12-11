@@ -33,6 +33,7 @@ bool isComposedArgument(const ast::Node& syntax) {
     case ast::SyntaxKind::IndexExpression:
     case ast::SyntaxKind::MemberExpression:
     case ast::SyntaxKind::StructLiteralExpr:
+    case ast::SyntaxKind::TupleLiteral:
     case ast::SyntaxKind::ScopeExpression:
     case ast::SyntaxKind::UnsafeBlockExpr:
       return true;
@@ -437,6 +438,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
     }
   }
   if (shape == zc::none) {
+    ZC_IF_SOME(outcome, checkIndirectCall(site, producedType)) { return zc::mv(outcome); }
     // A resolved callee supplied with the wrong number of arguments is a
     // user error (ZOM4036); every other unresolved direct call is legal
     // source the body slice cannot lower yet (generic callee, receiver
@@ -655,8 +657,13 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
             argument, argumentTypeId, value.parameters[index], zc::mv(noAdjustment)});
         continue;
       }
+      const auto argumentData = hasArgumentType ? lookupTypeData(input, argumentTypeId) : zc::none;
+      const bool compositeArgument =
+          ordinaryCall && argumentData != zc::none &&
+          (ZC_ASSERT_NONNULL(argumentData).is<type::semantic::TupleTypeData>() ||
+           ZC_ASSERT_NONNULL(argumentData).is<type::semantic::FunctionTypeData>());
       if (isLocalOrGlobalArgument && hasArgumentType && argumentTypeId == value.parameters[index] &&
-          !(acceptsScalarOwnerLocal && isOwnerLocalIdentifier) &&
+          !compositeArgument && !(acceptsScalarOwnerLocal && isOwnerLocalIdentifier) &&
           !(ordinaryCall && isOwnerLocalIdentifier && isPointerCarrier(input, argumentTypeId)) &&
           !isByValueNominalLocalArgument(input, argument, argumentTypeId) &&
           !isScalarOwnerLocalArgument(input, argument, argumentTypeId) &&
@@ -983,105 +990,6 @@ CheckOutcome BodyCheckingContext::checkErrorOperator(const BodyProductionSite& s
         }
       }
     }
-  }
-  return {};
-}
-
-CheckOutcome BodyCheckingContext::checkEnumVariantConstruction(const BodyProductionSite& site,
-                                                               TypeHint& producedType) {
-  // An enum tuple-variant construction `Enum::Variant(args)`. The variant
-  // must carry a non-empty payload; each argument's type must match the
-  // corresponding payload field. The enum type is the produced type. No
-  // Call fact is produced because no callable is invoked.
-  auto shape = enumVariantConstructionShape(input, site.node);
-  if (shape == zc::none) { return rejectUnsupported(site); }
-  ZC_IF_SOME(value, shape) {
-    const auto& callSyntax = input.boundModule.tree().node(site.node);
-    const ast::NodeList arguments{callSyntax.payload.words[ast::kCallExpressionArgsFirstWord],
-                                  callSyntax.payload.words[ast::kCallExpressionArgsSizeWord]};
-    const auto argumentNodes = input.boundModule.tree().list(arguments);
-    if (argumentNodes.size() != value.payload.size()) {
-      auto owner = enclosingBodyOwner(input.boundModule, site.node);
-      if (owner == zc::none) {
-        return BodyCheckingResult(rejectInvariant(
-            signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-            zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-      }
-      auto ownerPreorder = definitionPreorder(input.boundModule, ZC_ASSERT_NONNULL(owner));
-      if (ownerPreorder == zc::none) {
-        return BodyCheckingResult(rejectInvariant(
-            signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-            zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-      }
-      return BodyCheckingResult(
-          attachRecoveryLedger(rejectCallArgumentCount(site, ZC_ASSERT_NONNULL(ownerPreorder),
-                                                       value.payload.size(), argumentNodes.size()),
-                               input, factStoreBrands));
-    }
-    for (size_t index = 0; index < argumentNodes.size(); ++index) {
-      auto argumentType = nodeTypeFact(argumentNodes[index]);
-      if (argumentType == zc::none) {
-        return BodyCheckingResult(
-            rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module,
-                            site.key.schemaPreorder, zc::none, argumentNodes[index],
-                            site.key.sourceSpan.clone(), factPath(CheckedFactGroup::NodeType)));
-      }
-      if (ZC_ASSERT_NONNULL(argumentType).value != value.payload[index]) {
-        auto owner = enclosingBodyOwner(input.boundModule, site.node);
-        if (owner == zc::none) {
-          return BodyCheckingResult(rejectInvariant(
-              signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-              zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-        }
-        auto ownerPreorder = definitionPreorder(input.boundModule, ZC_ASSERT_NONNULL(owner));
-        if (ownerPreorder == zc::none) {
-          return BodyCheckingResult(rejectInvariant(
-              signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
-              zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-        }
-        return BodyCheckingResult(attachRecoveryLedger(
-            rejectTypeMismatch(site, ZC_ASSERT_NONNULL(ownerPreorder), value.payload[index],
-                               ZC_ASSERT_NONNULL(argumentType).value),
-            input, factStoreBrands));
-      }
-    }
-    producedType = value.enumType;
-    // Emit the discriminant as an i32 literal fact keyed by the call
-    // node, and an aggregate fact with [discriminant, payload...]
-    // elements so the HIR builder can lower a live construction to a
-    // nominal aggregate. The discriminant element carries the variant
-    // definition as its field; each payload element carries the enum
-    // definition. The two are distinct, satisfying the LIR field-dedup
-    // constraint for single-field payloads.
-    auto discriminantType = internPrimitiveKind(input, type::semantic::PrimitiveKind::I32);
-    if (discriminantType == zc::none) {
-      return BodyCheckingResult(rejectInvariant(
-          signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
-          site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
-    }
-    auto discriminantMagnitude = signature::CanonicalInteger::fromScalar(
-        signature::IntegerSign::NonNegative, value.discriminant);
-    literals.add(checked::LiteralFactMap::Entry{
-        site.node,
-        checked::CheckedLiteralFact{
-            site.node, signature::CanonicalConstValue::integer(zc::mv(discriminantMagnitude)),
-            ZC_ASSERT_NONNULL(discriminantType), site.key.sourceSpan.clone()},
-        zc::Array<uint8_t>()});
-    zc::Vector<checked::AggregateElementFact> elements;
-    elements.add(checked::AggregateElementFact{site.node, value.variant, 0,
-                                               ZC_ASSERT_NONNULL(discriminantType),
-                                               ZC_ASSERT_NONNULL(discriminantType), zc::none});
-    for (size_t index = 0; index < argumentNodes.size(); ++index) {
-      elements.add(checked::AggregateElementFact{
-          argumentNodes[index], value.enumDefinition, static_cast<uint32_t>(index + 1),
-          value.payload[index], value.payload[index], zc::none});
-    }
-    aggregates.add(checked::AggregateFactMap::Entry{
-        site.node,
-        checked::CheckedAggregateFact{
-            site.node, checked::AggregateKind(checked::NominalAggregate{value.enumDefinition}),
-            value.enumType, zc::mv(elements), site.key.sourceSpan.clone()},
-        zc::Array<uint8_t>()});
   }
   return {};
 }

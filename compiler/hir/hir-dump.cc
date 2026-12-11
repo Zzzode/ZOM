@@ -485,6 +485,66 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     append(output, zc::encodeHex(resultType.get<type::SemanticTypeLookup>().key().bytes()));
     append(output, "\n"_zc);
   }
+  for (const auto& tuple : hir.tupleAggregates()) {
+    append(output, zc::str("tuple-aggregate h", tuple.node.ordinal()));
+    if (!appendType(" type="_zc, tuple.type)) return zc::none;
+    for (const auto element : tuple.elements) {
+      append(output, zc::str(" element=h", element.ordinal()));
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& projection : hir.tupleProjections()) {
+    append(output, zc::str("tuple-projection h", projection.node.ordinal(), " object=h",
+                           projection.object.ordinal(), " index=", projection.index));
+    if (!appendType(" tuple="_zc, projection.tupleType) ||
+        !appendType(" type="_zc, projection.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  const auto appendDefinition = [&](zc::StringPtr label, identity::DefId definition) {
+    const auto key = identities.definition(definition);
+    if (key == zc::none) return false;
+    append(output, label);
+    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(key).key().encode().asPtr()));
+    return true;
+  };
+  for (const auto& construction : hir.enumConstructions()) {
+    append(output, zc::str("enum-construction h", construction.node.ordinal()));
+    if (!appendDefinition(" enum="_zc, construction.definition) ||
+        !appendDefinition(" variant="_zc, construction.variant) ||
+        !appendType(" type="_zc, construction.type) ||
+        !appendType(" tag-type="_zc, construction.tagType)) {
+      return zc::none;
+    }
+    const auto tag =
+        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
+            construction.tag, module, identities, types);
+    if (tag == zc::none) return zc::none;
+    append(output, " tag="_zc);
+    append(output, zc::encodeHex(ZC_ASSERT_NONNULL(tag).asPtr()));
+    for (const auto& element : construction.elements) {
+      append(output, zc::str(" payload=h", element.expression.ordinal()));
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& address : hir.functionAddresses()) {
+    append(output, zc::str("function-address h", address.node.ordinal()));
+    if (!appendDefinition(" def="_zc, address.function) ||
+        !appendType(" fn-type="_zc, address.functionType))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& call : hir.functionValueCalls()) {
+    append(output, zc::str("function-value-call h", call.node.ordinal(), " function=h",
+                           call.function.ordinal()));
+    if (!appendType(" fn-type="_zc, call.functionType) ||
+        !appendType(" result="_zc, call.resultType))
+      return zc::none;
+    for (const auto& argument : call.arguments) {
+      append(output, zc::str(" argument=h", ZC_ASSERT_NONNULL(argument.expression).ordinal()));
+    }
+    append(output, "\n"_zc);
+  }
   return zc::str(output.releaseAsArray());
 }
 

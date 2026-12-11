@@ -125,6 +125,7 @@ private:
 
   HirFactCollection collectCallable(const CallableSite& site);
   HirFactCollection collectRecursiveBody(const CallableSite& site);
+  zc::HashSet<identity::DefId> collectCompositeBodyOwners();
   bool isRecursiveBodyEligible(
       const binder::MaterializedDefinitionInventoryEntry& definition, ast::NodeId body,
       zc::Maybe<const checker::signature::SemanticSignature&> signature) const;

@@ -49,6 +49,7 @@ enum class BodyProductionKind : uint8_t {
   StaticLength = 0x2f,
   DynUpcast = 0x30,
   LateLocalDeclaration = 0x31,
+  TupleProjection = 0x32,
   Unsupported = 0x17
 };
 
@@ -312,11 +313,6 @@ struct UnsupportedArrayLiteral final {};
 
 using ArrayLiteralBuildResult = zc::OneOf<ArrayLiteralShape, ArrayLiteralElementMismatch,
                                           ArrayLiteralLengthMismatch, UnsupportedArrayLiteral>;
-
-struct TupleLiteralShape final {
-  identity::SemanticTypeId type;
-  zc::Vector<checked::AggregateElementFact> elements;
-};
 
 struct ReadIndexShape final {
   checked::PlaceRoot root;
@@ -769,6 +765,13 @@ bool enumPatternPathIsOverQualified(const ast::Tree& tree, ast::NodeId patternNo
 /// The node must be a CallExpression whose callee is a qualified member access
 /// naming a tuple variant (non-empty payload) of an enum definition. The enum
 /// type is interned as a closed nominal type.
+zc::Maybe<const signature::SemanticSignature&> enumPayloadConstructor(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    zc::ArrayPtr<const signature::SemanticSignature> signatures,
+    zc::Maybe<const cross_module::ImportedSignatureView&> importedSignatures, ast::NodeId call);
+zc::Maybe<uint64_t> resolvedVariantDiscriminant(
+    const signature::EnumVariantDiscriminant& discriminant);
+
 zc::Maybe<EnumVariantConstructionShape> enumVariantConstructionShape(const BodyCheckingInput& input,
                                                                      ast::NodeId node);
 
@@ -830,9 +833,6 @@ ArrayLiteralBuildResult buildArrayLiteral(
 /// types produced by the scalar-literal pre-pass. Returns none when the node
 /// is not a tuple literal, any element is not a scalar literal, or an element
 /// type fact is missing.
-zc::Maybe<TupleLiteralShape> buildTupleLiteral(
-    const BodyCheckingInput& input, ast::NodeId node,
-    zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes);
 
 zc::Maybe<identity::SemanticTypeId> callableParameterReferenceType(const BodyCheckingInput& input,
                                                                    ast::NodeId node);
@@ -1565,6 +1565,12 @@ private:
   CheckOutcome checkBorrow(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkStructLiteral(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkArrayLiteral(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkTupleProjection(const BodyProductionSite& site, TypeHint& producedType);
+  TypeHint indirectCalleeType(ast::NodeId call) const;
+  zc::Maybe<CheckOutcome> checkIndirectCall(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkExactArguments(const BodyProductionSite& site,
+                                   zc::ArrayPtr<const ast::NodeId> arguments,
+                                   zc::ArrayPtr<const identity::SemanticTypeId> parameters);
   CheckOutcome checkTupleLiteral(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkErrorOperator(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantValue(const BodyProductionSite& site, TypeHint& producedType);

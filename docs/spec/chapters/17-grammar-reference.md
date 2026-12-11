@@ -567,6 +567,7 @@ MemberExpression ::= PrimaryExpression
                   | 'new' MemberExpression Arguments
                   | MemberExpression '[' Expression ']'
                   | MemberExpression '.' DeclaredDefinitionName
+                  | MemberExpression TupleProjection
                   | MemberExpression '::' DeclaredDefinitionName
 
 SuperProperty ::= 'super' '.' DeclaredDefinitionName
@@ -579,7 +580,10 @@ CallExpression ::= MemberExpression TypeArguments? Arguments
                 | CallExpression Arguments
                 | CallExpression '[' Expression ']'
                 | CallExpression '.' DeclaredDefinitionName
+                | CallExpression TupleProjection
                 | CallExpression '::' DeclaredDefinitionName
+
+TupleProjection ::= '.' Digit+
 
 OptionalExpression ::= (MemberExpression | CallExpression) OptionalChain+
 OptionalChain ::= '?.' (DeclaredDefinitionName | '[' Expression ']' | Arguments)

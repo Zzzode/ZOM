@@ -10,7 +10,6 @@ internal_parser_methods:
   parseImplInterfaceBound: normalization
   parseNamedType: normalization
   parseNullCoalesceExpressionAt: precedence
-  parseParenthesizedOrTupleType: normalization
   parseRequiredExpression: boundary
   parseSourceElementOfKind: boundary
   parseStatementBody: boundary
@@ -278,9 +277,14 @@ productions:
   TemplateMiddle: {status: lexical}
   TemplateSpan: {status: lexical}
   TemplateTail: {status: lexical}
-  TupleElementTypes: {status: inlined, parser: parseTupleTypeRange, parent: TupleType}
+  TupleElementTypes: {status: inlined, parser: parseTupleTypeTail, parent: TupleType}
   TuplePattern: {status: inlined, parser: parsePatternRange, parent: Pattern}
-  TupleType: {status: direct, parser: parseTupleTypeRange, delegates: [parseTupleTypeTail], ast: [TupleTypeExpr]}
+  TupleProjection:
+    status: inlined
+    parser: parsePostfixExpressionAt
+    ast: [IndexExpression]
+    parent: MemberExpression
+  TupleType: {status: direct, parser: parseParenthesizedOrTupleType, delegates: [parseTupleTypeTail], ast: [TupleTypeExpr]}
   TypeAnnotation: {status: inlined, parser: parseTypeRange, parent: TypeExpression}
   TypeArgumentList: {status: inlined, parser: parseTypeArgumentList, parent: TypeArguments}
   TypeArguments: {status: direct, parser: parseTypeArguments}

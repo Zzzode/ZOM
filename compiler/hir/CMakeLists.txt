@@ -25,6 +25,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-value.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-bodies.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-closure-invocation.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-composite-bodies.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-conditional-return.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-leading-local-return.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-loop-facts.cc
@@ -48,9 +49,12 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-stmt-control.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/lower-generic.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-builder.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-callables.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-expressions.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-places.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-module.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-composite-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.h
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-graph.cc

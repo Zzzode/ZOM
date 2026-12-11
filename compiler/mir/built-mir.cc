@@ -223,6 +223,8 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
       return operandResultType(rvalue.useValue().operand);
     case MirRvalueKind::NominalAggregate:
       return rvalue.nominalAggregateValue().type;
+    case MirRvalueKind::TupleAggregate:
+      return rvalue.tupleAggregateValue().type;
     case MirRvalueKind::Comparison:
       return rvalue.comparisonValue().resultType;
     case MirRvalueKind::Arithmetic:
@@ -372,6 +374,24 @@ bool verifyMirStructure(const MirFunction& function,
         }
         return true;
       }
+      case MirRvalueKind::TupleAggregate: {
+        const auto& tuple = rvalue.tupleAggregateValue();
+        for (const auto& element : tuple.elements) {
+          if (!checkOperand(element)) return false;
+        }
+        ZC_IF_SOME(store, semanticTypes) {
+          const auto found = store.get(tuple.type);
+          if (!found.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = found.get<type::SemanticTypeLookup>().data();
+          if (!data.is<type::semantic::TupleTypeData>()) return false;
+          const auto& expected = data.get<type::semantic::TupleTypeData>().elements;
+          if (tuple.elements.size() != expected.size()) return false;
+          for (size_t index = 0; index < expected.size(); ++index) {
+            if (operandResultType(tuple.elements[index]) != expected[index]) return false;
+          }
+        }
+        return true;
+      }
       case MirRvalueKind::Comparison:
         return checkOperand(rvalue.comparisonValue().left) &&
                checkOperand(rvalue.comparisonValue().right);
@@ -385,8 +405,21 @@ bool verifyMirStructure(const MirFunction& function,
         return validType(rvalue.errorUnionValue().successType) &&
                validType(rvalue.errorUnionValue().residualType) &&
                rvalue.errorUnionValue().tag <= 1 && checkOperand(rvalue.errorUnionValue().payload);
-      case MirRvalueKind::ExtractField:
-        return checkOperand(rvalue.extractFieldValue().source);
+      case MirRvalueKind::ExtractField: {
+        const auto& extract = rvalue.extractFieldValue();
+        if (!checkOperand(extract.source)) return false;
+        ZC_IF_SOME(store, semanticTypes) {
+          const auto found = store.get(operandResultType(extract.source));
+          if (!found.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = found.get<type::SemanticTypeLookup>().data();
+          if (data.is<type::semantic::TupleTypeData>()) {
+            const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
+            return extract.fieldIndex < elements.size() &&
+                   extract.resultType == elements[extract.fieldIndex];
+          }
+        }
+        return true;
+      }
       case MirRvalueKind::Discriminant: {
         const auto& tag = rvalue.discriminantValue();
         if (!checkPlace(tag.source)) return false;
@@ -403,8 +436,18 @@ bool verifyMirStructure(const MirFunction& function,
         }
         return true;
       }
-      case MirRvalueKind::FunctionAddress:
+      case MirRvalueKind::FunctionAddress: {
+        const auto& address = rvalue.functionAddressValue();
+        if (!validDefinition(address.function)) return false;
+        ZC_IF_SOME(store, semanticTypes) {
+          const auto found = store.get(address.resultType);
+          return found.is<type::SemanticTypeLookup>() &&
+                 found.get<type::SemanticTypeLookup>()
+                     .data()
+                     .is<type::semantic::FunctionTypeData>();
+        }
         return true;
+      }
     }
     ZC_UNREACHABLE
   };
@@ -487,6 +530,19 @@ bool verifyMirStructure(const MirFunction& function,
         if (!checkOperand(argument)) return false;
       }
       if (!checkPlace(call.destination) || !checkCallEffect(call.effect)) return false;
+      ZC_IF_SOME(store, semanticTypes) {
+        const auto found = store.get(operandResultType(call.function));
+        if (!found.is<type::SemanticTypeLookup>()) return false;
+        const auto& data = found.get<type::SemanticTypeLookup>().data();
+        if (!data.is<type::semantic::FunctionTypeData>()) return false;
+        const auto& signature = data.get<type::semantic::FunctionTypeData>();
+        if (signature.parameters.size() > call.arguments.size() ||
+            (signature.raises == zc::none && signature.success != call.destination.resultType()))
+          return false;
+        for (size_t index = 0; index < signature.parameters.size(); ++index) {
+          if (signature.parameters[index] != operandResultType(call.arguments[index])) return false;
+        }
+      }
     } else if (terminator.kind() == MirTerminatorKind::TaskSpawn) {
       const auto& spawn = terminator.taskSpawnValue();
       if (!checkOperand(spawn.argument) || !checkPlace(spawn.destination) ||

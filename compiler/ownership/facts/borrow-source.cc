@@ -17,6 +17,7 @@
 #include "compiler/identity/canonical/overload-header.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/mir-cfg.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
 
@@ -271,15 +272,20 @@ zc::Maybe<MirEventKey> lastUseOfDestination(const mir::MirFunction& function,
     for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
       const auto& statement = block.statements[ordinal];
       if (statement.kind() == mir::MirStatementKind::Assign) {
-        const auto& assignment = statement.assignmentValue();
-        if (assignment.value.kind() == mir::MirRvalueKind::Use) {
-          const auto& operand = assignment.value.useValue().operand;
-          if ((operand.kind() == mir::MirOperandKind::Copy ||
-               operand.kind() == mir::MirOperandKind::Move) &&
+        const auto& rvalue = statement.assignmentValue().value;
+        const auto operandUse = [&](const mir::MirOperand& operand, uint32_t eventOrdinal) {
+          if (operand.kind() != mir::MirOperandKind::Constant &&
               operand.place().local() == destination.local()) {
             consider(MirEventKey{
-                MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 0});
+                MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)},
+                eventOrdinal});
           }
+          return true;
+        };
+        if (rvalue.kind() == mir::MirRvalueKind::Use) {
+          operandUse(rvalue.useValue().operand, 0);
+        } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
+          aggregate_detail::visitAggregateOperands(rvalue, operandUse);
         }
       }
       if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
@@ -410,6 +416,7 @@ struct ReferenceUse final {
   mir::MirBlockId block;
   uint32_t statementLimit;
   mir::MirLocalId local;
+  zc::Maybe<uint32_t> field = zc::none;
 
   bool operator==(const ReferenceUse&) const noexcept = default;
 };
@@ -494,27 +501,45 @@ zc::Vector<MirEventKey> reachingLoans(
     const mir::MirFunction& function, const BlockPredecessors& predecessors, ReferenceUse start,
     const checker::CheckerIdentityAuthority& identities,
     const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace) {
+  struct SelectedField final {
+    uint32_t index;
+    size_t tail;
+    bool operator==(const SelectedField&) const noexcept = default;
+  };
+  struct Traversal final {
+    ReferenceUse use;
+    size_t selection;
+    bool operator==(const Traversal&) const noexcept = default;
+  };
+  zc::Vector<SelectedField> fields;
+  fields.add(SelectedField{0, 0});
+  const auto select = [&](uint32_t index, size_t tail) {
+    const SelectedField requested{index, tail};
+    for (size_t field = 1; field < fields.size(); ++field) {
+      if (fields[field] == requested) return field;
+    }
+    fields.add(requested);
+    return fields.size() - 1;
+  };
   zc::Vector<MirEventKey> origins;
-  zc::Vector<ReferenceUse> pending;
-  zc::Vector<ReferenceUse> visited;
-  const auto follow = [&](mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value) {
+  zc::Vector<Traversal> pending;
+  zc::Vector<Traversal> visited;
+  const auto follow = [&](mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value,
+                          size_t selection) {
     if (value.kind() != mir::MirOperandKind::Constant && value.place().projections().size() == 0) {
-      pending.add(ReferenceUse{block, limit, value.place().local()});
+      pending.add(Traversal{{block, limit, value.place().local()}, selection});
     }
   };
-  pending.add(start);
+  size_t selection = 0;
+  ZC_IF_SOME(field, start.field) { selection = select(field, 0); }
+  start.field = zc::none;
+  pending.add(Traversal{start, selection});
   while (!pending.empty()) {
-    const auto use = pending.back();
+    const auto current = pending.back();
     pending.removeLast();
-    bool seen = false;
-    for (const auto& known : visited) {
-      if (known == use) {
-        seen = true;
-        break;
-      }
-    }
-    if (seen) continue;
-    visited.add(use);
+    if (visited.contains(current)) continue;
+    visited.add(current);
+    const auto& use = current.use;
     const auto& block = function.blocks[use.block.ordinal() - 1];
     bool foundDefinition = false;
     for (uint32_t index = use.statementLimit; index > 0; --index) {
@@ -523,8 +548,22 @@ zc::Vector<MirEventKey> reachingLoans(
       if (statement.kind() == mir::MirStatementKind::Assign) {
         const auto& assignment = statement.assignmentValue();
         if (!writesReferenceRoot(assignment.destination, use.local)) continue;
-        if (assignment.value.kind() == mir::MirRvalueKind::Use) {
-          follow(block.id, ordinal, assignment.value.useValue().operand);
+        const auto& rvalue = assignment.value;
+        if (rvalue.kind() == mir::MirRvalueKind::Use) {
+          follow(block.id, ordinal, rvalue.useValue().operand, current.selection);
+        } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
+          const auto& extraction = rvalue.extractFieldValue();
+          follow(block.id, ordinal, extraction.source,
+                 select(extraction.fieldIndex, current.selection));
+        } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
+          const auto selected = fields[current.selection];
+          aggregate_detail::visitAggregateOperands(
+              rvalue, [&](const mir::MirOperand& element, uint32_t index) {
+                if (current.selection == 0 || selected.index == index) {
+                  follow(block.id, ordinal, element, selected.tail);
+                }
+                return true;
+              });
         }
       } else if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
         const auto& borrow = statement.borrowCreationValue();
@@ -533,7 +572,7 @@ zc::Vector<MirEventKey> reachingLoans(
             borrow.source.projections().size() != 0 &&
             borrow.source.projections()[0].kind() == mir::MirProjectionKind::Dereference;
         if (reborrow && trace != LoanTrace::Immediate) {
-          pending.add(ReferenceUse{block.id, ordinal, borrow.source.local()});
+          pending.add(Traversal{{block.id, ordinal, borrow.source.local()}, 0});
         }
         if (!reborrow || trace != LoanTrace::Origin) {
           origins.add(MirEventKey{
@@ -559,14 +598,16 @@ zc::Vector<MirEventKey> reachingLoans(
         const auto& call = end.callValue();
         if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
           ZC_IF_SOME(value, borrowedArgument(call, identities, evidence)) {
-            follow(predecessor, limit, value);
+            follow(predecessor, limit, value, current.selection);
           }
           continue;
         }
       } else if (end.kind() == mir::MirTerminatorKind::IndirectCall) {
         const auto& call = end.indirectCallValue();
         if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
-          ZC_IF_SOME(value, borrowedArgument(call, evidence)) { follow(predecessor, limit, value); }
+          ZC_IF_SOME(value, borrowedArgument(call, evidence)) {
+            follow(predecessor, limit, value, current.selection);
+          }
           continue;
         }
       } else if (end.kind() == mir::MirTerminatorKind::CodePointerCall &&
@@ -574,7 +615,7 @@ zc::Vector<MirEventKey> reachingLoans(
                  writesReferenceRoot(end.codePointerCallValue().destination, use.local)) {
         continue;
       }
-      pending.add(ReferenceUse{predecessor, limit, use.local});
+      pending.add(Traversal{{predecessor, limit, use.local}, current.selection});
     }
   }
   return origins;
@@ -591,11 +632,12 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
   for (const auto& block : function.blocks) {
     for (uint32_t index = 0; index < block.statements.size(); ++index) {
       const auto& statement = block.statements[index];
-      const auto visit = [&](const mir::MirPlace& place, uint32_t ordinal) {
+      const auto visit = [&](const mir::MirPlace& place, uint32_t ordinal,
+                             zc::Maybe<uint32_t> field = zc::none) {
         if (place.projections().size() == 0 ||
             place.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
           observe(
-              ReferenceUse{block.id, index, place.local()},
+              ReferenceUse{block.id, index, place.local(), field},
               MirEventKey{MirLocation{function.owner, MirPoint::beforeStatement(block.id, index)},
                           ordinal},
               statement.sourceSpan());
@@ -610,7 +652,6 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
       } else if (statement.kind() == mir::MirStatementKind::Assign) {
         const auto& assign = statement.assignmentValue();
         const auto& rvalue = assign.value;
-        uint32_t destinationOrdinal = 2;
         switch (rvalue.kind()) {
           case mir::MirRvalueKind::Use:
             operand(rvalue.useValue().operand, 0);
@@ -618,20 +659,32 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
           case mir::MirRvalueKind::Arithmetic:
             operand(rvalue.arithmeticValue().left, 0);
             operand(rvalue.arithmeticValue().right, 1);
-            destinationOrdinal = 3;
             break;
           case mir::MirRvalueKind::Comparison:
             operand(rvalue.comparisonValue().left, 0);
             operand(rvalue.comparisonValue().right, 1);
-            destinationOrdinal = 3;
             break;
-          case mir::MirRvalueKind::ExtractField:
-            operand(rvalue.extractFieldValue().source, 0);
-            break;
-          case mir::MirRvalueKind::NominalAggregate:
-            for (const auto& element : rvalue.nominalAggregateValue().elements) {
-              operand(element.operand, 0);
+          case mir::MirRvalueKind::ExtractField: {
+            const auto& extraction = rvalue.extractFieldValue();
+            if (extraction.source.kind() != mir::MirOperandKind::Constant) {
+              visit(extraction.source.place(), 0, extraction.fieldIndex);
             }
+            break;
+          }
+          case mir::MirRvalueKind::NominalAggregate:
+            if (!aggregate_detail::isRuntimeEnumAggregate(rvalue.nominalAggregateValue())) {
+              for (const auto& element : rvalue.nominalAggregateValue().elements) {
+                operand(element.operand, 0);
+              }
+              break;
+            }
+            [[fallthrough]];
+          case mir::MirRvalueKind::TupleAggregate:
+            aggregate_detail::visitAggregateOperands(
+                rvalue, [&](const mir::MirOperand& element, uint32_t operandOrdinal) {
+                  operand(element, operandOrdinal);
+                  return true;
+                });
             break;
           case mir::MirRvalueKind::Discriminant:
             visit(rvalue.discriminantValue().source, 0);
@@ -646,7 +699,7 @@ void visitReferenceUses(const mir::MirFunction& function, Observe&& observe) {
             break;
         }
         if (assign.destination.projections().size() != 0) {
-          visit(assign.destination, destinationOrdinal);
+          visit(assign.destination, aggregate_detail::assignmentCommitOrdinal(rvalue));
         }
       }
     }
@@ -1073,10 +1126,7 @@ void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
                   MirEventKey{location, 1}, ReferenceUse{block.id, ordinal, borrow.source.local()});
         } else if (statement.kind() == mir::MirStatementKind::Assign) {
           const auto& assignment = statement.assignmentValue();
-          const auto kind = assignment.value.kind();
-          const uint32_t writeOrdinal =
-              kind == mir::MirRvalueKind::Arithmetic || kind == mir::MirRvalueKind::Comparison ? 3
-                                                                                               : 2;
+          const auto writeOrdinal = aggregate_detail::assignmentCommitOrdinal(assignment.value);
           inspect(assignment.destination, true, MirEventKey{location, writeOrdinal},
                   ReferenceUse{block.id, ordinal, assignment.destination.local()});
         }

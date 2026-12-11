@@ -10,6 +10,7 @@ add_ztest_unit_test(body-dyn-upcast-test body/body-dyn-upcast-test.cc LIBRARIES 
 add_ztest_unit_test(
   body-existential-erasure-test body/body-existential-erasure-test.cc
   LIBRARIES driver)
+add_ztest_unit_test(body-function-values-test body/body-function-values-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   body-generic-nominal-instantiation-test body/generic-nominal-instantiation-test.cc
   LIBRARIES driver)

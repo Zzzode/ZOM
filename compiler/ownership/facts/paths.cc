@@ -16,6 +16,7 @@
 
 #include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ownership/aggregate-events.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -173,6 +174,12 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
     // result type must be valid.
     return rvalue.functionAddressValue().function.isValid() &&
            rvalue.functionAddressValue().resultType.isValid();
+  }
+  if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate) {
+    if (!rvalue.tupleAggregateValue().type.isValid()) return false;
+    return aggregate_detail::visitAggregateOperands(
+        rvalue,
+        [&](const mir::MirOperand& operand, uint32_t) { return validOperand(function, operand); });
   }
   const auto& aggregate = rvalue.nominalAggregateValue();
   if (!aggregate.definition.isValid() || !aggregate.type.isValid()) return false;
@@ -412,6 +419,13 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
             if (!appendPlace(paths, value.discriminantValue().source)) return zc::none;
           } else if (value.kind() == mir::MirRvalueKind::ErrorUnion) {
             if (!appendOperand(value.errorUnionValue().payload)) return zc::none;
+          } else if (aggregate_detail::aggregateOperandCount(value) != zc::none) {
+            // Tuple positions and enum payload positions have no nominal field identity.
+            if (!aggregate_detail::visitAggregateOperands(
+                    value, [&](const mir::MirOperand& operand, uint32_t) {
+                      return appendOperand(operand);
+                    }))
+              return zc::none;
           } else if (value.kind() == mir::MirRvalueKind::NominalAggregate) {
             const auto& aggregate = value.nominalAggregateValue();
             // Only create field-projection paths when the aggregate has
