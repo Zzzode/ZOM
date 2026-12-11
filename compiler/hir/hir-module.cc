@@ -1030,24 +1030,32 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
       }
     }
   }
-  auto localUse = [&](const auto& records) -> zc::Maybe<uint32_t> {
-    for (const auto& record : records) {
-      const auto local = structure.findLocal(record.node, record.local);
-      if (local == zc::none) return record.node.ordinal();
-      if (!ZC_ASSERT_NONNULL(local).bindingScope.isValid()) continue;
-      if constexpr (requires { record.receiverType; }) {
-        if (ZC_ASSERT_NONNULL(local).type != record.receiverType) return record.node.ordinal();
-      } else if constexpr (requires { record.kind; }) {
-        if (!ZC_ASSERT_NONNULL(local).mutableBinding ||
-            (!record.index.isValid() && record.field == zc::none &&
-             ZC_ASSERT_NONNULL(local).type != record.type))
-          return record.node.ordinal();
-      } else if constexpr (requires { record.category; }) {
-        if (ZC_ASSERT_NONNULL(local).type != record.type) return record.node.ordinal();
-      }
+  const auto patternLocalUse = [&](HirNodeId node, HirLocalId id, identity::SemanticTypeId expected,
+                                   bool requiresMutable) {
+    ZC_IF_SOME(local, structure.findLocal(node, id)) {
+      return !local.bindingScope.isValid() || ((!requiresMutable || local.mutableBinding) &&
+                                               (!expected.isValid() || local.type == expected));
     }
-    return zc::none;
+    return false;
   };
+  for (const auto& write : table.localWrites()) {
+    const auto expected =
+        write.index.isValid() || write.field != zc::none ? identity::SemanticTypeId{} : write.type;
+    if (!patternLocalUse(write.node, write.local, expected, true)) return write.node.ordinal();
+  }
+  for (const auto& reference : table.localReferences()) {
+    if (!patternLocalUse(reference.node, reference.local, reference.type, false)) {
+      return reference.node.ordinal();
+    }
+  }
+  for (const auto& projection : table.localFieldProjections()) {
+    if (!patternLocalUse(projection.node, projection.local, projection.receiverType, false)) {
+      return projection.node.ordinal();
+    }
+  }
+  for (const auto& borrow : table.localBorrows()) {
+    if (!structure.localReference(borrow.node, borrow.local)) return borrow.node.ordinal();
+  }
   auto parameterUse = [&](const auto& records) -> zc::Maybe<uint32_t> {
     for (const auto& record : records) {
       if (!structure.parameterReference(record.node, record.parameter))
@@ -1055,10 +1063,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     }
     return zc::none;
   };
-  ZC_IF_SOME(invalid, localUse(table.localWrites())) { return invalid; }
-  ZC_IF_SOME(invalid, localUse(table.localReferences())) { return invalid; }
-  ZC_IF_SOME(invalid, localUse(table.localFieldProjections())) { return invalid; }
-  ZC_IF_SOME(invalid, localUse(table.localBorrows())) { return invalid; }
   ZC_IF_SOME(invalid, parameterUse(table.parameterReferences())) { return invalid; }
   ZC_IF_SOME(invalid, parameterUse(table.parameterFieldProjections())) { return invalid; }
   ZC_IF_SOME(invalid, parameterUse(table.parameterFieldWrites())) { return invalid; }
