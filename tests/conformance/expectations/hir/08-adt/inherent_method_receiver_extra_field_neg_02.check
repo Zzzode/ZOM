@@ -1,0 +1,29 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/inherent_method_receiver_extra_field_neg_02.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 08-adt/inherent_method_receiver_extra_field_neg_02.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/08-adt/inherent_method_receiver_extra_field_neg_02.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 2 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 1 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function value -> i32 bytes={{[1-9][0-9]*}}
+// BODY: parameter [[SELF:l[0-9]+]]: reference-const
+// BODY: parameter l{{[0-9]+}}: i32
+// BODY: block bb{{[0-9]+}} statements=0
+// BODY: return copy [[SELF]].deref.field{{$}}
+// BODY: function entry -> i32 bytes={{[1-9][0-9]*}}
+// BODY: return i32:0{{$}}

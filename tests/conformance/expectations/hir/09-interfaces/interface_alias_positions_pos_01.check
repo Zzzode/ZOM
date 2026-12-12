@@ -1,0 +1,32 @@
+// RUN: %zomc compile --dump-hir %corpus/09-interfaces/interface_alias_positions_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/09-interfaces/interface_alias_positions_pos_01.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/09-interfaces/interface_alias_positions_pos_01.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// Bounded and constrained generic functions coexist with the function taking the dyn alias.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[BOUNDED:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[CONSTRAINED:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[ERASE:h[0-9]+]]
+// CHECK: block [[BOUNDED]] statement=[[BOUNDED_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[CONSTRAINED]] statement=[[CONSTRAINED_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ERASE]] statement=[[ERASE_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[BOUNDED_RETURN]] value=[[BOUNDED_VALUE:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[CONSTRAINED_RETURN]] value=[[CONSTRAINED_VALUE:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[ERASE_RETURN]] value=[[ERASE_VALUE:h[0-9]+]]{{$}}
+// CHECK: literal [[BOUNDED_VALUE]] value=[[ZERO:[0-9a-f]+]]
+// CHECK-NEXT: literal [[CONSTRAINED_VALUE]] value=[[ZERO]]{{$}}
+// CHECK-NEXT: literal [[ERASE_VALUE]] value=[[ZERO]]{{$}}
+
+// BUILT: built-mir functions=3 instances=0
+// BUILT: function bounded -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: return i32:0{{$}}
+// BUILT: function constrained -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: return i32:0{{$}}
+// BUILT: function erase -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: parameter l{{[0-9]+}}: existential
+// BUILT: return i32:0{{$}}

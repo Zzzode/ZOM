@@ -1,0 +1,33 @@
+// RUN: %zomc compile --dump-hir %corpus/12-generics/generic_body_explicit_condition_cap_neg_34.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/12-generics/generic_body_explicit_condition_cap_neg_34.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/12-generics/generic_body_explicit_condition_cap_neg_34.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The explicit bool instance supplies the condition of the empty branch.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[IDENTITY:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[IDENTITY_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} {{.*}} body=[[FUNCTION_BODY:h[0-9]+]]
+// CHECK: block [[IDENTITY_BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[THEN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[FUNCTION_BODY]] statement=[[IF:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK: literal [[TRUE:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: call [[CALL:h[0-9]+]] callee=[[IDENTITY]] callee-type={{[0-9a-f]+}} result=[[BOOL:[0-9a-f]+]] nargs=1 generic= witnessed= arg0-type=[[BOOL]] arg0-expr=[[TRUE]]{{$}}
+// CHECK: if-statement [[IF]] condition=[[CALL]] then=[[THEN]]{{$}}
+
+// BUILT: built-mir functions=2 instances=1
+// BUILT: function identity -> type-parameter bytes={{[1-9][0-9]*}}
+// BUILT: instance identity -> bool bytes={{[1-9][0-9]*}}
+// BUILT: parameter [[ARG:l[0-9]+]]: bool
+// BUILT: return move [[ARG]]{{$}}
+// BUILT: function f -> unit bytes={{[1-9][0-9]*}}
+// BUILT: call identity<instance> (bool:true) -> [[RESULT:l[0-9]+]] then [[TEST:bb[0-9]+]] [ordinary]
+// BUILT: block [[TEST]] statements=0
+// BUILT: switch copy [[RESULT]] (true=[[TAKEN:bb[0-9]+]]) otherwise [[JOIN:bb[0-9]+]]
+// BUILT: block [[TAKEN]] statements=0
+// BUILT: goto [[JOIN]]{{$}}
+// BUILT: block [[JOIN]] statements=0
+// BUILT: return unit{{$}}

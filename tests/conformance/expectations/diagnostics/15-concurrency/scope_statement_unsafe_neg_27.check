@@ -1,4 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_statement_unsafe_neg_27.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// CHECK-NOT: Error

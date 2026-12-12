@@ -1,0 +1,14 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/binary_initializer_literal_anchored_by_return_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_2:h[0-9]+]] value=0101000000000000000102{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_3:h[0-9]+]] value=0101000000000000000103{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[BINARY:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ]] [[SLOT]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}equality [[BINARY]] left=[[CONST_2]] right=[[CONST_3]] type={{[0-9a-f]{42}000103}}{{$}}

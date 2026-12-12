@@ -1,6 +1,6 @@
 ---
 name: lit-testing
-description: Author, regenerate, and debug ZOM's LLVM lit + FileCheck AST/integration tests. Use whenever parser, binder, diagnostics, or spec chapters change.
+description: Author, regenerate, and debug ZOM's lit + FileCheck AST, diagnostic, and HIR artifact tests. Use whenever parser, binder, diagnostics, HIR, or spec chapters change.
 ---
 
 # lit Testing Skill
@@ -64,6 +64,23 @@ tests/conformance/
 Pick the deepest relevant directory. One feature → one test file is fine;
 do not create one mega-file that tests 12 unrelated things. Source files stay
 free of RUN/CHECK directives.
+
+## Positive HIR Artifacts
+
+The `conformance-hir` layer runs oracles under `expectations/hir/`. When a
+previously rejected diagnostic fixture becomes valid, delete its expectation
+from `expectations/diagnostics/` and add a positive artifact oracle for the
+same source under `expectations/hir/`. Emit HIR with `--dump-hir` and use
+`--dump-mir` or `--dump-dispatch` when those artifacts provide additional evidence.
+
+In the oracle, write the dump to `%t` and run `%FileCheck` on a separate `RUN`
+line so the compiler exit status is checked. Positively match the operations
+and producer-to-consumer links exercised by the fixture. Use named captures
+to relate node IDs, and avoid machine paths, host target digests, and raw
+canonical MIR encodings. `CHECK-NOT` can supplement positive checks.
+
+Run the layer with `ctest --preset default -L conformance-hir` and run its
+hygiene checks with `ctest --preset default -R conformance-expectations-hygiene`.
 
 ---
 

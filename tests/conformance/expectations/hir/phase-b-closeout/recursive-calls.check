@@ -1,0 +1,69 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin recursive_calls > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin recursive_calls > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/recursive-calls.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[ADJUST:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[SELECT:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[SELECT_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK: block [[SELECT_BODY]] statement=[[PARCEL:h[0-9]+]] statement=[[LOCAL:h[0-9]+]] statement=[[SELECT_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ENTRY_BODY]] statement=[[ENTRY_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[SELECT_RETURN]] value=[[CONDITIONAL:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[ENTRY_RETURN]] value=[[SUM:h[0-9]+]]{{$}}
+// CHECK-NEXT: aggregate [[AGGREGATE:h[0-9]+]] field={{[0-9a-f]+}} value=[[ADJUST_CALL:h[0-9]+]]
+// CHECK: local [[PARCEL]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[AGGREGATE]]
+// CHECK-NEXT: local [[LOCAL]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK: call [[ADJUST_CALL]] callee=[[ADJUST]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK-NEXT: call [[FIRST:h[0-9]+]] callee=[[SELECT]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: call [[SECOND:h[0-9]+]] callee=[[SELECT]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK: equality [[SUM]] left=[[FIRST]] right=[[SECOND]] type=
+// CHECK-NEXT: conditional [[CONDITIONAL]] condition=h{{[0-9]+}} then=h{{[0-9]+}} else=h{{[0-9]+}}
+// CHECK-NEXT: loop h{{[0-9]+}} condition=h{{[0-9]+}} update=h{{[0-9]+}}
+
+// Exercise the recursive lowering of calls nested in an aggregate, arithmetic
+// and a return. Verify that each nested call's result reaches its consumer.
+// MIR: built-mir functions=4 instances=0
+// MIR-NEXT: function read -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[THIS:l[0-9]+]]: reference-const
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return copy [[THIS]].deref.field{{$}}
+// MIR-NEXT: end function read
+// MIR-NEXT: function adjust -> i32 bytes={{[1-9][0-9]*}}
+// MIR: overwrite [[TEST:l[0-9]+]] = lt copy [[COUNTER:l[0-9]+]], i32:3 -> bool
+// MIR-NEXT: switch copy [[TEST]] (true=bb{{[0-9]+}}) otherwise bb{{[0-9]+}}
+// MIR: overwrite [[COUNTER]] = add copy [[COUNTER]], i32:1 -> i32
+// MIR: end function adjust
+// MIR-NEXT: function select -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[ENABLED:l[0-9]+]]: bool
+// MIR-NEXT: parameter [[VALUE:l[0-9]+]]: i32
+// MIR: call adjust (copy [[VALUE]]) -> [[ADJUSTED:l[0-9]+]] then [[ASSEMBLE:bb[0-9]+]]
+// MIR-NEXT: block [[ASSEMBLE]] statements=5
+// MIR-NEXT: initialize [[PARCEL:l[0-9]+]] = aggregate nominal (copy [[ADJUSTED]])
+// MIR: borrow shared [[BORROW:l[0-9]+]] = [[PARCEL]]
+// MIR-NEXT: call read (copy [[BORROW]]) -> [[READ_VALUE:l[0-9]+]] then [[SHIFT:bb[0-9]+]]
+// MIR-NEXT: block [[SHIFT]] statements=2
+// MIR-NEXT: initialize [[SHIFTED:l[0-9]+]] = add copy [[READ_VALUE]], i32:1 -> i32
+// MIR: switch copy [[ENABLED]] (true=[[THEN:bb[0-9]+]]) otherwise [[ELSE:bb[0-9]+]]
+// MIR-NEXT: block [[THEN]] statements=1
+// MIR-NEXT: initialize [[CHOICE:l[0-9]+]] = use copy [[SHIFTED]]
+// MIR-NEXT: goto [[RETURN:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[ELSE]] statements=1
+// MIR-NEXT: initialize [[CHOICE]] = use i32:0
+// MIR-NEXT: goto [[RETURN]]{{$}}
+// MIR-NEXT: block [[RETURN]] statements=0
+// MIR-NEXT: return copy [[CHOICE]]{{$}}
+// MIR-NEXT: end function select
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// MIR: call select (bool:true, i32:39) -> [[FIRST:l[0-9]+]] then [[SECOND_CALL:bb[0-9]+]]
+// MIR-NEXT: block [[SECOND_CALL]] statements=3
+// MIR: initialize [[SAVED_FIRST:l[0-9]+]] = use copy [[FIRST]]
+// MIR: call select (bool:false, i32:39) -> [[SECOND:l[0-9]+]] then [[SUM:bb[0-9]+]]
+// MIR-NEXT: block [[SUM]] statements=1
+// MIR-NEXT: initialize [[RESULT:l[0-9]+]] = add copy [[SAVED_FIRST]], copy [[SECOND]] -> i32
+// MIR-NEXT: return copy [[RESULT]]{{$}}
+// MIR-NEXT: end function entry

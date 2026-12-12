@@ -1,0 +1,32 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/closure_two_scalar_capture_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 06-declarations/functions/closure-function-definitions/closure_two_scalar_capture_pos_01.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/06-declarations/functions/closure-function-definitions/closure_two_scalar_capture_pos_01.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// Follow the outlined body through its capture-slot reads and returned value.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY2]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[BINARY:h[0-9]+]]{{$}}
+// CHECK: {{^}}dereference [[DEREF:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}dereference [[DEREF_2:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}equality [[BINARY]] left=[[PROJECTION:h[0-9]+]] right=[[PROJECTION_2:h[0-9]+]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}tuple-projection [[PROJECTION]] object=[[DEREF]] index=0 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}tuple-projection [[PROJECTION_2]] object=[[DEREF_2]] index=1 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}closure-environment h{{[0-9]+}} def=[[CALLEE]] type={{[0-9a-f]{42}0002[0-9a-f]+}} capture=h{{[0-9]+}}/4 capture=h{{[0-9]+}}/4{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 2 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 1 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function closure1 -> i32 bytes={{[1-9][0-9]*}}
+// BODY: parameter [[SELF:l[0-9]+]]: reference-mutable
+// BODY: temporary [[SUM:l[0-9]+]]: i32
+// BODY: initialize [[SUM]] = add copy [[SELF]].deref.0, copy [[SELF]].deref.1 -> i32
+// BODY: return copy [[SUM]]{{$}}

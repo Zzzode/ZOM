@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_four_parameter_parameter_reference_closure_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A four-parameter expression-body closure can return its last parameter.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

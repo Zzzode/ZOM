@@ -1,8 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_depth_two_nested_binary_expression_body_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A three-parameter function expression can evaluate nested arithmetic on both sides of a
-// binary operation.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

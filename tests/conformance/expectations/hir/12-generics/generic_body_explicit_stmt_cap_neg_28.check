@@ -1,0 +1,14 @@
+// RUN: %zomc compile --dump-hir %corpus/12-generics/generic_body_explicit_stmt_cap_neg_28.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The explicit i32 instance is evaluated and discarded as a statement.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[IDENTITY:[0-9a-f]+]] {{.*}} body=[[IDENTITY_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} {{.*}} body=[[FUNCTION_BODY:h[0-9]+]]
+// CHECK: block [[IDENTITY_BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[FUNCTION_BODY]] statement=[[DISCARD:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK: call [[CALL:h[0-9]+]] callee=[[IDENTITY]] callee-type={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] nargs=1 generic= {{.*}}arg0-type=[[I32]]
+// CHECK: discard [[DISCARD]] value=[[CALL]]{{$}}

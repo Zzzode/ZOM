@@ -1,0 +1,16 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_statement_position_neg_22.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The scope evaluates its trailing read before the statement discards the scope's value.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[DISCARD:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[SCOPE:h[0-9]+]] statement=[[LOCAL:h[0-9]+]] value=[[READ:h[0-9]+]]
+// CHECK: return [[RETURN]] value=[[RETURNED:h[0-9]+]]{{$}}
+// CHECK: literal [[INIT:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK-NEXT: literal [[RETURNED]] value={{[0-9a-f]+}}
+// CHECK: local [[LOCAL]] [[SLOT:l[0-9]+]] type=[[I64]] initializer=[[INIT]]{{$}}
+// CHECK: local-ref [[READ]] [[SLOT]] type=[[I64]]{{$}}
+// CHECK: discard [[DISCARD]] value=[[SCOPE]]{{$}}

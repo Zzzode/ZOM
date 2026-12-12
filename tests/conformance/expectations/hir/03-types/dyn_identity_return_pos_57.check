@@ -1,0 +1,21 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 03-types/dyn_identity_return_pos_57.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 03-types/dyn_identity_return_pos_57.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/03-types/dyn_identity_return_pos_57.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000e[0-9a-f]+}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=h{{[0-9]+}}{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 1 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function make -> existential bytes={{[1-9][0-9]*}}
+// BODY: parameter [[VALUE:l[0-9]+]]: existential
+// BODY: block bb{{[0-9]+}} statements=0
+// BODY: return move [[VALUE]]{{$}}

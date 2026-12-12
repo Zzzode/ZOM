@@ -1,0 +1,20 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_statement_nested_pos_25.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// Both nested scopes overwrite the same accumulator, with the inner write before the outer write.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[ACC:h[0-9]+]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-statement [[INNER:h[0-9]+]] statement=[[B:h[0-9]+]] statement=[[INNER_WRITE:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement [[OUTER]] statement=[[A:h[0-9]+]] statement=[[INNER]] statement=[[OUTER_WRITE:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[ACC_READ:h[0-9]+]]{{$}}
+// CHECK: local [[ACC]] [[ACC_SLOT:l[0-9]+]] type=[[I64]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[A]] [[A_SLOT:l[0-9]+]] type=[[I64]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[B]] [[B_SLOT:l[0-9]+]] type=[[I64]] initializer=h{{[0-9]+}}
+// CHECK: local-ref [[B_READ:h[0-9]+]] [[B_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[A_READ:h[0-9]+]] [[A_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[ACC_READ]] [[ACC_SLOT]] type=[[I64]]{{$}}
+// CHECK: local-write [[INNER_WRITE]] [[ACC_SLOT]] value=[[B_READ]] kind=overwrite{{$}}
+// CHECK-NEXT: local-write [[OUTER_WRITE]] [[ACC_SLOT]] value=[[A_READ]] kind=overwrite{{$}}

@@ -1,0 +1,36 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_call_initializer_pos_21.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/15-concurrency/scope_call_initializer_pos_21.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/15-concurrency/scope_call_initializer_pos_21.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The scope computes its result from a local initialized by a direct call.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[PRODUCE:[0-9a-f]+]] result=[[I64:[0-9a-f]+]] body=[[PRODUCE_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64]] body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK: block [[PRODUCE_BODY]] statement=[[P_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ENTRY_BODY]] statement=[[OUTER:h[0-9]+]] statement=[[E_RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[SCOPE:h[0-9]+]] statement=[[INNER:h[0-9]+]] value=[[SUM:h[0-9]+]]
+// CHECK: return [[P_RETURN]] value=[[SEED:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[E_RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: literal [[SEED]] value={{[0-9a-f]+}}
+// CHECK-NEXT: literal [[ONE:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: local [[INNER]] [[INNER_SLOT:l[0-9]+]] type=[[I64]] initializer=[[CALL:h[0-9]+]]
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I64]] initializer=[[SCOPE]]{{$}}
+// CHECK: local-ref [[INNER_READ:h[0-9]+]] [[INNER_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I64]]{{$}}
+// CHECK: call [[CALL]] callee=[[PRODUCE]] callee-type={{[0-9a-f]+}} result=[[I64]] nargs=0{{$}}
+// CHECK: equality [[SUM]] left=[[INNER_READ]] right=[[ONE]] type=[[I64]]{{$}}
+
+// BUILT: built-mir functions=2 instances=0
+// BUILT: function produce -> i64 bytes={{[1-9][0-9]*}}
+// BUILT: return i64:5{{$}}
+// BUILT: function entry -> i64 bytes={{[1-9][0-9]*}}
+// BUILT: call produce () -> [[INNER:l[0-9]+]] then [[NEXT:bb[0-9]+]] [ordinary]
+// BUILT: block [[NEXT]] statements={{[0-9]+}}
+// BUILT: initialize [[OUTER:l[0-9]+]] = add copy [[INNER]], i64:1 -> i64
+// BUILT: deinitialize [[INNER]]{{$}}
+// BUILT: storage-dead [[INNER]]{{$}}
+// BUILT: return copy [[OUTER]]{{$}}

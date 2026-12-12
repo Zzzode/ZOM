@@ -1,4 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/borrow_parameter_capability_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// CHECK-NOT: Error

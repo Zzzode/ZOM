@@ -1,0 +1,77 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin discarded_values > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin discarded_values > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/discarded-values.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[DIGIT:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[PAIR:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[PAIR_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[IDENTITY:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[DISCARD:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[DISCARD_BODY:h[0-9]+]]
+// CHECK: block [[PAIR_BODY]] statement=[[PAIR_RETURN:h[0-9]+]]{{$}}
+// CHECK: block [[DISCARD_BODY]] statement=[[DISCARD_PAIR:h[0-9]+]] statement=[[DISCARD_TUPLE:h[0-9]+]] statement=[[DISCARD_ID:h[0-9]+]] statement=[[DISCARD_NESTED:h[0-9]+]] statement=[[DISCARD_ARRAY:h[0-9]+]] statement=[[DISCARD_SUM:h[0-9]+]]{{$}}
+// CHECK: return [[PAIR_RETURN]] value=[[AGGREGATE:h[0-9]+]]{{$}}
+// CHECK: aggregate [[AGGREGATE]] field={{[0-9a-f]+}} value=[[LEFT:h[0-9]+]] field={{[0-9a-f]+}} value=[[RIGHT:h[0-9]+]]
+// CHECK: call [[LEFT]] callee=[[DIGIT]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: call [[RIGHT]] callee=[[DIGIT]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: call [[PAIR_CALL:h[0-9]+]] callee=[[PAIR]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK-NEXT: call [[TUPLE_ITEM:h[0-9]+]] callee=[[IDENTITY]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1 generic= witnessed=
+// CHECK-NEXT: call [[ID_CALL:h[0-9]+]] callee=[[IDENTITY]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1 generic= witnessed=
+// CHECK-NEXT: call [[NESTED_ARG:h[0-9]+]] callee=[[DIGIT]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: call [[NESTED_CALL:h[0-9]+]] callee=[[IDENTITY]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1 generic= witnessed= arg0-type={{[0-9a-f]+}} arg0-expr=[[NESTED_ARG]]
+// CHECK-NEXT: call h{{[0-9]+}} callee=[[DISCARD]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: tuple-aggregate [[TUPLE:h[0-9]+]] type={{[0-9a-f]+}} element=h{{[0-9]+}} element=[[TUPLE_ITEM]]
+// CHECK-NEXT: discard [[DISCARD_PAIR]] value=[[PAIR_CALL]]
+// CHECK-NEXT: discard [[DISCARD_TUPLE]] value=[[TUPLE]]
+// CHECK-NEXT: discard [[DISCARD_ID]] value=[[ID_CALL]]
+// CHECK-NEXT: discard [[DISCARD_NESTED]] value=[[NESTED_CALL]]
+// CHECK-NEXT: discard [[DISCARD_ARRAY]] value=h{{[0-9]+}}
+// CHECK-NEXT: discard [[DISCARD_SUM]] value=h{{[0-9]+}}
+
+// Check the evaluation order of both aggregate fields and each discarded
+// expression, including the inner call whose result becomes a generic argument.
+// MIR: built-mir functions=5 instances=1
+// MIR-NEXT: function digit -> i32 bytes={{[1-9][0-9]*}}
+// MIR: function pair -> nominal bytes={{[1-9][0-9]*}}
+// MIR: call digit (move l{{[0-9]+}}, i32:2) -> [[LEFT:l[0-9]+]] then [[RIGHT_BLOCK:bb[0-9]+]]
+// MIR-NEXT: block [[RIGHT_BLOCK]] statements=5
+// MIR: initialize [[SAVED_LEFT:l[0-9]+]] = use copy [[LEFT]]
+// MIR: call digit (move l{{[0-9]+}}, i32:4) -> [[RIGHT:l[0-9]+]] then [[ASSEMBLE:bb[0-9]+]]
+// MIR-NEXT: block [[ASSEMBLE]] statements=1
+// MIR-NEXT: initialize [[PAIR:l[0-9]+]] = aggregate nominal (copy [[SAVED_LEFT]], copy [[RIGHT]])
+// MIR-NEXT: return copy [[PAIR]]{{$}}
+// MIR-NEXT: end function pair
+// MIR-NEXT: function identity -> type-parameter bytes={{[1-9][0-9]*}}
+// MIR: instance identity -> i32 bytes={{[1-9][0-9]*}}
+// MIR: function discardValues -> unit bytes={{[1-9][0-9]*}}
+// MIR: call pair (move l{{[0-9]+}}) -> [[DISCARDED_PAIR:l[0-9]+]] then [[AFTER_PAIR:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_PAIR]] statements=4
+// MIR-NEXT: deinitialize [[DISCARDED_PAIR]]{{$}}
+// MIR-NEXT: storage-dead [[DISCARDED_PAIR]]{{$}}
+// MIR: call identity<instance> (i32:1) -> [[TUPLE_ITEM:l[0-9]+]] then [[AFTER_ITEM:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_ITEM]] statements=4
+// MIR-NEXT: initialize [[TUPLE:l[0-9]+]] = tuple tuple (i32:0, copy [[TUPLE_ITEM]])
+// MIR-NEXT: deinitialize [[TUPLE]]{{$}}
+// MIR-NEXT: storage-dead [[TUPLE]]{{$}}
+// MIR: call identity<instance> (i32:5) -> [[DIRECT:l[0-9]+]] then [[AFTER_DIRECT:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_DIRECT]] statements=6
+// MIR-NEXT: deinitialize [[DIRECT]]{{$}}
+// MIR-NEXT: storage-dead [[DIRECT]]{{$}}
+// MIR: call digit (move l{{[0-9]+}}, i32:6) -> [[DIGIT:l[0-9]+]] then [[AFTER_DIGIT:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_DIGIT]] statements=0
+// MIR-NEXT: call identity<instance> (copy [[DIGIT]]) -> [[NESTED:l[0-9]+]] then [[AFTER_NESTED:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_NESTED]] statements=10
+// MIR-NEXT: deinitialize [[NESTED]]{{$}}
+// MIR-NEXT: storage-dead [[NESTED]]{{$}}
+// MIR: initialize [[ARRAY:l[0-9]+]] = use fixed-array:[1, 2]
+// MIR-NEXT: deinitialize [[ARRAY]]{{$}}
+// MIR-NEXT: storage-dead [[ARRAY]]{{$}}
+// MIR: initialize [[SUM:l[0-9]+]] = add i32:5, i32:7 -> i32
+// MIR-NEXT: deinitialize [[SUM]]{{$}}
+// MIR-NEXT: storage-dead [[SUM]]{{$}}
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function discardValues
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}

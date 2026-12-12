@@ -1,0 +1,14 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/enum_tuple_construction_pos_02.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}0008[0-9a-f]+}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_1:h[0-9]+]] value=0101000000000000000101{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_2:h[0-9]+]] value=0101000000000000000102{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}0008[0-9a-f]+}} initializer=[[ENUM:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ]] [[SLOT]] type={{[0-9a-f]{42}0008[0-9a-f]+}}{{$}}
+// CHECK: {{^}}enum-construction [[ENUM]] enum={{[0-9a-f]+}} variant={{[0-9a-f]+}} type={{[0-9a-f]{42}0008[0-9a-f]+}} tag-type={{[0-9a-f]{42}000103}} tag=01010000000000000000 payload=[[CONST_1]] payload=[[CONST_2]]{{$}}

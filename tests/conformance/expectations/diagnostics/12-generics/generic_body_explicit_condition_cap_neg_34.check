@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 12-generics/generic_body_explicit_condition_cap_neg_34.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The explicit bool instance supplies the condition for an empty branch.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

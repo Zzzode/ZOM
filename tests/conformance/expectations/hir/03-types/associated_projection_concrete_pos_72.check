@@ -1,0 +1,14 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 03-types/associated_projection_concrete_pos_72.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_7:h[0-9]+]] value=0101000000000000000107{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CONST_7]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] [[SLOT_2:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[READ_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ_2]] [[SLOT]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ]] [[SLOT_2]] type={{[0-9a-f]{42}000103}}{{$}}

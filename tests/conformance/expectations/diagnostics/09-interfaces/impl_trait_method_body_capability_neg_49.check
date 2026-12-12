@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 09-interfaces/impl_trait_method_body_capability_neg_49.zom

@@ -7,19 +7,21 @@ source corpus and separate runner-specific expectations.
 
 ```text
 conformance/
-├── corpus/            # Pure .zom source fixtures, grouped by spec chapter
-├── expectations/      # Runner-specific oracle files
-│   ├── ast/
-│   ├── binder/
-│   ├── diagnostics/
-│   ├── e2e/
-│   └── grammar/
-└── runners/           # Executable runner glue registered with CTest
-    ├── ast/
-    ├── binder/
-    ├── diagnostics/
-    ├── e2e/
-    └── grammar/
+|-- corpus/            # Pure .zom source fixtures, grouped by spec chapter
+|-- expectations/      # Runner-specific oracle files
+|   |-- ast/
+|   |-- binder/
+|   |-- diagnostics/
+|   |-- e2e/
+|   |-- grammar/
+|   `-- hir/
+`-- runners/           # Executable runner glue registered with CTest
+    |-- ast/
+    |-- binder/
+    |-- diagnostics/
+    |-- e2e/
+    |-- grammar/
+    `-- hir/
 ```
 
 Source files must not contain runner-specific directives such as `RUN`,
@@ -32,11 +34,18 @@ expectation file.
 |---|---|---|---|
 | Grammar | `conformance-grammar` | `corpus/**/*.zom` | `expectations/grammar/**/*.yml` |
 | AST | `conformance-ast` | `corpus/**/*.zom` | `expectations/ast/**/*.check` |
-| Diagnostics | `conformance-diagnostics` | `corpus/**/*.zom` | `expectations/diagnostics/**/*.check` |
+| Diagnostics | `conformance-diagnostics` | Rejected `corpus/**/*.zom` | `expectations/diagnostics/**/*.check` |
+| HIR artifacts | `conformance-hir` | Accepted corpus fixtures and existing integration packages | `expectations/hir/**/*.check` |
 | Parser coverage | `parser;coverage;specification` | `docs/spec/chapters/17-grammar-reference.md` | `compiler/parser/parser-coverage.yml` |
 
-Every additional layer must reuse `corpus/` and add only its own expectation
-schema and runner.
+Reuse existing source fixtures when adding a new layer. HIR artifact checks can
+also reuse an integration package when testing its frontend output.
+
+When a rejected fixture becomes valid, delete its `diagnostics/` expectation
+and add an oracle under `hir/` that runs the compiler and positively checks
+the relevant HIR or Built MIR operations. Use semantic fields and relationships
+that hold across host targets. The `conformance-expectations-hygiene` test
+enforces the diagnostic and artifact expectation contracts.
 
 The parser coverage guard maps every grammar production in
 `17-grammar-reference.md` to the parser function that owns it. The guard checks

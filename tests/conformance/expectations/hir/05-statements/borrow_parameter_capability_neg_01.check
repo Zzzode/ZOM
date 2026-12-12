@@ -1,0 +1,12 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/borrow_parameter_capability_neg_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+// CHECK: {{^}}local [[LOCAL]] l{{[0-9]+}} type={{[0-9a-f]{42}000c[0-9a-f]+}} initializer=[[BORROW:h[0-9]+]]{{$}}
+// CHECK: {{^}}borrow [[BORROW]] place=h{{[0-9]+}} shared source={{[0-9a-f]{42}000103}} type={{[0-9a-f]{42}000c[0-9a-f]+}}{{$}}

@@ -1,0 +1,24 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_literal_value_pos_12.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/15-concurrency/scope_literal_value_pos_12.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/15-concurrency/scope_literal_value_pos_12.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The trailing literal initializes the outer local after the inner binding executes.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[SCOPE:h[0-9]+]] statement=[[INNER:h[0-9]+]] value=[[TRAILING:h[0-9]+]]
+// CHECK: return [[RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: literal [[INIT:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK-NEXT: literal [[TRAILING]] value={{[0-9a-f]+}}
+// CHECK: local [[INNER]] l{{[0-9]+}} type=[[I32]] initializer=[[INIT]]{{$}}
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I32]] initializer=[[SCOPE]]{{$}}
+// CHECK: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I32]]{{$}}
+
+// BUILT: built-mir functions=1 instances=0
+// BUILT: initialize l{{[0-9]+}} = use i32:1
+// BUILT: initialize [[OUTER:l[0-9]+]] = use i32:7
+// BUILT: return copy [[OUTER]]{{$}}

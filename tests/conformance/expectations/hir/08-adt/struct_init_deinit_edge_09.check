@@ -1,0 +1,12 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/struct_init_deinit_edge_09.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 08-adt/struct_init_deinit_edge_09.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}checked {{[0-9a-f]+}}{{$}}
+// CHECK: {{^}}interface user:{{[0-9a-f]+}}{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 0 ===

@@ -1,0 +1,54 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/logical_operator_return_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 05-statements/logical_operator_return_pos_01.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/05-statements/logical_operator_return_pos_01.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}00010d}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}00010d}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY3:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY3]] statement=[[RETURN_3:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[BINARY:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[BINARY_2:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_3]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+// CHECK: {{^}}equality [[BINARY]] left=h{{[0-9]+}} right=h{{[0-9]+}} type={{[0-9a-f]{42}00010d}}{{$}}
+// CHECK-NEXT: {{^}}equality [[BINARY_2]] left=h{{[0-9]+}} right=h{{[0-9]+}} type={{[0-9a-f]{42}00010d}}{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 3 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 1 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 2 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function both -> bool bytes={{[1-9][0-9]*}}
+// BODY: parameter [[A_FIRST:l[0-9]+]]: bool
+// BODY: parameter [[A_SECOND:l[0-9]+]]: bool
+// BODY: temporary [[A_VALUE:l[0-9]+]]: bool
+// BODY: switch copy [[A_FIRST]] (true=[[A_RHS:bb[0-9]+]]) otherwise [[A_SHORT:bb[0-9]+]]
+// BODY: block [[A_RHS]] statements=1
+// BODY: initialize [[A_VALUE]] = use copy [[A_SECOND]]
+// BODY: goto [[A_JOIN:bb[0-9]+]]{{$}}
+// BODY: block [[A_SHORT]] statements=1
+// BODY: initialize [[A_VALUE]] = use bool:false
+// BODY: goto [[A_JOIN]]{{$}}
+// BODY: block [[A_JOIN]] statements=0
+// BODY: return copy [[A_VALUE]]{{$}}
+// BODY: function either -> bool bytes={{[1-9][0-9]*}}
+// BODY: parameter [[O_FIRST:l[0-9]+]]: bool
+// BODY: parameter [[O_SECOND:l[0-9]+]]: bool
+// BODY: temporary [[O_VALUE:l[0-9]+]]: bool
+// BODY: switch copy [[O_FIRST]] (true=[[O_SHORT:bb[0-9]+]]) otherwise [[O_RHS:bb[0-9]+]]
+// BODY: block [[O_RHS]] statements=1
+// BODY: initialize [[O_VALUE]] = use copy [[O_SECOND]]
+// BODY: goto [[O_JOIN:bb[0-9]+]]{{$}}
+// BODY: block [[O_SHORT]] statements=1
+// BODY: initialize [[O_VALUE]] = use bool:true
+// BODY: goto [[O_JOIN]]{{$}}
+// BODY: block [[O_JOIN]] statements=0
+// BODY: return copy [[O_VALUE]]{{$}}

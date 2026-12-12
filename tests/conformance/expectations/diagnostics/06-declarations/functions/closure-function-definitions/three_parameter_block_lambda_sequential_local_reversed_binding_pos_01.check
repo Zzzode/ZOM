@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/three_parameter_block_lambda_sequential_local_reversed_binding_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0059 D191 positive: a reversed parameter binding order now lowers through the generalized sequential rail with no diagnostic.
-
-// CHECK-NOT: Error

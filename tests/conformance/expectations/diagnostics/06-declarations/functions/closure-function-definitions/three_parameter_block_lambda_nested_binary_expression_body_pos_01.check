@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/three_parameter_block_lambda_nested_binary_expression_body_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0059 positive: a block-body paren-arrow lambda nested three-parameter arithmetic body lowers through the full pipeline with no capability gate. The compiler exits 0 and emits no diagnostic.
-
-// CHECK-NOT: Error

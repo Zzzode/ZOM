@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/match_local_binary_operand_capability_neg.zom

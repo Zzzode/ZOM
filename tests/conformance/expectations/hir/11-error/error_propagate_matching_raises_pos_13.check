@@ -1,0 +1,27 @@
+// RUN: %zomc compile --dump-hir %corpus/11-error/error_propagate_matching_raises_pos_13.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/11-error/error_propagate_matching_raises_pos_13.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/11-error/error_propagate_matching_raises_pos_13.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// Matching raises clauses let the caller return the propagated call result directly.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[FAIL:[0-9a-f]+]] result=[[I32:[0-9a-f]+]] body=[[FAIL_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[MAIN_BODY:h[0-9]+]]
+// CHECK: block [[FAIL_BODY]] statement=[[FAIL_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[MAIN_BODY]] statement=[[MAIN_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[FAIL_RETURN]] value=[[ONE:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[MAIN_RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK: literal [[ONE]] value={{[0-9a-f]+}}
+// CHECK: call [[CALL]] callee=[[FAIL]] callee-type={{[0-9a-f]+}} result=[[I32]] nargs=0{{$}}
+
+// BUILT: built-mir functions=2 instances=0
+// BUILT: function fail -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: return i32:1{{$}}
+// BUILT: function main -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: temporary [[DEST:l[0-9]+]]: i32
+// BUILT: call fail () -> [[DEST]] then [[NEXT:bb[0-9]+]] [ordinary]
+// BUILT: block [[NEXT]] statements=0
+// BUILT: return copy [[DEST]]{{$}}

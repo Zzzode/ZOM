@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/call_then_arith_third_function_capability_neg.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// Call followed by arithmetic lowers within its own body in a module
-// with three functions.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

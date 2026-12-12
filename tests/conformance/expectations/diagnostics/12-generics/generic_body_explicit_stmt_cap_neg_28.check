@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 12-generics/generic_body_explicit_stmt_cap_neg_28.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// An explicit generic call may evaluate and discard its result as a statement.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

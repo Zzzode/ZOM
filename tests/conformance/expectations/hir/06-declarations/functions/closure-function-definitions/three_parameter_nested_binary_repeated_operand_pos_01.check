@@ -1,0 +1,37 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_repeated_operand_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_repeated_operand_pos_01.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_repeated_operand_pos_01.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[BINARY:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_10:h[0-9]+]] value=010100000000000000010a{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_20:h[0-9]+]] value=0101000000000000000114{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_30:h[0-9]+]] value=010100000000000000011e{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}0007[0-9a-f]+}} initializer=[[ADDRESS:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] [[SLOT_2:l[0-9]+]] type={{[0-9a-f]{42}0007[0-9a-f]+}} initializer=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ]] [[SLOT]] type={{[0-9a-f]{42}0007[0-9a-f]+}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ_2:h[0-9]+]] [[SLOT_2]] type={{[0-9a-f]{42}0007[0-9a-f]+}}{{$}}
+// CHECK: {{^}}equality [[BINARY_2:h[0-9]+]] left=h{{[0-9]+}} right=h{{[0-9]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}equality [[BINARY]] left=[[BINARY_2]] right=h{{[0-9]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}function-address [[ADDRESS]] def=[[CALLEE]] fn-type={{[0-9a-f]{42}0007[0-9a-f]+}}{{$}}
+// CHECK: {{^}}function-value-call [[CALL]] function=[[READ_2]] fn-type={{[0-9a-f]{42}0007[0-9a-f]+}} result={{[0-9a-f]{42}000103}} argument=[[CONST_10]] argument=[[CONST_20]] argument=[[CONST_30]]{{$}}
+
+// MIR: built-mir functions=2 instances=0{{$}}
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}{{$}}
+// MIR: function closure1 -> i32 bytes={{[1-9][0-9]*}}{{$}}
+// MIR-NEXT: parameter [[FIRST:l[0-9]+]]: i32{{$}}
+// MIR-NEXT: parameter l{{[0-9]+}}: i32{{$}}
+// MIR-NEXT: parameter [[THIRD:l[0-9]+]]: i32{{$}}
+// MIR: initialize [[INNER:l[0-9]+]] = add copy [[FIRST]], copy [[FIRST]] -> i32{{$}}
+// MIR-NEXT: initialize [[RESULT:l[0-9]+]] = add copy [[INNER]], copy [[THIRD]] -> i32{{$}}
+// MIR-NEXT: return copy [[RESULT]]{{$}}
+// MIR-NEXT: end function closure1{{$}}

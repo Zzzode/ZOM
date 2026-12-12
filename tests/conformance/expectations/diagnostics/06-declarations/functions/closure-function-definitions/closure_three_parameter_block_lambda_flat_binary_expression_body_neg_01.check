@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_parameter_block_lambda_flat_binary_expression_body_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A three-parameter block-body lambda can return a binary expression.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

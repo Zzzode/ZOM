@@ -1,8 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/captured_literal_arithmetic_expression_body_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// An expression-body closure can add a captured value to a literal and be called through a
-// local alias.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

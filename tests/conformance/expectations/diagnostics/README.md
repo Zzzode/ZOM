@@ -1,8 +1,10 @@
 # Diagnostics Expectations
 
-Diagnostic expectations are consumed by the `conformance-diagnostics` lit
-runner. Each `.check` file must run the real compiler pipeline with
-`zomc compile --check` and assert the user-facing diagnostic display.
+The `conformance-diagnostics` lit runner verifies expected compiler failures.
+Each `.check` file must negate the compiler command and positively assert the
+user-facing diagnostic display. When a diagnostic fixture becomes valid,
+delete its expectation here and add a positive HIR or Built MIR oracle under
+`expectations/hir/` for the same source.
 
 Use the safe two-step failure pattern so FileCheck failures are not hidden by
 shell pipeline negation:

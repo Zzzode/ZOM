@@ -1,0 +1,37 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/logical_operator_initializer_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 05-statements/logical_operator_initializer_pos_01.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/05-statements/logical_operator_initializer_pos_01.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}00010d}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}00010d}} initializer=[[BINARY:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] [[SLOT_2:l[0-9]+]] type={{[0-9a-f]{42}00010d}} initializer=[[READ_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ_2]] [[SLOT]] type={{[0-9a-f]{42}00010d}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ]] [[SLOT_2]] type={{[0-9a-f]{42}00010d}}{{$}}
+// CHECK: {{^}}equality [[BINARY]] left=h{{[0-9]+}} right=h{{[0-9]+}} type={{[0-9a-f]{42}00010d}}{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 1 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function f -> bool bytes={{[1-9][0-9]*}}
+// BODY: parameter [[FIRST:l[0-9]+]]: bool
+// BODY: parameter [[SECOND:l[0-9]+]]: bool
+// BODY: local [[VALUE:l[0-9]+]]: bool
+// BODY: local [[COPY:l[0-9]+]]: bool
+// BODY: switch copy [[FIRST]] (true=[[RHS:bb[0-9]+]]) otherwise [[SHORT:bb[0-9]+]]
+// BODY: block [[RHS]] statements=1
+// BODY: initialize [[VALUE]] = use copy [[SECOND]]
+// BODY: goto [[JOIN:bb[0-9]+]]{{$}}
+// BODY: block [[SHORT]] statements=1
+// BODY: initialize [[VALUE]] = use bool:false
+// BODY: goto [[JOIN]]{{$}}
+// BODY: block [[JOIN]] statements=2
+// BODY: initialize [[COPY]] = use copy [[VALUE]]
+// BODY: return copy [[COPY]]{{$}}

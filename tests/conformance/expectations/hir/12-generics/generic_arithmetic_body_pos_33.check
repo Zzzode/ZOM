@@ -1,0 +1,28 @@
+// RUN: %zomc compile --dump-hir %corpus/12-generics/generic_arithmetic_body_pos_33.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/12-generics/generic_arithmetic_body_pos_33.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/12-generics/generic_arithmetic_body_pos_33.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The add template receives two i32 operands, and the instantiated result feeds the return.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[ADD:[0-9a-f]+]] {{.*}} body=[[ADD_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK: block [[ADD_BODY]] statement=[[ADD_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ENTRY_BODY]] statement=[[ENTRY_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[ADD_RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: return [[ENTRY_RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK: call [[CALL]] callee=[[ADD]] callee-type={{[0-9a-f]+}} result=[[I32]] nargs=2 generic= {{.*}}arg0-type=[[I32]] {{.*}}arg1-type=[[I32]]
+
+// BUILT: built-mir functions=2 instances=1
+// BUILT: instance add -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: parameter [[LEFT:l[0-9]+]]: i32
+// BUILT: parameter [[RIGHT:l[0-9]+]]: i32
+// BUILT: initialize [[SUM:l[0-9]+]] = add move [[LEFT]], move [[RIGHT]] -> i32
+// BUILT: return move [[SUM]]{{$}}
+// BUILT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: call add<instance> (i32:40, i32:2) -> [[DEST:l[0-9]+]] then [[NEXT:bb[0-9]+]] [ordinary]
+// BUILT: block [[NEXT]] statements=0
+// BUILT: return copy [[DEST]]{{$}}

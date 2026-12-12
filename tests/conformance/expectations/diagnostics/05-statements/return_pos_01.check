@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/return_pos_01.zom

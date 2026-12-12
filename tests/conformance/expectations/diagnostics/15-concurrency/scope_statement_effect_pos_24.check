@@ -1,9 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_statement_effect_pos_24.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0062 statement-position scope: a `scope { ... };` statement contributes no
-// value, so its body's statements are spliced into the enclosing body in source
-// order. The binding declared inside the block and the write to the enclosing
-// mutable local lower through HIR, MIR, and LIR. The compiler exits 0.
-
-// CHECK-NOT: Error

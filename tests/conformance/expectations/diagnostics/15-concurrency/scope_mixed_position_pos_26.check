@@ -1,9 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_mixed_position_pos_26.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0062 mixed scope positions: the value-position scope initializes `v` from
-// its trailing expression and the statement-position scope reads that value and
-// writes the enclosing mutable local. Both positions lower in one body through
-// HIR, MIR, and LIR. The compiler exits 0.
-
-// CHECK-NOT: Error
