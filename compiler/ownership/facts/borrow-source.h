@@ -16,6 +16,7 @@
 
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ownership/diagnostics/ownership-source-failure.h"
+#include "compiler/ownership/facts/flow.h"
 #include "compiler/ownership/facts/loans.h"
 #include "compiler/ownership/facts/paths.h"
 #include "compiler/ownership/facts/refs.h"
@@ -108,8 +109,7 @@ private:
 /// \brief Independently validates borrow conflicts, move-out-of-borrow, and local-borrow escape.
 ///
 /// The verifier runs after the loan and reference inventories are independently
-/// verified. It derives each loan's event-granular liveness region from the last
-/// use of its destination temporary, then:
+/// verified. It uses loan liveness at verified CFG event points, then:
 ///
 /// - emits `MutableBorrowConflictFailure` for a mutable borrow whose place
 ///   carries an active overlapping loan;
@@ -129,7 +129,7 @@ public:
   ZC_NODISCARD static BorrowSourceVerificationResult verify(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
       const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
-      const VerifiedReferenceDefinitions& references);
+      const VerifiedReferenceDefinitions& references, const VerifiedFlow& flow);
 
 private:
   ZC_NODISCARD static BorrowSourceVerificationResult reject(

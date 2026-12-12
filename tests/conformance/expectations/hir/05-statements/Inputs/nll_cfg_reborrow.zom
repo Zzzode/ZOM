@@ -1,0 +1,14 @@
+fn choose(input: &mut i32, outer: bool, inner: bool) -> i32 {
+  let first = &mut *input;
+  if (outer) {
+    let second = &mut *first;
+    if (inner) {
+      *second = 41;
+      return *second;
+    }
+    *first = 40;
+    return *first;
+  }
+  *input = 42;
+  return *input;
+}

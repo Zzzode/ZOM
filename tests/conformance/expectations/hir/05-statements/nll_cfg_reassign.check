@@ -1,0 +1,36 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/nll_cfg_reassign.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/nll_cfg_reassign.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/nll_cfg_reassign.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[REPLACE:h[0-9]+]] statement=[[REASSIGN:h[0-9]+]] statement=[[WRITE:h[0-9]+]]{{$}}
+// CHECK: block [[BODY]] statement=[[FIRST:h[0-9]+]] statement=[[SECOND:h[0-9]+]] statement=[[LOAN:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: local [[FIRST]] [[FIRST_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[SECOND]] [[SECOND_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[LOAN]] [[LOAN_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW_FIRST:h[0-9]+]]
+// CHECK: local-ref [[FIRST_REF:h[0-9]+]] [[FIRST_SLOT]] type=
+// CHECK: local-ref [[SECOND_REF:h[0-9]+]] [[SECOND_SLOT]] type=
+// CHECK: local-ref [[LOAN_REF:h[0-9]+]] [[LOAN_SLOT]] type=
+// CHECK: local-write [[REASSIGN]] [[LOAN_SLOT]] value=[[BORROW_SECOND:h[0-9]+]] kind=overwrite{{$}}
+// CHECK-NEXT: local-write [[WRITE]] [[FIRST_SLOT]] value=h{{[0-9]+}} kind=overwrite{{$}}
+// CHECK: borrow [[BORROW_FIRST]] place=[[FIRST_REF]] mut source=
+// CHECK-NEXT: borrow [[BORROW_SECOND]] place=[[SECOND_REF]] mut source=
+// CHECK: dereference [[READ]] operand=[[LOAN_REF]] source=
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=[[REPLACE]]{{$}}
+
+// MIR: function choose -> i32 bytes={{[1-9][0-9]*}}
+// MIR: initialize [[FIRST:l[0-9]+]] = use i32:1{{$}}
+// MIR: initialize [[SECOND:l[0-9]+]] = use i32:2{{$}}
+// MIR: borrow mutable [[SLOT:l[0-9]+]] = [[FIRST]]{{$}}
+// MIR-NEXT: switch copy l{{[0-9]+}} (true=[[REPLACE:bb[0-9]+]]) otherwise [[JOIN:bb[0-9]+]]
+// MIR: block [[REPLACE]] statements=
+// MIR: borrow mutable [[NEW:l[0-9]+]] = [[SECOND]]{{$}}
+// MIR-NEXT: overwrite [[SLOT]] = use move [[NEW]]{{$}}
+// MIR-NEXT: overwrite [[FIRST]] = use i32:40{{$}}
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR: block [[JOIN]] statements=
+// MIR-NEXT: return copy [[SLOT]].deref{{$}}

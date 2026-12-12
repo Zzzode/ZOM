@@ -1,0 +1,6 @@
+fn rejected(write: bool) -> i32 {
+  mut value: i32 = 1;
+  let loan = &value;
+  if (write) { value = 2; }
+  return *loan;
+}
