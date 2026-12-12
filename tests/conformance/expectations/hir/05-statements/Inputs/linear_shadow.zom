@@ -1,0 +1,8 @@
+interface Linear {}
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+
+fn read(input: Cell) -> i32 {
+  let local = Cell { value: input.value };
+  return local.value;
+}

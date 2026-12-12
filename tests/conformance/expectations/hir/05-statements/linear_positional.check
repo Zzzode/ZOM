@@ -1,0 +1,34 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_positional.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_positional.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_positional.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[PAIR:[0-9a-f]+]] body=[[PACK:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[CELL:[0-9a-f]+]] body=[[UNWRAP:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[ARRAY:[0-9a-f]+]] body=[[CARRY:h[0-9]+]]
+// CHECK-NEXT: block [[PACK]] statement=[[RET_PACK:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[UNWRAP]] statement=[[RET_ITEM:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[CARRY]] statement=[[RET_ARRAY:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RET_PACK]] value=[[INIT:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RET_ITEM]] value=[[ITEM:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RET_ARRAY]] value=[[WRAP:h[0-9]+]]{{$}}
+// CHECK: tuple-aggregate [[INIT]] type=[[PAIR]] element=h{{[0-9]+}} element=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: tuple-projection [[ITEM]] object=h{{[0-9]+}} index=0 tuple=[[PAIR]] type=[[CELL]]{{$}}
+// CHECK-NEXT: array-aggregate [[WRAP]] type=[[ARRAY]] element=h{{[0-9]+}}{{$}}
+
+// MIR: function pack -> tuple bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR: initialize [[TMP:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR-NEXT: initialize [[PAIR:l[0-9]+]] = tuple tuple (move [[TMP]], i32:1)
+// MIR-NEXT: return move [[PAIR]]{{$}}
+// MIR: function unwrap -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[SOURCE:l[0-9]+]]: tuple
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return move [[SOURCE]].0{{$}}
+// MIR: function carry -> fixed-array bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[CELL:l[0-9]+]]: nominal
+// MIR: initialize [[ELEMENT:l[0-9]+]] = use move [[CELL]]{{$}}
+// MIR-NEXT: initialize [[ARRAY:l[0-9]+]] = array fixed-array (move [[ELEMENT]])
+// MIR-NEXT: return move [[ARRAY]]{{$}}

@@ -1,0 +1,41 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_diamond.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_diamond.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_diamond.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[CLOSE:[0-9a-f]+]] result=[[CELL:[0-9a-f]+]] body=[[HELPER:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[CELL]] body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[HELPER]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: block [[THEN:h[0-9]+]] statement=[[REPLACE_A:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ELSE:h[0-9]+]] statement=[[REPLACE_B:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=[[DECLARE:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[RESULT:h[0-9]+]]{{$}}
+// CHECK-NEXT: local [[DECLARE]] [[CURRENT:l[0-9]+]] type=[[CELL]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local-ref [[ARG_A:h[0-9]+]] [[CURRENT]] type=[[CELL]]
+// CHECK-NEXT: local-ref [[ARG_B:h[0-9]+]] [[CURRENT]] type=[[CELL]]
+// CHECK-NEXT: local-ref [[RESULT]] [[CURRENT]] type=[[CELL]]
+// CHECK-NEXT: local-write [[REPLACE_A]] [[CURRENT]] value=[[CALL_A:h[0-9]+]] kind=overwrite{{$}}
+// CHECK-NEXT: local-write [[REPLACE_B]] [[CURRENT]] value=[[CALL_B:h[0-9]+]] kind=overwrite{{$}}
+// CHECK-NEXT: call [[CALL_A]] callee=[[CLOSE]] callee-type={{[0-9a-f]+}} result=[[CELL]] nargs=1 arg0-type=[[CELL]] arg0-expr=[[ARG_A]]{{$}}
+// CHECK-NEXT: call [[CALL_B]] callee=[[CLOSE]] callee-type={{[0-9a-f]+}} result=[[CELL]] nargs=1 arg0-type=[[CELL]] arg0-expr=[[ARG_B]]{{$}}
+// CHECK-NEXT: if-statement [[IF]] condition=h{{[0-9]+}} then=[[THEN]] else=[[ELSE]]{{$}}
+
+// MIR: function rotate -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[DIRECT:l[0-9]+]]: bool
+// MIR: initialize [[CURRENT:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR-NEXT: switch copy [[DIRECT]] (true=[[THEN:bb[0-9]+]]) otherwise [[ELSE:bb[0-9]+]]
+// MIR-NEXT: block [[THEN]] statements=
+// MIR: call close (move [[CURRENT]]) -> [[FIRST:l[0-9]+]] then [[REPLACE_A:bb[0-9]+]]
+// MIR-NEXT: block [[REPLACE_A]] statements=
+// MIR-NEXT: overwrite [[CURRENT]] = use move [[FIRST]]{{$}}
+// MIR-NEXT: goto [[JOIN:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[ELSE]] statements=
+// MIR: call close (move [[CURRENT]]) -> [[SECOND:l[0-9]+]] then [[REPLACE_B:bb[0-9]+]]
+// MIR-NEXT: block [[REPLACE_B]] statements=
+// MIR-NEXT: overwrite [[CURRENT]] = use move [[SECOND]]{{$}}
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR-NEXT: block [[JOIN]] statements=0
+// MIR-NEXT: return move [[CURRENT]]{{$}}

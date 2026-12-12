@@ -1,0 +1,14 @@
+import core::marker::{Linear};
+class Handle {}
+unsafe impl Linear for Handle;
+
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+
+fn leak(input: Cell) -> i32 {
+  return input.value;
+}
+
+fn omit(input: Handle) -> i32 {
+  return 0;
+}

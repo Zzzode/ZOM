@@ -1,0 +1,10 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn replace() -> Cell {
+  mut current = Cell { value: 1 };
+  current = Cell { value: 2 };
+  return current;
+}

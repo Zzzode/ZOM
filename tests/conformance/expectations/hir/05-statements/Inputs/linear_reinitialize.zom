@@ -1,0 +1,16 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn recharge(input: Cell) -> Cell { return input; }
+
+fn run(input: Cell, count: i32) -> Cell {
+  mut current = input;
+  mut left = count;
+  while (left > 0) {
+    current = recharge(current);
+    left -= 1;
+  }
+  return current;
+}

@@ -1,0 +1,41 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_carrier_cycle.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_carrier_cycle.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_carrier_cycle.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block [[ROTATE:h[0-9]+]] statement=[[SAVE:h[0-9]+]] statement=[[RESTORE:h[0-9]+]]{{$}}
+// CHECK-NEXT: block h{{[0-9]+}} statement=[[DECL:h[0-9]+]] statement=h{{[0-9]+}} statement=[[LOOP:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}} statement=[[IF:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: return [[RETURN]] value=[[RESULT:h[0-9]+]]{{$}}
+// CHECK: local [[DECL]] [[CURRENT:l[0-9]+]] type=[[CELL:[0-9a-f]+]] initializer=h{{[0-9]+}}
+// CHECK: local [[SAVE]] [[SAVED:l[0-9]+]] type=[[CELL]] initializer=[[TAKE:h[0-9]+]]{{$}}
+// CHECK: local-ref [[TAKE]] [[CURRENT]] type=[[CELL]]
+// CHECK-NEXT: local-ref [[BACK:h[0-9]+]] [[SAVED]] type=[[CELL]]
+// CHECK: local-ref [[RESULT]] [[CURRENT]] type=[[CELL]]
+// CHECK-NEXT: local-write [[RESTORE]] [[CURRENT]] value=[[BACK]] kind=overwrite{{$}}
+// CHECK: loop [[LOOP]] condition=h{{[0-9]+}} type=
+// CHECK-NEXT: if-statement [[IF]] condition=h{{[0-9]+}} then=[[ROTATE]]{{$}}
+
+// MIR: function cycle -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR: parameter [[ROTATE:l[0-9]+]]: bool
+// MIR: initialize [[CURRENT:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR: goto [[HEAD:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[HEAD]] statements=
+// MIR-NEXT: overwrite [[MORE:l[0-9]+]] = gt copy [[LEFT:l[0-9]+]], i32:0 -> bool
+// MIR-NEXT: switch copy [[MORE]] (true=bb{{[0-9]+}}) otherwise [[EXIT:bb[0-9]+]]
+// MIR: switch copy [[ROTATE]] (true=[[SAVE:bb[0-9]+]]) otherwise [[JOIN:bb[0-9]+]]
+// MIR-NEXT: block [[SAVE]] statements=5
+// MIR-NEXT: storage-live [[SAVED:l[0-9]+]]{{$}}
+// MIR-NEXT: initialize [[SAVED]] = use move [[CURRENT]]{{$}}
+// MIR-NEXT: overwrite [[CURRENT]] = use move [[SAVED]]{{$}}
+// MIR-NEXT: deinitialize [[SAVED]]{{$}}
+// MIR-NEXT: storage-dead [[SAVED]]{{$}}
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR-NEXT: block [[JOIN]] statements=1
+// MIR-NEXT: overwrite [[LEFT]] = sub copy [[LEFT]], i32:1 -> i32
+// MIR: goto [[HEAD]]{{$}}
+// MIR-NEXT: block [[EXIT]] statements=0
+// MIR-NEXT: return move [[CURRENT]]{{$}}

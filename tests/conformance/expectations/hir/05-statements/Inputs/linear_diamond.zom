@@ -1,0 +1,16 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn close(input: Cell) -> Cell { return input; }
+
+fn rotate(input: Cell, direct: bool) -> Cell {
+  mut current = input;
+  if (direct) {
+    current = close(current);
+  } else {
+    current = close(current);
+  }
+  return current;
+}

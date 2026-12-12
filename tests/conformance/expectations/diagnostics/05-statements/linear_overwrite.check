@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_overwrite.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_overwrite.zom:8:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |   current = Cell { value: 2 };
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_overwrite.zom:7:17
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 7 |   mut current = Cell { value: 1 };
+// CHECK-NEXT-LITERAL:   |                 ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

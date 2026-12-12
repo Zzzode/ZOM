@@ -15,6 +15,8 @@
 #include "compiler/ownership/facts/inputs.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/ownership/facts/init-internal.h"
+#include "compiler/ownership/facts/linear-analysis.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/map.h"
 
@@ -534,6 +536,11 @@ bool verifyOwnershipStructure(
   for (const auto& function : resources.functions()) {
     const auto index = at(function.owner);
     if (index == zc::none || !verifyResourceStructure(function, ZC_ASSERT_NONNULL(index), types)) {
+      return false;
+    }
+    const auto slice = detail::overlayFor(overlay, function.owner);
+    if (slice == zc::none || !detail::verifyLinearInventory(function, ZC_ASSERT_NONNULL(index).body,
+                                                            ZC_ASSERT_NONNULL(slice), flow)) {
       return false;
     }
   }

@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_parameter.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_parameter.zom:9:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |   return input.value;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_parameter.zom:8:9
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 | fn leak(input: Cell) -> i32 {
+// CHECK-NEXT-LITERAL:   |         ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_parameter.zom:13:3
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 13 |   return 0;
+// CHECK-NEXT-LITERAL:    |   ^~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_parameter.zom:12:9
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 12 | fn omit(input: Handle) -> i32 {
+// CHECK-NEXT-LITERAL:    |         ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

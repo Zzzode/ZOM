@@ -198,6 +198,29 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
       auto borrowed = zc::mv(borrowSource).takeSourceFailures().takeFacts();
       for (auto& failure : borrowed) { sourceFailures.add(zc::mv(failure)); }
     }
+    auto verifiedResources = ownership::facts::ResourceBuilder::build(
+        verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
+        stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
+        verifiedFlow.verifiedValue());
+    if (!verifiedResources.isVerified()) { return rejectIrOperation(verifiedResources); }
+
+    // Resolve blocked moves before following their carriers. A second
+    // consumption can still supersede a moved-use at the same event.
+    sourceFailures = ownership::SourceSuppression::suppress(zc::mv(sourceFailures));
+    auto linearSource = ownership::facts::LinearSourceVerifier::verify(
+        stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
+        stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
+        verifiedResources.verifiedValue(), verifiedFlow.verifiedValue(), sourceFailures.asPtr());
+    if (linearSource.isIdentityInvariantRejected()) {
+      return rejectIrIdentity(zc::mv(linearSource).takeIdentityFailures());
+    }
+    if (linearSource.isIrInvariantRejected()) {
+      return rejectIrInvariant(zc::mv(linearSource).takeInvariantFailures());
+    }
+    if (linearSource.isSourceRejected()) {
+      auto linear = zc::mv(linearSource).takeSourceFailures().takeFacts();
+      for (auto& failure : linear) { sourceFailures.add(zc::mv(failure)); }
+    }
     if (!sourceFailures.empty()) {
       auto failures = ownership::SourceFailureOrdering::deduplicate(
           ownership::SourceSuppression::suppress(zc::mv(sourceFailures)));
@@ -218,10 +241,6 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     if (!verifiedReferenceStates.isVerified()) {
       return rejectIrOperation(verifiedReferenceStates);
     }
-    auto verifiedResources = ownership::facts::ResourceBuilder::build(
-        verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
-        stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);
-    if (!verifiedResources.isVerified()) { return rejectIrOperation(verifiedResources); }
     auto verifiedCaptures = ownership::facts::CaptureBuilder::build(
         verifiedMovePaths.verifiedValue(), stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1]);

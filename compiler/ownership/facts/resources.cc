@@ -16,8 +16,8 @@
 
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ownership/aggregate-events.h"
-#include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
+#include "compiler/ownership/facts/linear-analysis.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
@@ -114,40 +114,7 @@ ir::IrOperationResult<Result> rejectInvariant(const mir::VerifiedBuiltMir& built
   ZC_UNREACHABLE
 }
 
-bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
-  if (left.kind() != right.kind() || left.inputType() != right.inputType() ||
-      left.resultType() != right.resultType()) {
-    return false;
-  }
-  switch (left.kind()) {
-    case mir::MirProjectionKind::Field:
-      return left.fieldValue().field == right.fieldValue().field;
-    case mir::MirProjectionKind::Index:
-      return left.indexValue().index == right.indexValue().index;
-    case mir::MirProjectionKind::Dereference:
-      return true;
-    case mir::MirProjectionKind::Downcast:
-      return left.downcastValue().variant == right.downcastValue().variant;
-    case mir::MirProjectionKind::PositionalField:
-      return left.positionalFieldValue() == right.positionalFieldValue();
-    case mir::MirProjectionKind::Subslice:
-      return left.subsliceValue().first == right.subsliceValue().first &&
-             left.subsliceValue().pastLast == right.subsliceValue().pastLast;
-  }
-  return false;
-}
-
-bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.projections().size(); ++index) {
-    if (!sameProjection(left.projections()[index], right.projections()[index])) return false;
-  }
-  return true;
-}
+using ownership::detail::equalPlace;
 
 bool positive(const MarkerUseKey& key, const FunctionEventOverlay& overlay) {
   for (const auto& use : overlay.markerUses) {
@@ -167,7 +134,7 @@ bool containsMovePath(const VerifiedMovePaths& movePaths, identity::DefId owner,
   for (const auto& function : movePaths.functions()) {
     if (function.owner != owner) continue;
     for (const auto& fact : function.facts) {
-      if (fact.key.owner == owner && samePlace(fact.key.place, place)) return true;
+      if (fact.key.owner == owner && equalPlace(fact.key.place, place)) return true;
     }
     return false;
   }
@@ -196,6 +163,10 @@ bool allFunctionsAdmitted(const mir::VerifiedBuiltMir& builtMir) {
   return true;
 }
 
+}  // namespace
+
+namespace detail {
+
 zc::Maybe<DropRequirement> requirement(const LogicalDropPlanComponent& component,
                                        const FunctionEventOverlay& overlay) {
   const bool copy = positive(component.copyDecision, overlay);
@@ -206,6 +177,10 @@ zc::Maybe<DropRequirement> requirement(const LogicalDropPlanComponent& component
   if (!copy && linear) return DropRequirement::LinearLogical;
   return zc::none;
 }
+
+}  // namespace detail
+
+namespace {
 
 bool sameActions(const zc::Maybe<LogicalDropAction>& left,
                  const zc::Maybe<LogicalDropAction>& right) {
@@ -234,7 +209,7 @@ bool sameActions(const zc::Maybe<LogicalDropAction>& left,
 }
 
 bool sameMovePath(const MovePathKey& left, const MovePathKey& right) {
-  return left.owner == right.owner && samePlace(left.place, right.place);
+  return left.owner == right.owner && equalPlace(left.place, right.place);
 }
 
 zc::Maybe<uint32_t> resourceAt(const zc::Vector<ResourceFact>& facts,
@@ -279,7 +254,7 @@ zc::Maybe<MoveTransferInitialization> moveTransferInitialization(const mir::MirF
     const auto& assignment = statement.assignmentValue();
     if (assignment.value.kind() != mir::MirRvalueKind::Use ||
         assignment.value.useValue().operand.kind() != mir::MirOperandKind::Move ||
-        !samePlace(assignment.destination, plan.root)) {
+        !equalPlace(assignment.destination, plan.root)) {
       return zc::none;
     }
     return MoveTransferInitialization{
@@ -305,322 +280,15 @@ zc::Maybe<uint32_t> parameterEntryOrdinal(const mir::MirFunction& function,
 
 bool isParameterRootTransfer(const LogicalDropPlan& plan, const LogicalDropPlanComponent& component,
                              const MoveTransferInitialization& transfer) {
-  return transfer.source.projections().size() == 0 && samePlace(plan.root, component.place) &&
+  return transfer.source.projections().size() == 0 && equalPlace(plan.root, component.place) &&
          component.valueType == transfer.source.resultType();
-}
-
-// --- Linear obligation, carrier, and SCC derivation ---
-
-bool sameLinearObligationKeys(const LinearObligationKey& left, const LinearObligationKey& right) {
-  return left.introduction == right.introduction && sameMovePath(left.place, right.place);
-}
-
-bool sameLinearCarrierKeys(const LinearCarrierKey& left, const LinearCarrierKey& right) {
-  return sameLinearObligationKeys(left.obligation, right.obligation) &&
-         left.creation == right.creation && sameMovePath(left.place, right.place);
-}
-
-struct LinearMovement {
-  MovePathKey from;
-  MovePathKey to;
-  MirEventKey event;
-};
-
-struct LinearObligationState {
-  LinearObligationKey key;
-  identity::SemanticTypeId subject;
-  zc::Vector<LinearTransfer> transfers;
-  zc::Vector<LinearConsumption> consumptions;
-  MovePathKey currentPlace;
-  LinearCarrierKey currentCarrier;
-};
-
-bool eventBefore(const MirEventKey& left, const MirEventKey& right) {
-  if (left.location.point != right.location.point) {
-    return left.location.point < right.location.point;
-  }
-  return left.operandOrdinal < right.operandOrdinal;
-}
-
-zc::Maybe<uint32_t> linearObligationAt(const zc::Vector<LinearObligationState>& states,
-                                       const MovePathKey& place) {
-  for (uint32_t i = 0; i < states.size(); ++i) {
-    if (sameMovePath(states[i].currentPlace, place)) return i;
-  }
-  return zc::none;
-}
-
-zc::Maybe<uint32_t> findLinearCarrier(const zc::Vector<LinearCarrierFact>& carriers,
-                                      const LinearCarrierKey& key) {
-  for (uint32_t i = 0; i < carriers.size(); ++i) {
-    if (sameLinearCarrierKeys(carriers[i].key, key)) return i;
-  }
-  return zc::none;
-}
-
-void tarjanLinearScc(uint32_t node, const zc::Vector<zc::Vector<uint32_t>>& adjacency,
-                     zc::Vector<uint32_t>& indices, zc::Vector<uint32_t>& lowlinks,
-                     zc::Vector<bool>& onStack, zc::Vector<uint32_t>& stack, uint32_t& nextIndex,
-                     zc::Vector<zc::Vector<uint32_t>>& sccs) {
-  indices[node] = nextIndex;
-  lowlinks[node] = nextIndex;
-  ++nextIndex;
-  stack.add(node);
-  onStack[node] = true;
-  for (uint32_t successor : adjacency[node]) {
-    if (indices[successor] == UINT32_MAX) {
-      tarjanLinearScc(successor, adjacency, indices, lowlinks, onStack, stack, nextIndex, sccs);
-      if (lowlinks[successor] < lowlinks[node]) lowlinks[node] = lowlinks[successor];
-    } else if (onStack[successor]) {
-      if (indices[successor] < lowlinks[node]) lowlinks[node] = indices[successor];
-    }
-  }
-  if (lowlinks[node] == indices[node]) {
-    zc::Vector<uint32_t> scc;
-    while (true) {
-      uint32_t top = stack[stack.size() - 1];
-      stack.resize(stack.size() - 1);
-      onStack[top] = false;
-      scc.add(top);
-      if (top == node) break;
-    }
-    sccs.add(zc::mv(scc));
-  }
-}
-
-struct LinearDerivation {
-  zc::Vector<LinearObligationFact> obligations;
-  zc::Vector<LinearCarrierFact> carriers;
-  zc::Vector<LinearCarrierScc> sccs;
-};
-
-zc::Maybe<LinearDerivation> deriveLinear(const mir::MirFunction& function,
-                                         const zc::Vector<ResourceFact>& facts,
-                                         const zc::Vector<DropTransfer>& transfers,
-                                         const zc::Vector<CastResourceRoute>& castRoutes) {
-  // The movement sequence is sorted by structural event order, which is a total
-  // order only for a single-path function. The admitted subset admits joins, so
-  // the linear derivation is sound for the current single-path production MIR.
-  if (!isAdmittedFlowSubset(function)) return zc::none;
-  zc::Vector<LinearObligationState> states;
-  zc::Vector<LinearCarrierFact> carriers;
-  for (const auto& fact : facts) {
-    if (fact.requirement != DropRequirement::Linear &&
-        fact.requirement != DropRequirement::LinearLogical) {
-      continue;
-    }
-    auto origin = MovePathKey{fact.subject.origin.owner, fact.subject.origin.place.clone()};
-    LinearObligationKey obligationKey{fact.subject.introduction,
-                                      MovePathKey{origin.owner, origin.place.clone()}};
-    auto rootCarrier = LinearCarrierKey{
-        obligationKey.clone(),
-        MirEventKey{fact.subject.introduction.location, fact.subject.introduction.operandOrdinal},
-        MovePathKey{origin.owner, origin.place.clone()}};
-    carriers.add(LinearCarrierFact{rootCarrier.clone(), {}});
-    states.add(LinearObligationState{zc::mv(obligationKey),
-                                     fact.subject.originType,
-                                     {},
-                                     {},
-                                     MovePathKey{origin.owner, origin.place.clone()},
-                                     zc::mv(rootCarrier)});
-  }
-  if (states.size() == 0) return LinearDerivation{{}, {}, {}};
-
-  // Merge transfers and cast routes into one movement sequence sorted by event.
-  zc::Vector<LinearMovement> movements;
-  for (const auto& transfer : transfers) {
-    movements.add(
-        LinearMovement{MovePathKey{transfer.from.owner, transfer.from.place.clone()},
-                       MovePathKey{transfer.to.owner, transfer.to.place.clone()},
-                       MirEventKey{transfer.event.location, transfer.event.operandOrdinal}});
-  }
-  for (const auto& route : castRoutes) {
-    movements.add(LinearMovement{MovePathKey{route.from.owner, route.from.place.clone()},
-                                 MovePathKey{route.to.owner, route.to.place.clone()},
-                                 MirEventKey{route.event.location, route.event.operandOrdinal}});
-  }
-  zc::Vector<uint32_t> order;
-  for (uint32_t i = 0; i < movements.size(); ++i) order.add(i);
-  for (uint32_t i = 1; i < order.size(); ++i) {
-    uint32_t key = order[i];
-    int64_t j = static_cast<int64_t>(i) - 1;
-    while (j >= 0 && eventBefore(movements[key].event, movements[order[j]].event)) {
-      order[j + 1] = order[j];
-      --j;
-    }
-    order[j + 1] = key;
-  }
-
-  // Process movements: each linear movement creates a transferred carrier.
-  for (uint32_t movementIndex : order) {
-    const auto& movement = movements[movementIndex];
-    auto obligationIndex = linearObligationAt(states, movement.from);
-    if (obligationIndex == zc::none) continue;
-    ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-      auto& state = states[obligationOrdinal];
-      auto transfer =
-          LinearTransfer{MovePathKey{movement.from.owner, movement.from.place.clone()},
-                         MovePathKey{movement.to.owner, movement.to.place.clone()},
-                         MirEventKey{movement.event.location, movement.event.operandOrdinal}};
-      state.transfers.add(transfer.clone());
-      auto newCarrierKey = LinearCarrierKey{
-          state.key.clone(), MirEventKey{movement.event.location, movement.event.operandOrdinal},
-          MovePathKey{movement.to.owner, movement.to.place.clone()}};
-      auto transition = LinearCarrierTransition{state.currentCarrier.clone(), transfer.clone()};
-      auto existing = findLinearCarrier(carriers, newCarrierKey);
-      if (existing != zc::none) {
-        ZC_IF_SOME(carrierOrdinal, existing) {
-          carriers[carrierOrdinal].incoming.add(transition.clone());
-        }
-      } else {
-        carriers.add(LinearCarrierFact{newCarrierKey.clone(), {}});
-        carriers[carriers.size() - 1].incoming.add(transition.clone());
-      }
-      state.currentCarrier = zc::mv(newCarrierKey);
-      state.currentPlace = MovePathKey{movement.to.owner, movement.to.place.clone()};
-    }
-  }
-
-  // Scan terminators for linear consumptions (returns and consuming calls).
-  for (const auto& block : function.blocks) {
-    const auto& terminator = block.terminator;
-    if (terminator.kind() == mir::MirTerminatorKind::Return) {
-      const auto& ret = terminator.returnValue();
-      if (ret.value == zc::none) continue;
-      ZC_IF_SOME(operand, ret.value) {
-        if (operand.kind() != mir::MirOperandKind::Move) continue;
-        auto place = MovePathKey{function.owner, operand.place().clone()};
-        auto obligationIndex = linearObligationAt(states, place);
-        if (obligationIndex == zc::none) continue;
-        ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-          auto event =
-              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-          states[obligationOrdinal].consumptions.add(
-              LinearConsumption{zc::mv(place), zc::mv(event), LinearConsumptionKind::Return});
-        }
-      }
-    } else if (terminator.kind() == mir::MirTerminatorKind::Call) {
-      const auto& call = terminator.callValue();
-      for (uint32_t argIndex = 0; argIndex < call.arguments.size(); ++argIndex) {
-        const auto& operand = call.arguments[argIndex];
-        if (operand.kind() != mir::MirOperandKind::Move) continue;
-        auto place = MovePathKey{function.owner, operand.place().clone()};
-        auto obligationIndex = linearObligationAt(states, place);
-        if (obligationIndex == zc::none) continue;
-        ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-          auto event = MirEventKey{
-              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, argIndex};
-          states[obligationOrdinal].consumptions.add(LinearConsumption{
-              zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
-        }
-      }
-    } else if (terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-      const auto& call = terminator.indirectCallValue();
-      for (uint32_t argIndex = 0; argIndex < call.arguments.size(); ++argIndex) {
-        const auto& operand = call.arguments[argIndex];
-        if (operand.kind() != mir::MirOperandKind::Move) continue;
-        auto place = MovePathKey{function.owner, operand.place().clone()};
-        auto obligationIndex = linearObligationAt(states, place);
-        if (obligationIndex == zc::none) continue;
-        ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-          auto event = MirEventKey{
-              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, argIndex + 1};
-          states[obligationOrdinal].consumptions.add(LinearConsumption{
-              zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
-        }
-      }
-    } else if (terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
-      const auto& call = terminator.codePointerCallValue();
-      for (uint32_t argIndex = 0; argIndex < call.arguments.size(); ++argIndex) {
-        const auto& operand = call.arguments[argIndex];
-        if (operand.kind() != mir::MirOperandKind::Move) continue;
-        auto place = MovePathKey{function.owner, operand.place().clone()};
-        auto obligationIndex = linearObligationAt(states, place);
-        if (obligationIndex == zc::none) continue;
-        ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-          auto event = MirEventKey{
-              MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, argIndex + 1};
-          states[obligationOrdinal].consumptions.add(LinearConsumption{
-              zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
-        }
-      }
-    } else if (terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-      // The spawn i64 argument is a constant operand in this slice, so it
-      // never carries a Move and produces no linear consumption.
-    } else if (terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
-      // The join handle Move is the single Linear consumption of the task
-      // handle, modeled with the existing ConsumingCall kind at operand zero.
-      const auto& operand = terminator.taskJoinValue().handle;
-      if (operand.kind() == mir::MirOperandKind::Move) {
-        auto place = MovePathKey{function.owner, operand.place().clone()};
-        auto obligationIndex = linearObligationAt(states, place);
-        if (obligationIndex != zc::none) {
-          ZC_IF_SOME(obligationOrdinal, obligationIndex) {
-            auto event =
-                MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-            states[obligationOrdinal].consumptions.add(LinearConsumption{
-                zc::mv(place), zc::mv(event), LinearConsumptionKind::ConsumingCall});
-          }
-        }
-      }
-    } else if (terminator.kind() == mir::MirTerminatorKind::Goto) {
-      // Goto carries no operands and no linear consumptions.
-    } else if (terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-      // The discriminant is a read, not a linear consumption.
-    }
-  }
-
-  // Build obligation facts from states.
-  zc::Vector<LinearObligationFact> obligations;
-  for (auto& state : states) {
-    obligations.add(LinearObligationFact{state.key.clone(), state.subject, zc::mv(state.transfers),
-                                         zc::mv(state.consumptions)});
-  }
-
-  // Compute SCCs over the carrier transition graph (Tarjan's algorithm).
-  zc::Vector<LinearCarrierScc> sccs;
-  if (carriers.size() > 0) {
-    zc::Vector<zc::Vector<uint32_t>> adjacency;
-    for (uint32_t i = 0; i < carriers.size(); ++i) adjacency.add(zc::Vector<uint32_t>{});
-    for (uint32_t i = 0; i < carriers.size(); ++i) {
-      for (const auto& transition : carriers[i].incoming) {
-        auto predIndex = findLinearCarrier(carriers, transition.predecessor);
-        if (predIndex != zc::none) {
-          ZC_IF_SOME(pred, predIndex) { adjacency[pred].add(i); }
-        }
-      }
-    }
-    zc::Vector<uint32_t> indices;
-    zc::Vector<uint32_t> lowlinks;
-    zc::Vector<bool> onStack;
-    for (uint32_t i = 0; i < carriers.size(); ++i) {
-      indices.add(UINT32_MAX);
-      lowlinks.add(0);
-      onStack.add(false);
-    }
-    zc::Vector<uint32_t> stack;
-    uint32_t nextIndex = 0;
-    zc::Vector<zc::Vector<uint32_t>> rawSccs;
-    for (uint32_t i = 0; i < carriers.size(); ++i) {
-      if (indices[i] == UINT32_MAX) {
-        tarjanLinearScc(i, adjacency, indices, lowlinks, onStack, stack, nextIndex, rawSccs);
-      }
-    }
-    for (auto& rawScc : rawSccs) {
-      zc::Vector<LinearCarrierKey> sccCarriers;
-      for (uint32_t carrierOrdinal : rawScc) {
-        sccCarriers.add(carriers[carrierOrdinal].key.clone());
-      }
-      sccs.add(LinearCarrierScc{zc::mv(sccCarriers)});
-    }
-  }
-
-  return LinearDerivation{zc::mv(obligations), zc::mv(carriers), zc::mv(sccs)};
 }
 
 zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePaths,
                                                const mir::VerifiedBuiltMir& builtMir,
-                                               const VerifiedOwnershipEventOverlay& overlay) {
+                                               const VerifiedOwnershipEventOverlay& overlay,
+                                               zc::Maybe<const VerifiedFlow&> flow) {
+  zc::Maybe<VerifiedFlow> localFlow;
   zc::Vector<ResourceFunction> functions;
   const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   for (const auto& mirFunction : builtMir.functions()) {
@@ -645,6 +313,7 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
     }
     if (overlayFunction == zc::none) { return zc::none; }
     ZC_IF_SOME(value, overlayFunction) {
+      bool hasLinear = false;
       zc::Vector<ResourceFact> facts;
       zc::Vector<DropTransfer> transfers;
       zc::Vector<CastResourceRoute> castRoutes;
@@ -671,9 +340,15 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
             if (!containsMovePath(movePaths, mirFunction.owner, component.place)) {
               return zc::none;
             }
-            auto componentRequirement = requirement(component, value);
+            auto componentRequirement = detail::requirement(component, value);
             if (componentRequirement == zc::none) { return zc::none; }
             ZC_IF_SOME(expectedRequirement, componentRequirement) {
+              // Linear component origins and their projected transfers depend on
+              // every reaching carrier. Derive them together over the verified CFG.
+              if (expectedRequirement != DropRequirement::Logical) {
+                hasLinear = true;
+                continue;
+              }
               auto introduction = plan.initialization;
               auto origin = MovePathKey{mirFunction.owner, component.place.clone()};
               zc::Maybe<identity::SemanticTypeId> castOriginType;
@@ -683,7 +358,7 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                   const auto source = MovePathKey{mirFunction.owner, transferValue.source.clone()};
                   const auto resource = resourceAt(facts, transfers, castRoutes, source);
                   if (isParameterRootTransfer(plan, component, transferValue) &&
-                      parameterOrdinal != zc::none && (!scopedDropPlans || resource == zc::none)) {
+                      parameterOrdinal != zc::none && resource == zc::none) {
                     ZC_IF_SOME(entryOrdinal, parameterOrdinal) {
                       introduction = MirEventKey{MirLocation{mirFunction.owner, MirPoint::entry()},
                                                  entryOrdinal};
@@ -700,7 +375,7 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                       // preserves its subject across the cast.
                       if (parameterOrdinal != zc::none &&
                           transferValue.source.projections().size() == 0 &&
-                          samePlace(plan.root, component.place)) {
+                          equalPlace(plan.root, component.place)) {
                         ZC_IF_SOME(entryOrdinal, parameterOrdinal) {
                           introduction = MirEventKey{
                               MirLocation{mirFunction.owner, MirPoint::entry()}, entryOrdinal};
@@ -764,7 +439,7 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                       DropPlanMode::Open, zc::mv(components)});
                   continue;
                 }
-                if (rootSubject == zc::none && samePlace(component.place, plan.root)) {
+                if (rootSubject == zc::none && equalPlace(component.place, plan.root)) {
                   rootSubject = facts[ordinal].subject.clone();
                 }
                 planComponents.add(DropPlanComponent{ordinal, component.dropAction});
@@ -785,68 +460,32 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
           }
         }
       }
-      auto linear = deriveLinear(mirFunction, facts, transfers, castRoutes);
-      if (linear == zc::none) { return zc::none; }
-      ZC_IF_SOME(linearValue, linear) {
-        // The current MIR subset has no raw-pointer roots (no reference-to-raw
-        // casts, no raw-typed parameters, no static-address roots, and no
-        // acknowledged unsafe address-creating operations), so the raw-origin
-        // universe and raw-provenance inventory are empty. The computation
-        // structure is in place for when raw operations enter the subset.
-        zc::Vector<RawProvenanceOrigin> rawOriginUniverse;
-        zc::Vector<RawProvenanceFact> rawProvenance;
-        functions.add(ResourceFunction{
-            mirFunction.owner, zc::mv(facts), zc::mv(transfers), zc::mv(castRoutes),
-            zc::mv(dropPlans), zc::mv(linearValue.obligations), zc::mv(linearValue.carriers),
-            zc::mv(linearValue.sccs), zc::mv(rawOriginUniverse), zc::mv(rawProvenance)});
-      }
-    }
-  }
-  return functions;
-}
-
-zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOverlay& overlay,
-                                                  identity::DefId owner) {
-  for (const auto& function : overlay.functions()) {
-    if (function.owner == owner) return function;
-  }
-  return zc::none;
-}
-
-zc::Maybe<zc::Vector<SourceFailure>> linearSourceFailures(
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const VerifiedOwnershipResourceFacts& resources) {
-  zc::Vector<SourceFailure> failures;
-  uint32_t traversalOrdinal = 0;
-  for (const auto& resourceFunction : resources.functions()) {
-    zc::Maybe<const mir::MirFunction&> mirFunction;
-    for (const auto& candidate : builtMir.functions()) {
-      if (candidate.owner == resourceFunction.owner) {
-        mirFunction = candidate;
-        break;
-      }
-    }
-    if (mirFunction == zc::none) return zc::none;
-    auto functionOverlay = overlayFor(overlay, resourceFunction.owner);
-    if (functionOverlay == zc::none) return zc::none;
-    ZC_IF_SOME(function, mirFunction) {
-      for (const auto& obligation : resourceFunction.linearObligations) {
-        if (obligation.consumptions.size() != 0) continue;
-        auto span = sourceForEvent(function, obligation.key.introduction);
-        if (span == zc::none) { return zc::none; }
-        ZC_IF_SOME(spanValue, span) {
-          failures.add(LinearNotConsumedFailure{
-              resourceFunction.owner,
-              obligation.key.introduction,
-              builtMir.sourceFiles().expand(spanValue),
-              MovePathKey{obligation.key.place.owner, obligation.key.place.place.clone()},
-              traversalOrdinal++,
-              {}});
+      auto& resources = functions.add(ResourceFunction{mirFunction.owner,
+                                                       zc::mv(facts),
+                                                       zc::mv(transfers),
+                                                       zc::mv(castRoutes),
+                                                       zc::mv(dropPlans),
+                                                       {},
+                                                       {},
+                                                       {},
+                                                       {},
+                                                       {}});
+      if (hasLinear) {
+        // Standalone resource construction can materialize its own flow. The
+        // session shares the verified graph with initialization and loans.
+        if (flow == zc::none) {
+          auto graph = FlowBuilder::build(builtMir, overlay);
+          if (!graph.isVerified()) return zc::none;
+          localFlow = zc::mv(graph).takeVerified();
+          flow = ZC_ASSERT_NONNULL(localFlow);
+        }
+        if (!detail::buildLinear(resources, mirFunction, value, ZC_ASSERT_NONNULL(flow))) {
+          return zc::none;
         }
       }
     }
   }
-  return failures;
+  return functions;
 }
 
 }  // namespace
@@ -887,9 +526,10 @@ zc::ArrayPtr<const ResourceFunction> VerifiedOwnershipResourceFacts::functions()
 
 ir::IrOperationResult<VerifiedOwnershipResourceFacts> ResourceBuilder::build(
     const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
-    const VerifiedOwnershipEventOverlay& overlay) {
+    const VerifiedOwnershipEventOverlay& overlay, zc::Maybe<const VerifiedFlow&> flow) {
   const auto identities = builtMir.retainIdentityAuthority();
-  if (!inputsMatch(movePaths, builtMir, overlay)) {
+  if (!inputsMatch(movePaths, builtMir, overlay) ||
+      (flow != zc::none && !detail::matchesFlow(ZC_ASSERT_NONNULL(flow), builtMir, overlay))) {
     return rejectInvariant<VerifiedOwnershipResourceFacts>(
         builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
@@ -897,7 +537,7 @@ ir::IrOperationResult<VerifiedOwnershipResourceFacts> ResourceBuilder::build(
     return rejectInvariant<VerifiedOwnershipResourceFacts>(
         builtMir, identities, ir::IrFailureKind::InvalidControlFlow, 2);
   }
-  auto functions = derive(movePaths, builtMir, overlay);
+  auto functions = derive(movePaths, builtMir, overlay, flow);
   if (functions == zc::none) {
     return rejectInvariant<VerifiedOwnershipResourceFacts>(
         builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 1);
@@ -910,38 +550,6 @@ ir::IrOperationResult<VerifiedOwnershipResourceFacts> ResourceBuilder::build(
                 builtMir.module(), builtMir.revision(), overlay.revision(), zc::mv(value)})));
   }
   ZC_UNREACHABLE
-}
-
-LinearSourceVerificationResult LinearSourceVerifier::verify(
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const VerifiedOwnershipResourceFacts& resources) {
-  if (resources.semanticContext() != builtMir.semanticContext() ||
-      resources.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
-      resources.module() != builtMir.module() ||
-      resources.builtRevision().digest() != builtMir.revision().digest() ||
-      resources.overlayRevision() != overlay.revision() ||
-      overlay.semanticContext() != builtMir.semanticContext() ||
-      overlay.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
-      overlay.module() != builtMir.module() ||
-      overlay.builtRevision().digest() != builtMir.revision().digest()) {
-    const auto identities = builtMir.retainIdentityAuthority();
-    return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto failures = linearSourceFailures(builtMir, overlay, resources);
-  if (failures == zc::none) {
-    const auto identities = builtMir.retainIdentityAuthority();
-    return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
-  }
-  ZC_IF_SOME(values, failures) {
-    auto suppressed = SourceSuppression::suppress(zc::mv(values));
-    auto deduplicated = SourceFailureOrdering::deduplicate(zc::mv(suppressed));
-    auto sorted = ir::SortedSourceFailureFacts<SourceFailure, SourceFailureOrdering>::from(
-        zc::mv(deduplicated));
-    ZC_IF_SOME(value, sorted) {
-      return LinearSourceVerificationResult::sourceRejected(zc::mv(value));
-    }
-  }
-  return LinearSourceVerificationResult::verified(LinearSourceAccepted{});
 }
 
 LinearSourceVerificationResult LinearSourceVerifier::reject(

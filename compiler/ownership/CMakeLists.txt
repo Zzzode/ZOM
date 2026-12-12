@@ -22,6 +22,8 @@ set(OWNERSHIP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/loans.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/ownership-budget.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/paths.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/linear-analysis.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/linear-source.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/resources.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/escape.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/capture.cc

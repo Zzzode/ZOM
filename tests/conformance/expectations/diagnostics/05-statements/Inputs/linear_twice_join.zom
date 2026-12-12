@@ -1,0 +1,17 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn consume(input: Cell) -> Cell { return input; }
+
+fn twice(input: Cell, early: bool) -> (Cell, Cell) {
+  mut result: Cell;
+  if (early) {
+    result = consume(input);
+  } else {
+    result = consume(input);
+  }
+  let second = consume(input);
+  return (result, second);
+}

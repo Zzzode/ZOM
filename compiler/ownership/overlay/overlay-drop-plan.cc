@@ -306,28 +306,34 @@ struct ProjectionQueryNode final {
   zc::Vector<ProjectionQueryNode> children;
 };
 
-zc::Vector<mir::MirProjection> storedFieldProjections(const EventOverlayInput& input,
-                                                      identity::SemanticTypeId typeId,
-                                                      bool expandTuples) {
+zc::Maybe<zc::Vector<mir::MirProjection>> storedFieldProjections(
+    checker::marker::MarkerProofEngine& proofs, const EventOverlayInput& input,
+    identity::SemanticTypeId typeId, const checker::marker::OwnedStructure& structure,
+    bool expandTuples) {
   zc::Vector<mir::MirProjection> projections;
-  if (expandTuples) {
-    const auto lookup = input.body.semanticTypes.get(typeId);
-    if (lookup.is<type::SemanticTypeLookup>()) {
-      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-      if (data.is<type::semantic::TupleTypeData>()) {
-        const auto& tuple = data.get<type::semantic::TupleTypeData>();
-        for (uint32_t index = 0; index < tuple.elements.size(); ++index) {
-          projections.add(
-              mir::MirProjection::positionalField(index, typeId, tuple.elements[index]));
-        }
-        return projections;
-      }
+  const auto lookup = input.body.semanticTypes.get(typeId);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (data.is<type::semantic::TupleTypeData>() || data.is<type::semantic::FixedArrayTypeData>()) {
+    const bool tuple = data.is<type::semantic::TupleTypeData>();
+    if (!tuple || !expandTuples) {
+      const auto linear = proofs.hasLinearComponent(typeId);
+      if (linear == zc::none) return zc::none;
+      if (!ZC_ASSERT_NONNULL(linear)) return projections;
+    }
+    if (tuple) {
+      const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
+      for (uint32_t index = 0; index < elements.size(); ++index)
+        projections.add(mir::MirProjection::positionalField(index, typeId, elements[index]));
+    } else {
+      const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+      if (array.length > UINT32_MAX) return zc::none;
+      for (uint32_t index = 0; index < array.length; ++index)
+        projections.add(mir::MirProjection::positionalField(index, typeId, array.element));
     }
   }
-  ZC_IF_SOME(fields, enumerateStoredFields(input, typeId)) {
-    for (const auto& field : fields) {
-      projections.add(mir::MirProjection::field(field.field, typeId, field.type));
-    }
+  for (const auto& field : structure.fields) {
+    projections.add(mir::MirProjection::field(field.definition, typeId, field.type));
   }
   return projections;
 }
@@ -366,10 +372,14 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
     linearPositive = decision.is<MarkerDecisionPositive>();
     markerUses.add(MarkerUse{linearKey, zc::mv(decision)});
   }
-  auto directDeinitializer = directDeinitializerForType(input, valueType);
+  auto structure = proofs.ownedStructure(valueType);
+  if (structure == zc::none) return zc::none;
+  auto& storage = ZC_ASSERT_NONNULL(structure);
   zc::Vector<ProjectionQueryNode> children;
-  if (directDeinitializer == zc::none) {
-    for (auto& projection : storedFieldProjections(input, valueType, expandTuples)) {
+  if (storage.deinitializer == zc::none) {
+    auto fields = storedFieldProjections(proofs, input, valueType, storage, expandTuples);
+    if (fields == zc::none) return zc::none;
+    for (auto& projection : ZC_ASSERT_NONNULL(fields)) {
       auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
                                           projectChild(place, zc::mv(projection)), copy, linear,
                                           expandTuples);
@@ -383,7 +393,7 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
                              linearKey,
                              copyPositive,
                              linearPositive,
-                             zc::mv(directDeinitializer),
+                             zc::mv(storage.deinitializer),
                              zc::mv(children)};
 }
 
@@ -512,29 +522,12 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, const MarkerUse& copyUse,
-                           const MarkerUse& linearUse, identity::DefId copy, identity::DefId linear,
+                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
                            bool expandTuples) {
-  // Capture root decisions before descendant discovery appends to markerUses and invalidates refs.
-  const bool copyPositive = copyUse.decision.is<MarkerDecisionPositive>();
-  const bool linearPositive = linearUse.decision.is<MarkerDecisionPositive>();
-  const MarkerUseKey copyKey = copyUse.key;
-  const MarkerUseKey linearKey = linearUse.key;
-  auto directDeinitializer = directDeinitializerForType(input, root.resultType());
-  zc::Vector<ProjectionQueryNode> children;
-  if (directDeinitializer == zc::none) {
-    for (auto& projection : storedFieldProjections(input, root.resultType(), expandTuples)) {
-      auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
-                                          projectChild(root, zc::mv(projection)), copy, linear,
-                                          expandTuples);
-      if (child == zc::none) return false;
-      ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
-    }
-  }
-  ProjectionQueryNode rootNode{
-      root.clone(),   root.resultType(),           copyKey,         linearKey, copyPositive,
-      linearPositive, zc::mv(directDeinitializer), zc::mv(children)};
-  auto components = foldProjectionTree(zc::mv(rootNode));
+  auto rootNode = discoverProjectionNode(markerUses, proofs, input, initialization, root.clone(),
+                                         copy, linear, expandTuples);
+  if (rootNode == zc::none) return false;
+  auto components = foldProjectionTree(zc::mv(ZC_ASSERT_NONNULL(rootNode)));
   if (components == zc::none) return false;
   ZC_IF_SOME(value, components) {
     // Components are already in cleanup order, which reverses declaration order.

@@ -1,0 +1,14 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn consume(input: Cell) -> Cell { return input; }
+
+fn run(input: Cell, again: bool) -> Cell {
+  while (true) {
+    let result = consume(input);
+    if (again) { continue; }
+    return result;
+  }
+}

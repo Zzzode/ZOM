@@ -1,0 +1,16 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_marker_syntax.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4091]: A positive marker implementation requires unsafe
+// CHECK-NEXT-LITERAL:   --> conformance/linear_marker_syntax.zom:4:1
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 4 | impl Linear for Bare;
+// CHECK-NEXT-LITERAL:   | ^~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4088]: Marker interfaces require a bodyless marker implementation
+// CHECK-NEXT-LITERAL:   --> conformance/linear_marker_syntax.zom:7:6
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 7 | impl Linear for Braced {}
+// CHECK-NEXT-LITERAL:   |      ^~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

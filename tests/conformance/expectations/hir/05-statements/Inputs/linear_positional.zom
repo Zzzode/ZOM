@@ -1,0 +1,16 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn pack(input: Cell) -> (Cell, i32) {
+  return (input, 1);
+}
+
+fn unwrap(input: (Cell, i32)) -> Cell {
+  return input.0;
+}
+
+fn carry(input: Cell) -> [Cell; 1] {
+  return [input];
+}

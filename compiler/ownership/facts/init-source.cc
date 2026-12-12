@@ -37,40 +37,6 @@ zc::Maybe<const InitializationFact&> initializationAt(const InitializationFuncti
   return zc::none;
 }
 
-bool sameMarkerUseKey(const MarkerUseKey& left, const MarkerUseKey& right) {
-  return left.event == right.event && left.marker == right.marker &&
-         left.subject == right.subject &&
-         left.markerPolicyRevision.digest() == right.markerPolicyRevision.digest() &&
-         left.coherenceRevision.digest() == right.coherenceRevision.digest();
-}
-
-/// \brief Returns the places carrying a Positive Linear obligation, derived
-/// from the overlay's logical-drop plans and their marker decisions.
-///
-/// Each drop-plan component records the marker-use key queried for its Linear
-/// obligation; the place is Linear-positive exactly when that key resolves to
-/// an `MarkerDecisionPositive` in the overlay's marker-use inventory.
-zc::Vector<mir::MirPlace> linearPositivePlaces(const FunctionEventOverlay& overlay) {
-  zc::Vector<mir::MirPlace> places;
-  for (const auto& plan : overlay.logicalDropPlans) {
-    for (const auto& component : plan.components) {
-      for (const auto& use : overlay.markerUses) {
-        if (!sameMarkerUseKey(use.key, component.linearDecision)) continue;
-        if (use.decision.is<MarkerDecisionPositive>()) { places.add(component.place.clone()); }
-        break;
-      }
-    }
-  }
-  return places;
-}
-
-bool isLinearPositive(const mir::MirPlace& place, const zc::Vector<mir::MirPlace>& linearPlaces) {
-  for (const auto& linear : linearPlaces) {
-    if (detail::samePlace(place, linear)) return true;
-  }
-  return false;
-}
-
 enum class InitializationRead { WholeValue, Discriminant };
 
 struct SourceChecks final {
@@ -80,7 +46,6 @@ struct SourceChecks final {
   const InitializationFunction& initialization;
   uint32_t& traversalOrdinal;
   zc::Vector<SourceFailure>& failures;
-  const zc::Vector<mir::MirPlace>& linearPlaces;
 
   bool check(const MirPoint& point, const mir::MirPlace& source, ir::CompactSpan useSpan,
              uint32_t operandOrdinal, zc::Vector<InitializationLossCause>& movedHere,
@@ -131,20 +96,8 @@ struct SourceChecks final {
       if (causes.empty()) return true;
       auto place = MovePathKey{function.owner, source.clone()};
       if (allMoves) {
-        // Rule 3: a second consumption of a Positive Linear obligation emits
-        // LinearConsumedTwice with every sorted reaching first-consumption cause.
-        // The suppression pass removes the UseAfterMove cascade at this event.
-        if (moving && isLinearPositive(source, linearPlaces)) {
-          zc::Vector<LinearConsumptionCause> consumptionCauses;
-          consumptionCauses.reserve(causes.size());
-          for (const auto& cause : causes) {
-            consumptionCauses.add(LinearConsumptionCause{cause.event, cause.span.clone()});
-          }
-          ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
-          failures.add(LinearConsumedTwiceFailure{
-              function.owner, primary, sourceFiles.expand(useSpan), detail::cloneKey(place),
-              traversalOrdinal++, zc::mv(consumptionCauses)});
-        }
+        // Only the carrier solver can distinguish a previous transfer from a
+        // consumption. Rule 3 suppresses this use if it proves a second consumption.
         ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
         failures.add(UseAfterMoveFailure{function.owner, primary, sourceFiles.expand(useSpan),
                                          zc::mv(place), traversalOrdinal++, zc::mv(causes)});
@@ -247,14 +200,9 @@ zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
     auto facts = initializationFor(initialization, function.owner);
     auto functionOverlay = detail::overlayFor(overlay, function.owner);
     if (facts == zc::none || functionOverlay == zc::none) return zc::none;
-    const auto linearPlaces = linearPositivePlaces(ZC_ASSERT_NONNULL(functionOverlay));
-    const SourceChecks checks{builtMir.sourceFiles(),
-                              function,
-                              ZC_ASSERT_NONNULL(functionOverlay),
-                              ZC_ASSERT_NONNULL(facts),
-                              traversalOrdinal,
-                              failures,
-                              linearPlaces};
+    const SourceChecks checks{
+        builtMir.sourceFiles(),   function,         ZC_ASSERT_NONNULL(functionOverlay),
+        ZC_ASSERT_NONNULL(facts), traversalOrdinal, failures};
     for (const auto& block : function.blocks) {
       for (uint32_t index = 0; index <= block.statements.size(); ++index) {
         if (!checks.instruction(block, index)) return zc::none;

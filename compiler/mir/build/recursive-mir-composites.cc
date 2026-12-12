@@ -52,10 +52,12 @@ zc::Maybe<zc::Vector<MirOperand>> FunctionBuilder::orderedOperands(
 bool FunctionBuilder::tupleProjection(const hir::HirTupleProjectionExpression& value,
                                       MirPlace destination, MirInitializationKind initialization,
                                       CompactSpan source) {
-  if (guardAliases.size() != 0) {
-    ZC_IF_SOME(tuple, place(value.object)) {
-      auto field = read(
-          project(tuple, MirProjection::positionalField(value.index, value.tupleType, value.type)));
+  // Moving a component must leave sibling carriers available.
+  const auto linear = proofs.hasLinearComponent(value.tupleType);
+  if (linear == zc::none) return false;
+  if (guardAliases.size() != 0 || ZC_ASSERT_NONNULL(linear)) {
+    ZC_IF_SOME(projected, place(value.node)) {
+      auto field = read(zc::mv(projected));
       if (field == zc::none) return false;
       assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(field))), initialization,
              source);

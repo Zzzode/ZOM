@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_twice_loop.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4065]: Linear value is consumed more than once
+// CHECK-NEXT-LITERAL:   --> conformance/linear_twice_loop.zom:10:18
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |     let result = consume(input);
+// CHECK-NEXT-LITERAL:    |                  ^~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4066]: Linear value was first consumed here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_twice_loop.zom:10:18
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |     let result = consume(input);
+// CHECK-NEXT-LITERAL:    |                  ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_twice_loop.zom:11:18
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 11 |     if (again) { continue; }
+// CHECK-NEXT-LITERAL:    |                  ^~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_twice_loop.zom:10:18
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |     let result = consume(input);
+// CHECK-NEXT-LITERAL:    |                  ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

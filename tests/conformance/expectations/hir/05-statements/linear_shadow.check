@@ -1,0 +1,18 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_shadow.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_shadow.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_shadow.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[BODY]] statement=[[CELL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: aggregate [[INIT:h[0-9]+]] field={{[0-9a-f]+}} value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: local [[CELL]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[INIT]]{{$}}
+
+// MIR: function read -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR-NEXT: local [[CELL:l[0-9]+]]: nominal
+// MIR: initialize [[CELL]] = aggregate nominal (copy [[INPUT]].field)
+// MIR-NEXT: return copy [[CELL]].field{{$}}

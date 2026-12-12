@@ -1,0 +1,14 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+struct Wrapper { item: Cell, number: i32 }
+
+fn leak(input: Wrapper) -> i32 {
+  return input.number;
+}
+
+fn second(input: Cell) -> i32 {
+  let wrapper = Wrapper { item: input, number: 1 };
+  return wrapper.number;
+}

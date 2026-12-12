@@ -1,0 +1,7 @@
+import core::marker::{Linear};
+struct Cell { value: i32; deinit() {} }
+unsafe impl Linear for Cell;
+
+fn leak(input: Cell) -> i32 {
+  return input.value;
+}

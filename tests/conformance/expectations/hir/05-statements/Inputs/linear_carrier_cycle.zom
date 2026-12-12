@@ -1,0 +1,17 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn cycle(input: Cell, count: i32, rotate: bool) -> Cell {
+  mut current = input;
+  mut left = count;
+  while (left > 0) {
+    if (rotate) {
+      let saved = current;
+      current = saved;
+    }
+    left -= 1;
+  }
+  return current;
+}

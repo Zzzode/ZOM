@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_loop_exit.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_loop_exit.zom:9:17
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |     if (stop) { break; }
+// CHECK-NEXT-LITERAL:   |                 ^~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_loop_exit.zom:8:16
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |     let item = Cell { value: 0 };
+// CHECK-NEXT-LITERAL:   |                ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_loop_exit.zom:10:5
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |     continue;
+// CHECK-NEXT-LITERAL:    |     ^~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_loop_exit.zom:8:16
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |     let item = Cell { value: 0 };
+// CHECK-NEXT-LITERAL:   |                ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

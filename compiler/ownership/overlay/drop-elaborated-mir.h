@@ -146,15 +146,10 @@ private:
 /// return, and a value returned on one arm and consumed by a call on another
 /// yields one ReturnTransfer plus one ConsumingCallTransfer. Every recorded
 /// consumption becomes one discharge, bound to that consumption's exact
-/// cutpoint (BeforeTerminator for a return or call). An obligation with no
-/// terminator consumption, and a purely Logical resource with no linear
-/// obligation, is dropped with LogicalDrop at each normal-return exit block
-/// (MirExitKind::Return) where the subject is initialized in the verified
-/// initialization facts. Every Positive Linear obligation must be consumed by
-/// the emitted cleanup; an unconsumed obligation selects InvalidCleanup. This
-/// pass records the MIR-level discharge inventory only: it emits no destructor
-/// call code, runtime drop-flag, landing pad, or unwind-path cleanup, which are
-/// backend concerns outside the ownership rail.
+/// cutpoint (BeforeTerminator for a return or call). A purely Logical
+/// resource receives a LogicalDrop at initialized normal exits. Divergent
+/// paths require no synthetic discharge. Ownership source verification has
+/// already rejected pending obligations on all normal lifetime exits.
 class DropElaborator final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<DropElaboratedMir> elaborateDrops(

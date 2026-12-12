@@ -38,7 +38,8 @@ namespace zomlang::compiler::ownership {
 ///   failure, so the pass retains them untouched.
 ///
 /// Rules 6 and 8 are producer invariants (a rejected escape extends no provenance, and
-/// `LinearNotConsumed` is emitted once per obligation) and require no post-hoc suppression.
+/// `LinearNotConsumed` is emitted once per obligation and exit or reintroduction) and require no
+/// post-hoc suppression.
 class SourceSuppression final {
 public:
   ZC_NODISCARD static zc::Vector<SourceFailure> suppress(
