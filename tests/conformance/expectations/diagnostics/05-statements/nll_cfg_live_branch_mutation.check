@@ -1,4 +1,4 @@
-// RUN: cd %corpus && ! %zomc compile --check 05-statements/nll_cfg_live_branch_mutation.zom > "%t" 2>&1
+// RUN: ! %zomc compile --check "%S/Inputs/nll_cfg_live_branch_mutation.zom" > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
 
 // CHECK-LITERAL: Error [ZOM4058]: Mutable borrow conflicts with an active borrow
