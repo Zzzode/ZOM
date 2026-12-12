@@ -1,0 +1,10 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 03-types/reference_deref_capability_neg_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[DEREF:h[0-9]+]]{{$}}
+// CHECK: {{^}}dereference [[DEREF]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}

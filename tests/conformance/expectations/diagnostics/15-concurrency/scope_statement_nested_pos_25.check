@@ -1,9 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_statement_nested_pos_25.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0062 nested statement-position scopes: each `scope { ... };` statement is
-// expanded where it stands, so the inner block's statements precede the outer
-// block's. The nested pair lowers through HIR, MIR, and LIR. The compiler
-// exits 0.
-
-// CHECK-NOT: Error

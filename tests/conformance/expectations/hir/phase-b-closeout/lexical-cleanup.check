@@ -1,0 +1,70 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin lexical_cleanup > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin lexical_cleanup > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/lexical-cleanup.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[MAKE:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[CONSUME:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[DELIVER_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[CLOSURE:[0-9a-f]+]] result=[[UNIT:[0-9a-f]+]] body=[[CLOSURE_BODY:h[0-9]+]]
+// CHECK: block [[DELIVER_BODY]] statement=[[SCOPE:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: block [[CLOSURE_BODY]] statement=[[CONSUME_DISCARD:h[0-9]+]]{{$}}
+// CHECK: scope-statement [[SCOPE]] statement=[[MAKE_DISCARD:h[0-9]+]] statement=[[PARCEL:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[FINISH:h[0-9]+]] statement=[[FINISH_CALL:h[0-9]+]]{{$}}
+// CHECK: local [[PARCEL]] [[PARCEL_LOCAL:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[FINISH]] [[FINISH_LOCAL:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[CLOSURE_ENV:h[0-9]+]]
+// CHECK-NEXT: local-ref [[PARCEL_REF:h[0-9]+]] [[PARCEL_LOCAL]] type=
+// CHECK-NEXT: local-ref [[FINISH_REF:h[0-9]+]] [[FINISH_LOCAL]] type=
+// CHECK-NEXT: call [[MAKE_CALL:h[0-9]+]] callee=[[MAKE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK-NEXT: call [[CONSUME_CALL:h[0-9]+]] callee=[[CONSUME]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=h{{[0-9]+}}
+// CHECK: closure-environment [[CLOSURE_ENV]] def=[[CLOSURE]] type={{[0-9a-f]+}} capture=[[PARCEL_REF]]/3
+// CHECK-NEXT: closure-call [[FINISH_CALL]] environment=[[FINISH_REF]] def=[[CLOSURE]] result=[[UNIT]] consumes
+// CHECK-NEXT: discard [[MAKE_DISCARD]] value=[[MAKE_CALL]]
+// CHECK-NEXT: discard [[CONSUME_DISCARD]] value=[[CONSUME_CALL]]
+
+// Preserve the field along the early exit. The other edge moves the local into
+// the closure, transfers the environment at the call, and ends its lifetime.
+// MIR: built-mir functions=6 instances=0
+// MIR-NEXT: function deinit -> unit bytes={{[1-9][0-9]*}}
+// MIR: function make -> nominal bytes={{[1-9][0-9]*}}
+// MIR: function consume -> i32 bytes={{[1-9][0-9]*}}
+// MIR: function deliver -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[VALUE:l[0-9]+]]: i32
+// MIR-NEXT: parameter [[EARLY:l[0-9]+]]: bool
+// MIR: initialize [[ADD:l[0-9]+]] = add copy [[VALUE]], i32:1 -> i32
+// MIR-NEXT: call make (copy [[ADD]]) -> [[TEMP:l[0-9]+]] then [[AFTER_MAKE:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_MAKE]] statements=4
+// MIR-NEXT: deinitialize [[TEMP]]{{$}}
+// MIR-NEXT: storage-dead [[TEMP]]{{$}}
+// MIR-NEXT: storage-live [[PARCEL:l[0-9]+]]{{$}}
+// MIR-NEXT: initialize [[PARCEL]] = aggregate nominal (copy [[VALUE]])
+// MIR-NEXT: switch copy [[EARLY]] (true=[[RETURN_EDGE:bb[0-9]+]]) otherwise [[CLOSURE_EDGE:bb[0-9]+]]
+// MIR-NEXT: block [[RETURN_EDGE]] statements=4
+// MIR-NEXT: storage-live [[RESULT:l[0-9]+]]{{$}}
+// MIR-NEXT: initialize [[RESULT]] = use copy [[PARCEL]].field
+// MIR-NEXT: deinitialize [[PARCEL]]{{$}}
+// MIR-NEXT: storage-dead [[PARCEL]]{{$}}
+// MIR-NEXT: return copy [[RESULT]]{{$}}
+// MIR-NEXT: block [[CLOSURE_EDGE]] statements=5
+// MIR: initialize [[ENV:l[0-9]+]] = closure-environment closure1 tuple (move move [[PARCEL]])
+// MIR: borrow mutable [[ENV_PTR:l[0-9]+]] = [[ENV]]
+// MIR-NEXT: call closure1 (move [[ENV_PTR]]) -> l{{[0-9]+}} then [[AFTER_CLOSURE:bb[0-9]+]] [consume [[ENV]]]
+// MIR-NEXT: block [[AFTER_CLOSURE]] statements=3
+// MIR-NEXT: storage-dead [[ENV]]{{$}}
+// MIR: return i32:22{{$}}
+// MIR-NEXT: end function deliver
+// MIR-NEXT: function closure1 -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INCOMING:l[0-9]+]]: reference-mutable
+// MIR: initialize [[TAKEN:l[0-9]+]] = take-closure-environment [[INCOMING]].deref -> tuple
+// MIR: call consume (move [[TAKEN]].0) -> [[CONSUME_RESULT:l[0-9]+]] then [[AFTER_CONSUME:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_CONSUME]] statements=2
+// MIR-NEXT: deinitialize [[CONSUME_RESULT]]{{$}}
+// MIR-NEXT: storage-dead [[CONSUME_RESULT]]{{$}}
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function closure1
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}

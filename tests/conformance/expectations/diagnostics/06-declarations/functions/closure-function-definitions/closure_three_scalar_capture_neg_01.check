@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_three_scalar_capture_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A block-body closure can capture three scalar locals.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

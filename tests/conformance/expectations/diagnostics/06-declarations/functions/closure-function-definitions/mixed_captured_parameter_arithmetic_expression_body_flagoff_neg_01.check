@@ -1,8 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/mixed_captured_parameter_arithmetic_expression_body_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// An expression-body closure can combine a parameter with a captured scalar using default
-// options.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

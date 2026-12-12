@@ -1,0 +1,22 @@
+// RUN: %zomc compile --dump-hir %corpus/09-interfaces/impl_trait_method_body_capability_neg_49.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/09-interfaces/impl_trait_method_body_capability_neg_49.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/09-interfaces/impl_trait_method_body_capability_neg_49.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The trait method reads the receiver field into a local and returns it.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: local [[LOCAL]] [[SLOT:l[0-9]+]] type=[[I32]] initializer=h{{[0-9]+}}
+// CHECK: local-ref [[READ]] [[SLOT]] type=[[I32]]{{$}}
+
+// BUILT: built-mir functions=1 instances=0
+// BUILT: function m -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: parameter [[RECEIVER:l[0-9]+]]: reference-const
+// BUILT: local [[VALUE:l[0-9]+]]: i32
+// BUILT: initialize [[VALUE]] = use copy [[RECEIVER]].deref.field
+// BUILT: return copy [[VALUE]]{{$}}

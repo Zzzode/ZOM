@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_statement_position_neg_22.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A scope statement evaluates its trailing value and discards it.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

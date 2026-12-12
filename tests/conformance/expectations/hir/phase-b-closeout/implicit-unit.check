@@ -1,0 +1,68 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin implicit_unit > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin implicit_unit > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/implicit-unit.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[PUSH:[0-9a-f]+]] result=[[UNIT:[0-9a-f]+]] body=[[PUSH_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[ADVANCE:[0-9a-f]+]] result=[[UNIT]] body=[[ADVANCE_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[FINISH:[0-9a-f]+]] result=[[UNIT]] body=[[FINISH_BODY:h[0-9]+]]
+// CHECK: block [[PUSH_BODY]] statement=h{{[0-9]+}}
+// CHECK-NEXT: block [[EARLY_BODY:h[0-9]+]] statement=[[EARLY_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ADVANCE_BODY]] statement=[[PUSH1:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[PUSH2:h[0-9]+]] statement=[[PUSH3:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[FINISH_BODY]]{{$}}
+// CHECK: return [[EARLY_RETURN]] value=unit{{$}}
+// CHECK: literal [[UNIT_LITERAL:h[0-9]+]] value=07{{$}}
+// CHECK: call [[PUSH1]] callee=[[PUSH]] callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=2
+// CHECK-NEXT: call [[PUSH2]] callee=[[PUSH]] callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=2
+// CHECK-NEXT: call [[PUSH3]] callee=[[PUSH]] callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=2
+// CHECK: call h{{[0-9]+}} callee=[[FINISH]] callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=1 generic= witnessed=
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=[[EARLY_BODY]]
+// CHECK-NEXT: discard h{{[0-9]+}} value=[[UNIT_LITERAL]]
+
+// The early return and the fallthrough both complete with Unit.
+// MIR: built-mir functions=4 instances=1
+// MIR-NEXT: function push -> unit bytes={{[1-9][0-9]*}}
+// MIR: overwrite l{{[0-9]+}}.deref = add copy l{{[0-9]+}}, copy l{{[0-9]+}} -> i32
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function push
+// MIR-NEXT: function advance -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[TRACE:l[0-9]+]]: reference-mutable
+// MIR-NEXT: parameter [[STOP:l[0-9]+]]: bool
+// MIR: borrow mutable [[TRACE1:l[0-9]+]] = [[TRACE]].deref
+// MIR-NEXT: call push (move [[TRACE1]], i32:1) -> l{{[0-9]+}} then [[TEST:bb[0-9]+]]
+// MIR-NEXT: block [[TEST]] statements=0
+// MIR-NEXT: switch copy [[STOP]] (true=[[EARLY:bb[0-9]+]]) otherwise [[CONTINUE:bb[0-9]+]]
+// MIR-NEXT: block [[EARLY]] statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: block [[CONTINUE]] statements=3
+// MIR: borrow mutable [[TRACE2:l[0-9]+]] = [[TRACE]].deref
+// MIR-NEXT: call push (move [[TRACE2]], i32:2) -> l{{[0-9]+}} then [[THIRD:bb[0-9]+]]
+// MIR-NEXT: block [[THIRD]] statements=3
+// MIR: borrow mutable [[TRACE3:l[0-9]+]] = [[TRACE]].deref
+// MIR-NEXT: call push (move [[TRACE3]], i32:3) -> l{{[0-9]+}} then [[FINISH:bb[0-9]+]]
+// MIR-NEXT: block [[FINISH]] statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function advance
+// MIR-NEXT: function finish -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter l{{[0-9]+}}: type-parameter
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function finish
+// MIR-NEXT: instance finish -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter l{{[0-9]+}}: i32
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end instance finish
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// MIR: call advance (move l{{[0-9]+}}, bool:false) ->
+// MIR: call advance (move l{{[0-9]+}}, bool:true) ->
+// MIR: call finish<instance> (copy l{{[0-9]+}}) ->
+// MIR: initialize [[UNIT_TEMP:l[0-9]+]] = use unit:unit
+// MIR-NEXT: deinitialize [[UNIT_TEMP]]{{$}}
+// MIR-NEXT: storage-dead [[UNIT_TEMP]]{{$}}
+// MIR: return copy l{{[0-9]+}}{{$}}
+// MIR-NEXT: end function entry

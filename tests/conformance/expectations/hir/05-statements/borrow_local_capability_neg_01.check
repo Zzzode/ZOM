@@ -1,0 +1,18 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/borrow_local_capability_neg_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CALL:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] l{{[0-9]+}} type={{[0-9a-f]{42}000c[0-9a-f]+}} initializer=[[BORROW:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ:h[0-9]+]] [[SLOT]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}call [[CALL]] callee=[[CALLEE]] callee-type={{[0-9a-f]{42}0007[0-9a-f]+}} result={{[0-9a-f]{42}000103}} nargs=1 arg0-type={{[0-9a-f]{42}000103}} arg0-expr=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}borrow [[BORROW]] place=[[READ]] shared source={{[0-9a-f]{42}000103}} type={{[0-9a-f]{42}000c[0-9a-f]+}}{{$}}

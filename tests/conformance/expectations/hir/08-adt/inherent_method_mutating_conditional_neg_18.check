@@ -1,0 +1,23 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/inherent_method_mutating_conditional_neg_18.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BLOCK:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BLOCK_2:h[0-9]+]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY1]] statement=[[BRANCH:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN_3:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[CONST_42:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_3]] value=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}aggregate [[AGGREGATE:h[0-9]+]] field={{[0-9a-f]+}} value=[[ZERO_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_42]] value=010100000000000000012a{{$}}
+// CHECK-NEXT: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+// CHECK-NEXT: {{^}}literal [[ZERO_2]] value=01010000000000000000{{$}}
+// CHECK-NEXT: {{^}}literal h{{[0-9]+}} value=0301{{$}}
+// CHECK: {{^}}local [[LOCAL]] l{{[0-9]+}} type={{[0-9a-f]{42}0008[0-9a-f]+}} initializer=[[AGGREGATE]]{{$}}
+// CHECK: {{^}}local-ref h{{[0-9]+}} l{{[0-9]+}} type={{[0-9a-f]{42}0008[0-9a-f]+}}{{$}}
+// CHECK: {{^}}if-statement [[BRANCH]] condition=h{{[0-9]+}} then=[[BLOCK]] else=[[BLOCK_2]]{{$}}

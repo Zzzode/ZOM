@@ -1,0 +1,67 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin discarded_drop > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin discarded_drop > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/discarded-drop.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[DROP_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[MAKE:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: block [[ENTRY_BODY]] statement=[[FIRST_DISCARD:h[0-9]+]] statement=[[FIRST_LOCAL:h[0-9]+]] statement=[[LOOP_SCOPE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]
+// CHECK-NEXT: block [[DROP_BODY]] statement=[[DROP_UNSAFE:h[0-9]+]]
+// CHECK: scope-statement [[LOOP_BODY:h[0-9]+]] statement=[[LOOP_DISCARD:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement [[LOOP_SCOPE]] statement=h{{[0-9]+}} statement=[[LOOP:h[0-9]+]]
+// CHECK-NEXT: return [[RETURN]] value=[[FIRST_READ:h[0-9]+]]{{$}}
+// CHECK: local [[FIRST_LOCAL]] [[FIRST:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[READ_UNSAFE:h[0-9]+]]
+// CHECK: local-ref [[FIRST_READ]] [[FIRST]] type=
+// CHECK: call [[FIRST_CALL:h[0-9]+]] callee=[[MAKE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: call [[LOOP_CALL:h[0-9]+]] callee=[[MAKE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=2
+// CHECK-NEXT: unsafe-block [[READ_UNSAFE]] body=h{{[0-9]+}} type=
+// CHECK-NEXT: unsafe-statement [[DROP_UNSAFE]] statement=h{{[0-9]+}} statement=[[DROP_WRITE:h[0-9]+]]
+// CHECK: dereference-write [[DROP_WRITE]] target=h{{[0-9]+}} value=h{{[0-9]+}} raw
+// CHECK: loop [[LOOP]] condition=h{{[0-9]+}} update=h{{[0-9]+}}
+// CHECK: discard [[FIRST_DISCARD]] value=[[FIRST_CALL]]
+// CHECK-NEXT: discard [[LOOP_DISCARD]] value=[[LOOP_CALL]]
+
+// Both discarded call results end their lifetime in the call's successor.
+// MIR: built-mir functions=3 instances=0
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[TARGET:l[0-9]+]]: pointer-mutable
+// MIR-NEXT: parameter [[COUNT:l[0-9]+]]: i32
+// MIR: call make (copy [[TARGET]], i32:4) -> [[FIRST_TEMP:l[0-9]+]] then [[AFTER_FIRST:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_FIRST]] statements=8
+// MIR-NEXT: deinitialize [[FIRST_TEMP]]{{$}}
+// MIR-NEXT: storage-dead [[FIRST_TEMP]]{{$}}
+// MIR: unsafe-enter [[READ_SCOPE:s[0-9]+]]{{$}}
+// MIR: initialize [[OBSERVED:l[0-9]+]] = use copy [[TARGET]].deref
+// MIR-NEXT: unsafe-exit [[READ_SCOPE]]{{$}}
+// MIR-NEXT: initialize [[FIRST:l[0-9]+]] = use copy [[OBSERVED]]
+// MIR: initialize [[COUNTER:l[0-9]+]] = use i32:1
+// MIR-NEXT: goto [[TEST:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[TEST]] statements=1
+// MIR-NEXT: overwrite [[CONDITION:l[0-9]+]] = le copy [[COUNTER]], copy [[COUNT]] -> bool
+// MIR-NEXT: switch copy [[CONDITION]] (true=bb{{[0-9]+}}) otherwise bb{{[0-9]+}}
+// MIR: call make (copy [[TARGET]], copy [[COUNTER]]) -> [[ITER_TEMP:l[0-9]+]] then [[AFTER_ITER:bb[0-9]+]]
+// MIR-NEXT: block [[AFTER_ITER]] statements=2
+// MIR-NEXT: deinitialize [[ITER_TEMP]]{{$}}
+// MIR-NEXT: storage-dead [[ITER_TEMP]]{{$}}
+// MIR: overwrite [[COUNTER]] = add copy [[COUNTER]], i32:1 -> i32
+// MIR-NEXT: goto [[TEST]]{{$}}
+// MIR: return copy [[FIRST]]{{$}}
+// MIR-NEXT: end function entry
+// MIR-NEXT: function deinit -> unit bytes={{[1-9][0-9]*}}
+// MIR: unsafe-enter [[WRITE_SCOPE:s[0-9]+]]{{$}}
+// MIR: initialize [[PRODUCT:l[0-9]+]] = mul copy [[DEST:l[0-9]+]].deref, i32:10 -> i32
+// MIR-NEXT: overwrite [[DEST]].deref = add copy [[PRODUCT]], copy l{{[0-9]+}}.deref.field -> i32
+// MIR: unsafe-exit [[WRITE_SCOPE]]{{$}}
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function deinit
+// MIR-NEXT: function make -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[MAKE_TARGET:l[0-9]+]]: pointer-mutable
+// MIR-NEXT: parameter [[DIGIT:l[0-9]+]]: i32
+// MIR: initialize [[PARCEL:l[0-9]+]] = aggregate nominal (copy [[MAKE_TARGET]], copy [[DIGIT]])
+// MIR-NEXT: return move [[PARCEL]]{{$}}
+// MIR-NEXT: end function make

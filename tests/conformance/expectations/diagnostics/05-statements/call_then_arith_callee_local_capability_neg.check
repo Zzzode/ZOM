@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/call_then_arith_callee_local_capability_neg.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The caller lowers the call followed by arithmetic even when its callee binds
-// a local before returning.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

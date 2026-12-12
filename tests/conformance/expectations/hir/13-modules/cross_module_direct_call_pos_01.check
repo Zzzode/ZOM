@@ -1,0 +1,27 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/core-library/cross-module-call-consumer/Zom.toml --package cross_module_call_consumer --lib > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/core-library/cross-module-call-consumer/Zom.toml --package cross_module_call_consumer --lib > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t.mir" --check-prefix MIR
+
+// The consumer imports the sibling's interface and returns the call to its exported function.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:[[MATH_INTERFACE:[0-9a-f]+]]
+// CHECK: function h{{[0-9]+}} def=[[DOUBLE:[0-9a-f]+]] result=[[I32:[0-9a-f]+]] body=[[DOUBLE_BODY:h[0-9]+]]
+// CHECK: block [[DOUBLE_BODY]] statement=[[DOUBLE_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[DOUBLE_RETURN]] value=[[DOUBLE_EXPR:h[0-9]+]]{{$}}
+// CHECK: equality [[DOUBLE_EXPR]] left=h{{[0-9]+}} right=h{{[0-9]+}} type=[[I32]]
+// CHECK: === module 1 ===
+// CHECK-NEXT: zom.hir
+// CHECK: import-interface {{[0-9a-f]+}} user:[[MATH_INTERFACE]]
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK: block [[ENTRY_BODY]] statement=[[ENTRY_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[ENTRY_RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK: literal [[ARG:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: call [[CALL]] callee=[[DOUBLE]] callee-type={{[0-9a-f]+}} result=[[I32]] nargs=1 arg0-type=[[I32]] arg0-expr=[[ARG]]{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 1 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+// MIR: === module 1 revision {{[0-9a-f]+}} functions 1 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---

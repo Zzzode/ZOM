@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 04-expressions/leading_local_member_condition_capability_neg_68.zom

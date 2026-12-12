@@ -1,0 +1,19 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_statement_unsafe_neg_27.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The scope inside the unsafe expression overwrites the accumulator before the trailing read.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[ACC:h[0-9]+]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-statement [[SCOPE:h[0-9]+]] statement=[[INNER:h[0-9]+]] statement=[[WRITE:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: local [[ACC]] [[ACC_SLOT:l[0-9]+]] type=[[I64]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[INNER]] [[INNER_SLOT:l[0-9]+]] type=[[I64]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I64]] initializer=[[UNSAFE:h[0-9]+]]
+// CHECK: local-ref [[INNER_READ:h[0-9]+]] [[INNER_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[ACC_READ:h[0-9]+]] [[ACC_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I64]]{{$}}
+// CHECK: local-write [[WRITE]] [[ACC_SLOT]] value=[[INNER_READ]] kind=overwrite{{$}}
+// CHECK: unsafe-block [[UNSAFE]] statement=[[SCOPE]] body=[[ACC_READ]] type=[[I64]]{{$}}

@@ -1,0 +1,27 @@
+// RUN: %zomc compile --dump-hir %corpus/09-interfaces/primitive_impl_dyn_erase_capability_neg_49.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/09-interfaces/primitive_impl_dyn_erase_capability_neg_49.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/09-interfaces/primitive_impl_dyn_erase_capability_neg_49.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The primitive impl method and its consumer both lower; the unused dyn binding leaves the returned value intact.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[METHOD:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[ENTRY:h[0-9]+]]
+// CHECK: block [[METHOD]] statement=[[METHOD_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ENTRY]] statement=[[ENTRY_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[METHOD_RETURN]] value=[[METHOD_LITERAL:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[ENTRY_RETURN]] value=[[ENTRY_LITERAL:h[0-9]+]]{{$}}
+// CHECK: literal [[METHOD_LITERAL]] value=[[CONSTANT:[0-9a-f]+]]
+// CHECK-NEXT: literal [[ENTRY_LITERAL]] value=[[CONSTANT]]{{$}}
+
+// BUILT: built-mir functions=2 instances=0
+// BUILT: function len2 -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: parameter l{{[0-9]+}}: reference-const
+// BUILT: return i32:41{{$}}
+// BUILT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// BUILT: parameter l{{[0-9]+}}: str
+// BUILT: return i32:41{{$}}

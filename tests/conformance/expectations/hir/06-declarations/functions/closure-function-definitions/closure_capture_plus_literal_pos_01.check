@@ -1,0 +1,17 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/closure_capture_plus_literal_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_41:h[0-9]+]] value=0101000000000000000129{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CONST_41]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] [[SLOT_2:l[0-9]+]] type={{[0-9a-f]{42}0002[0-9a-f]+}} initializer=[[ENVIRONMENT:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ:h[0-9]+]] [[SLOT]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ_2:h[0-9]+]] [[SLOT_2]] type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}closure-environment [[ENVIRONMENT]] def=[[CALLEE]] type={{[0-9a-f]{42}0002[0-9a-f]+}} capture=[[READ]]/4{{$}}
+// CHECK: {{^}}closure-call [[CALL]] environment=[[READ_2]] def=[[CALLEE]] result={{[0-9a-f]{42}000103}}{{$}}

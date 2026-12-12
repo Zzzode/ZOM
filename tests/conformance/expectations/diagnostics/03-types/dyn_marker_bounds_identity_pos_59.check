@@ -1,5 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 03-types/dyn_marker_bounds_identity_pos_59.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

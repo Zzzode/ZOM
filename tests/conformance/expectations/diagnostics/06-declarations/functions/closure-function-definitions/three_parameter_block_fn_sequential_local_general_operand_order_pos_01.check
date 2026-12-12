@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/three_parameter_block_fn_sequential_local_general_operand_order_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0059 D191 positive: non-canonical operand order resolves lexically and lowers with no diagnostic.
-
-// CHECK-NOT: Error

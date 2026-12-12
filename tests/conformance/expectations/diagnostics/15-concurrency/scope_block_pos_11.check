@@ -1,9 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_block_pos_11.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0062 scope value: the scope body's leading scalar binding and its
-// trailing identifier join the enclosing function body, so the scope-valued
-// local lowers through HIR, MIR, and LIR and the compiler exits 0. No
-// capability rejection and no diagnostic of any kind is produced.
-
-// CHECK-NOT: Error

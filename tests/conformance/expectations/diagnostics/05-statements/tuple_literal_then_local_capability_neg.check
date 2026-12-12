@@ -1,4 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/tuple_literal_then_local_capability_neg.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// CHECK-NOT: Error

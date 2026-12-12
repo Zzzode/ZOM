@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 03-types/dyn_erasure_marker_capability_neg_78.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The local Drawable erasure carries Send as a checked marker constraint.
-
-// CHECK-NOT: Error [
-// CHECK-NOT: internal compiler error

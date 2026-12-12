@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 08-adt/enum_explicit_discriminant_capability_neg_24.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// Integer-literal explicit discriminants are admitted by the enum surface;
-// no diagnostics are emitted.
-
-// CHECK-NOT: ZOM4128

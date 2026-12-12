@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 08-adt/inherent_method_unannotated_binary_local_neg_20.zom

@@ -1,0 +1,16 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_block_pos_11.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The scope reads its inner local to initialize the enclosing local that gets returned.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[SCOPE:h[0-9]+]] statement=[[INNER:h[0-9]+]] value=[[INNER_READ:h[0-9]+]]
+// CHECK: return [[RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: literal [[INIT:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: local [[INNER]] [[INNER_SLOT:l[0-9]+]] type=[[I32]] initializer=[[INIT]]{{$}}
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I32]] initializer=[[SCOPE]]{{$}}
+// CHECK: local-ref [[INNER_READ]] [[INNER_SLOT]] type=[[I32]]{{$}}
+// CHECK-NEXT: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I32]]{{$}}

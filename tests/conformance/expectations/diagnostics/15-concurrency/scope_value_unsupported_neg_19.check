@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_value_unsupported_neg_19.zom

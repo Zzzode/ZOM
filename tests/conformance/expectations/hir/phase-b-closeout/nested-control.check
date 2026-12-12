@@ -1,0 +1,95 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin nested_control > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin nested_control > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/nested-control.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[EXERCISE:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[EXERCISE_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[CLOSURE:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[CLOSURE_BODY:h[0-9]+]]
+// CHECK: block [[EMPTY_ARM:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[CALL_ARM:h[0-9]+]] statement=[[CALL2:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[DEFAULT_ARM:h[0-9]+]] statement=h{{[0-9]+}} statement=[[CALL_DEFAULT:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[EXERCISE_BODY]] statement=[[TOTAL:h[0-9]+]] statement=[[OUTER_SCOPE:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK: block [[CLOSURE_BODY]] statement=[[CLOSURE_IF:h[0-9]+]]{{$}}
+// CHECK: scope-statement [[MATCH_SCOPE:h[0-9]+]] statement=[[MATCH:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement [[FOR_IN_SCOPE:h[0-9]+]] statement=[[DO:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement [[OUTER_SCOPE]] statement=[[RECORD:h[0-9]+]] statement=[[FOR_IN:h[0-9]+]]{{$}}
+// CHECK: local [[TOTAL]] [[TOTAL_LOCAL:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[RECORD]] [[RECORD_LOCAL:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[ENV:h[0-9]+]]
+// CHECK-NEXT: local-ref [[TOTAL_REF:h[0-9]+]] [[TOTAL_LOCAL]] type=
+// CHECK-NEXT: local-ref [[MATCH_ITEM:h[0-9]+]] [[ITEM:l[0-9]+]] type=
+// CHECK-NEXT: local-ref [[RECORD_REF2:h[0-9]+]] [[RECORD_LOCAL]] type=
+// CHECK-NEXT: local-ref [[ITEM_REF2:h[0-9]+]] [[ITEM]] type=
+// CHECK: local-ref [[RECORD_REF_DEFAULT:h[0-9]+]] [[RECORD_LOCAL]] type=
+// CHECK-NEXT: local-ref [[ITEM_REF_DEFAULT:h[0-9]+]] [[ITEM]] type=
+// CHECK: call h{{[0-9]+}} callee=[[EXERCISE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: loop h{{[0-9]+}} condition=h{{[0-9]+}} type=
+// CHECK-NEXT: loop [[DO]] condition=h{{[0-9]+}} type=
+// CHECK-NEXT: if-statement [[CLOSURE_IF]] condition=h{{[0-9]+}} then=h{{[0-9]+}} else=h{{[0-9]+}}
+// CHECK: closure-environment [[ENV]] def=[[CLOSURE]] type={{[0-9a-f]+}} capture=[[TOTAL_REF]]/2
+// CHECK-NEXT: closure-call [[CALL2]] environment=[[RECORD_REF2]] def=[[CLOSURE]] result={{[0-9a-f]+}} argument=[[ITEM_REF2]]
+// CHECK-NEXT: closure-call [[CALL_DEFAULT]] environment=[[RECORD_REF_DEFAULT]] def=[[CLOSURE]] result={{[0-9a-f]+}} argument=[[ITEM_REF_DEFAULT]]
+// CHECK-NEXT: place-write h{{[0-9]+}} place=h{{[0-9]+}} value=h{{[0-9]+}}
+// CHECK-NEXT: match-statement [[MATCH]] scrutinee=[[MATCH_ITEM]] scrutinee-type=
+// CHECK-NEXT: when literal type={{[0-9a-f]+}} value={{[0-9a-f]+}} body=[[EMPTY_ARM]]
+// CHECK-NEXT: when literal type={{[0-9a-f]+}} value={{[0-9a-f]+}} body=[[CALL_ARM]]
+// CHECK-NEXT: default body=[[DEFAULT_ARM]]
+// CHECK-NEXT: for-in [[FOR_IN]] collection=h{{[0-9]+}} body=[[FOR_IN_SCOPE]] array-type=
+
+// The array element feeds the match and both closure calls, with the default
+// arm's while loop completing before the second call.
+// MIR: built-mir functions=3 instances=0
+// MIR-NEXT: function exercise -> i32 bytes={{[1-9][0-9]*}}
+// MIR: initialize [[TOTAL:l[0-9]+]] = use copy l{{[0-9]+}}
+// MIR: borrow mutable [[CAPTURE:l[0-9]+]] = [[TOTAL]]
+// MIR-NEXT: initialize [[ENV:l[0-9]+]] = closure-environment closure1 tuple (mutable move [[CAPTURE]])
+// MIR: initialize [[ARRAY:l[0-9]+]] = use fixed-array:[1, 2, 3, 4]
+// MIR: initialize [[INDEX:l[0-9]+]] = use usize:0
+// MIR-NEXT: goto [[FOR_TEST:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[FOR_TEST]] statements=1
+// MIR-NEXT: overwrite [[BOUNDS:l[0-9]+]] = lt copy [[INDEX]], usize:4 -> bool
+// MIR-NEXT: switch copy [[BOUNDS]] (true=[[READ:bb[0-9]+]]) otherwise bb{{[0-9]+}}
+// MIR-NEXT: block [[READ]] statements=2
+// MIR: initialize [[ITEM:l[0-9]+]] = use copy [[ARRAY]]{{\[}}[[INDEX]]]{{$}}
+// MIR: switch copy [[ITEM]] (1=[[EMPTY:bb[0-9]+]]) otherwise [[TEST2:bb[0-9]+]]
+// MIR-NEXT: block [[EMPTY]] statements=0
+// MIR: block [[TEST2]] statements=0
+// MIR-NEXT: switch copy [[ITEM]] (2=bb{{[0-9]+}}) otherwise [[DEFAULT:bb[0-9]+]]
+// MIR: borrow mutable [[ENV_CASE_TWO:l[0-9]+]] = [[ENV]]
+// MIR: call closure1 (move [[ENV_CASE_TWO]], copy [[ITEM]]) ->
+// MIR: block [[DEFAULT]] statements=0
+// MIR-NEXT: goto [[DEFAULT_SCOPE:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[DEFAULT_SCOPE]] statements=0
+// MIR-NEXT: goto [[WHILE_TEST:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[WHILE_TEST]] statements=1
+// MIR-NEXT: overwrite [[LT:l[0-9]+]] = lt copy [[ITEM]], i32:0 -> bool
+// MIR-NEXT: switch copy [[LT]] (true=bb{{[0-9]+}}) otherwise [[AFTER_WHILE:bb[0-9]+]]
+// MIR: goto [[WHILE_TEST]]{{$}}
+// MIR-NEXT: block [[AFTER_WHILE]] statements=3
+// MIR: borrow mutable [[ENV_DEFAULT:l[0-9]+]] = [[ENV]]
+// MIR: call closure1 (move [[ENV_DEFAULT]], copy [[ITEM]]) ->
+// MIR: switch bool:false (true=bb{{[0-9]+}}) otherwise bb{{[0-9]+}}
+// MIR: storage-dead [[ITEM]]{{$}}
+// MIR: overwrite [[INDEX]] = add copy [[INDEX]], usize:1 -> usize
+// MIR-NEXT: goto [[FOR_TEST]]{{$}}
+// MIR: storage-dead [[ENV]]{{$}}
+// MIR: return copy [[TOTAL]]{{$}}
+// MIR-NEXT: end function exercise
+// MIR-NEXT: function closure1 -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[ENV_PARAMETER:l[0-9]+]]: reference-mutable
+// MIR-NEXT: parameter [[VALUE:l[0-9]+]]: i32
+// MIR: initialize [[LT_VALUE:l[0-9]+]] = lt copy [[VALUE]], i32:0 -> bool
+// MIR-NEXT: switch copy [[LT_VALUE]] (true=[[EMPTY_BRANCH:bb[0-9]+]]) otherwise [[ADD_BRANCH:bb[0-9]+]]
+// MIR-NEXT: block [[EMPTY_BRANCH]] statements=0
+// MIR-NEXT: goto [[RETURN:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[ADD_BRANCH]] statements=3
+// MIR: initialize [[ADDEND:l[0-9]+]] = add copy [[VALUE]], i32:10 -> i32
+// MIR-NEXT: overwrite [[ENV_PARAMETER]].deref.0.deref = add copy [[ENV_PARAMETER]].deref.0.deref, copy [[ADDEND]] -> i32
+// MIR-NEXT: goto [[RETURN]]{{$}}
+// MIR-NEXT: block [[RETURN]] statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function closure1
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}

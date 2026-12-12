@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/binary_initializer_literal_only_capability_neg.zom

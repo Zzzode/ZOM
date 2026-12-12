@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/expr_stmt_discarded_free_call_neg_54.zom

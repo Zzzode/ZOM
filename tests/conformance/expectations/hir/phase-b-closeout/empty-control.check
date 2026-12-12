@@ -1,0 +1,82 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin empty_control > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin empty_control > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/empty-control.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[CONDITION:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[COND_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[EMPTY_BODY:h[0-9]+]]
+// CHECK: block [[COND_BODY]] statement=h{{[0-9]+}} statement=h{{[0-9]+}}
+// CHECK-NEXT: block [[THEN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ELSE:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[WHEN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[DEFAULT:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[EMPTY_BODY]] statement=[[BARE:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[WHILE:h[0-9]+]] statement=[[DO:h[0-9]+]] statement=h{{[0-9]+}} statement=[[FOR_IN:h[0-9]+]] statement=[[MATCH:h[0-9]+]]{{$}}
+// CHECK: scope-statement [[BARE]]{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}}{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}}{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}}{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}} statement=h{{[0-9]+}} statement=h{{[0-9]+}}
+// CHECK-NEXT: scope-statement [[FOR_IN_BODY:h[0-9]+]]{{$}}
+// CHECK: call [[WHILE_COND:h[0-9]+]] callee=[[CONDITION]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK-NEXT: call [[DO_COND:h[0-9]+]] callee=[[CONDITION]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: loop [[WHILE]] condition=[[WHILE_COND]] type=
+// CHECK-NEXT: loop [[DO]] condition=[[DO_COND]] type=
+// CHECK-NEXT: loop h{{[0-9]+}} condition=h{{[0-9]+}} update=h{{[0-9]+}} type=
+// CHECK-NEXT: if-statement [[IF]] condition=h{{[0-9]+}} then=[[THEN]] else=[[ELSE]]
+// CHECK-NEXT: match-statement [[MATCH]] scrutinee=h{{[0-9]+}} scrutinee-type=
+// CHECK-NEXT: when literal type={{[0-9a-f]+}} value=0301 body=[[WHEN]]
+// CHECK-NEXT: default body=[[DEFAULT]]
+// CHECK-NEXT: for-in [[FOR_IN]] collection=h{{[0-9]+}} body=[[FOR_IN_BODY]] array-type=
+
+// Empty branches converge. Empty loops still evaluate their conditions.
+// MIR: built-mir functions=3 instances=0
+// MIR-NEXT: function condition -> bool bytes={{[1-9][0-9]*}}
+// MIR: overwrite l{{[0-9]+}}.deref = add copy l{{[0-9]+}}.deref, i32:1 -> i32
+// MIR-NEXT: return bool:false{{$}}
+// MIR-NEXT: end function condition
+// MIR-NEXT: function emptyBlocks -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[ENABLED:l[0-9]+]]: bool
+// MIR-NEXT: parameter [[TRACE:l[0-9]+]]: reference-mutable
+// MIR: switch copy [[ENABLED]] (true=[[THEN:bb[0-9]+]]) otherwise [[ELSE:bb[0-9]+]]
+// MIR-NEXT: block [[THEN]] statements=0
+// MIR-NEXT: goto [[JOIN:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[ELSE]] statements=0
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR-NEXT: block [[JOIN]] statements=0
+// MIR-NEXT: goto [[WHILE_TEST:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[WHILE_TEST]] statements=3
+// MIR: borrow mutable [[WHILE_ARG:l[0-9]+]] = [[TRACE]].deref
+// MIR: call condition (move [[WHILE_ARG]]) -> [[WHILE_RESULT:l[0-9]+]] then [[WHILE_SWITCH:bb[0-9]+]]
+// MIR-NEXT: block [[WHILE_SWITCH]] statements=0
+// MIR-NEXT: switch copy [[WHILE_RESULT]] (true=[[WHILE_BODY:bb[0-9]+]]) otherwise [[WHILE_EXIT:bb[0-9]+]]
+// MIR-NEXT: block [[WHILE_BODY]] statements=0
+// MIR: goto [[WHILE_TEST]]{{$}}
+// MIR-NEXT: block [[WHILE_EXIT]] statements=0
+// MIR-NEXT: goto [[DO_BODY:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[DO_BODY]] statements=0
+// MIR: borrow mutable [[DO_ARG:l[0-9]+]] = [[TRACE]].deref
+// MIR: call condition (move [[DO_ARG]]) -> [[DO_RESULT:l[0-9]+]] then [[DO_SWITCH:bb[0-9]+]]
+// MIR-NEXT: block [[DO_SWITCH]] statements=0
+// MIR-NEXT: switch copy [[DO_RESULT]] (true=[[DO_BODY]]) otherwise bb{{[0-9]+}}
+// MIR: initialize [[INDEX:l[0-9]+]] = use i32:0
+// MIR-NEXT: goto [[FOR_TEST:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[FOR_TEST]] statements=1
+// MIR-NEXT: overwrite [[FOR_RESULT:l[0-9]+]] = lt copy [[INDEX]], i32:2 -> bool
+// MIR-NEXT: switch copy [[FOR_RESULT]] (true=bb{{[0-9]+}}) otherwise bb{{[0-9]+}}
+// MIR: overwrite [[INDEX]] = add copy [[INDEX]], i32:1 -> i32
+// MIR-NEXT: goto [[FOR_TEST]]{{$}}
+// MIR: initialize [[ARRAY:l[0-9]+]] = use fixed-array:[1, 2, 3]
+// MIR: overwrite [[FOR_IN_RESULT:l[0-9]+]] = lt copy [[ARRAY_INDEX:l[0-9]+]], usize:3 -> bool
+// MIR-NEXT: switch copy [[FOR_IN_RESULT]] (true=[[FOR_IN_BODY:bb[0-9]+]]) otherwise [[MATCH:bb[0-9]+]]
+// MIR-NEXT: block [[FOR_IN_BODY]] statements=2
+// MIR: initialize [[ITEM:l[0-9]+]] = use copy [[ARRAY]]{{\[}}[[ARRAY_INDEX]]]{{$}}
+// MIR: storage-dead [[ITEM]]{{$}}
+// MIR: block [[MATCH]] statements=0
+// MIR-NEXT: switch copy [[ENABLED]] (true=bb{{[0-9]+}}) otherwise bb{{[0-9]+}}
+// MIR: return unit{{$}}
+// MIR-NEXT: end function emptyBlocks
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}

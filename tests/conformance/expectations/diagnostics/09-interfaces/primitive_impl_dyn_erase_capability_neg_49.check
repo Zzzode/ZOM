@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 09-interfaces/primitive_impl_dyn_erase_capability_neg_49.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The primitive's local implementation satisfies the checked dyn adjustment.
-// The unused binding initialized from a parameter needs no runtime erasure.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

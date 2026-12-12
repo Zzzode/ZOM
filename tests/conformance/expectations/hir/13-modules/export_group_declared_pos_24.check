@@ -1,0 +1,15 @@
+// RUN: %zomc compile --dump-hir %corpus/13-modules/export_group_declared_pos_24.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The module publishes the interface for a function and an initialized top-level binding.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: decl h{{[0-9]+}} def=[[BAR:[0-9a-f]+]] type=[[I32:[0-9a-f]+]] pattern=[[BINDING:h[0-9]+]] initializer=[[INIT:h[0-9]+]]
+// CHECK: pattern [[BINDING]] binding=[[BAR]]{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[RESULT:h[0-9]+]]{{$}}
+// CHECK: literal [[INIT]] value={{[0-9a-f]+}}
+// CHECK-NEXT: literal [[RESULT]] value={{[0-9a-f]+}}

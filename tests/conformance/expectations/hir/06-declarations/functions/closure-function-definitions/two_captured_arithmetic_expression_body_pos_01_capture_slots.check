@@ -1,0 +1,18 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/two_captured_arithmetic_expression_body_pos_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// Follow the outlined body through its capture-slot reads and returned value.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY2]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[BINARY:h[0-9]+]]{{$}}
+// CHECK: {{^}}dereference [[DEREF:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}dereference [[DEREF_2:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}equality [[BINARY]] left=[[PROJECTION:h[0-9]+]] right=[[PROJECTION_2:h[0-9]+]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}tuple-projection [[PROJECTION]] object=[[DEREF]] index=0 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}tuple-projection [[PROJECTION_2]] object=[[DEREF_2]] index=1 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}closure-environment h{{[0-9]+}} def=[[CALLEE]] type={{[0-9a-f]{42}0002[0-9a-f]+}} capture=h{{[0-9]+}}/4 capture=h{{[0-9]+}}/4{{$}}

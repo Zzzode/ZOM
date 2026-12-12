@@ -1,4 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 03-types/reference_deref_capability_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// CHECK-NOT: Error

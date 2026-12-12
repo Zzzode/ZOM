@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Simple FileCheck implementation for ZomLang AST tests.
-
-This is a simplified version of LLVM's FileCheck tool, designed specifically
-for checking AST dump outputs in JSON format.
+FileCheck-style matcher for ZOM conformance tests.
 """
 
 import argparse
@@ -21,7 +18,7 @@ class FileCheckError(Exception):
 
 
 class FileChecker:
-    """Simple FileCheck implementation for AST testing."""
+    """Match textual compiler output against conformance assertions."""
 
     def __init__(
         self,
@@ -36,6 +33,7 @@ class FileChecker:
         self.check_prefix = check_prefix
         self.check_lines = []
         self.input_content = ""
+        self.variables: Dict[str, str] = {}
 
     def load_files(self):
         """Load check patterns and input content."""
@@ -96,6 +94,7 @@ class FileChecker:
             return None
 
         regex_parts = []
+        local_variables = set()
         cursor = 0
 
         while cursor < len(pattern):
@@ -128,20 +127,34 @@ class FileChecker:
 
             variable_body = pattern[variable_start + 2 : variable_end]
             if ":" in variable_body:
-                _, variable_regex = variable_body.split(":", 1)
-                regex_parts.append(f"(?:{variable_regex})")
+                name, variable_regex = variable_body.split(":", 1)
+                if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
+                    raise FileCheckError(f"Invalid variable name: {name}")
+                regex_parts.append(f"(?P<{name}>{variable_regex})")
+                local_variables.add(name)
+            elif variable_body in local_variables:
+                regex_parts.append(f"(?P={variable_body})")
             else:
-                regex_parts.append(re.escape(variable_body))
+                if variable_body not in self.variables:
+                    raise FileCheckError(f"Undefined variable: {variable_body}")
+                regex_parts.append(re.escape(self.variables[variable_body]))
 
             cursor = variable_end + 2
 
         return "".join(regex_parts)
 
-    def match_pattern(self, pattern: str, content: str) -> bool:
+    def match_pattern(self, pattern: str, content: str, bind: bool = True) -> bool:
         """Check if pattern matches in content."""
         regex_pattern = self.build_regex_pattern(pattern)
         if regex_pattern is not None:
-            return bool(re.search(regex_pattern, content, re.MULTILINE))
+            match = re.search(regex_pattern, content, re.MULTILINE)
+            if match is None:
+                return False
+            if bind:
+                self.variables.update(
+                    (name, value) for name, value in match.groupdict().items() if value is not None
+                )
+            return True
 
         # Simple substring match
         if not self.strict_whitespace:
@@ -153,6 +166,7 @@ class FileChecker:
     def check(self) -> bool:
         """Perform the FileCheck operation."""
         self.load_files()
+        self.variables.clear()
 
         if not self.check_lines:
             # No CHECK lines found, consider it a pass
@@ -237,7 +251,7 @@ class FileChecker:
             elif check_type == "CHECK-NOT":
                 # Pattern must NOT be found in remaining content
                 remaining_content = "\n".join(input_lines[current_line:])
-                if self.match_pattern(pattern, remaining_content):
+                if self.match_pattern(pattern, remaining_content, bind=False):
                     raise FileCheckError(
                         f"CHECK-NOT pattern found (should not exist): {pattern}"
                     )
@@ -247,7 +261,7 @@ class FileChecker:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Simple FileCheck implementation for AST tests"
+        description="FileCheck-style matcher for ZOM conformance tests"
     )
     parser.add_argument("check_file", help="File containing CHECK patterns")
     parser.add_argument("--input-file", help="Input file to check against")

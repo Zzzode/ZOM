@@ -47,6 +47,22 @@ endif()
 add_subdirectory(runners/grammar)
 add_subdirectory(runners/ast)
 add_subdirectory(runners/diagnostics)
+add_subdirectory(runners/hir)
+
+add_test(
+  NAME conformance-expectations-hygiene
+  COMMAND "${Python3_EXECUTABLE}"
+          ${CMAKE_SOURCE_DIR}/tests/tools/check-conformance-expectations.py --check
+)
+add_test(
+  NAME conformance-expectations-hygiene-self-test
+  COMMAND "${Python3_EXECUTABLE}"
+          ${CMAKE_SOURCE_DIR}/tests/tools/check-conformance-expectations.py --self-test
+)
+set_tests_properties(
+  conformance-expectations-hygiene conformance-expectations-hygiene-self-test
+  PROPERTIES LABELS "conformance;lit;hygiene;specification" TIMEOUT 60
+)
 
 add_test(
   NAME ownership-determinism
@@ -94,6 +110,12 @@ add_custom_target(check-conformance-diagnostics
   COMMENT "Running diagnostics/FileCheck conformance tests"
 )
 
+add_custom_target(check-conformance-hir
+  COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} --output-on-failure -L "conformance-hir"
+  COMMENT "Running HIR/FileCheck conformance tests"
+)
+
 add_dependencies(check-conformance zomc)
 add_dependencies(check-conformance-ast zomc)
 add_dependencies(check-conformance-diagnostics zomc)
+add_dependencies(check-conformance-hir zomc)

@@ -1,0 +1,33 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/closure_three_scalar_capture_neg_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[LOCAL:h[0-9]+]] statement=[[LOCAL_2:h[0-9]+]] statement=[[LOCAL_3:h[0-9]+]] statement=[[LOCAL_4:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[CALL:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[BINARY:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[CONST_1:h[0-9]+]] value=0101000000000000000101{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_2:h[0-9]+]] value=0101000000000000000102{{$}}
+// CHECK-NEXT: {{^}}literal [[CONST_3:h[0-9]+]] value=0101000000000000000103{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CONST_1]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_2]] [[SLOT_2:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CONST_2]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_3]] [[SLOT_3:l[0-9]+]] type={{[0-9a-f]{42}000103}} initializer=[[CONST_3]]{{$}}
+// CHECK-NEXT: {{^}}local [[LOCAL_4]] [[SLOT_4:l[0-9]+]] type={{[0-9a-f]{42}0002[0-9a-f]+}} initializer=[[ENVIRONMENT:h[0-9]+]]{{$}}
+// CHECK: {{^}}local-ref [[READ:h[0-9]+]] [[SLOT]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ_2:h[0-9]+]] [[SLOT_2]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ_3:h[0-9]+]] [[SLOT_3]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}local-ref [[READ_4:h[0-9]+]] [[SLOT_4]] type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}dereference [[DEREF:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK-NEXT: {{^}}dereference [[DEREF_2:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK-NEXT: {{^}}dereference [[DEREF_3:h[0-9]+]] operand=h{{[0-9]+}} source={{[0-9a-f]{42}000c[0-9a-f]+}} type={{[0-9a-f]{42}0002[0-9a-f]+}}{{$}}
+// CHECK: {{^}}equality [[BINARY_2:h[0-9]+]] left=[[PROJECTION:h[0-9]+]] right=[[PROJECTION_2:h[0-9]+]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}equality [[BINARY]] left=[[BINARY_2]] right=[[PROJECTION_3:h[0-9]+]] type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}tuple-projection [[PROJECTION]] object=[[DEREF]] index=0 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}tuple-projection [[PROJECTION_2]] object=[[DEREF_2]] index=1 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK-NEXT: {{^}}tuple-projection [[PROJECTION_3]] object=[[DEREF_3]] index=2 tuple={{[0-9a-f]{42}0002[0-9a-f]+}} type={{[0-9a-f]{42}000103}}{{$}}
+// CHECK: {{^}}closure-environment [[ENVIRONMENT]] def=[[CALLEE]] type={{[0-9a-f]{42}0002[0-9a-f]+}} capture=[[READ]]/4 capture=[[READ_2]]/4 capture=[[READ_3]]/4{{$}}
+// CHECK: {{^}}closure-call [[CALL]] environment=[[READ_4]] def=[[CALLEE]] result={{[0-9a-f]{42}000103}}{{$}}

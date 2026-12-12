@@ -1,8 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_call_initializer_pos_21.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0062 scope value: a scope body's leading binding may be initialized by a
-// call. The call keeps its own fact, feeds the block's computed trailing value,
-// and the lowering reaches code generation. The compiler exits 0.
-
-// CHECK-NOT: Error

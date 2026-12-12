@@ -1,3 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 12-generics/local_generic_annotation_pos.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-// CHECK-NOT: Error

@@ -1,7 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/closure_parameter_capability_neg_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// A closure parameter can initialize a closure local that shadows an enclosing local.
-
-// CHECK-NOT: Error
-// CHECK-NOT: internal compiler error

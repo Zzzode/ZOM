@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 06-declarations/functions/closure-function-definitions/three_parameter_nested_binary_expression_body_pos_01.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// RFC 0059 positive: a three-parameter one-level nested arithmetic closure (the inner binary sits on the left and lowers to a body temporary combined with the third parameter). The compiler exits 0 and emits no diagnostic.
-
-// CHECK-NOT: Error

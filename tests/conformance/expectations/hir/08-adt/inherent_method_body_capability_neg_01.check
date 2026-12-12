@@ -1,0 +1,13 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/inherent_method_body_capability_neg_01.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}

@@ -13,8 +13,8 @@ them.
 | `regression/` | Reproducers for fixed bugs | CTest |
 | `tools/` | Test support tools such as FileCheck and lit regeneration | Python |
 
-`conformance/corpus` is the only source-file entry point for language
-conformance. Runner-specific oracle data lives under
+`conformance/corpus` contains the language conformance source fixtures.
+Runner-specific oracle data lives under
 `conformance/expectations`, and executable runner glue lives under
 `conformance/runners`.
 
@@ -33,7 +33,13 @@ Current oracles:
 | `check-conformance-grammar` | `conformance-grammar` | ANTLR `ZomLexer.g4` / `ZomParser.g4` ACCEPT/REJECT verdicts |
 | `check-conformance-ast` | `conformance-ast` | Real `zomc compile --dump-ast` output checked with lit/FileCheck |
 | `check-conformance-diagnostics` | `conformance-diagnostics` | Real `zomc compile --check` diagnostics checked with lit/FileCheck |
+| `check-conformance-hir` | `conformance-hir` | Positive HIR and Built MIR artifacts checked with lit/FileCheck |
 | `check-conformance` | `conformance` | Every registered conformance oracle |
+
+When a fixture starts compiling successfully, delete its `diagnostics/`
+expectation and add a `hir/` oracle that positively checks the emitted HIR or
+Built MIR. The HIR layer can also use existing integration packages for
+frontend artifact checks.
 
 Future binder and e2e layers must consume the same corpus and add only their own
 expectation files plus runner implementation.
@@ -53,6 +59,7 @@ ctest --preset default -L unittest --output-on-failure
 ctest --preset default -L conformance --output-on-failure
 ctest --preset default -L conformance-ast --output-on-failure
 ctest --preset default -L conformance-grammar --output-on-failure
+ctest --preset default -L conformance-hir --output-on-failure
 ctest --preset default -L lit --output-on-failure
 ```
 
@@ -63,6 +70,7 @@ cmake --build --preset sanitizer --target check-unit
 cmake --build --preset sanitizer --target check-conformance
 cmake --build --preset sanitizer --target check-conformance-ast
 cmake --build --preset sanitizer --target check-conformance-grammar
+cmake --build --preset sanitizer --target check-conformance-hir
 cmake --build --preset sanitizer --target check-regression
 ```
 
@@ -147,5 +155,7 @@ ANTLR build output is written to the build tree by CTest or to
 
 | Tool | Purpose |
 |---|---|
-| `tools/filecheck.py` | FileCheck-compatible AST/diagnostic pattern matching |
+| `tools/filecheck.py` | FileCheck-compatible AST, diagnostic, and artifact pattern matching |
+| `tools/check-conformance-expectations.py` | Diagnostic and artifact expectation hygiene |
+| `tools/decode-built-mir.py` | Semantic Built MIR rendering for single-source artifact oracles |
 | `tools/regen-lit.py` | Regenerates AST `.check` expectations from current `zomc --dump-ast` output |

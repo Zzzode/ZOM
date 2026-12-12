@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 08-adt/inherent_method_body_capability_neg_01.zom

@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 15-concurrency/scope_nested_neg_23.zom

@@ -1,0 +1,12 @@
+// RUN: %zomc compile --dump-hir %corpus/12-generics/local_generic_annotation_pos.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The generic type of the local is preserved when returning it from the template.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[T:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: local [[LOCAL]] [[SLOT:l[0-9]+]] type=[[T]] initializer=h{{[0-9]+}}
+// CHECK: local-ref [[READ]] [[SLOT]] type=[[T]]{{$}}

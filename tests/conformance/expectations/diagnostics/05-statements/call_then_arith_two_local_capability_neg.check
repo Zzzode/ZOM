@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 05-statements/call_then_arith_two_local_capability_neg.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The call result can initialize a local used by the rest of a two-local body.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

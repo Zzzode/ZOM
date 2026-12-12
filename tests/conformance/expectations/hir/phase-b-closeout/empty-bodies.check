@@ -1,0 +1,86 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin empty_bodies > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/phase-b-closeout/Zom.toml --package phase_b_closeout --bin empty_bodies > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/empty-bodies.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[EMPTY:[0-9a-f]+]] result=[[UNIT:[0-9a-f]+]] body=[[EMPTY_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[UNIT]] body=[[ACK_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[UNIT]] body=[[DROP_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[UNIT]] body=[[INSPECT_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[ENTRY_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[NO_CAPTURE:[0-9a-f]+]] result=[[UNIT]] body=[[NO_CAPTURE_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[LAMBDA:[0-9a-f]+]] result=[[UNIT]] body=[[LAMBDA_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def=[[CAPTURE:[0-9a-f]+]] result=[[UNIT]] body=[[CAPTURE_BODY:h[0-9]+]]
+// CHECK-NEXT: block [[EMPTY_BODY]]{{$}}
+// CHECK-NEXT: block [[ACK_BODY]]{{$}}
+// CHECK-NEXT: block [[DROP_BODY]]{{$}}
+// CHECK-NEXT: block [[INSPECT_BODY]]{{$}}
+// CHECK-NEXT: block [[ENTRY_BODY]] statement=[[EMPTY_CALL:h[0-9]+]] statement=[[PTR_LOCAL:h[0-9]+]] statement=[[PTR_CALL:h[0-9]+]] statement=[[LAMBDA_LOCAL:h[0-9]+]] statement=[[LAMBDA_CALL:h[0-9]+]]
+// CHECK-NEXT: block [[NO_CAPTURE_BODY]]{{$}}
+// CHECK-NEXT: block [[LAMBDA_BODY]]{{$}}
+// CHECK-NEXT: block [[CAPTURE_BODY]]{{$}}
+// CHECK: local [[PTR_LOCAL]] [[PTR:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[PTR_ADDR:h[0-9]+]]
+// CHECK-NEXT: local [[LAMBDA_LOCAL]] [[LAMBDA_PTR:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[LAMBDA_ADDR:h[0-9]+]]
+// CHECK: local-ref [[PTR_REF:h[0-9]+]] [[PTR]] type=
+// CHECK-NEXT: local-ref [[LAMBDA_REF:h[0-9]+]] [[LAMBDA_PTR]] type=
+// CHECK: call [[EMPTY_CALL]] callee=[[EMPTY]] callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=0
+// CHECK: function-address [[PTR_ADDR]] def=[[NO_CAPTURE]] fn-type=
+// CHECK-NEXT: function-address [[LAMBDA_ADDR]] def=[[LAMBDA]] fn-type=
+// CHECK-NEXT: function-value-call [[PTR_CALL]] function=[[PTR_REF]] fn-type={{[0-9a-f]+}} result=[[UNIT]]
+// CHECK-NEXT: function-value-call [[LAMBDA_CALL]] function=[[LAMBDA_REF]] fn-type={{[0-9a-f]+}} result=[[UNIT]]
+// CHECK-NEXT: closure-environment h{{[0-9]+}} def=[[CAPTURE]] type={{[0-9a-f]+}} capture=h{{[0-9]+}}/1
+// CHECK-NEXT: closure-call h{{[0-9]+}} environment=h{{[0-9]+}} def=[[CAPTURE]] result=[[UNIT]]
+
+// The empty bodies complete with Unit, including the methods and destructor.
+// MIR: built-mir functions=8 instances=0
+// MIR-NEXT: function empty -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function empty
+// MIR-NEXT: function acknowledge -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter l{{[0-9]+}}: reference-const
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function acknowledge
+// MIR-NEXT: function deinit -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function deinit
+// MIR-NEXT: function inspect -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter l{{[0-9]+}}: reference-const
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function inspect
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// MIR: call empty () -> l{{[0-9]+}} then [[PTR_BLOCK:bb[0-9]+]]
+// MIR-NEXT: block [[PTR_BLOCK]] statements=3
+// MIR: initialize [[PTR_LOCAL:l[0-9]+]] = function-address closure1 -> function
+// MIR: code-pointer-call copy [[PTR_LOCAL]] () ->
+// MIR: initialize [[LAMBDA_LOCAL:l[0-9]+]] = function-address closure2 -> function
+// MIR: code-pointer-call copy [[LAMBDA_LOCAL]] () ->
+// MIR: initialize [[RESOURCE:l[0-9]+]] = aggregate nominal (i32:41)
+// MIR: borrow shared [[SHARED:l[0-9]+]] = [[RESOURCE]]
+// MIR-NEXT: initialize [[ENV:l[0-9]+]] = closure-environment closure3 tuple (shared copy [[SHARED]])
+// MIR: borrow mutable [[ENV_PTR:l[0-9]+]] = [[ENV]]
+// MIR-NEXT: call closure3 (move [[ENV_PTR]]) ->
+// MIR: call acknowledge (copy l{{[0-9]+}}) ->
+// MIR: call inspect (copy l{{[0-9]+}}) ->
+// MIR: return copy [[RESOURCE]].field{{$}}
+// MIR-NEXT: end function entry
+// MIR-NEXT: function closure1 -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function closure1
+// MIR-NEXT: function closure2 -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function closure2
+// MIR-NEXT: function closure3 -> unit bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter l{{[0-9]+}}: reference-mutable
+// MIR-NEXT: block bb{{[0-9]+}} statements=0
+// MIR-NEXT: return unit{{$}}
+// MIR-NEXT: end function closure3

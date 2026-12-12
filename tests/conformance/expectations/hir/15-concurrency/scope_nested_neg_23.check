@@ -1,0 +1,19 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_nested_neg_23.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The inner scope initializes a local in the outer scope, whose value is returned through the outer binding.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[INNER_EXPR:h[0-9]+]] statement=[[SEED:h[0-9]+]] value=[[SEED_READ:h[0-9]+]]
+// CHECK-NEXT: scope-expression [[OUTER_EXPR:h[0-9]+]] statement=[[INNER:h[0-9]+]] value=[[INNER_READ:h[0-9]+]]
+// CHECK: return [[RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: literal [[ONE:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: local [[SEED]] [[SEED_SLOT:l[0-9]+]] type=[[I64]] initializer=[[ONE]]{{$}}
+// CHECK-NEXT: local [[INNER]] [[INNER_SLOT:l[0-9]+]] type=[[I64]] initializer=[[INNER_EXPR]]{{$}}
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I64]] initializer=[[OUTER_EXPR]]{{$}}
+// CHECK: local-ref [[SEED_READ]] [[SEED_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[INNER_READ]] [[INNER_SLOT]] type=[[I64]]{{$}}
+// CHECK-NEXT: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I64]]{{$}}

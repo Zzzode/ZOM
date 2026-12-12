@@ -1,0 +1,18 @@
+// RUN: %zomc compile --dump-hir %corpus/15-concurrency/scope_value_unsupported_neg_19.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The first scope local initializes the second, which supplies the scope's value.
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-expression [[SCOPE:h[0-9]+]] statement=[[FIRST:h[0-9]+]] statement=[[SECOND:h[0-9]+]] value=[[SECOND_READ:h[0-9]+]]
+// CHECK: return [[RETURN]] value=[[OUTER_READ:h[0-9]+]]{{$}}
+// CHECK: literal [[INIT:h[0-9]+]] value={{[0-9a-f]+}}
+// CHECK: local [[FIRST]] [[FIRST_SLOT:l[0-9]+]] type=[[I32]] initializer=[[INIT]]{{$}}
+// CHECK-NEXT: local [[SECOND]] [[SECOND_SLOT:l[0-9]+]] type=[[I32]] initializer=[[FIRST_READ:h[0-9]+]]
+// CHECK-NEXT: local [[OUTER]] [[OUTER_SLOT:l[0-9]+]] type=[[I32]] initializer=[[SCOPE]]{{$}}
+// CHECK: local-ref [[FIRST_READ]] [[FIRST_SLOT]] type=[[I32]]{{$}}
+// CHECK-NEXT: local-ref [[SECOND_READ]] [[SECOND_SLOT]] type=[[I32]]{{$}}
+// CHECK-NEXT: local-ref [[OUTER_READ]] [[OUTER_SLOT]] type=[[I32]]{{$}}

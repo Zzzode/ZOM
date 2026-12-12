@@ -1,6 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 12-generics/generic_body_inferred_condition_cap_neg_33.zom > %t 2>&1
-// RUN: %FileCheck %s --input-file %t
-
-// The inferred bool instance supplies the condition for an empty branch.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [

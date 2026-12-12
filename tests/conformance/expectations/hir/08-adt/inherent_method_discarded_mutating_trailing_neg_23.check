@@ -1,0 +1,51 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 08-adt/inherent_method_discarded_mutating_trailing_neg_23.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 08-adt/inherent_method_discarded_mutating_trailing_neg_23.zom > "%t.mir" 2>&1
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/08-adt/inherent_method_discarded_mutating_trailing_neg_23.zom > "%t.mir-text"
+// RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: Error [
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000110}} body=[[BODY1:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY3:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY1]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: {{^}}block [[BODY2]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}block [[BODY3]] statement=[[LOCAL:h[0-9]+]] statement=h{{[0-9]+}} statement=[[RETURN_2:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: {{^}}return [[RETURN_2]] value=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}aggregate [[AGGREGATE:h[0-9]+]] field={{[0-9a-f]+}} value=[[ZERO:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[ZERO]] value=01010000000000000000{{$}}
+// CHECK-NEXT: {{^}}literal h{{[0-9]+}} value=0101000000000000000101{{$}}
+// CHECK: {{^}}local [[LOCAL]] l{{[0-9]+}} type={{[0-9a-f]{42}0008[0-9a-f]+}} initializer=[[AGGREGATE]]{{$}}
+// CHECK: {{^}}local-ref h{{[0-9]+}} [[SLOT:l[0-9]+]] type={{[0-9a-f]{42}0008[0-9a-f]+}}{{$}}
+// CHECK-NEXT: {{^}}local-ref h{{[0-9]+}} [[SLOT]] type={{[0-9a-f]{42}0008[0-9a-f]+}}{{$}}
+
+// MIR: === module 0 revision {{[0-9a-f]+}} functions 3 ===
+// MIR: --- function 0 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 1 bytes {{[1-9][0-9]*}} ---
+// MIR: --- function 2 bytes {{[1-9][0-9]*}} ---
+
+// BODY: function set -> unit bytes={{[1-9][0-9]*}}
+// BODY: parameter [[SELF:l[0-9]+]]: reference-mutable
+// BODY: parameter [[INPUT:l[0-9]+]]: i32
+// BODY: overwrite [[SELF]].deref.field = use copy [[INPUT]]
+// BODY: return unit{{$}}
+// BODY: function get -> i32 bytes={{[1-9][0-9]*}}
+// BODY: parameter [[GET_SELF:l[0-9]+]]: reference-mutable
+// BODY: return copy [[GET_SELF]].deref.field{{$}}
+// BODY: function entry -> i32 bytes={{[1-9][0-9]*}}
+// BODY: local [[CELL:l[0-9]+]]: nominal
+// BODY: temporary [[UNIT:l[0-9]+]]: unit
+// BODY: temporary [[SET_BORROW:l[0-9]+]]: reference-mutable
+// BODY: temporary [[RESULT:l[0-9]+]]: i32
+// BODY: temporary [[GET_BORROW:l[0-9]+]]: reference-mutable
+// BODY: borrow mutable [[SET_BORROW]] = [[CELL]]
+// BODY: call set (move [[SET_BORROW]], i32:1) -> [[UNIT]] then [[GET:bb[0-9]+]] [activate [[SET_BORROW]]]
+// BODY: block [[GET]] statements=3
+// BODY: borrow mutable [[GET_BORROW]] = [[CELL]]
+// BODY: call get (move [[GET_BORROW]]) -> [[RESULT]] then [[EXIT:bb[0-9]+]] [activate [[GET_BORROW]]]
+// BODY: block [[EXIT]] statements=0
+// BODY: return copy [[RESULT]]{{$}}

@@ -1,1 +1,0 @@
-// RUN: cd %corpus && %zomc compile --check 04-expressions/direct_call_local_argument_capability_neg_65.zom
