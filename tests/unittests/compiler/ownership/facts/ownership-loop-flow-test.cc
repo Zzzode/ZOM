@@ -13,8 +13,6 @@
 // limitations under the License.
 
 #include "compiler/driver/session/compiler-session.h"
-#include "compiler/identity/source/source-snapshot.h"
-#include "compiler/interface/borrow-evidence.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/flow.h"
@@ -22,10 +20,8 @@
 #include "compiler/ownership/facts/inputs.h"
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
-#include "compiler/package/manifest-parser.h"
-#include "compiler/package/source-record.h"
-#include "compiler/target/target-registry.h"
-#include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/mir/built-mir-test-access.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/ztest/test.h"
@@ -36,8 +32,6 @@ namespace {
 namespace mir = zomlang::compiler::mir;
 namespace identity = zomlang::compiler::identity;
 namespace checker = zomlang::compiler::checker;
-namespace driver = zomlang::compiler::driver;
-namespace package = ::zomlang::compiler::package;
 namespace facts = zomlang::compiler::ownership::facts;
 
 // ---------------------------------------------------------------------------
@@ -101,7 +95,7 @@ ZC_TEST("Flow subset admits a simple SwitchInt loop with an exit") {
 }
 
 ZC_TEST("Flow subset admits a SwitchInt self-loop") {
-  // A node always dominates itself, so a self-loop is a reducible back edge.
+  // The cycle targets the entry block itself.
   zc::Vector<mir::MirSwitchIntArm> arms;
   arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(1)});
   zc::Vector<mir::MirBasicBlock> blocks;
@@ -151,14 +145,13 @@ ZC_TEST("Flow subset admits a loop whose header is a diamond join") {
 }
 
 // ---------------------------------------------------------------------------
-// Irreducible control flow is still rejected
+// Irreducible control flow is admitted
 // ---------------------------------------------------------------------------
 
-ZC_TEST("Flow subset rejects an irreducible loop with two entries") {
+ZC_TEST("Flow subset admits an irreducible loop with two entries") {
   // bb1 switches to bb2 (arm) or bb3 (default); bb2 -> bb3; bb3 switches to
   // bb2 (back to the loop) or bb4 (exit); bb4 returns. The loop {bb2, bb3}
-  // has two entry blocks (both reachable directly from bb1), so the
-  // retreating edge bb3 -> bb2 does not dominate and the CFG is irreducible.
+  // has two entry blocks, both reachable directly from bb1.
   zc::Vector<mir::MirSwitchIntArm> entryArms;
   entryArms.add(
       mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(2)});
@@ -171,14 +164,12 @@ ZC_TEST("Flow subset rejects an irreducible loop with two entries") {
   blocks.add(makeBlock(blockId(3), switchIntTerminator(zc::mv(loopArms), blockId(4))));
   blocks.add(makeBlock(blockId(4), returnTerminator()));
   auto function = makeFunction(zc::mv(blocks));
-  ZC_EXPECT(!facts::isAdmittedFlowSubset(function));
+  ZC_EXPECT(facts::isAdmittedFlowSubset(function));
 }
 
-ZC_TEST("Flow subset rejects an irreducible loop entered from a branch body") {
+ZC_TEST("Flow subset admits an irreducible loop entered from a branch body") {
   // bb1 -> bb2; bb2 switches to bb3 (arm) or bb4 (default); bb3 -> bb4;
-  // bb4 -> bb3. The DFS reaches bb4 before bb3 on the arm path, so bb4 -> bb3
-  // is the retreating edge; bb4 does not dominate bb3 (bb3 is reachable from
-  // bb2 without bb4), so the CFG is irreducible.
+  // bb4 -> bb3. The cycle can enter from either successor of bb2.
   zc::Vector<mir::MirSwitchIntArm> arms;
   arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(3)});
   zc::Vector<mir::MirBasicBlock> blocks;
@@ -187,7 +178,7 @@ ZC_TEST("Flow subset rejects an irreducible loop entered from a branch body") {
   blocks.add(makeBlock(blockId(3), gotoTerminator(blockId(4))));
   blocks.add(makeBlock(blockId(4), gotoTerminator(blockId(3))));
   auto function = makeFunction(zc::mv(blocks));
-  ZC_EXPECT(!facts::isAdmittedFlowSubset(function));
+  ZC_EXPECT(facts::isAdmittedFlowSubset(function));
 }
 
 // ---------------------------------------------------------------------------
@@ -221,237 +212,8 @@ ZC_TEST("Flow subset rejects a loop exit dangling to a nonexistent block") {
 }
 
 // ---------------------------------------------------------------------------
-// Session pipeline fixture (for the builder/verifier regression on the most
-// complex producible CFG shape). The empty-body admitted `while(param){}` loop
-// now lowers end-to-end to a reducible four-block CFG (see hir-module-test.cc
-// "HIR pipeline lowers an admitted while loop"); what the frontend still cannot
-// produce end-to-end is a loop whose body mutates locals, so loop dataflow-fold
-// coverage below drives the builder/verifier seams on hand-built MIR. The gate
-// tests above are the enforcement point for loop admission and irreducible
-// rejection. The conditional-return diamond below exercises the same DFS
-// fan-out path through the session pipeline.
+// Source-backed ownership pipeline.
 // ---------------------------------------------------------------------------
-
-template <typename Scalar>
-Scalar scalar(zc::StringPtr text) {
-  auto result = Scalar::fromCanonical(text);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture scalar");
-}
-
-identity::SortedFeatureSet emptyFeatures() {
-  zc::Vector<identity::FeatureName> values;
-  auto result = identity::SortedFeatureSet::from(zc::mv(values));
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture feature set");
-}
-
-identity::CanonicalPackageSource packageSource() {
-  zc::Vector<identity::CanonicalPathSegment> segments;
-  return identity::CanonicalPackageSource::localPath(
-      identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(segments)));
-}
-
-identity::PackageBaseKey packageBase() {
-  return identity::PackageBaseKey::from(packageSource(), scalar<identity::PackageName>("app"_zc),
-                                        scalar<identity::ResolvedVersion>("1.0.0"_zc));
-}
-
-identity::PackageKey packageKey() {
-  return identity::PackageKey::from(packageSource(), scalar<identity::PackageName>("app"_zc),
-                                    scalar<identity::ResolvedVersion>("1.0.0"_zc), emptyFeatures());
-}
-
-identity::CanonicalRelativePath mainPath() {
-  zc::Vector<identity::CanonicalPathSegment> segments;
-  segments.add(scalar<identity::CanonicalPathSegment>("src"_zc));
-  segments.add(scalar<identity::CanonicalPathSegment>("main.zom"_zc));
-  return identity::CanonicalRelativePath::from(zc::mv(segments));
-}
-
-identity::CanonicalTargetSpecificationKey targetProjection() {
-  zc::Vector<identity::TargetFeatureName> features;
-  auto sorted = identity::SortedTargetFeatureSet::from(zc::mv(features));
-  ZC_REQUIRE(sorted != zc::none);
-  ZC_IF_SOME(values, sorted) {
-    auto result = identity::CanonicalTargetSpecificationKey::from(
-        scalar<identity::TargetComponentName>("x86_64"_zc),
-        scalar<identity::TargetComponentName>("zom"_zc),
-        scalar<identity::TargetComponentName>("none"_zc),
-        scalar<identity::TargetComponentName>("unknown"_zc),
-        scalar<identity::TargetComponentName>("zom"_zc), 64, identity::Endianness::Little,
-        zc::mv(values));
-    ZC_IF_SOME(value, result) { return zc::mv(value); }
-  }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture target projection");
-}
-
-target::RegisteredTargetProfileName targetProfileName() {
-  auto result = target::RegisteredTargetProfileName::from("host"_zc);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture target profile name");
-}
-
-target::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = target::CanonicalTargetSpec::from(
-      "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
-  ZC_REQUIRE(targetSpec != zc::none);
-  zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<target::CanonicalTargetSpec> specifications;
-  ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = target::RegisteredTargetProfileRecord::from(
-      targetProfileName(), targetProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
-  ZC_REQUIRE(profile != zc::none);
-  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
-  ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = target::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
-  ZC_IF_SOME(value, registry) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture target registry");
-}
-
-target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
-  auto service = registry.packageTargetService();
-  ZC_REQUIRE(service != zc::none);
-  ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
-    ZC_IF_SOME(value, result) { return zc::mv(value); }
-  }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture target selection");
-}
-
-target::VerifiedTargetSelection verifiedTargetSelection(
-    const target::TargetRegistrySnapshot& registry) {
-  auto result = registry.verify(targetSelection(registry));
-  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
-  return zc::mv(result.get<target::VerifiedTargetSelection>());
-}
-
-package::VerifiedPackageCompilationRequest compilationRequest(
-    const target::TargetRegistrySnapshot& registry) {
-  zc::Vector<package::VerifiedCompilationRoot> roots;
-  roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
-                                                   scalar<identity::TargetName>("app"_zc), 2026,
-                                                   false, mainPath()));
-  auto result = package::VerifiedPackageCompilationRequest::from(
-      zc::mv(roots), targetSelection(registry), targetSelection(registry),
-      package::SelectedLanguageOptions{}, package::PackageLockMode::PreferLocked);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid loop-flow fixture compilation request");
-}
-
-class MemoryFreshDirectory final : public package::FreshSourceDirectory {
-public:
-  MemoryFreshDirectory() : rootValue(zc::newInMemoryDirectory(zc::nullClock())) {}
-  ~MemoryFreshDirectory() noexcept override = default;
-  const zc::Directory& root() const override { return *rootValue; }
-  zc::Maybe<package::MaterializationIssue> finish() override { return zc::none; }
-
-private:
-  zc::Own<zc::Directory> rootValue;
-};
-
-class MemoryFreshDirectoryFactory final : public package::FreshSourceDirectoryFactory {
-public:
-  package::FreshSourceDirectoryResult create() override {
-    zc::Own<package::FreshSourceDirectory> result = zc::heap<MemoryFreshDirectory>();
-    return zc::mv(result);
-  }
-};
-
-package::DigestVerifiedSourceSnapshot sourceSnapshot(zc::StringPtr sourceText) {
-  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
-  sourceDirectory
-      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
-                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
-      ->writeAll(sourceText);
-  MemoryFreshDirectoryFactory factory;
-  package::SourceDirectoryMaterializer materializer;
-  auto result = materializer.materialize(*sourceDirectory, factory);
-  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
-  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
-}
-
-package::ResolutionOutput resolution(zc::MemoryResource& resource, zc::StringPtr sourceText) {
-  package::ManifestParser parser;
-  zc::Vector<identity::CanonicalRelativePath> files;
-  auto inventory = package::PackageSourceInventory::from(zc::mv(files));
-  ZC_REQUIRE(inventory != zc::none);
-  package::NormalizedManifest normalized = [&]() {
-    ZC_IF_SOME(sourceInventory, inventory) {
-      zc::Vector<identity::CanonicalPathSegment> documentSegments;
-      documentSegments.add(scalar<identity::CanonicalPathSegment>("Zom.toml"_zc));
-      auto parsed = parser.parseWorkspaceManifest(
-          identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(documentSegments)),
-          "[package]\nname = \"app\"\nversion = \"1.0.0\"\nedition = \"2026\"\n"_zc,
-          sourceInventory);
-      ZC_REQUIRE(parsed.is<package::NormalizedManifest>());
-      return zc::mv(parsed.get<package::NormalizedManifest>());
-    }
-    ZC_UNREACHABLE
-  }();
-  auto record = package::LocalPackageRecord::from(packageBase(), zc::mv(normalized),
-                                                  sourceSnapshot(sourceText));
-  ZC_REQUIRE(record != zc::none);
-  zc::Vector<package::ResolverRelease> releases;
-  ZC_IF_SOME(value, record) { releases.add(package::ResolverRelease::fromLocal(value)); }
-  zc::Vector<package::ResolverRoot> roots;
-  roots.add(package::ResolverRoot::from(packageBase(), emptyFeatures(), false, false));
-  auto result = package::PackageResolver::resolve(resource, roots, releases);
-  ZC_REQUIRE(result.is<package::ResolutionOutput>());
-  return zc::mv(result.get<package::ResolutionOutput>());
-}
-
-zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(zc::StringPtr sourceText) {
-  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
-  snapshots.add(
-      package::ResolvedPackageSourceSnapshot::from(packageBase(), sourceSnapshot(sourceText)));
-  return snapshots;
-}
-
-/// Fixture that runs the full session pipeline and requires success.
-class LoopPipelineFixture final {
-public:
-  explicit LoopPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
-    auto registry = targetRegistry();
-    auto input = driver::VerifiedPackageSessionInput::from(
-        compilationRequest(registry), verifiedTargetSelection(registry),
-        verifiedTargetSelection(registry),
-        resolution(session.getPackageResolutionMemoryResource(), sourceText),
-        resolvedSnapshots(sourceText));
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
-    const auto roots = session.getFinalizedCompilationRoots();
-    ZC_REQUIRE(roots.size() == 1);
-    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-    ZC_REQUIRE(session.parseSources());
-    ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(session.checkSources());
-    ZC_REQUIRE(!session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  }
-
-  const mir::VerifiedBuiltMir& builtMir() const {
-    return session.getOwnershipCheckedMirModules()[0].builtMir();
-  }
-
-  const VerifiedOwnershipEventOverlay& overlay() const {
-    return session.getOwnershipCheckedMirModules()[0].eventOverlay();
-  }
-
-  const facts::VerifiedOwnershipInputs& inputs() const {
-    return session.getOwnershipCheckedMirModules()[0].facts();
-  }
-
-private:
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session;
-};
 
 /// Returns true when the flow graph carries the CFG edge point (from, ordinal, to).
 bool flowHasEdgePoint(const facts::FlowFunction& flow, mir::MirBlockId from, uint32_t ordinal,
@@ -472,7 +234,7 @@ bool flowHasEdgePoint(const facts::FlowFunction& flow, mir::MirBlockId from, uin
 // with loop back-edge handling.
 
 ZC_TEST("Flow builder derives the edge points of a conditional write diamond") {
-  LoopPipelineFixture fixture(R"zom(
+  mir::MirPipelineFixture fixture(R"zom(
 fn choose(cond: bool) -> i32 {
   mut result: i32;
   if (cond) { result = 1; } else { result = 2; }
@@ -480,7 +242,7 @@ fn choose(cond: bool) -> i32 {
 }
 )zom"_zc);
   const auto& builtMir = fixture.builtMir();
-  const auto& overlay = fixture.overlay();
+  const auto& overlay = fixture.sessionRef().getOwnershipCheckedMirModules()[0].eventOverlay();
   ZC_REQUIRE(builtMir.functions().size() == 1);
 
   auto candidateResult = facts::FlowBuilder::build(builtMir, overlay);
@@ -506,18 +268,15 @@ fn choose(cond: bool) -> i32 {
   ZC_EXPECT(flowHasEdgePoint(flow, whenFalse, 0, join));
 }
 
-// The region-membership worklist fixpoint must converge on the conditional
-// diamond exactly as the former topological pass did. The condition parameter
-// seeds an Input region that propagates through both branches, so the
-// converged inventory is non-empty; the assertion is that the fixpoint
-// terminates on a multi-block SwitchInt function and yields memberships.
+// The condition parameter seeds an Input region at every point in the diamond.
 
 ZC_TEST("Region membership fixpoint converges on a conditional diamond") {
-  LoopPipelineFixture fixture(
+  mir::MirPipelineFixture fixture(
       "fn choose(cond: bool) -> i32 { if (cond) { return 1; } else { return 2; } }"_zc);
 
+  const auto& module = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
   auto candidateResult = facts::RegionMembershipBuilder::build(
-      fixture.inputs().flow(), fixture.inputs().loans(), fixture.builtMir(), fixture.overlay());
+      module.facts().flow(), module.facts().loans(), fixture.builtMir(), module.eventOverlay());
   ZC_REQUIRE(candidateResult.isVerified());
   auto candidate = zc::mv(candidateResult).takeVerified();
   ZC_EXPECT(candidate.memberships().size() != 0);
@@ -526,20 +285,8 @@ ZC_TEST("Region membership fixpoint converges on a conditional diamond") {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Initialization fixpoint over reducible loops (hand-built MIR + facts, no
-// session).
+// Initialization fixpoint over hand-built CFGs.
 // ---------------------------------------------------------------------------
-//
-// These drive the InitializationBuilder::deriveFunctionForTesting seam
-// directly. The empty-body admitted `while(param){}` loop lowers end-to-end
-// today, but the frontend cannot yet produce a loop whose body mutates locals,
-// so a VerifiedBuiltMir carrying a back edge over an evolving initialization
-// state is not producible through the pipeline; the monotone worklist fixpoint
-// that converges initialization state on reducible loops is therefore exercised
-// on hand-built functions, flow graphs, and move paths. The former single
-// topological pass fail-closed on any back edge (its reachable-order helper
-// returned none), even though the flow subset admits reducible loops. The scope
-// here is the per-function InitializationFunction fact inventory only.
 
 namespace {
 
@@ -622,11 +369,7 @@ zc::Maybe<facts::InitializationState> stateAt(const facts::InitializationFunctio
 
 }  // namespace
 
-// A parameter is live and initialized on entry and never mutated, so it stays
-// initialized around a reducible while-style loop. The point of the case is
-// that deriveFunction now RETURNS a value on a CFG with a back edge (bb3 -> bb2)
-// where the former topological pass fail-closed, and that the converged exit
-// fact for the parameter is fully initialized.
+// An untouched parameter remains initialized around the loop.
 ZC_TEST("Initialization fixpoint converges on a reducible SwitchInt loop") {
   const auto owner = tests::testDefinition(0);
   // bb1 -> bb2 (header); bb2 switches to bb3 (body) or bb4 (exit); bb3 -> bb2.
@@ -665,9 +408,7 @@ ZC_TEST("Initialization fixpoint converges on a reducible SwitchInt loop") {
 
 // A local declared live in the preheader and initialized only on one arm of an
 // acyclic SwitchInt diamond is fully initialized at the assigning block's exit
-// but only maybe-initialized at the join. The two-phase emission reproduces the
-// classic forward-dataflow result exactly on an acyclic function, so this pins
-// the per-block transfer against regressions from the fixpoint restructuring.
+// but only maybe-initialized at the join.
 ZC_TEST("Initialization emission is exact on an acyclic diamond") {
   const auto owner = tests::testDefinition(0);
   // bb1 switches to bb2 (init arm) or bb3 (bare arm); both Goto bb4; bb4 returns.
@@ -720,9 +461,8 @@ ZC_TEST("Initialization emission is exact on an acyclic diamond") {
 }
 
 // A local initialized in the preheader but deinitialized inside the loop body
-// is only maybe-initialized at the loop exit: the fixpoint must fold the body's
-// back edge into the header, weakening must-initialized. A single topological
-// pass could not reach this fact because it rejected the back edge outright.
+// is only maybe-initialized at the loop exit. The body's back edge weakens
+// must-initialized at the header.
 ZC_TEST("Initialization fixpoint reports maybe-initialized after a loop body deinitialize") {
   const auto owner = tests::testDefinition(0);
   // bb1 (preheader): StorageLive; Assign init; -> bb2. bb2 (header): switch to
@@ -765,6 +505,252 @@ ZC_TEST("Initialization fixpoint reports maybe-initialized after a loop body dei
       ZC_EXPECT(!state.mustBeInitialized);
     }
   }
+}
+
+ZC_TEST("Initialization joins a back edge into entry without changing the entry seed") {
+  const auto owner = tests::testDefinition(0);
+  zc::Vector<mir::MirSwitchIntArm> arms;
+  arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true), blockId(2)});
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(makeBlock(blockId(1), switchIntTerminator(zc::mv(arms), blockId(3))));
+  zc::Vector<mir::MirStatement> body;
+  body.add(deinitialize(1));
+  blocks.add(makeStmtBlock(blockId(2), zc::mv(body), gotoTerminator(blockId(1))));
+  blocks.add(makeBlock(blockId(3), returnTerminator()));
+
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(makeLocal(1, mir::MirLocalKind::Parameter));
+  auto function = makeFunctionWithLocals(owner, zc::mv(locals), zc::mv(blocks));
+  constexpr uint32_t pathLocals[] = {1};
+  auto paths = makeMovePaths(owner, zc::arrayPtr(pathLocals));
+  constexpr CfgEdge edges[] = {{1, 0, 2}, {1, 1, 3}, {2, 0, 1}};
+  auto flow = makeFlow(owner, zc::arrayPtr(edges));
+
+  auto derived = facts::InitializationBuilder::deriveFunctionForTesting(function, flow, paths);
+  const auto& result = ZC_REQUIRE_NONNULL(derived);
+  const auto seed = stateAt(result, MirPoint::entry(), 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(seed) == facts::InitializationState::initialized());
+  const auto header = stateAt(result, MirPoint::beforeTerminator(blockId(1)), 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(header) == (facts::InitializationState{true, true, false}));
+  const auto exit = stateAt(result, MirPoint::exit(blockId(3), MirExitKind::Return), 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(exit) == (facts::InitializationState{true, true, false}));
+}
+
+namespace {
+
+enum class LoopShape { Irreducible, Nested };
+
+mir::MirPlace parameterPlace(const mir::MirLocalDeclaration& parameter) {
+  return mir::MirPlace(parameter.id, parameter.type, {}, parameter.type);
+}
+
+mir::MirPlace dereferenced(const mir::MirPlace& reference, identity::SemanticTypeId referent) {
+  zc::Vector<mir::MirProjection> projections;
+  projections.add(mir::MirProjection::dereference(reference.resultType(), referent));
+  return mir::MirPlace(reference.local(), reference.rootType(), zc::mv(projections), referent);
+}
+
+void replaceWithLoop(mir::MirFunction& function, LoopShape shape) {
+  ZC_REQUIRE(function.locals.size() == 3);
+  const auto scope = function.blocks[0].sourceScope;
+  const auto span = function.sourceSpan;
+  const auto flag = parameterPlace(function.locals[0]);
+  const auto input = parameterPlace(function.locals[1]);
+  const auto counter = parameterPlace(function.locals[2]);
+  const auto carrierId = ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(4));
+  function.locals.add(mir::MirLocalDeclaration{carrierId, mir::MirLocalKind::Temporary,
+                                               input.resultType(), scope, span});
+  const auto loan = parameterPlace(function.locals.back());
+  const auto branch = [&](uint32_t whenTrue, uint32_t whenFalse) {
+    zc::Vector<mir::MirSwitchIntArm> arms;
+    arms.add(mir::MirSwitchIntArm{checker::checked::CanonicalConstValue::boolean(true),
+                                  blockId(whenTrue)});
+    return mir::MirTerminator::switchInt(mir::MirOperand::copy(flag.clone()), zc::mv(arms),
+                                         blockId(whenFalse), span);
+  };
+  const auto jump = [&](uint32_t target) {
+    return mir::MirTerminator::gotoTarget(blockId(target), span);
+  };
+  const auto returnLoanReferent = [&]() {
+    return mir::MirTerminator::returnValue(
+        mir::MirOperand::copy(dereferenced(loan, function.resultType)), span);
+  };
+
+  zc::Vector<mir::MirStatement> issue;
+  issue.add(mir::MirStatement::storageLive(carrierId, span));
+  issue.add(mir::MirStatement::borrowCreation(loan.clone(), mir::MirBorrowKind::Shared,
+                                              dereferenced(input, function.resultType), span));
+  zc::Vector<mir::MirStatement> loseCounter;
+  loseCounter.add(mir::MirStatement::deinitialize(counter.clone(), span));
+
+  function.blocks.clear();
+  const auto append = [&](uint32_t id, zc::Vector<mir::MirStatement>&& statements,
+                          mir::MirTerminator&& terminator) {
+    function.blocks.add(
+        mir::MirBasicBlock{blockId(id), scope, zc::mv(statements), zc::mv(terminator)});
+  };
+  if (shape == LoopShape::Irreducible) {
+    // Both blocks in the cycle {2, 3} are successors of the entry.
+    append(1, zc::mv(issue), branch(2, 3));
+    append(2, zc::mv(loseCounter), jump(3));
+    append(3, {}, branch(2, 4));
+    append(4, {}, returnLoanReferent());
+  } else {
+    // The outer cycle {2, 3, 4} contains a self-loop at block 3.
+    append(1, zc::mv(issue), jump(2));
+    append(2, {}, branch(3, 5));
+    append(3, {}, branch(3, 4));
+    append(4, zc::mv(loseCounter), jump(2));
+    append(5, {}, returnLoanReferent());
+  }
+}
+
+template <typename T>
+const T& requireVerified(const ir::IrOperationResult<T>& result) {
+  ZC_REQUIRE(result.isVerified());
+  return result.verifiedValue();
+}
+
+bool liveAt(const facts::VerifiedRegionMemberships& memberships, const facts::RegionKey& region,
+            const facts::Point& point) {
+  for (const auto& membership : memberships.memberships()) {
+    if (membership.region == region && membership.point == point) return true;
+  }
+  return false;
+}
+
+void verifyLoopFixpoints(const mir::MirPipelineFixture& seed, LoopShape shape,
+                         zc::ArrayPtr<const CfgEdge> expectedEdges) {
+  auto handoff = seed.sessionRef().getOwnershipEventOverlayInput(seed.builtMir().module());
+  auto& source = ZC_REQUIRE_NONNULL(handoff);
+  const mir::BuiltMirInput input{source.hir, source.body, {}};
+  auto built = mir::BuiltMirBuilder::build(input);
+  ZC_REQUIRE(built.isVerified());
+  auto candidate = zc::mv(built).takeVerified();
+  auto& functions = mir::BuiltMirTestAccess::functions(candidate);
+  ZC_REQUIRE(functions.size() == 1);
+  auto& function = functions[0];
+  replaceWithLoop(function, shape);
+  ZC_REQUIRE(facts::isAdmittedFlowSubset(function));
+
+  auto record = seed.builtMir().encodeFunctionRecord(function, source.body.semanticTypes);
+  zc::Vector<zc::Array<uint8_t>> records;
+  records.add(zc::mv(ZC_REQUIRE_NONNULL(record)));
+  auto module = source.body.identities.module(source.hir.module());
+  auto expanded = ZC_REQUIRE_NONNULL(module).key().encode();
+  auto revision = mir::MirRevisionCodec::computeBuilt(
+      source.hir.contextFingerprint(), expanded.asPtr(), source.hir.checkedFactsRevision(),
+      source.hir.dispatchFactsRevision(), source.hir.borrowEvidenceRevision(), records.asPtr());
+  mir::BuiltMirTestAccess::setRevision(candidate, ZC_REQUIRE_NONNULL(revision));
+  auto builtResult = mir::BuiltMirVerifier::verify(zc::mv(candidate), input);
+  const auto& verifiedMir = requireVerified(builtResult);
+
+  EventOverlayInput overlayInput{source.admitted, source.checked, source.hir, verifiedMir,
+                                 zc::mv(source.body)};
+  auto projected = EventOverlayBuilder::build(overlayInput);
+  ZC_REQUIRE(projected.isVerified());
+  auto overlayResult = EventOverlayVerifier::verify(zc::mv(projected).takeVerified(), overlayInput);
+  const auto& overlay = requireVerified(overlayResult);
+  auto pathsResult = facts::MovePathBuilder::build(verifiedMir, overlay);
+  const auto& paths = requireVerified(pathsResult);
+  auto loansResult = facts::LoanBuilder::build(paths, verifiedMir, overlay);
+  const auto& loans = requireVerified(loansResult);
+  auto referencesResult =
+      facts::ReferenceDefinitionBuilder::build(paths, loans, verifiedMir, overlay);
+  const auto& references = requireVerified(referencesResult);
+  ZC_REQUIRE(loans.loans().size() == 1);
+
+  const auto& verifiedFunction = verifiedMir.functions()[0];
+  const auto loanRegion = facts::RegionKey::loanRegion(LoanKey{loans.loans()[0].issue});
+  const auto inputRegion =
+      facts::RegionKey::inputRegion(verifiedFunction.owner, facts::BorrowInputKey::parameter(1));
+  const auto exit = MirPoint::exit(verifiedFunction.blocks.back().id, MirExitKind::Return);
+  const auto firstFlow = facts::FlowBuilder::build(verifiedMir, overlay);
+  const auto firstInit =
+      facts::InitializationBuilder::build(verifiedMir, overlay, requireVerified(firstFlow), paths);
+  const auto firstMembership = facts::RegionMembershipBuilder::build(requireVerified(firstFlow),
+                                                                     loans, verifiedMir, overlay);
+  const auto firstOutlives =
+      facts::RegionOutlivesBuilder::build(requireVerified(firstMembership), verifiedMir, overlay);
+
+  const auto flowResult = facts::FlowBuilder::build(verifiedMir, overlay);
+  const auto& flow = requireVerified(flowResult);
+  ZC_REQUIRE(flow.functions().size() == 1);
+  const auto& graph = flow.functions()[0];
+  const auto& firstGraph = requireVerified(firstFlow).functions()[0];
+  ZC_EXPECT(graph.points == firstGraph.points);
+  ZC_REQUIRE(graph.edges.size() == firstGraph.edges.size());
+  for (size_t index = 0; index < graph.edges.size(); ++index) {
+    ZC_EXPECT(graph.edges[index].from == firstGraph.edges[index].from);
+    ZC_EXPECT(graph.edges[index].to == firstGraph.edges[index].to);
+  }
+
+  const auto initialized = facts::InitializationBuilder::build(verifiedMir, overlay, flow, paths);
+  const auto& init = requireVerified(initialized).functions()[0];
+  const auto& firstInitialization = requireVerified(firstInit).functions()[0];
+  ZC_REQUIRE(init.facts.size() == firstInitialization.facts.size());
+  for (size_t index = 0; index < init.facts.size(); ++index) {
+    const auto& left = init.facts[index];
+    const auto& right = firstInitialization.facts[index];
+    ZC_EXPECT(left.point == right.point);
+    ZC_EXPECT(left.key.place.local() == right.key.place.local());
+    ZC_EXPECT(left.state == right.state);
+    ZC_REQUIRE(left.lossCauses.size() == right.lossCauses.size());
+    for (size_t cause = 0; cause < left.lossCauses.size(); ++cause) {
+      ZC_EXPECT(left.lossCauses[cause].event == right.lossCauses[cause].event);
+      ZC_EXPECT(left.lossCauses[cause].kind == right.lossCauses[cause].kind);
+    }
+  }
+  const auto counter = stateAt(init, exit, 3);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(counter) == (facts::InitializationState{true, true, false}));
+
+  const auto membershipResult =
+      facts::RegionMembershipBuilder::build(flow, loans, verifiedMir, overlay);
+  const auto& membership = requireVerified(membershipResult);
+  const auto firstMemberships = requireVerified(firstMembership).memberships();
+  ZC_REQUIRE(membership.memberships().size() == firstMemberships.size());
+  for (size_t index = 0; index < firstMemberships.size(); ++index) {
+    ZC_EXPECT(membership.memberships()[index].region == firstMemberships[index].region);
+    ZC_EXPECT(membership.memberships()[index].point == firstMemberships[index].point);
+  }
+  for (const auto& edge : expectedEdges) {
+    const auto point =
+        facts::Point::cfg(MirPoint::edge(blockId(edge.from), edge.ordinal, blockId(edge.to)));
+    ZC_EXPECT(flowHasEdgePoint(graph, blockId(edge.from), edge.ordinal, blockId(edge.to)));
+    ZC_EXPECT(liveAt(membership, loanRegion, point));
+  }
+  ZC_EXPECT(liveAt(membership, inputRegion, facts::Point::cfg(exit)));
+  ZC_EXPECT(!liveAt(membership, loanRegion, facts::Point::cfg(exit)));
+
+  const auto outlivesResult = facts::RegionOutlivesBuilder::build(membership, verifiedMir, overlay);
+  const auto outlives = requireVerified(outlivesResult).outlives();
+  const auto firstRelations = requireVerified(firstOutlives).outlives();
+  ZC_REQUIRE(outlives.size() == firstRelations.size());
+  bool inputOutlivesLoan = false;
+  for (size_t index = 0; index < outlives.size(); ++index) {
+    ZC_EXPECT(outlives[index].from == firstRelations[index].from);
+    ZC_EXPECT(outlives[index].to == firstRelations[index].to);
+    if (outlives[index].from == inputRegion && outlives[index].to == loanRegion) {
+      inputOutlivesLoan = true;
+    }
+  }
+  ZC_EXPECT(inputOutlivesLoan);
+  for (size_t run = 0; run < 2; ++run) {
+    const auto borrow =
+        facts::BorrowSourceVerifier::verify(verifiedMir, overlay, paths, loans, references, flow);
+    ZC_EXPECT(borrow.isVerified());
+  }
+}
+
+}  // namespace
+
+ZC_TEST("Ownership dataflow converges on irreducible and nested loops") {
+  mir::MirPipelineFixture seed(
+      "fn cycle(flag: bool, input: &i64, counter: i64) -> i64 { return 0; }"_zc);
+  constexpr CfgEdge irreducible[] = {{1, 0, 2}, {1, 1, 3}, {2, 0, 3}, {3, 0, 2}, {3, 1, 4}};
+  verifyLoopFixpoints(seed, LoopShape::Irreducible, zc::arrayPtr(irreducible));
+  constexpr CfgEdge nested[] = {{1, 0, 2}, {2, 0, 3}, {2, 1, 5}, {3, 0, 3}, {3, 1, 4}, {4, 0, 2}};
+  verifyLoopFixpoints(seed, LoopShape::Nested, zc::arrayPtr(nested));
 }
 
 }  // namespace zomlang::compiler::ownership

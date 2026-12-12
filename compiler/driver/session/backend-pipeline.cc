@@ -186,7 +186,7 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         verifiedMovePaths.verifiedValue(), verifiedLoans.verifiedValue(),
-        verifiedReferences.verifiedValue());
+        verifiedReferences.verifiedValue(), verifiedFlow.verifiedValue());
     if (borrowSource.isSourceRejected()) {
       auto failures = zc::mv(borrowSource).takeSourceFailures();
       static_cast<void>(session.collectSemanticDiagnostics(

@@ -1,0 +1,19 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/nll_cfg_bypass_mutation.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[USE:h[0-9]+]] statement=[[READ_RETURN:h[0-9]+]]{{$}}
+// CHECK: block [[OUTER:h[0-9]+]] statement=[[INNER_IF:h[0-9]+]] statement=[[INNER_WRITE:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK: block [[BODY]] statement=[[VALUE:h[0-9]+]] statement=[[LOAN:h[0-9]+]] statement=[[OUTER_IF:h[0-9]+]] statement=[[OUTER_WRITE:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK: return [[READ_RETURN]] value=[[DEREF:h[0-9]+]]{{$}}
+// CHECK: local [[VALUE]] [[VALUE_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[LOAN]] [[LOAN_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW:h[0-9]+]]
+// CHECK: local-ref [[VALUE_REF:h[0-9]+]] [[VALUE_SLOT]] type=
+// CHECK: local-ref [[LOAN_REF:h[0-9]+]] [[LOAN_SLOT]] type=
+// CHECK: local-write [[INNER_WRITE]] [[VALUE_SLOT]] value=h{{[0-9]+}} kind=overwrite{{$}}
+// CHECK-NEXT: local-write [[OUTER_WRITE]] [[VALUE_SLOT]] value=h{{[0-9]+}} kind=overwrite{{$}}
+// CHECK: borrow [[BORROW]] place=[[VALUE_REF]] shared source=
+// CHECK: dereference [[DEREF]] operand=[[LOAN_REF]] source=
+// CHECK: if-statement [[INNER_IF]] condition=h{{[0-9]+}} then=[[USE]]{{$}}
+// CHECK-NEXT: if-statement [[OUTER_IF]] condition=h{{[0-9]+}} then=[[OUTER]]{{$}}

@@ -1,0 +1,10 @@
+struct Holder { item: &i32 }
+
+fn read_member(initial: i32) -> i32 {
+  mut value = initial;
+  let first = &value;
+  let holder = Holder { item: first };
+  let copied = holder.item;
+  value = 7;
+  return *copied;
+}

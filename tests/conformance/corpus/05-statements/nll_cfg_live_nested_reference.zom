@@ -1,0 +1,8 @@
+fn read_nested(initial: i32) -> i32 {
+  mut value = initial;
+  let first = &value;
+  let outer = &first;
+  let copied = *outer;
+  value = 7;
+  return *copied;
+}

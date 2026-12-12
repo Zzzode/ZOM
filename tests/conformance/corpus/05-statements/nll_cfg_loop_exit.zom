@@ -1,0 +1,11 @@
+fn choose(count: i32, initial: i32) -> i32 {
+  mut value = initial;
+  let loan = &value;
+  mut remaining = count;
+  while (remaining > 0) {
+    if (*loan == remaining) { break; }
+    remaining -= 1;
+  }
+  value = 42;
+  return value;
+}

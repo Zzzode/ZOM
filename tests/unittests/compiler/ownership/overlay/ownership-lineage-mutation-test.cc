@@ -384,8 +384,9 @@ ZC_TEST("Ownership fact builders reject foreign lineage before publishing facts"
                                   memberships.verifiedValue(), built, overlay),
       mismatch);
 
-  auto borrow = facts::BorrowSourceVerifier::verify(built, overlay, inputs.movePaths(),
-                                                    inputs.loans(), foreignInputs.references());
+  auto borrow =
+      facts::BorrowSourceVerifier::verify(built, overlay, inputs.movePaths(), inputs.loans(),
+                                          foreignInputs.references(), inputs.flow());
   ZC_REQUIRE(borrow.isIrInvariantRejected());
   auto failures = zc::mv(borrow).takeInvariantFailures();
   ZC_REQUIRE(failures.facts().size() == 1);
@@ -510,9 +511,9 @@ ZC_TEST("Ownership escape derivation produces a contained return escape for a lo
   ZC_EXPECT(fact.origins[0].origin.root.region.isLoan());
   ZC_EXPECT(fact.origins[0].origin.active.isLoan());
 
-  auto rejected =
-      facts::BorrowSourceVerifier::verify(builtMir, overlay, movePaths.verifiedValue(),
-                                          loans.verifiedValue(), references.verifiedValue());
+  auto rejected = facts::BorrowSourceVerifier::verify(
+      builtMir, overlay, movePaths.verifiedValue(), loans.verifiedValue(),
+      references.verifiedValue(), flow.verifiedValue());
   ZC_REQUIRE(rejected.isSourceRejected());
   auto failures = zc::mv(rejected).takeSourceFailures();
   ZC_REQUIRE(failures.facts().size() == 1);

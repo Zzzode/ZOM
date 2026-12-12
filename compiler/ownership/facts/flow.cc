@@ -223,47 +223,18 @@ FlowFunctionOutcome deriveFunction(const mir::MirFunction& function,
     return {zc::none, FlowRejection::Proof};
   }
 
-  // Iterative DFS over the successor graph with gray (in-progress) / black
-  // (done) coloring, mirroring the subset predicate and
-  // InitializationBuilder::reachableBlockOrder. The admitted subset is
-  // reducible: a successor reached while still gray is a loop back edge,
-  // whose edge point is emitted without re-expanding the target. A
-  // successor already black is a diamond join and is expanded once.
-  zc::Vector<mir::MirBlockId> inProgress;
-  zc::Vector<mir::MirBlockId> done;
-  struct Frame final {
-    mir::MirBlockId blockId;
-    bool expanded;
-  };
-  zc::Vector<Frame> stack;
-  stack.add(Frame{function.blocks[0].id, false});
-  while (stack.size() != 0) {
-    auto frame = zc::mv(stack[stack.size() - 1]);
+  // Emit each block once in depth-first order. Each outgoing edge gets its
+  // own point, including edges to blocks that have already been emitted.
+  auto emitted = zc::heapArray<bool>(function.blocks.size());
+  for (auto& seen : emitted) { seen = false; }
+  zc::Vector<size_t> stack;
+  stack.add(0);
+  while (!stack.empty()) {
+    const auto blockIndexValue = stack.back();
     stack.removeLast();
-    if (frame.expanded) {
-      for (size_t index = 0; index < inProgress.size(); ++index) {
-        if (inProgress[index] == frame.blockId) {
-          inProgress[index] = inProgress[inProgress.size() - 1];
-          inProgress.removeLast();
-          break;
-        }
-      }
-      done.add(frame.blockId);
-      continue;
-    }
-    bool alreadyDone = false;
-    for (const auto previous : done) {
-      if (previous == frame.blockId) {
-        alreadyDone = true;
-        break;
-      }
-    }
-    if (alreadyDone) continue;
-    auto blockPosition = blockIndex(function, frame.blockId);
-    if (blockPosition == zc::none) return {zc::none, FlowRejection::Proof};
-    size_t currentBlock = 0;
-    ZC_IF_SOME(value, blockPosition) { currentBlock = value; }
-    const auto& block = function.blocks[currentBlock];
+    if (emitted[blockIndexValue]) continue;
+    emitted[blockIndexValue] = true;
+    const auto& block = function.blocks[blockIndexValue];
     auto start = blockStart(block);
     if (start == zc::none) { return {zc::none, FlowRejection::Proof}; }
     Point startPoint = Point::cfg(zc::mv(ZC_ASSERT_NONNULL(start)));
@@ -286,8 +257,6 @@ FlowFunctionOutcome deriveFunction(const mir::MirFunction& function,
           current == zc::none) {
         return {zc::none, FlowRejection::Proof};
       }
-      inProgress.add(block.id);
-      stack.add(Frame{block.id, true});
       continue;
     }
     if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable) {
@@ -296,8 +265,6 @@ FlowFunctionOutcome deriveFunction(const mir::MirFunction& function,
           current == zc::none) {
         return {zc::none, FlowRejection::Proof};
       }
-      inProgress.add(block.id);
-      stack.add(Frame{block.id, true});
       continue;
     }
     // The beforeTerminator location is the common predecessor of every edge;
@@ -317,21 +284,9 @@ FlowFunctionOutcome deriveFunction(const mir::MirFunction& function,
                                                Point::cfg(zc::mv(ZC_ASSERT_NONNULL(nextStart))))) {
         return false;
       }
-      // A successor still on the current DFS path is a loop back edge, and a
-      // successor already fully expanded is a diamond join. In both cases the
-      // target's points are already in the graph, so the edge above is the
-      // only new artifact: do not re-expand it.
-      for (const auto previous : inProgress) {
-        if (previous == target) return true;
-      }
-      for (const auto previous : done) {
-        if (previous == target) return true;
-      }
-      stack.add(Frame{target, false});
+      if (!emitted[nextBlock]) stack.add(nextBlock);
       return true;
     };
-    inProgress.add(block.id);
-    stack.add(Frame{block.id, true});
     if (block.terminator.kind() == mir::MirTerminatorKind::Call) {
       const auto& call = block.terminator.callValue();
       if (call.unwindTarget != zc::none || !chainEdge(0, call.normalTarget)) {

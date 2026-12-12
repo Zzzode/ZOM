@@ -1,0 +1,7 @@
+// RUN: cd %corpus && ! %zomc compile --check 05-statements/nll_cfg_live_branch_move.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4070]: Cannot move a value while it is borrowed
+// CHECK: --> {{.*}}nll_cfg_live_branch_move.zom:6:{{[0-9]+}}
+// CHECK-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK: --> {{.*}}nll_cfg_live_branch_move.zom:4:{{[0-9]+}}

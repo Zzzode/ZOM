@@ -381,13 +381,14 @@ public:
       : movePaths(facts::MovePathBuilder::build(fixture.builtMir(), fixture.overlay())),
         loans(
             facts::LoanBuilder::build(verified(movePaths), fixture.builtMir(), fixture.overlay())),
-        references(facts::ReferenceDefinitionBuilder::build(
-            verified(movePaths), verified(loans), fixture.builtMir(), fixture.overlay())) {}
+        references(facts::ReferenceDefinitionBuilder::build(verified(movePaths), verified(loans),
+                                                            fixture.builtMir(), fixture.overlay())),
+        flow(facts::FlowBuilder::build(fixture.builtMir(), fixture.overlay())) {}
 
   facts::BorrowSourceVerificationResult verify(const BorrowEventFixture& fixture) const {
     return facts::BorrowSourceVerifier::verify(fixture.builtMir(), fixture.overlay(),
                                                verified(movePaths), verified(loans),
-                                               verified(references));
+                                               verified(references), verified(flow));
   }
 
   const facts::VerifiedLoanFacts& loanFacts() const { return verified(loans); }
@@ -402,6 +403,7 @@ private:
   ir::IrOperationResult<facts::VerifiedMovePaths> movePaths;
   ir::IrOperationResult<facts::VerifiedLoanFacts> loans;
   ir::IrOperationResult<facts::VerifiedReferenceDefinitions> references;
+  ir::IrOperationResult<facts::VerifiedFlow> flow;
 };
 
 constexpr auto borrowEventSource =
@@ -436,7 +438,7 @@ ZC_TEST("Borrow source verifier accepts a parameter reborrow") {
   BorrowSourcePipelineFixture fixture("fn entry(p: &i32) -> &i32 { return &*p; }"_zc);
   auto result = facts::BorrowSourceVerifier::verify(
       fixture.builtMir(), fixture.overlay(), fixture.inputs().movePaths(), fixture.inputs().loans(),
-      fixture.inputs().references());
+      fixture.inputs().references(), fixture.inputs().flow());
   ZC_EXPECT(result.isVerified());
 }
 
@@ -444,7 +446,7 @@ ZC_TEST("Borrow source verifier accepts a mutable parameter reborrow") {
   BorrowSourcePipelineFixture fixture("fn entry(p: &mut i32) -> &mut i32 { return &mut *p; }"_zc);
   auto result = facts::BorrowSourceVerifier::verify(
       fixture.builtMir(), fixture.overlay(), fixture.inputs().movePaths(), fixture.inputs().loans(),
-      fixture.inputs().references());
+      fixture.inputs().references(), fixture.inputs().flow());
   ZC_EXPECT(result.isVerified());
 }
 
@@ -464,6 +466,43 @@ ZC_TEST("Check pipeline rejects a returned mutable local borrow") {
       "fn entry() -> &mut i32 { mut value: i32 = 0; return &mut value; }"_zc);
   ZC_EXPECT(!fixture.compilerSession().checkSources());
   ZC_EXPECT(fixture.compilerSession().hasDiagnosticErrors());
+}
+
+ZC_TEST("Check pipeline rejects mutation while a reference loaded through a borrow is live") {
+  BorrowSourceCheckFixture fixture(R"zom(
+fn read_nested(initial: i32) -> i32 {
+  mut value = initial;
+  let first = &value;
+  let outer = &first;
+  let copied = *outer;
+  value = 7;
+  return *copied;
+}
+)zom"_zc);
+  auto& session = fixture.compilerSession();
+  ZC_EXPECT(!session.checkSources());
+  ZC_REQUIRE(session.finalizeDiagnostics());
+  const auto& emitted = ZC_REQUIRE_NONNULL(session.getDiagnostics()).authoritative();
+  size_t conflicts = 0;
+  for (const auto& diagnostic : emitted.diagnostics()) {
+    if (diagnostic.code() == diagnostics::DiagID::MutableBorrowConflicts) ++conflicts;
+  }
+  ZC_EXPECT(conflicts == 1);
+}
+
+ZC_TEST("Check pipeline accepts mutation after reading a reference loaded through a borrow") {
+  BorrowSourcePipelineFixture fixture(R"zom(
+fn read_nested(initial: i32) -> i32 {
+  mut value = initial;
+  let first = &value;
+  let outer = &first;
+  let copied = *outer;
+  let result = *copied;
+  value = 7;
+  return result;
+}
+)zom"_zc);
+  ZC_EXPECT(fixture.inputs().loans().loans().size() == 2);
 }
 
 ZC_TEST("Borrow source distinguishes shared borrows from exclusive conflicts") {
@@ -511,7 +550,10 @@ ZC_TEST("Borrow source distinguishes shared borrows from exclusive conflicts") {
       const auto used = facts::RegionKey::loanRegion(LoanKey{loans[0].issue});
       const auto unused = facts::RegionKey::loanRegion(LoanKey{loans[1].issue});
       ZC_EXPECT(!isLive(memberships.verifiedValue(), used, exit));
-      ZC_EXPECT(isLive(memberships.verifiedValue(), unused, exit));
+      ZC_EXPECT(isLive(memberships.verifiedValue(), unused, loans[1].activeFrom));
+      for (const auto& membership : memberships.verifiedValue().memberships()) {
+        if (membership.region == unused) { ZC_EXPECT(membership.point == loans[1].activeFrom); }
+      }
       continue;
     }
     ZC_REQUIRE(result.isSourceRejected());
@@ -657,10 +699,13 @@ ZC_TEST("Region membership keeps a parent loan live through the last reborrow") 
   const auto child = facts::RegionKey::loanRegion(LoanKey{loans[1].issue});
   const auto read = MirEventKey{
       MirLocation{fixture.entryOwner(), MirPoint::beforeStatement(blockId(1), firstRead)}, 0};
+  const auto exit = facts::Point::cfg(MirPoint::exit(blockId(1), MirExitKind::Return));
   ZC_EXPECT(isLive(memberships.verifiedValue(), parent, facts::Point::afterEvent(read)));
   ZC_EXPECT(isLive(memberships.verifiedValue(), parent, facts::Point::beforeEvent(loans[1].issue)));
-  ZC_EXPECT(!isLive(memberships.verifiedValue(), parent, facts::Point::afterEvent(loans[1].issue)));
-  ZC_EXPECT(isLive(memberships.verifiedValue(), child, facts::Point::afterEvent(loans[1].issue)));
+  ZC_EXPECT(isLive(memberships.verifiedValue(), parent, loans[1].activeFrom));
+  ZC_EXPECT(isLive(memberships.verifiedValue(), child, loans[1].activeFrom));
+  ZC_EXPECT(!isLive(memberships.verifiedValue(), parent, exit));
+  ZC_EXPECT(!isLive(memberships.verifiedValue(), child, exit));
 }
 
 }  // namespace zomlang::compiler::ownership

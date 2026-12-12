@@ -344,10 +344,7 @@ ZC_TEST("Region membership seeds input region at every point for a parameter reb
   }
 }
 
-// A local borrow introduces one Loan region seeded at the loan activation
-// point. The loan is killed at the AfterEvent of the destination's last use,
-// so the Loan region is absent at the function entry and present from the
-// activation onward.
+// A local borrow's region begins at the loan activation point.
 
 ZC_TEST("Region membership activates loan region at borrow for a local borrow") {
   test::LocalBorrowFixture fixture;
@@ -380,6 +377,190 @@ ZC_TEST("Region membership activates loan region at borrow for a local borrow") 
   const auto& entry = flowEntryPoint(flow.verifiedValue());
   ZC_EXPECT(!isRegionLiveAt(memberships, loanRegion, entry));
   ZC_EXPECT(isRegionLiveAt(memberships, loanRegion, loan.activeFrom));
+}
+
+ZC_TEST("Region membership excludes both bypass edges in a seven-block nested branch") {
+  OwnershipPipelineFixture fixture(R"zom(
+fn choose(outer: bool, inner: bool, tail: bool, value: i32) -> i32 {
+    let loan: &i32 = &value;
+    if (outer) {
+        if (inner) { return *loan; }
+        if (tail) { return 2; }
+        return 3;
+    }
+    return 4;
+}
+)zom"_zc);
+  const auto& function = fixture.builtMir().functions()[0];
+  ZC_REQUIRE(function.blocks.size() == 7);
+  const auto& outer = function.blocks[0];
+  ZC_REQUIRE(outer.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
+  const auto& outerSwitch = outer.terminator.switchIntValue();
+  ZC_REQUIRE(outerSwitch.arms.size() == 1);
+  zc::Maybe<const mir::MirBasicBlock&> innerBlock;
+  for (const auto& block : function.blocks) {
+    if (block.id == outerSwitch.arms[0].target) innerBlock = block;
+  }
+  const auto& inner = ZC_REQUIRE_NONNULL(innerBlock);
+  ZC_REQUIRE(inner.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
+  const auto& innerSwitch = inner.terminator.switchIntValue();
+  ZC_REQUIRE(innerSwitch.arms.size() == 1);
+
+  const auto outerUseEdge =
+      facts::Point::cfg(MirPoint::edge(outer.id, 0, outerSwitch.arms[0].target));
+  const auto outerBypassEdge =
+      facts::Point::cfg(MirPoint::edge(outer.id, 1, outerSwitch.defaultTarget));
+  const auto innerUseEdge =
+      facts::Point::cfg(MirPoint::edge(inner.id, 0, innerSwitch.arms[0].target));
+  const auto innerBypassEdge =
+      facts::Point::cfg(MirPoint::edge(inner.id, 1, innerSwitch.defaultTarget));
+  const auto& flow = fixture.inputs().flow().functions()[0];
+  ZC_REQUIRE(flow.points.contains(outerUseEdge));
+  ZC_REQUIRE(flow.points.contains(outerBypassEdge));
+  ZC_REQUIRE(flow.points.contains(innerUseEdge));
+  ZC_REQUIRE(flow.points.contains(innerBypassEdge));
+
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 1);
+  const auto region = facts::RegionKey::loanRegion(LoanKey{loans[0].issue});
+  const auto verified = buildAndVerifyRegionMemberships(fixture);
+  const auto memberships = verified.verifiedValue().memberships();
+  ZC_EXPECT(isRegionLiveAt(memberships, region, loans[0].activeFrom));
+  ZC_EXPECT(isRegionLiveAt(memberships, region, outerUseEdge));
+  ZC_EXPECT(isRegionLiveAt(memberships, region, innerUseEdge));
+  ZC_EXPECT(!isRegionLiveAt(memberships, region, outerBypassEdge));
+  ZC_EXPECT(!isRegionLiveAt(memberships, region, innerBypassEdge));
+}
+
+ZC_TEST("Region membership limits an unused loan to activation") {
+  OwnershipPipelineFixture fixture(
+      "fn unused(value: i32) -> i32 { let loan: &i32 = &value; return 0; }"_zc);
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 1);
+  const auto region = facts::RegionKey::loanRegion(LoanKey{loans[0].issue});
+  const auto verified = buildAndVerifyRegionMemberships(fixture);
+  const auto memberships = verified.verifiedValue().memberships();
+  ZC_EXPECT(isRegionLiveAt(memberships, region, loans[0].activeFrom));
+  ZC_EXPECT(countRegionLivePoints(memberships, region) == 1);
+}
+
+ZC_TEST("Region membership preserves outlives through a reborrow used on both branches") {
+  OwnershipPipelineFixture fixture(R"zom(
+fn choose(value: &i32, branch: bool) -> i32 {
+    let parent: &i32 = &*value;
+    let child: &i32 = &*parent;
+    if (branch) { return *child; }
+    return *child;
+}
+)zom"_zc);
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 2);
+  const size_t parentIndex =
+      loans[1].source.place.local() == loans[0].destination.place.local() ? 0 : 1;
+  const auto& parent = loans[parentIndex];
+  const auto& child = loans[1 - parentIndex];
+  ZC_REQUIRE(child.source.place.local() == parent.destination.place.local());
+  const auto inputRegion =
+      facts::RegionKey::inputRegion(parent.owner, facts::BorrowInputKey::parameter(0));
+  const auto parentRegion = facts::RegionKey::loanRegion(LoanKey{parent.issue});
+  const auto childRegion = facts::RegionKey::loanRegion(LoanKey{child.issue});
+  const auto verified = buildAndVerifyRegionMemberships(fixture);
+  const auto memberships = verified.verifiedValue().memberships();
+  ZC_EXPECT(isRegionLiveAt(memberships, parentRegion, child.activeFrom));
+  ZC_EXPECT(countRegionLivePoints(memberships, childRegion) > 1);
+  for (const auto& member : memberships) {
+    if (member.region == childRegion) {
+      ZC_EXPECT(isRegionLiveAt(memberships, parentRegion, member.point));
+    }
+  }
+
+  const auto outlives = fixture.inputs().outlives().outlives();
+  const auto relates = [&](const facts::RegionKey& from, const facts::RegionKey& to) {
+    for (const auto& relation : outlives) {
+      if (relation.from == from && relation.to == to) return true;
+    }
+    return false;
+  };
+  ZC_EXPECT(relates(inputRegion, parentRegion));
+  ZC_EXPECT(relates(parentRegion, childRegion));
+  ZC_EXPECT(relates(inputRegion, childRegion));
+  ZC_EXPECT(!relates(childRegion, parentRegion));
+}
+
+ZC_TEST("Region membership ends the original loan after a mutable reference overwrite") {
+  OwnershipPipelineFixture fixture(R"zom(
+fn reassign() -> i32 {
+    mut first: i32 = 1;
+    mut second: i32 = 2;
+    mut loan: &mut i32 = &mut first;
+    *loan = 3;
+    loan = &mut second;
+    first = 4;
+    return *loan;
+}
+)zom"_zc);
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 2);
+  const auto& function = fixture.builtMir().functions()[0];
+  ZC_REQUIRE(function.blocks.size() == 1);
+  const auto& block = function.blocks[0];
+  const auto& firstLoan = loans[0];
+  const auto& secondLoan = loans[1];
+  ZC_REQUIRE(firstLoan.issue.location.point.beforeStatementValue().ordinal <
+             secondLoan.issue.location.point.beforeStatementValue().ordinal);
+  const auto originalRegion = facts::RegionKey::loanRegion(LoanKey{firstLoan.issue});
+  const auto replacementRegion = facts::RegionKey::loanRegion(LoanKey{secondLoan.issue});
+  const auto verified = buildAndVerifyRegionMemberships(fixture);
+  const auto memberships = verified.verifiedValue().memberships();
+  ZC_EXPECT(isRegionLiveAt(memberships, originalRegion, firstLoan.activeFrom));
+  ZC_EXPECT(countRegionLivePoints(memberships, originalRegion) > 1);
+  bool foundOverwrite = false;
+  for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+    const auto& statement = block.statements[ordinal];
+    if (statement.kind() != mir::MirStatementKind::Assign) continue;
+    const auto& assignment = statement.assignmentValue();
+    if (assignment.initialization != mir::MirInitializationKind::Overwrite ||
+        assignment.destination.local() != firstLoan.destination.place.local() ||
+        assignment.destination.projections().size() != 0) {
+      continue;
+    }
+    foundOverwrite = true;
+    const auto afterOverwrite = facts::Point::cfg(MirPoint::afterStatement(block.id, ordinal));
+    ZC_EXPECT(!isRegionLiveAt(memberships, originalRegion, afterOverwrite));
+    ZC_EXPECT(isRegionLiveAt(memberships, replacementRegion, afterOverwrite));
+  }
+  ZC_EXPECT(foundOverwrite);
+}
+
+ZC_TEST("Region membership follows each reaching carrier through a join") {
+  OwnershipPipelineFixture fixture(R"zom(
+fn choose(reassign: bool) -> i32 {
+    mut first: i32 = 1;
+    let second: i32 = 2;
+    mut loan: &i32 = &first;
+    if (reassign) {
+        loan = &second;
+        first = 3;
+    }
+    return *loan;
+}
+)zom"_zc);
+  const auto& outer = fixture.builtMir().functions()[0].blocks[0];
+  ZC_REQUIRE(outer.terminator.kind() == mir::MirTerminatorKind::SwitchInt);
+  const auto& branch = outer.terminator.switchIntValue();
+  ZC_REQUIRE(branch.arms.size() == 1);
+  const auto reassignmentEdge =
+      facts::Point::cfg(MirPoint::edge(outer.id, 0, branch.arms[0].target));
+  const auto originalEdge = facts::Point::cfg(MirPoint::edge(outer.id, 1, branch.defaultTarget));
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 2);
+  const auto& original = loans[0].issue.location.point.beforeStatementValue();
+  ZC_REQUIRE(original.block == outer.id);
+  const auto region = facts::RegionKey::loanRegion(LoanKey{loans[0].issue});
+  const auto verified = buildAndVerifyRegionMemberships(fixture);
+  const auto memberships = verified.verifiedValue().memberships();
+  ZC_EXPECT(isRegionLiveAt(memberships, region, originalEdge));
+  ZC_EXPECT(!isRegionLiveAt(memberships, region, reassignmentEdge));
 }
 
 // Every region-membership candidate carries lineage fields that bind it to the
