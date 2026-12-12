@@ -1,0 +1,7 @@
+struct Holder { item: &i32 }
+
+fn load(initial: i32) -> i32 {
+  let local = initial;
+  let holder = Holder { item: &local };
+  return *holder.item;
+}
