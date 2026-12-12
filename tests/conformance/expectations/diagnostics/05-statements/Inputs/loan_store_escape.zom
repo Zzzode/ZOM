@@ -1,0 +1,16 @@
+struct Holder { item: &i32 }
+
+fn direct(dest: &mut &i32, initial: i32) -> i32 {
+  let local = initial;
+  let loan = &local;
+  *dest = loan;
+  return 0;
+}
+
+fn composite(dest: &mut Holder, initial: i32) -> i32 {
+  let local = initial;
+  let loan = &local;
+  let holder = Holder { item: loan };
+  *dest = holder;
+  return 0;
+}

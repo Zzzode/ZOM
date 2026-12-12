@@ -1,0 +1,8 @@
+fn read(input: &i32, initial: i32) -> i32 {
+  let local = initial;
+  mut slot = input;
+  let dest = &mut slot;
+  let loan = &local;
+  *dest = loan;
+  return *slot;
+}

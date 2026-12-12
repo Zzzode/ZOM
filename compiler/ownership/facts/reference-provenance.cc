@@ -18,19 +18,9 @@
 #include "compiler/mir/mir-cfg.h"
 #include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/capture-detail.h"
+#include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::ownership::facts::reference_detail {
-
-bool canTraceReference(const mir::MirPlace& place) {
-  if (place.projections().size() == 0) return true;
-  const auto kind = place.projections()[0].kind();
-  return kind == mir::MirProjectionKind::Dereference ||
-         kind == mir::MirProjectionKind::PositionalField || kind == mir::MirProjectionKind::Index;
-}
-
-bool writesReferenceRoot(const mir::MirPlace& place, mir::MirLocalId local) {
-  return place.local() == local && place.projections().size() == 0;
-}
 
 zc::Maybe<checker::borrow::BorrowInputRegion> borrowedCallResult(
     const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, identity::DefId callee) {
@@ -97,160 +87,524 @@ BlockPredecessors predecessorsOf(const mir::MirFunction& function) {
   return predecessors;
 }
 
+namespace {
+
+using Projections = zc::ArrayPtr<const mir::MirProjection>;
+using ParameterList = zc::Maybe<zc::Vector<mir::MirLocalId>&>;
+
+size_t afterLastDereference(Projections projections) {
+  for (size_t i = projections.size(); i; --i) {
+    if (projections[i - 1].kind() == mir::MirProjectionKind::Dereference) return i;
+  }
+  return 0;
+}
+
+// Indexed places refer to a local, even for literal indices. Only a reaching
+// constant in the same block justifies a strong update of a single slot.
+zc::Maybe<uint32_t> constantIndex(const mir::MirBasicBlock& block, uint32_t limit,
+                                  mir::MirLocalId local) {
+  while (limit != 0) {
+    const auto& statement = block.statements[--limit];
+    if (statement.kind() == mir::MirStatementKind::Assign) {
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.destination.local() != local) continue;
+      if (assignment.value.kind() != mir::MirRvalueKind::Use) return zc::none;
+      const auto& operand = assignment.value.useValue().operand;
+      if (operand.kind() != mir::MirOperandKind::Constant) return zc::none;
+      ZC_IF_SOME(integer, operand.constantValue().value.integerValue()) {
+        if (integer.sign == checker::signature::IntegerSign::Negative ||
+            integer.magnitude.size() > sizeof(uint32_t)) {
+          return zc::none;
+        }
+        uint32_t result = 0;
+        for (auto byte : integer.magnitude) { result = (result << 8) | byte; }
+        return result;
+      }
+      return zc::none;
+    }
+    if ((statement.kind() == mir::MirStatementKind::StorageLive ||
+         statement.kind() == mir::MirStatementKind::StorageDead) &&
+        statement.storageLocal() == local)
+      break;
+  }
+  return zc::none;
+}
+
+enum class StepKind { Field, Position, AnyIndex, Dereference };
+
+struct Step final {
+  StepKind kind;
+  uint32_t index = 0;
+  identity::DefId field{};
+  bool operator==(const Step&) const noexcept = default;
+};
+
+struct PathNode final {
+  Step step;
+  size_t tail;
+  bool operator==(const PathNode&) const noexcept = default;
+};
+
+struct MaskNode final {
+  size_t path;
+  size_t next;
+  bool operator==(const MaskNode&) const noexcept = default;
+};
+
+// The requested path selects a value. Its exclusions remove subtrees already
+// accounted for by more recent projected writes, including across whole copies.
+struct Selection final {
+  size_t path = 0;
+  size_t exclusions = 0;
+  bool reference = false;
+  bool operator==(const Selection&) const noexcept = default;
+};
+
+struct Traversal final {
+  mir::MirBlockId block;
+  uint32_t limit;
+  mir::MirLocalId local;
+  Selection selection;
+  bool operator==(const Traversal&) const noexcept = default;
+};
+
+struct Context final {
+  const mir::MirFunction& function;
+  const BlockPredecessors& predecessors;
+  const checker::CheckerIdentityAuthority& identities;
+  const interface::borrow_evidence::VerifiedBorrowEvidence& evidence;
+  zc::Maybe<const type::SemanticTypeStore&> storeTypes = zc::none;
+};
+
+class LoanTracer final {
+public:
+  LoanTracer(Context context, LoanTrace trace, ParameterList parameters, bool resolveWrites = true)
+      : context(context), trace(trace), parameters(parameters), resolveWrites(resolveWrites) {
+    paths.add(PathNode{{StepKind::AnyIndex}, 0});
+    masks.add(MaskNode{0, 0});
+  }
+
+  zc::Vector<MirEventKey> fromUse(ReferenceUse start, bool includeValue = false) {
+    const auto enqueue = [&](Projections projections, size_t suffix) {
+      const auto path = selectPlace(start.block, start.statementLimit, projections, suffix);
+      pending.add(Traversal{start.block, start.statementLimit, start.local, {path}});
+    };
+    // Every pointer used by a chained load must survive the access. An
+    // overwrite only uses the pointers, without reading the replaced value.
+    if (trace == LoanTrace::Ancestry || (trace == LoanTrace::Immediate && !includeValue)) {
+      for (size_t i = 0; i < start.projections.size(); ++i) {
+        if (start.projections[i].kind() != mir::MirProjectionKind::Dereference) continue;
+        enqueue(start.projections.slice(0, i), 0);
+        if (trace == LoanTrace::Immediate) break;
+      }
+    }
+    if (includeValue || pending.empty()) {
+      size_t path = 0;
+      ZC_IF_SOME(field, start.field) { path = prepend({StepKind::Position, field}, path); }
+      enqueue(start.projections, path);
+    }
+    return run();
+  }
+
+  zc::Vector<MirEventKey> fromAssignment(mir::MirBlockId block, uint32_t ordinal) {
+    const auto& statement = context.function.blocks[block.ordinal() - 1].statements[ordinal];
+    followValue(block, ordinal, statement.assignmentValue().value, {});
+    return run();
+  }
+
+private:
+  Context context;
+  LoanTrace trace;
+  ParameterList parameters;
+  bool resolveWrites;
+  zc::Vector<PathNode> paths;
+  zc::Vector<MaskNode> masks;
+  zc::Vector<Traversal> pending;
+  zc::Vector<MirEventKey> origins;
+
+  size_t pathLimit = 0;
+
+  // A path longer than all syntactic transfers combined must revisit a
+  // recursive carrier. Interned paths always have a smaller tail ID, so
+  // the path ID is a cheap upper bound on depth for ordinary short paths.
+  bool recursivePath(size_t path) {
+    if (path <= context.function.locals.size()) return false;
+    if (!pathLimit) {
+      pathLimit = context.function.locals.size() + 1;
+      visitReferenceUses(context.function,
+                         [&](ReferenceUse source, const MirEventKey&, const mir::MirPlace&,
+                             UseKind) { pathLimit += source.projections.size() + 1; });
+    }
+    if (path <= pathLimit) return false;
+    size_t depth = 0;
+    for (auto i = path; i; i = paths[i].tail) {
+      if (++depth > pathLimit) return true;
+    }
+    return false;
+  }
+
+  size_t prepend(Step step, size_t tail) {
+    const PathNode requested{step, tail};
+    for (size_t i = 1; i < paths.size(); ++i) {
+      if (paths[i] == requested) return i;
+    }
+    paths.add(requested);
+    return paths.size() - 1;
+  }
+
+  size_t exclude(size_t path, size_t next) {
+    for (auto i = next; i; i = masks[i].next) {
+      if (masks[i].path == path) return next;
+    }
+    const MaskNode requested{path, next};
+    for (size_t i = 1; i < masks.size(); ++i) {
+      if (masks[i] == requested) return i;
+    }
+    masks.add(requested);
+    return masks.size() - 1;
+  }
+
+  size_t selectPlace(mir::MirBlockId block, uint32_t limit, Projections projections, size_t path) {
+    for (size_t i = projections.size(); i > 0; --i) {
+      const auto& projection = projections[i - 1];
+      switch (projection.kind()) {
+        case mir::MirProjectionKind::Field:
+          path = prepend({StepKind::Field, 0, projection.fieldValue().field}, path);
+          break;
+        case mir::MirProjectionKind::PositionalField:
+          path = prepend({StepKind::Position, projection.positionalFieldValue().index}, path);
+          break;
+        case mir::MirProjectionKind::Index: {
+          const auto index = constantIndex(context.function.blocks[block.ordinal() - 1], limit,
+                                           projection.indexValue().index);
+          path = prepend(index == zc::none ? Step{StepKind::AnyIndex}
+                                           : Step{StepKind::Position, ZC_ASSERT_NONNULL(index)},
+                         path);
+          break;
+        }
+        case mir::MirProjectionKind::Dereference:
+          path = prepend({StepKind::Dereference}, path);
+          break;
+        case mir::MirProjectionKind::Subslice:
+          path = prepend({StepKind::AnyIndex}, path);
+          break;
+        case mir::MirProjectionKind::Downcast:
+          break;
+      }
+    }
+    return path;
+  }
+
+  bool descend(Selection& query, Step step) {
+    if (query.path) {
+      const auto selected = paths[query.path];
+      if (selected.step != step &&
+          !(selected.step.kind == StepKind::AnyIndex && step.kind == StepKind::Position) &&
+          !(step.kind == StepKind::AnyIndex && selected.step.kind == StepKind::Position)) {
+        return false;
+      }
+      query.path = selected.tail;
+      return true;
+    }
+    if (step.kind == StepKind::Dereference) return false;
+    size_t remaining = 0;
+    for (size_t i = query.exclusions; i; i = masks[i].next) {
+      const auto path = paths[masks[i].path];
+      if (path.step != step) continue;
+      if (path.tail == 0) return false;
+      remaining = exclude(path.tail, remaining);
+    }
+    query.exclusions = remaining;
+    return true;
+  }
+
+  // A write to an ancestor replaces the entire selection. A descendant
+  // contributes its new RHS and leaves all other descendants reaching.
+  bool write(Selection& query, size_t destination, bool weak,
+             zc::FunctionParam<void(Selection)> visit) {
+    Selection value = query;
+    size_t covered = 0;
+    while (destination) {
+      const auto field = paths[destination];
+      weak |= field.step.kind == StepKind::AnyIndex ||
+              (value.path && paths[value.path].step.kind == StepKind::AnyIndex);
+      if (!value.path && !covered) covered = destination;
+      if (!descend(value, field.step)) return false;
+      destination = field.tail;
+    }
+    visit(value);
+    if (weak) return false;
+    if (!covered) return true;
+    query.exclusions = exclude(covered, query.exclusions);
+    return false;
+  }
+
+  void follow(mir::MirBlockId block, uint32_t limit, const mir::MirPlace& place, Selection query) {
+    // An escaping store needs the type of the selected value. A scalar
+    // loaded through an input has no lifetime, but a loaded reference does.
+    ZC_IF_SOME(types, context.storeTypes) {
+      if (!query.path) {
+        auto lookup = types.get(place.resultType());
+        query.reference =
+            lookup.is<type::SemanticTypeLookup>() &&
+            lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ReferenceTypeData>();
+      }
+    }
+    query.path = selectPlace(block, limit, place.projections(), query.path);
+    pending.add(Traversal{block, limit, place.local(), query});
+  }
+
+  void followOperand(mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value,
+                     Selection query) {
+    if (value.kind() != mir::MirOperandKind::Constant) follow(block, limit, value.place(), query);
+  }
+
+  void followValue(mir::MirBlockId block, uint32_t limit, const mir::MirRvalue& value,
+                   Selection query) {
+    const auto operand = [&](const mir::MirOperand& item) {
+      followOperand(block, limit, item, query);
+    };
+    switch (value.kind()) {
+      case mir::MirRvalueKind::Use:
+        operand(value.useValue().operand);
+        break;
+      case mir::MirRvalueKind::Erase:
+        operand(value.eraseValue().source);
+        break;
+      case mir::MirRvalueKind::ErrorUnion:
+        if (descend(query, {StepKind::Position, 1})) operand(value.errorUnionValue().payload);
+        break;
+      case mir::MirRvalueKind::TakeClosureEnvironment:
+        follow(block, limit, value.takeClosureEnvironmentValue().source, query);
+        break;
+      case mir::MirRvalueKind::ExtractField: {
+        const auto& extraction = value.extractFieldValue();
+        query.path = prepend({StepKind::Position, extraction.fieldIndex}, query.path);
+        operand(extraction.source);
+        break;
+      }
+      case mir::MirRvalueKind::NominalAggregate:
+      case mir::MirRvalueKind::ArrayAggregate:
+      case mir::MirRvalueKind::TupleAggregate:
+      case mir::MirRvalueKind::ClosureEnvironment: {
+        const bool named = value.kind() == mir::MirRvalueKind::NominalAggregate &&
+                           !aggregate_detail::isRuntimeEnumAggregate(value.nominalAggregateValue());
+        aggregate_detail::visitAggregateOperands(
+            value, [&](const mir::MirOperand& item, uint32_t i) {
+              auto child = query;
+              const auto field =
+                  named ? Step{StepKind::Field, 0, value.nominalAggregateValue().elements[i].field}
+                        : Step{StepKind::Position, i};
+              if (descend(child, field)) followOperand(block, limit, item, child);
+              return true;
+            });
+        break;
+      }
+      case mir::MirRvalueKind::Discriminant:
+      case mir::MirRvalueKind::Arithmetic:
+      case mir::MirRvalueKind::Comparison:
+      case mir::MirRvalueKind::FunctionAddress:
+        break;
+    }
+  }
+
+  void followBorrow(mir::MirBlockId block, uint32_t ordinal, const mir::MirPlace& source,
+                    Selection query) {
+    if (query.path && paths[query.path].step.kind == StepKind::Dereference) {
+      // Loading a pointee transports the value stored there, not its address.
+      query.path = paths[query.path].tail;
+      follow(block, ordinal, source, query);
+      return;
+    }
+    const auto projections = source.projections();
+    const auto prefix = afterLastDereference(projections);
+    if (prefix && trace != LoanTrace::Immediate) {
+      const auto path = selectPlace(block, ordinal, projections.slice(0, prefix - 1), 0);
+      pending.add(Traversal{block, ordinal, source.local(), {path, 0, true}});
+    }
+    if (!prefix || trace != LoanTrace::Origin) {
+      const MirEventKey issue{{context.function.owner, MirPoint::beforeStatement(block, ordinal)},
+                              1};
+      if (!origins.contains(issue)) origins.add(issue);
+    }
+  }
+
+  bool assignment(Traversal& current, uint32_t ordinal,
+                  const mir::MirAssignmentStatement& assignment) {
+    const auto& destination = assignment.destination;
+    const auto projections = destination.projections();
+    auto visit = [&](Selection value) {
+      followValue(current.block, ordinal, assignment.value, value);
+    };
+    if (current.local == destination.local() &&
+        write(current.selection, selectPlace(current.block, ordinal, projections, 0), false,
+              visit)) {
+      return true;
+    }
+    if (!resolveWrites || !afterLastDereference(projections)) return false;
+
+    // Resolve each pointer at its own issue point. Keep field suffixes
+    // across reborrows so a store through &mut (*parent).field cannot
+    // replace a sibling. Auxiliary pointer walks never start other walks.
+    struct Target final {
+      mir::MirBlockId block;
+      uint32_t limit;
+      const mir::MirPlace& place;
+      size_t suffix;
+      bool weak;
+    };
+    struct Route final {
+      MirEventKey issue;
+      size_t suffix;
+      bool operator==(const Route&) const noexcept = default;
+    };
+    zc::Vector<Target> targets;
+    zc::Vector<Route> visited;
+    targets.add(Target{current.block, ordinal, destination, 0, false});
+    while (!targets.empty()) {
+      const auto target = targets.back();
+      targets.removeLast();
+      const auto path = target.place.projections();
+      const auto split = afterLastDereference(path);
+      if (!split) {
+        if (target.place.local() == current.local &&
+            write(current.selection, selectPlace(target.block, target.limit, path, target.suffix),
+                  target.weak, visit))
+          return true;
+        continue;
+      }
+      auto suffix = selectPlace(target.block, target.limit, path.slice(split), target.suffix);
+      const bool widened = recursivePath(suffix);
+      if (widened) suffix = 0;
+      zc::Vector<mir::MirLocalId> inputs;
+      LoanTracer pointer(context, LoanTrace::Immediate, inputs, false);
+      const auto issues = pointer.fromUse(
+          {target.block, target.limit, target.place.local(), zc::none, path.slice(0, split - 1)},
+          true);
+      for (const auto& issue : issues) {
+        const Route route{issue, suffix};
+        if (visited.contains(route)) continue;
+        visited.add(route);
+        const auto& point = issue.location.point.beforeStatementValue();
+        const auto& block = context.function.blocks[point.block.ordinal() - 1];
+        const auto& source = block.statements[point.ordinal].borrowCreationValue().source;
+        targets.add(Target{point.block, point.ordinal, source, suffix,
+                           target.weak || widened || issues.size() != 1 || !inputs.empty()});
+      }
+    }
+    return false;
+  }
+
+  bool processStatement(Traversal& current, uint32_t ordinal, const mir::MirStatement& statement) {
+    switch (statement.kind()) {
+      case mir::MirStatementKind::Assign:
+        return assignment(current, ordinal, statement.assignmentValue());
+      case mir::MirStatementKind::BorrowCreation: {
+        const auto& borrow = statement.borrowCreationValue();
+        if (borrow.destination.local() != current.local) return false;
+        return write(
+            current.selection,
+            selectPlace(current.block, ordinal, borrow.destination.projections(), 0), false,
+            [&](Selection value) { followBorrow(current.block, ordinal, borrow.source, value); });
+      }
+      case mir::MirStatementKind::StorageLive:
+      case mir::MirStatementKind::StorageDead:
+        return statement.storageLocal() == current.local;
+      case mir::MirStatementKind::Deinitialize: {
+        const auto& destination = statement.deinitializeValue().destination;
+        return destination.local() == current.local &&
+               write(current.selection,
+                     selectPlace(current.block, ordinal, destination.projections(), 0), false,
+                     [](Selection) {});
+      }
+      case mir::MirStatementKind::SetDiscriminant:
+      case mir::MirStatementKind::UnsafeScopeBoundary:
+        return false;
+    }
+    ZC_UNREACHABLE
+  }
+
+  void incoming(Traversal current, mir::MirBlockId predecessor) {
+    const auto& block = context.function.blocks[predecessor.ordinal() - 1];
+    const auto limit = static_cast<uint32_t>(block.statements.size());
+    const auto& end = block.terminator;
+    const auto defines = [&](const auto& call, zc::Maybe<BorrowedArgument> argument = zc::none) {
+      return call.normalTarget == current.block && call.destination.local() == current.local &&
+             write(current.selection,
+                   selectPlace(predecessor, limit, call.destination.projections(), 0), false,
+                   [&](Selection value) {
+                     ZC_IF_SOME(source, argument) {
+                       followOperand(predecessor, limit, source.operand, value);
+                     }
+                   });
+    };
+    if (end.kind() == mir::MirTerminatorKind::Call) {
+      const auto& call = end.callValue();
+      if (defines(call, borrowedArgument(call, context.identities, context.evidence))) return;
+    } else if (end.kind() == mir::MirTerminatorKind::IndirectCall) {
+      const auto& call = end.indirectCallValue();
+      if (defines(call, borrowedArgument(call, context.evidence))) return;
+    } else if (end.kind() == mir::MirTerminatorKind::CodePointerCall &&
+               defines(end.codePointerCallValue())) {
+      return;
+    }
+    pending.add(Traversal{predecessor, limit, current.local, current.selection});
+  }
+
+  zc::Vector<MirEventKey> run() {
+    zc::Vector<Traversal> visited;
+    while (!pending.empty()) {
+      auto current = pending.back();
+      pending.removeLast();
+      if (recursivePath(current.selection.path)) current.selection = {};
+      if (visited.contains(current)) continue;
+      visited.add(current);
+      const auto& block = context.function.blocks[current.block.ordinal() - 1];
+      bool defined = false;
+      for (auto ordinal = current.limit; ordinal != 0; --ordinal) {
+        if (processStatement(current, ordinal - 1, block.statements[ordinal - 1])) {
+          defined = true;
+          break;
+        }
+      }
+      if (defined) continue;
+      if (current.block.ordinal() == 1 &&
+          context.function.locals[current.local.ordinal() - 1].kind ==
+              mir::MirLocalKind::Parameter) {
+        ZC_IF_SOME(inputs, parameters) {
+          if ((trace != LoanTrace::Origin || current.selection.reference) &&
+              !inputs.contains(current.local)) {
+            inputs.add(current.local);
+          }
+        }
+      }
+      for (auto predecessor : context.predecessors[current.block.ordinal() - 1]) {
+        incoming(current, predecessor);
+      }
+    }
+    return zc::mv(origins);
+  }
+};
+
+}  // namespace
+
 zc::Vector<MirEventKey> reachingLoans(
     const mir::MirFunction& function, const BlockPredecessors& predecessors, ReferenceUse start,
     const checker::CheckerIdentityAuthority& identities,
-    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace) {
-  struct SelectedField final {
-    zc::Maybe<uint32_t> index;
-    size_t tail;
-    bool operator==(const SelectedField&) const noexcept = default;
-  };
-  struct Traversal final {
-    ReferenceUse use;
-    size_t selection;
-    bool operator==(const Traversal&) const noexcept = default;
-  };
-  zc::Vector<SelectedField> fields;
-  fields.add(SelectedField{zc::none, 0});
-  const auto select = [&](zc::Maybe<uint32_t> index, size_t tail) {
-    const SelectedField requested{index, tail};
-    for (size_t field = 1; field < fields.size(); ++field) {
-      if (fields[field] == requested) return field;
-    }
-    fields.add(requested);
-    return fields.size() - 1;
-  };
-  zc::Vector<MirEventKey> origins;
-  zc::Vector<Traversal> pending;
-  zc::Vector<Traversal> visited;
-  const auto selectPlace = [&](zc::ArrayPtr<const mir::MirProjection> projections,
-                               size_t selection) {
-    // Record the longest prefix that selects fields of evaluated aggregates.
-    size_t count = 0;
-    for (const auto& projection : projections) {
-      if (projection.kind() != mir::MirProjectionKind::PositionalField &&
-          projection.kind() != mir::MirProjectionKind::Index) {
-        break;
-      }
-      ++count;
-    }
-    while (count != 0) {
-      const auto& projection = projections[--count];
-      zc::Maybe<uint32_t> index;
-      if (projection.kind() == mir::MirProjectionKind::PositionalField) {
-        index = projection.positionalFieldValue().index;
-      }
-      selection = select(index, selection);
-    }
-    return selection;
-  };
-  const auto follow = [&](mir::MirBlockId block, uint32_t limit, const mir::MirOperand& value,
-                          size_t selection) {
-    if (value.kind() == mir::MirOperandKind::Constant) return;
-    const auto& place = value.place();
-    if (place.projections().size() != 0 &&
-        place.projections()[0].kind() != mir::MirProjectionKind::PositionalField &&
-        place.projections()[0].kind() != mir::MirProjectionKind::Index) {
-      return;
-    }
-    pending.add(
-        Traversal{{block, limit, place.local()}, selectPlace(place.projections(), selection)});
-  };
-  size_t selection = 0;
-  ZC_IF_SOME(field, start.field) { selection = select(field, 0); }
-  selection = selectPlace(start.projections, selection);
-  start.field = zc::none;
-  start.projections = {};
-  pending.add(Traversal{start, selection});
-  while (!pending.empty()) {
-    const auto current = pending.back();
-    pending.removeLast();
-    if (visited.contains(current)) continue;
-    visited.add(current);
-    const auto& use = current.use;
-    const auto& block = function.blocks[use.block.ordinal() - 1];
-    bool foundDefinition = false;
-    for (uint32_t index = use.statementLimit; index > 0; --index) {
-      const auto ordinal = index - 1;
-      const auto& statement = block.statements[ordinal];
-      if (statement.kind() == mir::MirStatementKind::Assign) {
-        const auto& assignment = statement.assignmentValue();
-        if (!writesReferenceRoot(assignment.destination, use.local)) continue;
-        const auto& rvalue = assignment.value;
-        if (rvalue.kind() == mir::MirRvalueKind::Use) {
-          follow(block.id, ordinal, rvalue.useValue().operand, current.selection);
-        } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
-          const auto& extraction = rvalue.extractFieldValue();
-          follow(block.id, ordinal, extraction.source,
-                 select(extraction.fieldIndex, current.selection));
-        } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
-          const auto& selected = fields[current.selection];
-          const bool selectsEveryField = current.selection == 0 || selected.index == zc::none;
-          const auto selectedIndex = selectsEveryField ? 0u : ZC_ASSERT_NONNULL(selected.index);
-          const auto tail = selected.tail;
-          aggregate_detail::visitAggregateOperands(
-              rvalue, [&](const mir::MirOperand& element, uint32_t index) {
-                if (selectsEveryField || selectedIndex == index) {
-                  follow(block.id, ordinal, element, tail);
-                }
-                return true;
-              });
-        }
-      } else if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
-        const auto& borrow = statement.borrowCreationValue();
-        if (!writesReferenceRoot(borrow.destination, use.local)) continue;
-        const bool reborrow =
-            borrow.source.projections().size() != 0 &&
-            borrow.source.projections()[0].kind() == mir::MirProjectionKind::Dereference;
-        if (reborrow && trace != LoanTrace::Immediate) {
-          pending.add(Traversal{{block.id, ordinal, borrow.source.local()}, 0});
-        }
-        if (!reborrow || trace != LoanTrace::Origin) {
-          origins.add(MirEventKey{
-              MirLocation{function.owner, MirPoint::beforeStatement(block.id, ordinal)}, 1});
-        }
-      } else if (statement.kind() == mir::MirStatementKind::StorageLive ||
-                 statement.kind() == mir::MirStatementKind::StorageDead) {
-        if (statement.storageLocal() != use.local) continue;
-      } else if (statement.kind() == mir::MirStatementKind::Deinitialize) {
-        if (!writesReferenceRoot(statement.deinitializeValue().destination, use.local)) continue;
-      } else {
-        continue;
-      }
-      foundDefinition = true;
-      break;
-    }
-    if (foundDefinition) continue;
-    for (const auto predecessor : predecessors[use.block.ordinal() - 1]) {
-      const auto& incoming = function.blocks[predecessor.ordinal() - 1];
-      const auto limit = static_cast<uint32_t>(incoming.statements.size());
-      const auto& end = incoming.terminator;
-      if (end.kind() == mir::MirTerminatorKind::Call) {
-        const auto& call = end.callValue();
-        if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
-          ZC_IF_SOME(value, borrowedArgument(call, identities, evidence)) {
-            follow(predecessor, limit, value.operand, current.selection);
-          }
-          continue;
-        }
-      } else if (end.kind() == mir::MirTerminatorKind::IndirectCall) {
-        const auto& call = end.indirectCallValue();
-        if (call.normalTarget == use.block && writesReferenceRoot(call.destination, use.local)) {
-          ZC_IF_SOME(value, borrowedArgument(call, evidence)) {
-            follow(predecessor, limit, value.operand, current.selection);
-          }
-          continue;
-        }
-      } else if (end.kind() == mir::MirTerminatorKind::CodePointerCall &&
-                 end.codePointerCallValue().normalTarget == use.block &&
-                 writesReferenceRoot(end.codePointerCallValue().destination, use.local)) {
-        continue;
-      }
-      pending.add(Traversal{{predecessor, limit, use.local}, current.selection});
-    }
-  }
-  return origins;
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace,
+    ParameterList parameters) {
+  LoanTracer tracer({function, predecessors, identities, evidence}, trace, parameters);
+  return tracer.fromUse(start);
+}
+
+zc::Vector<MirEventKey> storedLoans(
+    const mir::MirFunction& function, const BlockPredecessors& predecessors, mir::MirBlockId block,
+    uint32_t ordinal, const checker::CheckerIdentityAuthority& identities,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
+    const type::SemanticTypeStore& types, zc::Vector<mir::MirLocalId>& parameters) {
+  LoanTracer tracer({function, predecessors, identities, evidence, types}, LoanTrace::Origin,
+                    parameters);
+  return tracer.fromAssignment(block, ordinal);
 }
 
 void visitReferenceUses(const mir::MirFunction& function, ReferenceUseVisitor observe) {
@@ -263,13 +617,7 @@ void visitReferenceUses(const mir::MirFunction& function, ReferenceUseVisitor ob
         observe(ReferenceUse{block.id, index, place.local(), field, place.projections()},
                 MirEventKey{MirLocation{function.owner, MirPoint::beforeStatement(block.id, index)},
                             ordinal},
-                statement.sourceSpan(), place, kind);
-      };
-      const auto operand = [&](const mir::MirOperand& value, uint32_t ordinal) {
-        if (value.kind() != mir::MirOperandKind::Constant) {
-          visit(value.place(), ordinal,
-                value.kind() == mir::MirOperandKind::Move ? UseKind::Move : UseKind::Read);
-        }
+                place, kind);
       };
       if (statement.kind() == mir::MirStatementKind::BorrowCreation) {
         const auto& source = statement.borrowCreationValue().source;
@@ -277,59 +625,25 @@ void visitReferenceUses(const mir::MirFunction& function, ReferenceUseVisitor ob
       } else if (statement.kind() == mir::MirStatementKind::Assign) {
         const auto& assign = statement.assignmentValue();
         const auto& rvalue = assign.value;
-        switch (rvalue.kind()) {
-          case mir::MirRvalueKind::Use:
-            operand(rvalue.useValue().operand, 0);
-            break;
-          case mir::MirRvalueKind::Arithmetic:
-            operand(rvalue.arithmeticValue().left, 0);
-            operand(rvalue.arithmeticValue().right, 1);
-            break;
-          case mir::MirRvalueKind::Comparison:
-            operand(rvalue.comparisonValue().left, 0);
-            operand(rvalue.comparisonValue().right, 1);
-            break;
-          case mir::MirRvalueKind::ExtractField: {
-            const auto& extraction = rvalue.extractFieldValue();
-            if (extraction.source.kind() != mir::MirOperandKind::Constant) {
-              visit(extraction.source.place(), 0,
-                    extraction.source.kind() == mir::MirOperandKind::Move ? UseKind::Move
-                                                                          : UseKind::Read,
-                    extraction.fieldIndex);
-            }
-            break;
+        if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+          visit(rvalue.discriminantValue().source, 0, UseKind::Read);
+        } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+          // The compiler-owned frame is received through its entry pointer.
+          visit(rvalue.takeClosureEnvironmentValue().source, 0, UseKind::Lineage);
+        } else {
+          zc::Maybe<uint32_t> field;
+          if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
+            field = rvalue.extractFieldValue().fieldIndex;
           }
-          case mir::MirRvalueKind::NominalAggregate:
-            if (!aggregate_detail::isRuntimeEnumAggregate(rvalue.nominalAggregateValue())) {
-              for (const auto& element : rvalue.nominalAggregateValue().elements) {
-                operand(element.operand, 0);
-              }
-              break;
-            }
-            [[fallthrough]];
-          case mir::MirRvalueKind::ArrayAggregate:
-          case mir::MirRvalueKind::TupleAggregate:
-          case mir::MirRvalueKind::ClosureEnvironment:
-            aggregate_detail::visitAggregateOperands(
-                rvalue, [&](const mir::MirOperand& element, uint32_t operandOrdinal) {
-                  operand(element, operandOrdinal);
-                  return true;
-                });
-            break;
-          case mir::MirRvalueKind::Discriminant:
-            visit(rvalue.discriminantValue().source, 0, UseKind::Read);
-            break;
-          case mir::MirRvalueKind::Erase:
-            operand(rvalue.eraseValue().source, 0);
-            break;
-          case mir::MirRvalueKind::ErrorUnion:
-            operand(rvalue.errorUnionValue().payload, 0);
-            break;
-          case mir::MirRvalueKind::FunctionAddress:
-            break;
-          case mir::MirRvalueKind::TakeClosureEnvironment:
-            visit(rvalue.takeClosureEnvironmentValue().source, 0, UseKind::Move);
-            break;
+          aggregate_detail::visitRvalueOperands(
+              rvalue, [&](const mir::MirOperand& value, uint32_t ordinal) {
+                if (value.kind() != mir::MirOperandKind::Constant) {
+                  visit(value.place(), ordinal,
+                        value.kind() == mir::MirOperandKind::Move ? UseKind::Move : UseKind::Read,
+                        field);
+                }
+                return true;
+              });
         }
         if (assign.destination.projections().size() != 0) {
           visit(assign.destination, aggregate_detail::assignmentCommitOrdinal(rvalue),
@@ -338,54 +652,25 @@ void visitReferenceUses(const mir::MirFunction& function, ReferenceUseVisitor ob
       }
     }
     const auto& end = block.terminator;
-    const auto use = [&](const mir::MirOperand& value, uint32_t ordinal) {
-      if (value.kind() == mir::MirOperandKind::Constant) return;
-      const auto& place = value.place();
-      observe(
-          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()), place.local(),
-                       zc::none, place.projections()},
-          MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, ordinal},
-          end.sourceSpan(), place,
-          value.kind() == mir::MirOperandKind::Move ? UseKind::Move : UseKind::Read);
-    };
-    const auto arguments = [&](const auto& call, uint32_t first) {
-      for (const auto& argument : call.arguments) { use(argument, first++); }
-    };
-    switch (end.kind()) {
-      case mir::MirTerminatorKind::Return:
-        ZC_IF_SOME(value, end.returnValue().value) { use(value, 0); }
-        break;
-      case mir::MirTerminatorKind::Call:
-        arguments(end.callValue(), 0);
-        if (!hasEnvironment) break;
-        ZC_IF_SOME(borrow, capture_detail::callEnvironmentBorrow(function, block)) {
-          const auto& place = borrow.value.source;
-          observe(
-              ReferenceUse{block.id, borrow.ordinal, place.local(), zc::none, place.projections()},
-              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0},
-              end.sourceSpan(), place, UseKind::Lineage);
-        }
-        break;
-      case mir::MirTerminatorKind::IndirectCall:
-        use(end.indirectCallValue().receiver, 0);
-        arguments(end.indirectCallValue(), 1);
-        break;
-      case mir::MirTerminatorKind::CodePointerCall:
-        use(end.codePointerCallValue().function, 0);
-        arguments(end.codePointerCallValue(), 1);
-        break;
-      case mir::MirTerminatorKind::SwitchInt:
-        use(end.switchIntValue().discriminant, 0);
-        break;
-      case mir::MirTerminatorKind::TaskSpawn:
-        use(end.taskSpawnValue().argument, 0);
-        break;
-      case mir::MirTerminatorKind::TaskJoin:
-        use(end.taskJoinValue().handle, 0);
-        break;
-      case mir::MirTerminatorKind::Goto:
-      case mir::MirTerminatorKind::Unreachable:
-        break;
+    aggregate_detail::visitTerminatorOperands(
+        end, [&](const mir::MirOperand& value, uint32_t ordinal) {
+          if (value.kind() == mir::MirOperandKind::Constant) return true;
+          const auto& place = value.place();
+          observe(ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()),
+                               place.local(), zc::none, place.projections()},
+                  MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
+                              ordinal},
+                  place, value.kind() == mir::MirOperandKind::Move ? UseKind::Move : UseKind::Read);
+          return true;
+        });
+    if (hasEnvironment && end.kind() == mir::MirTerminatorKind::Call) {
+      ZC_IF_SOME(borrow, capture_detail::callEnvironmentBorrow(function, block)) {
+        const auto& place = borrow.value.source;
+        observe(
+            ReferenceUse{block.id, borrow.ordinal, place.local(), zc::none, place.projections()},
+            MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0},
+            place, UseKind::Lineage);
+      }
     }
   }
 }
@@ -396,11 +681,21 @@ zc::Vector<LoanUse> loanUses(const mir::MirFunction& function,
                              const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
   zc::Vector<LoanUse> result;
   visitReferenceUses(function, [&](ReferenceUse source, const MirEventKey& use,
-                                   ir::CompactSpan span, const mir::MirPlace& place, UseKind) {
-    if (!canTraceReference(place)) return;
-    for (const auto& origin :
-         reachingLoans(function, predecessors, source, identities, evidence, LoanTrace::Ancestry)) {
-      result.add(LoanUse{origin, use, span});
+                                   const mir::MirPlace& place, UseKind kind) {
+    if (kind == UseKind::Lineage && !afterLastDereference(place.projections()) &&
+        use.location.point.kind() == MirPointKind::BeforeStatement) {
+      const auto& statement =
+          function.blocks[source.block.ordinal() - 1].statements[source.statementLimit];
+      if (statement.kind() == mir::MirStatementKind::Assign &&
+          use.operandOrdinal ==
+              aggregate_detail::assignmentCommitOrdinal(statement.assignmentValue().value)) {
+        return;
+      }
+    }
+    LoanTracer tracer({function, predecessors, identities, evidence}, LoanTrace::Ancestry,
+                      zc::none);
+    for (const auto& origin : tracer.fromUse(source, kind != UseKind::Lineage)) {
+      result.add(LoanUse{origin, use});
     }
   });
   return result;

@@ -89,6 +89,10 @@ public:
   const mir::VerifiedBuiltMir& builtMir() const { return ZC_REQUIRE_NONNULL(builtValue); }
   const VerifiedOwnershipEventOverlay& overlay() const { return ZC_REQUIRE_NONNULL(overlayValue); }
 
+  const type::SemanticTypeStore& types() const {
+    return ZC_REQUIRE_NONNULL(seed.sessionRef().getSemanticTypeStore());
+  }
+
   interface::borrow_evidence::VerifiedBorrowEvidence cloneBorrowEvidence() const {
     auto repository = seed.sessionRef().getBorrowEvidenceRepository();
     auto result =

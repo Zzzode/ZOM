@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/move_nominal_operand.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4056]: Use of moved value
+// CHECK-NEXT-LITERAL:   --> conformance/move_nominal_operand.zom:6:10
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return Boxed { a: x, b: y };
+// CHECK-NEXT-LITERAL:   |          ^~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4057]: Value moved here
+// CHECK-NEXT-LITERAL:   --> conformance/move_nominal_operand.zom:5:15
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |   let first = x;
+// CHECK-NEXT-LITERAL:   |               ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4093]: Use of uninitialized or deinitialized place
+// CHECK-NEXT-LITERAL:   --> conformance/move_nominal_operand.zom:11:10
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 11 |   return Boxed { a: y, b: x };
+// CHECK-NEXT-LITERAL:    |          ^~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4094]: Place became unavailable here
+// CHECK-NEXT-LITERAL:   --> conformance/move_nominal_operand.zom:10:7
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |   let x: Owner;
+// CHECK-NEXT-LITERAL:    |       ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

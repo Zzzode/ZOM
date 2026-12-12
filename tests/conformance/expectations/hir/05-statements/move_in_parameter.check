@@ -1,0 +1,32 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/move_in_parameter.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/move_in_parameter.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/move_in_parameter.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[CONSUME:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[TAKE:h[0-9]+]] statement=[[DISCARD:h[0-9]+]] statement=[[RESTORE:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=[[PAIR:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[WHOLE:h[0-9]+]]{{$}}
+// CHECK: local [[PAIR]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK: local-ref [[WHOLE]] [[SLOT]] type=
+// CHECK: local-write [[RESTORE]] [[SLOT]] value=h{{[0-9]+}} kind=overwrite field={{[0-9a-f]+}}{{$}}
+// CHECK: call [[CALL:h[0-9]+]] callee=[[CONSUME]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=[[TAKE]]{{$}}
+// CHECK: discard [[DISCARD]] value=[[CALL]]{{$}}
+
+// MIR: function restore -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[OTHER:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[COND:l[0-9]+]]: bool
+// MIR: initialize [[PAIR:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR-NEXT: switch copy [[COND]] (true=[[TAKE:bb[0-9]+]]) otherwise [[JOIN:bb[0-9]+]]
+// MIR-NEXT: block [[TAKE]] statements=
+// MIR: call consume (move [[PAIR]].field) -> l{{[0-9]+}} then [[RESTORE:bb[0-9]+]]
+// MIR-NEXT: block [[RESTORE]] statements=
+// MIR: overwrite [[PAIR]].field = use move [[OTHER]]{{$}}
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR-NEXT: block [[JOIN]] statements=
+// MIR-NEXT: return move [[PAIR]]{{$}}

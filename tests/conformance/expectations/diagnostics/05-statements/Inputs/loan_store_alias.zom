@@ -1,0 +1,7 @@
+fn store(dest: &mut &i32, initial: i32) -> i32 {
+  let local = initial;
+  let loan = &local;
+  let output = dest;
+  *output = loan;
+  return 0;
+}

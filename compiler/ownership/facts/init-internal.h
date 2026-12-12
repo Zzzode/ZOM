@@ -18,10 +18,21 @@
 
 namespace zomlang::compiler::ownership::facts::detail {
 
+class RepairConditions;
+
 struct InitializationPathState final {
+  RepairConditions& repairs;
   InitializationState state;
   zc::Vector<InitializationLossCause> lossCauses;
+  // One function-local condition over outstanding descendant repairs.
+  size_t condition = state.mayBeInitialized ? 1 : 0;
 };
+
+zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOverlay& overlay,
+                                                  identity::DefId owner);
+bool validSourceSlot(const FunctionEventOverlay& overlay, const MirEventKey& primary,
+                     EventRole use);
+bool throughDereference(const mir::MirPlace& place);
 
 MovePathKey rootKey(identity::DefId owner, const mir::MirLocalDeclaration& local);
 

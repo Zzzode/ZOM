@@ -1,0 +1,9 @@
+struct Holder { mut item: &i32 }
+
+fn select(input: &i32, initial: i32) -> &i32 {
+  let local = initial;
+  let loan = &local;
+  mut holder = Holder { item: loan };
+  holder.item = input;
+  return holder.item;
+}

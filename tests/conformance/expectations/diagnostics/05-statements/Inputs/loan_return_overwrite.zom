@@ -1,0 +1,8 @@
+struct Holder { mut item: &i32 }
+
+fn leak(input: &i32, initial: i32) -> &i32 {
+  let local = initial;
+  mut holder = Holder { item: input };
+  holder.item = &local;
+  return holder.item;
+}

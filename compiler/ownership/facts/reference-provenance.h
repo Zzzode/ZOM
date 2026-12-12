@@ -25,27 +25,22 @@ struct ReferenceUse final {
   mir::MirLocalId local;
   zc::Maybe<uint32_t> field = zc::none;
   zc::ArrayPtr<const mir::MirProjection> projections{};
-
-  bool operator==(const ReferenceUse& other) const noexcept {
-    // Projections are interned in the traversal before it enters the worklist.
-    return block == other.block && statementLimit == other.statementLimit && local == other.local &&
-           field == other.field;
-  }
 };
 
+/// \brief Origin traces the carried value. Immediate selects its access loan,
+/// and Ancestry additionally includes the loans behind reborrows.
 enum class LoanTrace { Origin, Immediate, Ancestry };
 
 struct LoanUse final {
   MirEventKey issue;
   MirEventKey use;
-  ir::CompactSpan sourceSpan;
 };
 
 enum class UseKind { Read, Move, Lineage };
 
 using BlockPredecessors = zc::Array<zc::Vector<mir::MirBlockId>>;
-using ReferenceUseVisitor = zc::FunctionParam<void(ReferenceUse, const MirEventKey&,
-                                                   ir::CompactSpan, const mir::MirPlace&, UseKind)>;
+using ReferenceUseVisitor =
+    zc::FunctionParam<void(ReferenceUse, const MirEventKey&, const mir::MirPlace&, UseKind)>;
 
 BlockPredecessors predecessorsOf(const mir::MirFunction& function);
 
@@ -53,7 +48,15 @@ BlockPredecessors predecessorsOf(const mir::MirFunction& function);
 zc::Vector<MirEventKey> reachingLoans(
     const mir::MirFunction& function, const BlockPredecessors& predecessors, ReferenceUse start,
     const checker::CheckerIdentityAuthority& identities,
-    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace);
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence, LoanTrace trace,
+    zc::Maybe<zc::Vector<mir::MirLocalId>&> parameters = zc::none);
+
+/// \brief Traces the RHS of an assignment before any destination write.
+zc::Vector<MirEventKey> storedLoans(
+    const mir::MirFunction& function, const BlockPredecessors& predecessors, mir::MirBlockId block,
+    uint32_t ordinal, const checker::CheckerIdentityAuthority& identities,
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
+    const type::SemanticTypeStore& types, zc::Vector<mir::MirLocalId>& parameters);
 
 void visitReferenceUses(const mir::MirFunction& function, ReferenceUseVisitor observe);
 

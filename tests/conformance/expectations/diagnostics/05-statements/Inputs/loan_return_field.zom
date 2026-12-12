@@ -1,0 +1,15 @@
+struct Holder { item: &i32 }
+
+fn direct(initial: i32) -> &i32 {
+  let local = initial;
+  let holder = Holder { item: &local };
+  return holder.item;
+}
+
+fn copied(initial: i32) -> &i32 {
+  let local = initial;
+  let loan = &local;
+  let holder = Holder { item: loan };
+  let copy = holder.item;
+  return copy;
+}

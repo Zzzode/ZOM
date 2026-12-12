@@ -1,0 +1,13 @@
+class Owner { }
+struct Pair { mut a: Owner, b: Owner }
+
+fn consume(item: Owner) -> i32 { return 1; }
+
+fn restore(pair: Pair, other: Owner, take: bool) -> Pair {
+  mut value = pair;
+  if (take) {
+    consume(value.a);
+    value.a = other;
+  }
+  return value;
+}

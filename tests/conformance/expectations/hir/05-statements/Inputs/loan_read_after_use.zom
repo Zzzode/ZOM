@@ -1,0 +1,9 @@
+fn read(initial: i32) -> i32 {
+  mut value = initial;
+  let exclusive = &mut value;
+  let through = *exclusive;
+  let after = value;
+  let shared = &value;
+  let during = value;
+  return through + after + during + *shared;
+}

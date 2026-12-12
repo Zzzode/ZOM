@@ -1,0 +1,9 @@
+struct Pair { mut a: i32, b: i32 }
+
+fn read(initial: i32) -> i32 {
+  mut pair = Pair { a: initial, b: 1 };
+  let loan = &mut pair.a;
+  let copy = pair.b;
+  *loan = 2;
+  return copy + *loan;
+}

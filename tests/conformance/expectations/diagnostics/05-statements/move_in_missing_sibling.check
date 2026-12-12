@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/move_in_missing_sibling.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4056]: Use of moved value
+// CHECK-NEXT-LITERAL:   --> conformance/move_in_missing_sibling.zom:12:18
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 12 |   return first + use_pair(pair);
+// CHECK-NEXT-LITERAL:    |                  ^~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4057]: Value moved here
+// CHECK-NEXT-LITERAL:   --> conformance/move_in_missing_sibling.zom:10:15
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |   if (take) { consume(pair.b); }
+// CHECK-NEXT-LITERAL:    |               ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

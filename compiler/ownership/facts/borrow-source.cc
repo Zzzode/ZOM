@@ -18,8 +18,10 @@
 #include "compiler/mir/mir-cfg.h"
 #include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/diagnostics/source-suppression.h"
+#include "compiler/ownership/facts/loan-access.h"
 #include "compiler/ownership/facts/loan-liveness.h"
 #include "compiler/ownership/facts/reference-provenance.h"
+#include "compiler/type/semantic-type-store.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -125,48 +127,13 @@ zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOv
   return zc::none;
 }
 
-bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
-  if (left.kind() != right.kind() || left.inputType() != right.inputType() ||
-      left.resultType() != right.resultType()) {
-    return false;
-  }
-  switch (left.kind()) {
-    case mir::MirProjectionKind::Field:
-      return left.fieldValue().field == right.fieldValue().field;
-    case mir::MirProjectionKind::Index:
-      return left.indexValue().index == right.indexValue().index;
-    case mir::MirProjectionKind::Dereference:
-      return true;
-    case mir::MirProjectionKind::Downcast:
-      return left.downcastValue().variant == right.downcastValue().variant;
-    case mir::MirProjectionKind::PositionalField:
-      return left.positionalFieldValue() == right.positionalFieldValue();
-    case mir::MirProjectionKind::Subslice:
-      return left.subsliceValue().first == right.subsliceValue().first &&
-             left.subsliceValue().pastLast == right.subsliceValue().pastLast;
-  }
-  return false;
-}
-
-bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.projections().size(); ++index) {
-    if (!sameProjection(left.projections()[index], right.projections()[index])) return false;
-  }
-  return true;
-}
-
 zc::Maybe<MovePathKey> findMovePath(const VerifiedMovePaths& movePaths, identity::DefId owner,
                                     const mir::MirPlace& place) {
   zc::Maybe<MovePathKey> result;
   for (const auto& function : movePaths.functions()) {
     if (function.owner != owner) continue;
     for (const auto& fact : function.facts) {
-      if (!samePlace(fact.key.place, place)) continue;
+      if (!ownership::detail::equalPlace(fact.key.place, place)) continue;
       if (result != zc::none) return zc::none;
       result = MovePathKey{fact.key.owner, fact.key.place.clone()};
     }
@@ -230,63 +197,85 @@ bool useAfterStorageEnd(const mir::MirFunction& function, const LoanFact& loan,
   return false;
 }
 
-bool appendBorrowEscapeFailure(const mir::VerifiedBuiltMir& builtMir, const mir::MirFunction& body,
-                               const LoanFact& loan, const MirEventKey& use, ir::CompactSpan span,
-                               zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
-  const auto origin = sourceForEvent(body, loan.issue);
-  if (origin == zc::none) return false;
-  zc::Vector<EscapeFailureCause> causes;
-  causes.add(
-      EscapeFailureCause{loan.issue, builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(origin))});
-  failures.add(
-      BorrowDoesNotLiveLongEnoughFailure{body.owner, use, builtMir.sourceFiles().expand(span),
-                                         MovePathKey{loan.source.owner, loan.source.place.clone()},
-                                         traversalOrdinal++, zc::mv(causes)});
-  return true;
+MirEventKey entryEvent(const mir::MirFunction& body, mir::MirLocalId parameter) {
+  return {{body.owner, MirPoint::entry()}, parameter.ordinal() - 1};
 }
 
-bool returnsReferenceSlot(const mir::MirFunction& body, const MirEventKey& use) {
-  const auto& point = use.location.point;
-  if (point.kind() != MirPointKind::BeforeTerminator) return false;
-  const auto& block = body.blocks[point.beforeTerminatorValue().block.ordinal() - 1];
-  if (block.terminator.kind() != mir::MirTerminatorKind::Return) return false;
-  ZC_IF_SOME(result, block.terminator.returnValue().value) {
-    return result.kind() != mir::MirOperandKind::Constant &&
-           result.place().projections().size() == 0;
-  }
-  return false;
-}
+// One primary per escaping operand, including when several branches or fields
+// carry different invalid origins to the same use.
+class EscapeFailures final {
+public:
+  EscapeFailures(const mir::VerifiedBuiltMir& builtMir, const mir::MirFunction& body,
+                 zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal)
+      : builtMir(builtMir),
+        body(body),
+        failures(failures),
+        traversalOrdinal(traversalOrdinal),
+        first(failures.size()) {}
 
-bool appendStorageEscapes(const mir::VerifiedBuiltMir& builtMir, const mir::MirFunction& body,
-                          zc::ArrayPtr<const LoanFact> loans, zc::ArrayPtr<const LoanUse> uses,
-                          zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
-  for (const auto& loan : loans) {
-    if (loan.owner != body.owner) continue;
-    const auto& source = loan.source.place;
-    if (source.projections().size() != 0 &&
-        source.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
-      continue;
+  bool add(const MirEventKey& event, const MirEventKey& origin, const mir::MirPlace& source) {
+    const auto span = sourceForEvent(body, event);
+    const auto note = sourceForEvent(body, origin);
+    if (span == zc::none || note == zc::none) return false;
+    for (size_t i = first; i < failures.size(); ++i) {
+      auto& failure = failures[i].get<BorrowDoesNotLiveLongEnoughFailure>();
+      if (failure.primary != event) continue;
+      for (const auto& cause : failure.causes) {
+        if (cause.event == origin) return true;
+      }
+      failure.causes.add(EscapeFailureCause{origin, expand(note)});
+      basic::stableSort(failure.causes.asPtr(), [](const auto& left, const auto& right) {
+        return ownership::detail::lessCause(left, right);
+      });
+      if (failure.causes[0].event == origin) failure.place = {body.owner, source.clone()};
+      return true;
     }
+    zc::Vector<EscapeFailureCause> causes;
+    causes.add(EscapeFailureCause{origin, expand(note)});
+    failures.add(BorrowDoesNotLiveLongEnoughFailure{body.owner,
+                                                    event,
+                                                    expand(span),
+                                                    {body.owner, source.clone()},
+                                                    traversalOrdinal++,
+                                                    zc::mv(causes)});
+    return true;
+  }
+
+private:
+  identity::SourceSpan expand(const zc::Maybe<ir::CompactSpan>& span) const {
+    return builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(span));
+  }
+
+  const mir::VerifiedBuiltMir& builtMir;
+  const mir::MirFunction& body;
+  zc::Vector<SourceFailure>& failures;
+  uint32_t& traversalOrdinal;
+  size_t first;
+};
+
+bool appendStorageEscapes(const mir::MirFunction& body, zc::ArrayPtr<const LoanFact> loans,
+                          const BlockPredecessors& predecessors,
+                          const checker::CheckerIdentityAuthority& identities,
+                          const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
+                          EscapeFailures& escapes) {
+  zc::Maybe<zc::Vector<LoanUse>> uses;
+  for (const auto& loan : loans) {
+    if (loan.owner != body.owner || dereferenceIndex(loan.source.place) != zc::none) continue;
     bool endsStorage = false;
     for (const auto& block : body.blocks) {
       for (const auto& statement : block.statements) {
         if (statement.kind() == mir::MirStatementKind::StorageDead &&
-            statement.storageLocal() == source.local()) {
+            statement.storageLocal() == loan.source.place.local()) {
           endsStorage = true;
           break;
         }
       }
     }
     if (!endsStorage) continue;
-    for (const auto& use : uses) {
-      // The return analysis already covers bare reference transfers. A
-      // projected return operand still needs its storage lifetime checked.
-      if (use.issue != loan.issue || returnsReferenceSlot(body, use.use) ||
-          !useAfterStorageEnd(body, loan, use.use)) {
-        continue;
-      }
-      if (!appendBorrowEscapeFailure(builtMir, body, loan, use.use, use.sourceSpan, failures,
-                                     traversalOrdinal)) {
+    if (uses == zc::none) uses = loanUses(body, predecessors, identities, evidence);
+    for (const auto& use : ZC_ASSERT_NONNULL(uses)) {
+      if (use.issue == loan.issue && useAfterStorageEnd(body, loan, use.use) &&
+          !escapes.add(use.use, loan.issue, loan.source.place)) {
         return false;
       }
     }
@@ -295,161 +284,131 @@ bool appendStorageEscapes(const mir::VerifiedBuiltMir& builtMir, const mir::MirF
 }
 
 bool escapeFailures(const mir::VerifiedBuiltMir& builtMir, const VerifiedLoanFacts& loans,
+                    const type::SemanticTypeStore& types,
                     const checker::CheckerIdentityAuthority& identities,
                     const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
                     zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
-  if (loans.loans().size() == 0) return true;
   for (const auto& function : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(function)) continue;
-    bool hasLoan = false;
-    for (const auto& loan : loans.loans()) {
-      if (loan.owner == function.owner) {
-        hasLoan = true;
-        break;
-      }
-    }
-    if (!hasLoan) continue;
+    EscapeFailures escapes(builtMir, function, failures, traversalOrdinal);
     const auto predecessors = predecessorsOf(function);
-    const auto uses = loanUses(function, predecessors, identities, evidence);
-    if (!appendStorageEscapes(builtMir, function, loans.loans(), uses.asPtr(), failures,
-                              traversalOrdinal)) {
+    if (!appendStorageEscapes(function, loans.loans(), predecessors, identities, evidence, escapes))
       return false;
-    }
-
+    const auto checkOrigins = [&](const MirEventKey& event,
+                                  zc::ArrayPtr<const MirEventKey> origins) {
+      for (const auto& loan : loans.loans()) {
+        if (origins.findFirst(loan.issue) != zc::none &&
+            !escapes.add(event, loan.issue, loan.source.place))
+          return false;
+      }
+      return true;
+    };
     for (const auto& block : function.blocks) {
-      if (block.terminator.kind() != mir::MirTerminatorKind::Return) continue;
-      const MirEventKey returned{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                 0};
-      ZC_IF_SOME(result, block.terminator.returnValue().value) {
-        if (result.kind() == mir::MirOperandKind::Constant ||
-            result.place().projections().size() != 0) {
-          continue;
+      for (uint32_t index = 0; index < block.statements.size(); ++index) {
+        const auto& statement = block.statements[index];
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& assignment = statement.assignmentValue();
+        const auto& dest = assignment.destination;
+        if (dereferenceIndex(dest) == zc::none) continue;
+        // A local slot only has to retain the loan until its last use. A
+        // caller-owned slot can survive every local and input region.
+        zc::Vector<mir::MirLocalId> targets;
+        reachingLoans(function, predecessors,
+                      {block.id, index, dest.local(), zc::none, dest.projections()}, identities,
+                      evidence, LoanTrace::Ancestry, targets);
+        if (targets.empty()) continue;
+        const MirEventKey store{{function.owner, MirPoint::beforeStatement(block.id, index)},
+                                aggregate_detail::assignmentCommitOrdinal(assignment.value)};
+        zc::Vector<mir::MirLocalId> inputs;
+        const auto origins = storedLoans(function, predecessors, block.id, index, identities,
+                                         evidence, types, inputs);
+        if (!checkOrigins(store, origins.asPtr())) return false;
+        for (const auto input : inputs) {
+          const auto& decl = function.locals[input.ordinal() - 1];
+          if (!escapes.add(store, entryEvent(function, input),
+                           mir::MirPlace(input, decl.type, {}, decl.type)))
+            return false;
         }
+      }
+      if (block.terminator.kind() != mir::MirTerminatorKind::Return) continue;
+      ZC_IF_SOME(result, block.terminator.returnValue().value) {
+        if (result.kind() == mir::MirOperandKind::Constant) continue;
+        const auto& place = result.place();
         const auto origins =
             reachingLoans(function, predecessors,
-                          ReferenceUse{block.id, static_cast<uint32_t>(block.statements.size()),
-                                       result.place().local()},
+                          {block.id, static_cast<uint32_t>(block.statements.size()), place.local(),
+                           zc::none, place.projections()},
                           identities, evidence, LoanTrace::Origin);
-        for (const auto& origin : origins) {
-          for (const auto& loan : loans.loans()) {
-            if (loan.issue != origin) continue;
-            if (!appendBorrowEscapeFailure(builtMir, function, loan, returned,
-                                           block.terminator.sourceSpan(), failures,
-                                           traversalOrdinal)) {
-              return false;
-            }
-          }
-        }
+        if (!checkOrigins({{function.owner, MirPoint::beforeTerminator(block.id)}, 0},
+                          origins.asPtr()))
+          return false;
       }
     }
   }
   return true;
 }
 
-struct ResolvedAccess final {
-  mir::MirPlace place;
-  zc::Vector<MirEventKey> throughLoans;
-};
-
-bool containsLoan(zc::ArrayPtr<const MirEventKey> keys, const MirEventKey& issue) {
-  for (const auto& key : keys) {
-    if (key == issue) return true;
-  }
-  return false;
-}
-
-class LoanAccesses final {
-public:
-  LoanAccesses(const mir::MirFunction& body, zc::ArrayPtr<const LoanFact> loans,
-               const checker::CheckerIdentityAuthority& identities,
-               const interface::borrow_evidence::VerifiedBorrowEvidence& evidence)
-      : body(body),
-        loans(loans),
-        identities(identities),
-        evidence(evidence),
-        predecessors(predecessorsOf(body)) {}
-
-  zc::Vector<ResolvedAccess> resolve(const mir::MirPlace& place, ReferenceUse site,
-                                     zc::ArrayPtr<const MirEventKey> throughLoans = {}) const {
-    zc::Vector<ResolvedAccess> resolved;
-    if (place.projections().size() != 0 &&
-        place.projections()[0].kind() == mir::MirProjectionKind::Dereference) {
-      for (const auto& issue :
-           reachingLoans(body, predecessors, site, identities, evidence, LoanTrace::Immediate)) {
-        if (containsLoan(throughLoans, issue)) continue;
-        for (const auto& loan : loans) {
-          if (loan.issue != issue ||
-              loan.source.place.resultType() != place.projections()[0].resultType()) {
-            continue;
-          }
-          const auto& point = issue.location.point.beforeStatementValue();
-          zc::Vector<MirEventKey> path;
-          path.addAll(throughLoans);
-          path.add(issue);
-          auto sources =
-              resolve(loan.source.place,
-                      ReferenceUse{point.block, point.ordinal, loan.source.place.local()}, path);
-          for (auto& source : sources) {
-            zc::Vector<mir::MirProjection> projections;
-            for (const auto& projection : source.place.projections()) {
-              projections.add(projection.clone());
-            }
-            for (size_t index = 1; index < place.projections().size(); ++index) {
-              projections.add(place.projections()[index].clone());
-            }
-            resolved.add(ResolvedAccess{mir::MirPlace(source.place.local(), source.place.rootType(),
-                                                      zc::mv(projections), place.resultType()),
-                                        zc::mv(source.throughLoans)});
-          }
-        }
-      }
-    }
-    if (resolved.empty()) {
-      zc::Vector<MirEventKey> path;
-      path.addAll(throughLoans);
-      resolved.add(ResolvedAccess{place.clone(), zc::mv(path)});
-    }
-    return resolved;
-  }
-
-  bool conflicts(const LoanFact& loan, zc::ArrayPtr<const ResolvedAccess> requested) const {
-    const auto& point = loan.issue.location.point.beforeStatementValue();
-    const auto sources = resolve(
-        loan.source.place, ReferenceUse{point.block, point.ordinal, loan.source.place.local()});
-    for (const auto& access : requested) {
-      if (containsLoan(access.throughLoans.asPtr(), loan.issue)) continue;
-      for (const auto& source : sources) {
-        if (placesConflict(access.place, source.place)) return true;
-      }
-    }
-    return false;
-  }
-
-private:
-  const mir::MirFunction& body;
-  zc::ArrayPtr<const LoanFact> loans;
-  const checker::CheckerIdentityAuthority& identities;
-  const interface::borrow_evidence::VerifiedBorrowEvidence& evidence;
-  BlockPredecessors predecessors;
-};
-
 enum class AccessKind { Shared, Exclusive, Move };
 
-/// \brief Rejects borrow creation and write access that conflicts with a live loan.
+struct IndirectAccess final {
+  MirEventKey event;
+  zc::Vector<ResolvedAccess> routes;
+};
+
+// Through-loan exclusions apply in both directions. An access authorized
+// only by a rejected borrow cannot produce a second, independent conflict.
+zc::Vector<SourceFailure> suppressConflicts(zc::Vector<SourceFailure>&& failures,
+                                            zc::ArrayPtr<const IndirectAccess> indirect) {
+  auto checked = SourceSuppression::suppress(zc::mv(failures));
+  if (indirect.size() == 0) return checked;
+  zc::Vector<MirEventKey> conflicts;
+  for (const auto& failure : checked) {
+    if (failure.is<MutableBorrowConflictFailure>() || failure.is<SharedBorrowConflictFailure>()) {
+      conflicts.add(ownership::detail::primaryEvent(failure));
+    }
+  }
+  if (conflicts.empty()) return checked;
+  const auto invalid = [&](const MirEventKey& event) {
+    for (const auto& access : indirect) {
+      if (access.event != event) continue;
+      for (const auto& route : access.routes) {
+        bool rejected = false;
+        for (const auto& issue : route.throughLoans) {
+          if (conflicts.contains(issue)) {
+            rejected = true;
+            break;
+          }
+        }
+        if (!rejected) return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  zc::Vector<SourceFailure> retained;
+  for (auto& failure : checked) {
+    if (failure.is<BorrowDoesNotLiveLongEnoughFailure>() ||
+        !invalid(ownership::detail::primaryEvent(failure)))
+      retained.add(zc::mv(failure));
+  }
+  return retained;
+}
+
+/// \brief Checks reads, borrows, writes and moves at their ownership events.
 void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
                             const VerifiedOwnershipEventOverlay& overlay,
                             const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
                             const VerifiedFlow& flow,
                             const checker::CheckerIdentityAuthority& identities,
                             const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
-                            zc::Vector<SourceFailure>& failures, uint32_t& traversalOrdinal) {
+                            zc::Vector<SourceFailure>& failures,
+                            zc::Vector<IndirectAccess>& indirect, uint32_t& traversalOrdinal) {
   for (const auto& function : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(function)) continue;
     zc::Vector<size_t> loanIndices;
     for (size_t index = 0; index < loans.loans().size(); ++index) {
       if (loans.loans()[index].owner == function.owner) loanIndices.add(index);
     }
-    if (loanIndices.empty()) continue;
     const auto events = overlayFor(overlay, function.owner);
     auto graph = zc::Maybe<const FlowFunction&>();
     for (const auto& candidate : flow.functions()) {
@@ -459,23 +418,50 @@ void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
       }
     }
     ZC_IREQUIRE(events != zc::none && graph != zc::none, "Verified flow covers each loan owner");
-    const LoanLiveness solver(ZC_ASSERT_NONNULL(graph), function, ZC_ASSERT_NONNULL(events),
-                              identities, evidence);
+    zc::Maybe<LoanLiveness> solver;
     zc::Vector<zc::Array<bool>> live;
-    for (const auto index : loanIndices) live.add(solver.livePoints(loans.loans()[index]));
-    const LoanAccesses accesses(function, loans.loans(), identities, evidence);
-    const bool closureFrame = aggregate_detail::hasClosureEnvironment(function);
+    if (!loanIndices.empty()) {
+      solver.emplace(ZC_ASSERT_NONNULL(graph), function, ZC_ASSERT_NONNULL(events), identities,
+                     evidence);
+      for (const auto index : loanIndices) {
+        live.add(ZC_ASSERT_NONNULL(solver).livePoints(loans.loans()[index]));
+      }
+    }
+    const LoanAccesses accesses(function, identities, evidence);
     const auto inspect = [&](const mir::MirPlace& place, AccessKind kind, const MirEventKey& event,
                              ReferenceUse site) {
-      const auto requested = accesses.resolve(place, site);
+      const bool behind = kind == AccessKind::Move && dereferenceIndex(place) != zc::none;
+      if (!behind && loanIndices.empty()) return;
       zc::Vector<LoanFailureCause> causes;
+      zc::Vector<MirEventKey> origins;
+      if (behind) {
+        // Reading or writing via a loan is authorized by that loan. Moving
+        // its referent is forbidden even at the last use of the reference.
+        zc::Vector<mir::MirLocalId> parameters;
+        origins = accesses.moveOrigins(site, parameters);
+        for (const auto input : parameters) {
+          const auto& local = function.locals[input.ordinal() - 1];
+          const auto entry = entryEvent(function, input);
+          const auto root = mir::MirPlace(input, local.type, {}, local.type);
+          auto path = findMovePath(movePaths, function.owner, root);
+          const auto span = sourceForEvent(function, entry);
+          ZC_IREQUIRE(
+              local.kind == mir::MirLocalKind::Parameter && path != zc::none && span != zc::none,
+              "Parameter references have verified entry roots");
+          causes.add(LoanFailureCause{zc::none, zc::mv(ZC_ASSERT_NONNULL(path)), entry,
+                                      builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(span))});
+        }
+      }
+      auto requested = accesses.resolve(place, site);
       for (size_t slot = 0; slot < loanIndices.size(); ++slot) {
         const auto& loan = loans.loans()[loanIndices[slot]];
-        if ((kind == AccessKind::Shared && loan.kind != mir::MirBorrowKind::Mutable) ||
-            !solver.liveAt(live[slot].asPtr(), Point::beforeEvent(event)) ||
-            (!(kind == AccessKind::Move && placesConflict(place, loan.source.place)) &&
-             !accesses.conflicts(loan, requested.asPtr()))) {
-          continue;
+        if (!origins.contains(loan.issue)) {
+          if (kind == AccessKind::Shared && loan.kind != mir::MirBorrowKind::Mutable) continue;
+          if (!ZC_ASSERT_NONNULL(solver).liveAt(live[slot].asPtr(), Point::beforeEvent(event)))
+            continue;
+          if (!(kind == AccessKind::Move && placesConflict(place, loan.source.place)) &&
+              !accesses.conflicts(loan, requested.asPtr()))
+            continue;
         }
         ZC_IF_SOME(span, sourceForEvent(function, loan.issue)) {
           causes.add(LoanFailureCause{LoanKey{loan.issue},
@@ -484,9 +470,14 @@ void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
         }
       }
       if (causes.empty()) return;
+      basic::stableSort(causes.asPtr(), [](const auto& left, const auto& right) {
+        return ownership::detail::lessCause(left, right);
+      });
       auto path = findMovePath(movePaths, function.owner, place);
       const auto span = sourceForEvent(function, event);
       if (path == zc::none || span == zc::none) return;
+      if (dereferenceIndex(place) != zc::none)
+        indirect.add(IndirectAccess{event, zc::mv(requested)});
       auto key = zc::mv(ZC_ASSERT_NONNULL(path));
       auto source = builtMir.sourceFiles().expand(ZC_ASSERT_NONNULL(span));
       if (kind == AccessKind::Move) {
@@ -519,10 +510,10 @@ void borrowConflictFailures(const mir::VerifiedBuiltMir& builtMir,
         }
       }
     }
-    visitReferenceUses(function, [&](ReferenceUse use, const MirEventKey& event, ir::CompactSpan,
+    visitReferenceUses(function, [&](ReferenceUse use, const MirEventKey& event,
                                      const mir::MirPlace& place, UseKind kind) {
       if (kind == UseKind::Move) inspect(place, AccessKind::Move, event, use);
-      if (kind == UseKind::Read && closureFrame) inspect(place, AccessKind::Shared, event, use);
+      if (kind == UseKind::Read) inspect(place, AccessKind::Shared, event, use);
     });
   }
 }
@@ -531,15 +522,17 @@ zc::Maybe<zc::Vector<SourceFailure>> borrowSourceFailures(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans, const VerifiedFlow& flow,
     const checker::CheckerIdentityAuthority& identities,
-    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+    const interface::borrow_evidence::VerifiedBorrowEvidence& evidence,
+    const type::SemanticTypeStore& types) {
   zc::Vector<SourceFailure> failures;
   uint32_t traversalOrdinal = 0;
-  if (!escapeFailures(builtMir, loans, identities, evidence, failures, traversalOrdinal)) {
+  if (!escapeFailures(builtMir, loans, types, identities, evidence, failures, traversalOrdinal)) {
     return zc::none;
   }
+  zc::Vector<IndirectAccess> indirect;
   borrowConflictFailures(builtMir, overlay, movePaths, loans, flow, identities, evidence, failures,
-                         traversalOrdinal);
-  return failures;
+                         indirect, traversalOrdinal);
+  return suppressConflicts(zc::mv(failures), indirect.asPtr());
 }
 
 }  // namespace
@@ -547,8 +540,10 @@ zc::Maybe<zc::Vector<SourceFailure>> borrowSourceFailures(
 BorrowSourceVerificationResult BorrowSourceVerifier::verify(
     const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
     const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
-    const VerifiedReferenceDefinitions& references, const VerifiedFlow& flow) {
-  if (flow.semanticContext() != builtMir.semanticContext() ||
+    const VerifiedReferenceDefinitions& references, const VerifiedFlow& flow,
+    const type::SemanticTypeStore& types) {
+  if (types.context() != builtMir.semanticContext() ||
+      flow.semanticContext() != builtMir.semanticContext() ||
       flow.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
       flow.module() != builtMir.module() ||
       flow.builtRevision().digest() != builtMir.revision().digest() ||
@@ -581,13 +576,12 @@ BorrowSourceVerificationResult BorrowSourceVerifier::verify(
     return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
   }
   auto failures = borrowSourceFailures(builtMir, overlay, movePaths, loans, flow, identities,
-                                       evidence.evidence());
+                                       evidence.evidence(), types);
   if (failures == zc::none) {
     return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
   }
   ZC_IF_SOME(values, failures) {
-    auto suppressed = SourceSuppression::suppress(zc::mv(values));
-    auto deduplicated = SourceFailureOrdering::deduplicate(zc::mv(suppressed));
+    auto deduplicated = SourceFailureOrdering::deduplicate(zc::mv(values));
     auto sorted = ir::SortedSourceFailureFacts<SourceFailure, SourceFailureOrdering>::from(
         zc::mv(deduplicated));
     ZC_IF_SOME(value, sorted) {

@@ -88,6 +88,9 @@ bool projectWithCauses(SemanticDiagnosticFactBatch& batch, const identity::Modul
   zc::Vector<zc::String> arguments;
   zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related(failure.causes.size());
   for (const auto& cause : failure.causes) {
+    if constexpr (requires { cause.validFor(failure.owner); }) {
+      if (!cause.validFor(failure.owner)) return false;
+    }
     related.add(diagnostics::SemanticDiagnosticRelatedSite{
         diagnostics::DiagnosticSecondaryRole::Note, noteId, cause.span.clone(),
         zc::Vector<zc::String>()});

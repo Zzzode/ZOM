@@ -1,0 +1,9 @@
+class Owner { }
+
+fn shared(input: &Owner) -> Owner {
+  return *input;
+}
+
+fn exclusive(input: &mut Owner) -> Owner {
+  return *input;
+}

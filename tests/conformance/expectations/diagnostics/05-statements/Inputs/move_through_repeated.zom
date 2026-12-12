@@ -1,0 +1,6 @@
+class Owner { }
+
+fn blocked(input: &Owner) -> Owner {
+  let first = *input;
+  return *input;
+}

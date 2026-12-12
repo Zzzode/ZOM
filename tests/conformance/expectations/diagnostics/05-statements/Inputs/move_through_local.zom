@@ -1,0 +1,12 @@
+class Owner { }
+struct Holder { item: Owner }
+
+fn direct(input: Owner) -> Owner {
+  let loan = &input;
+  return *loan;
+}
+
+fn projected(input: Holder) -> Owner {
+  let loan = &input;
+  return (*loan).item;
+}

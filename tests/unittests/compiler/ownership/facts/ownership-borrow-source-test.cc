@@ -19,6 +19,7 @@
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/ownership/diagnostics/ownership-source-failure.h"
+#include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/borrow-source.h"
 #include "compiler/ownership/facts/inputs.h"
 #include "compiler/ownership/facts/loans.h"
@@ -251,6 +252,10 @@ public:
     return session.getOwnershipCheckedMirModules()[0].eventOverlay();
   }
 
+  const type::SemanticTypeStore& types() const {
+    return ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  }
+
   const facts::VerifiedOwnershipInputs& inputs() const {
     return session.getOwnershipCheckedMirModules()[0].facts();
   }
@@ -325,7 +330,8 @@ mir::MirBlockId blockId(uint32_t ordinal) {
 // that source lowering cannot emit yet.
 class BorrowEventFixture final {
 public:
-  explicit BorrowEventFixture(const mir::MirPipelineFixture& seed, auto edit) {
+  explicit BorrowEventFixture(const mir::MirPipelineFixture& seed, auto edit)
+      : types(ZC_REQUIRE_NONNULL(seed.sessionRef().getSemanticTypeStore())) {
     auto handoff = seed.sessionRef().getOwnershipEventOverlayInput(seed.builtMir().module());
     auto& source = ZC_REQUIRE_NONNULL(handoff);
     const mir::BuiltMirInput input{source.hir, source.body, {}};
@@ -368,6 +374,7 @@ public:
   const mir::VerifiedBuiltMir& builtMir() const { return ZC_REQUIRE_NONNULL(builtValue); }
   const VerifiedOwnershipEventOverlay& overlay() const { return ZC_REQUIRE_NONNULL(overlayValue); }
   identity::DefId entryOwner() const { return owner; }
+  const type::SemanticTypeStore& types;
 
 private:
   identity::DefId owner;
@@ -388,7 +395,7 @@ public:
   facts::BorrowSourceVerificationResult verify(const BorrowEventFixture& fixture) const {
     return facts::BorrowSourceVerifier::verify(fixture.builtMir(), fixture.overlay(),
                                                verified(movePaths), verified(loans),
-                                               verified(references), verified(flow));
+                                               verified(references), verified(flow), fixture.types);
   }
 
   const facts::VerifiedLoanFacts& loanFacts() const { return verified(loans); }
@@ -410,6 +417,74 @@ constexpr auto borrowEventSource =
     "fn observe(value: &i64) -> i64 { return 7; }\n"
     "fn entry(value: i64, shared: &i64, exclusive: &mut i64) -> i64 { return 0; }"_zc;
 
+ZC_TEST("Initialization verifies erased and error payloads and task source slots") {
+  enum class Site { Erase, ErrorUnion, Spawn, Join };
+  constexpr Site sites[] = {Site::Erase, Site::ErrorUnion, Site::Spawn, Site::Join};
+  const mir::MirPipelineFixture seed(
+      "fn run(value: i64) -> i64 { return value; }\n"
+      "fn entry(value: i64, a: i64, b: i64) -> i64 { return 0; }"_zc);
+  for (const auto site : sites) {
+    MirPoint expected = MirPoint::entry();
+    MirPoint loss = MirPoint::entry();
+    const BorrowEventFixture fixture(seed, [&](mir::MirFunction& function, identity::DefId callee) {
+      const auto span = function.sourceSpan;
+      const auto type = function.resultType;
+      const auto input = localPlace(function.locals[0]);
+      auto& entry = function.blocks[0];
+      const auto output = temporary(function, type, entry.statements);
+      loss = MirPoint::beforeStatement(entry.id, static_cast<uint32_t>(entry.statements.size()));
+      entry.statements.add(mir::MirStatement::deinitialize(input.clone(), span));
+      auto operand = mir::MirOperand::copy(input.clone());
+      if (site == Site::Erase || site == Site::ErrorUnion) {
+        expected =
+            MirPoint::beforeStatement(entry.id, static_cast<uint32_t>(entry.statements.size()));
+        auto value = site == Site::Erase
+                         ? mir::MirRvalue::erase(zc::mv(operand), type, type)
+                         : mir::MirRvalue::errorUnion(type, type, type, 0, zc::mv(operand));
+        entry.statements.add(mir::MirStatement::assign(
+            output.clone(), zc::mv(value), mir::MirInitializationKind::Initialize, span));
+        entry.terminator =
+            mir::MirTerminator::returnValue(mir::MirOperand::copy(output.clone()), span);
+        return;
+      }
+      expected = MirPoint::beforeTerminator(entry.id);
+      const auto exit = blockId(2);
+      entry.terminator =
+          site == Site::Spawn
+              ? mir::MirTerminator::taskSpawn(mir::MirCallableIdentity::source(callee),
+                                              zc::mv(operand), output.clone(), exit, span)
+              : mir::MirTerminator::taskJoin(mir::MirOperand::move(input.clone()), output.clone(),
+                                             exit, span);
+      function.blocks.add(mir::MirBasicBlock{
+          exit,
+          entry.sourceScope,
+          {},
+          mir::MirTerminator::returnValue(mir::MirOperand::copy(output.clone()), span)});
+    });
+    const auto& built = fixture.builtMir();
+    const auto& overlay = fixture.overlay();
+    const auto paths = facts::MovePathBuilder::build(built, overlay);
+    const auto flow = facts::FlowBuilder::build(built, overlay);
+    ZC_REQUIRE(paths.isVerified() && flow.isVerified());
+    const auto initialization = facts::InitializationBuilder::build(
+        built, overlay, flow.verifiedValue(), paths.verifiedValue());
+    ZC_REQUIRE(initialization.isVerified());
+    auto checked =
+        facts::InitializationSourceVerifier::verify(built, overlay, initialization.verifiedValue());
+    ZC_REQUIRE(checked.isSourceRejected());
+    const auto rejected = zc::mv(checked).takeSourceFailures();
+    ZC_REQUIRE(rejected.facts().size() == 1);
+    ZC_REQUIRE(rejected.facts()[0].is<UninitializedPlaceUseFailure>());
+    const auto& failure = rejected.facts()[0].get<UninitializedPlaceUseFailure>();
+    ZC_EXPECT(failure.owner == fixture.entryOwner());
+    ZC_EXPECT(failure.primary.location.point == expected);
+    ZC_EXPECT(failure.primary.operandOrdinal == 0);
+    ZC_REQUIRE(failure.causes.size() == 1);
+    ZC_EXPECT(failure.causes[0].kind == facts::InitializationLossKind::Deinitialized);
+    ZC_EXPECT(failure.causes[0].event.location.point == loss);
+  }
+}
+
 void expectLoanCause(const auto& failure, const MirEventKey& primary, const MirEventKey& issue,
                      mir::MirLocalId local) {
   ZC_EXPECT(failure.primary == primary);
@@ -417,7 +492,7 @@ void expectLoanCause(const auto& failure, const MirEventKey& primary, const MirE
   ZC_EXPECT(failure.place.place.local() == local);
   ZC_REQUIRE(failure.causes.size() == 1);
   ZC_EXPECT(failure.causes[0].event == issue);
-  ZC_EXPECT(failure.causes[0].loan.issue == issue);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(failure.causes[0].loan).issue == issue);
   ZC_EXPECT(failure.causes[0].source.place.local() == local);
 }
 
@@ -438,7 +513,7 @@ ZC_TEST("Borrow source verifier accepts a parameter reborrow") {
   BorrowSourcePipelineFixture fixture("fn entry(p: &i32) -> &i32 { return &*p; }"_zc);
   auto result = facts::BorrowSourceVerifier::verify(
       fixture.builtMir(), fixture.overlay(), fixture.inputs().movePaths(), fixture.inputs().loans(),
-      fixture.inputs().references(), fixture.inputs().flow());
+      fixture.inputs().references(), fixture.inputs().flow(), fixture.types());
   ZC_EXPECT(result.isVerified());
 }
 
@@ -446,7 +521,7 @@ ZC_TEST("Borrow source verifier accepts a mutable parameter reborrow") {
   BorrowSourcePipelineFixture fixture("fn entry(p: &mut i32) -> &mut i32 { return &mut *p; }"_zc);
   auto result = facts::BorrowSourceVerifier::verify(
       fixture.builtMir(), fixture.overlay(), fixture.inputs().movePaths(), fixture.inputs().loans(),
-      fixture.inputs().references(), fixture.inputs().flow());
+      fixture.inputs().references(), fixture.inputs().flow(), fixture.types());
   ZC_EXPECT(result.isVerified());
 }
 
@@ -708,4 +783,411 @@ ZC_TEST("Region membership keeps a parent loan live through the last reborrow") 
   ZC_EXPECT(!isLive(memberships.verifiedValue(), child, exit));
 }
 
+namespace {
+
+using diagnostics::DiagID;
+
+struct ExpectedFailure final {
+  DiagID code;
+  DiagID note;
+  size_t notes = 1;
+};
+
+void expectFailures(zc::StringPtr source, zc::ArrayPtr<const ExpectedFailure> expected) {
+  mir::MirPipelineProbe probe(source);
+  ZC_REQUIRE(probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  const auto results = probe.diagnostics();
+  const auto errors = ZC_REQUIRE_NONNULL(results).authoritative().diagnostics();
+  ZC_REQUIRE(errors.size() == expected.size());
+  for (size_t i = 0; i < errors.size(); ++i) {
+    ZC_EXPECT(errors[i].code() == expected[i].code);
+    const auto related = errors[i].related();
+    ZC_REQUIRE(related.size() == expected[i].notes);
+    for (size_t n = 0; n < related.size(); ++n) {
+      ZC_EXPECT(related[n].code == expected[i].note);
+      if (n != 0) {
+        ZC_EXPECT(related[n - 1].location.range().byteStart <
+                  related[n].location.range().byteStart);
+      }
+    }
+  }
+}
+
+ZC_TEST("Conflicting reads and writes retain the live origins across loops and reborrows") {
+  const ExpectedFailure expected[] = {{DiagID::MutableBorrowConflicts, DiagID::BorrowOriginHere, 2},
+                                      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere},
+                                      {DiagID::MutableBorrowConflicts, DiagID::BorrowOriginHere},
+                                      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere},
+                                      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+struct Pair { mut a: i32, b: i32 }
+fn shared(initial: i32) -> i32 {
+  mut v = initial;
+  let a = &v;
+  let b = &v;
+  let c = &mut v;
+  return *a + *b;
+}
+fn parent(parent: &mut i32) -> i32 {
+  let child = &mut *parent;
+  let saved = *parent;
+  *child = 10;
+  return saved;
+}
+fn write(initial: i32) -> i32 {
+  mut v = initial;
+  let parent = &mut v;
+  let child = &*parent;
+  *parent = 3;
+  return *child;
+}
+fn field(initial: i32) -> i32 {
+  mut pair = Pair { a: initial, b: 0 };
+  let r = &mut pair;
+  let saved = pair.a;
+  (*r).a = 7;
+  return saved;
+}
+fn looped(count: i32) -> i32 {
+  mut v = count;
+  let r = &mut v;
+  mut n = count;
+  while (n > 0) {
+    let saved = v;
+    *r = saved + 1;
+    n -= 1;
+  }
+  return v;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("Last uses, disjoint fields and local out slots permit nonconflicting accesses") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Pair { mut a: i32, b: i32 }
+fn good(initial: i32, output: &mut i32) -> i32 {
+  mut v = initial;
+  let r = &mut v;
+  let copy = *r;
+  let after = v;
+  let s = &v;
+  let during = v;
+  *output = initial;
+  return copy + after + during + *s;
+}
+fn disjoint(initial: i32) -> i32 {
+  mut pair = Pair { a: initial, b: 0 };
+  let r = &mut pair.a;
+  let saved = pair.b;
+  *r = 7;
+  return saved + *r;
+}
+fn local_store(input: &i32, initial: i32) -> i32 {
+  let local = initial;
+  mut slot = input;
+  let dest = &mut slot;
+  *dest = &local;
+  return *slot;
+}
+)zom"_zc);
+  ZC_EXPECT(fixture.builtMir().functions().size() == 3);
+}
+
+ZC_TEST("Deref moves keep parameter and local origins without moved-use cascades") {
+  const ExpectedFailure blocked{DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere};
+  const ExpectedFailure expected[] = {
+      blocked, blocked, blocked, blocked, {DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere, 2}};
+  expectFailures(R"zom(
+class Owner { }
+struct Pair { a: Owner, b: Owner }
+fn move_two(input: &Owner) -> Owner {
+  let first = *input;
+  return *input;
+}
+fn projected(input: &mut Pair) -> Owner { return (*input).b; }
+fn local_move(value: Owner) -> Owner {
+  let r = &value;
+  return *r;
+}
+fn multi(a: Owner, b: Owner, choose: bool) -> Owner {
+  mut slot = &a;
+  if (choose) { slot = &b; }
+  return *slot;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("A return or escaping store reports all and only invalid origins once") {
+  const ExpectedFailure escaped{DiagID::BorrowDoesNotLiveLongEnough, DiagID::BorrowReferentHere};
+  const ExpectedFailure expected[] = {
+      escaped,
+      escaped,
+      escaped,
+      {DiagID::BorrowDoesNotLiveLongEnough, DiagID::BorrowReferentHere, 2},
+      escaped};
+  expectFailures(R"zom(
+struct Holder { mut item: &i32 }
+fn escaped(dest: &mut &i32, x: i32) -> i32 {
+  let local = x;
+  let loan = &local;
+  let ptr = &mut *dest;
+  *ptr = loan;
+  return 0;
+}
+fn leaked(dest: &mut Holder, x: i32) -> i32 {
+  let local = x;
+  let holder = Holder { item: &local };
+  *dest = holder;
+  return 0;
+}
+fn write(dest: &mut &i32, input: &i32) -> i32 {
+  let loan = input;
+  *dest = loan;
+  return 0;
+}
+fn both(x: i32, y: i32, choose: bool) -> &i32 {
+  let first = x;
+  let second = y;
+  mut slot = &first;
+  if (choose) { slot = &second; }
+  return slot;
+}
+fn read(input: &i32, initial: i32) -> i32 {
+  mut slot = input;
+  {
+    let local = initial;
+    let dest = &mut slot;
+    *dest = &local;
+  }
+  return *slot;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("An indirect assignment extends the stored loan through the referent's last use") {
+  const ExpectedFailure expected[] = {{DiagID::MutableBorrowConflicts, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+fn change(input: &i32, initial: i32) -> i32 {
+  mut slot = input;
+  mut local = initial;
+  let dest = &mut slot;
+  *dest = &local;
+  local = 2;
+  return *slot;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("Projected input aliases preserve parameter origins across dereferences and joins") {
+  const ExpectedFailure blocked{DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere};
+  const ExpectedFailure expected[] = {
+      blocked, blocked, {DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere, 2}};
+  expectFailures(R"zom(
+class Owner { }
+struct Holder { item: &Owner }
+fn projected(h: &Holder) -> Owner {
+  let view = (*h).item;
+  return *view;
+}
+fn nested(h: & &Owner) -> Owner {
+  let view = *h;
+  return *view;
+}
+fn mixed(input: &Owner, own: Owner, cond: bool) -> Owner {
+  mut loan = input;
+  if (cond) { loan = &own; }
+  return *loan;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("A blocked move cannot cause a later moved-use diagnostic") {
+  const ExpectedFailure expected[] = {{DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+class Owner { }
+fn observe(x: &Owner) -> i32 { return 1; }
+fn attempt(input: Owner) -> Owner {
+  let loan = &input;
+  let first = input;
+  let copy = observe(loan);
+  return input;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("Rejected borrows cannot block accesses or contribute escape origins at a join") {
+  const ExpectedFailure expected[] = {
+      {DiagID::UninitializedPlaceUse, DiagID::PlaceBecameUnavailableHere},
+      {DiagID::BorrowDoesNotLiveLongEnough, DiagID::BorrowReferentHere},
+      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+fn invalid(b: bool, initial: i32) -> &i32 {
+  let missing: i32;
+  let real = initial;
+  mut slot = &missing;
+  if (b) { slot = &real; }
+  return slot;
+}
+fn conflict(x: i32) -> &i32 {
+  mut v = x;
+  let a = &mut v;
+  let b = &v;
+  *a = 3;
+  return b;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("A caller slot distinguishes references loaded from inputs from scalar values") {
+  const ExpectedFailure escaped{DiagID::BorrowDoesNotLiveLongEnough, DiagID::BorrowReferentHere};
+  const ExpectedFailure expected[] = {escaped, escaped, escaped};
+  expectFailures(R"zom(
+struct Holder { item: &i32 }
+fn indirect(input: & &i32, dest: &mut &i32) -> i32 {
+  *dest = *input;
+  return 0;
+}
+fn field(input: &Holder, dest: &mut &i32) -> i32 {
+  *dest = (*input).item;
+  return 0;
+}
+fn direct(input: &i32, dest: &mut Holder) -> i32 {
+  *dest = Holder { item: input };
+  return 0;
+}
+)zom"_zc,
+                 expected);
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Holder { kept: &i32, mut sibling: &i32 }
+fn expected(input: &i32, output: &mut i32, x: i32) -> i32 {
+  let local = x;
+  let hold = Holder { kept: input, sibling: &local };
+  *output = *hold.sibling;
+  return *hold.kept;
+}
+fn scalar(input: &i32, output: &mut i32) -> i32 {
+  *output = *input;
+  return *output;
+}
+fn cleared(input: &i32, x: i32) -> i32 {
+  mut slot = input;
+  {
+    let local = x;
+    let dest = &mut slot;
+    *dest = &local;
+    *dest = input;
+  }
+  return *slot;
+}
+)zom"_zc);
+  ZC_EXPECT(fixture.builtMir().functions().size() == 3);
+}
+
+ZC_TEST("An independent sibling move still prevents a whole value use after a blocked move") {
+  const ExpectedFailure expected[] = {{DiagID::MoveOutOfBorrow, DiagID::BorrowOriginHere},
+                                      {DiagID::UseAfterMove, DiagID::ValueMovedHere}};
+  expectFailures(R"zom(
+class Owner { }
+struct Pair { a: Owner, b: Owner }
+fn inspect(r: &Owner) -> i32 { return 1; }
+fn attempt(p: Pair) -> Pair {
+  let r = &p.a;
+  let a = p.a;
+  let b = p.b;
+  let copy = inspect(r);
+  return p;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("A rejected intermediate loan cannot suppress a later independent conflict") {
+  const ExpectedFailure expected[] = {{DiagID::MutableBorrowConflicts, DiagID::BorrowOriginHere},
+                                      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+fn observe(p: &mut i32) -> i32 { return *p; }
+fn check(initial: i32) -> i32 {
+  mut v = initial;
+  let a = &mut v;
+  let b = &mut v;
+  *a = 1;
+  let c = &mut v;
+  let seen = observe(b);
+  let copy = v;
+  *c = 3;
+  return copy + seen;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("Writes through a rejected borrow do not conflict with an independent loan") {
+  const ExpectedFailure expected[] = {{DiagID::MutableBorrowConflicts, DiagID::BorrowOriginHere},
+                                      {DiagID::SharedBorrowConflicts, DiagID::BorrowOriginHere}};
+  expectFailures(R"zom(
+fn check(initial: i32) -> i32 {
+  mut v = initial;
+  let a = &mut v;
+  let b = &mut v;
+  *a = 1;
+  let c = &mut v;
+  *b = 2;
+  let copy = v;
+  *c = 3;
+  return copy;
+}
+)zom"_zc,
+                 expected);
+}
+
+ZC_TEST("Cyclic conflict suppression keeps the same primary in either discovery order") {
+  const BorrowSourcePipelineFixture fixture(R"zom(
+fn first(x: i32) -> i32 {
+  mut v = x;
+  let a = &mut v;
+  *a = 1;
+  let b = &mut v;
+  return *b;
+}
+)zom"_zc);
+  const auto loans = fixture.inputs().loans().loans();
+  ZC_REQUIRE(loans.size() == 2);
+  const auto span =
+      fixture.builtMir().sourceFiles().expand(fixture.builtMir().functions()[0].sourceSpan);
+  const auto conflict = [&](size_t i) {
+    const auto& current = loans[i];
+    const auto& prior = loans[1 - i];
+    zc::Vector<LoanFailureCause> causes;
+    causes.add(LoanFailureCause{LoanKey{prior.issue},
+                                {prior.owner, prior.source.place.clone()},
+                                prior.issue,
+                                span.clone()});
+    return MutableBorrowConflictFailure{current.owner,
+                                        current.issue,
+                                        span.clone(),
+                                        {current.owner, current.source.place.clone()},
+                                        static_cast<uint32_t>(i),
+                                        zc::mv(causes)};
+  };
+  for (size_t i = 0; i < 2; ++i) {
+    zc::Vector<SourceFailure> failures;
+    failures.add(conflict(i));
+    failures.add(conflict(1 - i));
+    const auto kept = SourceSuppression::suppress(zc::mv(failures));
+    ZC_REQUIRE(kept.size() == 1);
+    ZC_EXPECT(kept[0].get<MutableBorrowConflictFailure>().primary == loans[1].issue);
+  }
+}
+
+}  // namespace
 }  // namespace zomlang::compiler::ownership

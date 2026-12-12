@@ -1,0 +1,35 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/move_in_field.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/move_in_field.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/move_in_field.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[CONSUME:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def=[[USE_PAIR:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[PAIR:h[0-9]+]] statement=[[FIRST:h[0-9]+]] statement=[[RESTORE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[SUM:h[0-9]+]]{{$}}
+// CHECK: aggregate [[INIT:h[0-9]+]] field=[[A:[0-9a-f]+]] value=h{{[0-9]+}} field={{[0-9a-f]+}} value=h{{[0-9]+}}{{$}}
+// CHECK: local [[PAIR]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[INIT]]
+// CHECK-NEXT: local [[FIRST]] [[VALUE:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[TAKE:h[0-9]+]]
+// CHECK: local-ref [[READ:h[0-9]+]] [[VALUE]] type=
+// CHECK-NEXT: local-ref [[WHOLE:h[0-9]+]] [[SLOT]] type=
+// CHECK: local-write [[RESTORE]] [[SLOT]] value=h{{[0-9]+}} kind=overwrite field=[[A]]{{$}}
+// CHECK: call [[TAKE]] callee=[[CONSUME]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK-NEXT: call [[USE:h[0-9]+]] callee=[[USE_PAIR]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1 arg0-type={{[0-9a-f]+}} arg0-expr=[[WHOLE]]{{$}}
+// CHECK: equality [[SUM]] left=[[READ]] right=[[USE]] type=
+
+// MIR: function restore -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[A:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[B:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[C:l[0-9]+]]: nominal
+// MIR: initialize [[PAIR:l[0-9]+]] = aggregate nominal (move [[A]], move [[B]])
+// MIR: call consume (move [[PAIR]].field) -> [[FIRST:l[0-9]+]] then [[RESTORE:bb[0-9]+]]
+// MIR: block [[RESTORE]] statements=
+// MIR: overwrite [[PAIR]].field = use move [[C]]{{$}}
+// MIR: initialize [[SAVED:l[0-9]+]] = use copy [[FIRST]]{{$}}
+// MIR: call use_pair (move [[PAIR]]) -> [[SECOND:l[0-9]+]] then [[RETURN:bb[0-9]+]]
+// MIR: block [[RETURN]] statements=
+// MIR: initialize [[RESULT:l[0-9]+]] = add copy [[SAVED]], copy [[SECOND]] -> i32
+// MIR-NEXT: return copy [[RESULT]]{{$}}

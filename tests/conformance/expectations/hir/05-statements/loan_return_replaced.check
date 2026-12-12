@@ -1,0 +1,22 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_return_replaced.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_return_replaced.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_return_replaced.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block h{{[0-9]+}} statement=h{{[0-9]+}} statement=[[LOAN:h[0-9]+]] statement=[[HOLDER:h[0-9]+]] statement=[[WRITE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK: aggregate [[INIT:h[0-9]+]] field=[[FIELD:[0-9a-f]+]] value=[[ITEM:h[0-9]+]]{{$}}
+// CHECK: local [[LOAN]] [[REF:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW:h[0-9]+]]
+// CHECK-NEXT: local [[HOLDER]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[INIT]]
+// CHECK: local-ref [[ITEM]] [[REF]] type=
+// CHECK: local-write [[WRITE]] [[SLOT]] value=h{{[0-9]+}} kind=overwrite field=[[FIELD]]{{$}}
+// CHECK: borrow [[BORROW]] place=h{{[0-9]+}} shared source=
+
+// MIR: function select -> reference-const bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: reference-const
+// MIR: borrow shared [[LOAN:l[0-9]+]] = l{{[0-9]+}}{{$}}
+// MIR: initialize [[HOLDER:l[0-9]+]] = aggregate nominal (copy [[LOAN]])
+// MIR-NEXT: overwrite [[HOLDER]].field = use copy [[INPUT]]{{$}}
+// MIR-NEXT: return copy [[HOLDER]].field{{$}}

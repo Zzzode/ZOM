@@ -1,0 +1,24 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_return_first.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_return_first.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_return_first.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block h{{[0-9]+}} statement=[[LOCAL:h[0-9]+]] statement=[[ITEMS:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[FIRST:h[0-9]+]]{{$}}
+// CHECK: literal [[ZERO:h[0-9]+]] value=01010000000000000000{{$}}
+// CHECK: local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[ITEMS]] [[ARRAY:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[INIT:h[0-9]+]]
+// CHECK: local-ref [[PLACE:h[0-9]+]] [[SLOT]] type=
+// CHECK: local-index [[FIRST]] [[ARRAY]] index=[[ZERO]] type=
+// CHECK: borrow [[BORROW:h[0-9]+]] place=[[PLACE]] shared source=
+// CHECK: array-aggregate [[INIT]] type={{[0-9a-f]+}} element=h{{[0-9]+}} element=[[BORROW]]{{$}}
+
+// MIR: function select -> reference-const bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: reference-const
+// MIR: initialize [[KEPT:l[0-9]+]] = use copy [[INPUT]]{{$}}
+// MIR: borrow shared [[LOAN:l[0-9]+]] = l{{[0-9]+}}{{$}}
+// MIR-NEXT: initialize [[ITEMS:l[0-9]+]] = array fixed-array (copy [[KEPT]], copy [[LOAN]])
+// MIR: initialize [[ZERO:l[0-9]+]] = use i32:0{{$}}
+// MIR-NEXT: return copy [[ITEMS]]{{\[}}[[ZERO]]{{\]}}{{$}}
