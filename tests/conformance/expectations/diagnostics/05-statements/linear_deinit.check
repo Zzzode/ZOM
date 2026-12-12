@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_deinit.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_deinit.zom:6:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return input.value;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_deinit.zom:5:9
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 | fn leak(input: Cell) -> i32 {
+// CHECK-NEXT-LITERAL:   |         ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

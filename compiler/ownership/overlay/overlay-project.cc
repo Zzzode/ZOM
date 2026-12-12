@@ -310,19 +310,8 @@ bool appendTaskTerminatorOverlay(const mir::MirFunction& function, const mir::Mi
       EventStage::Commit, zc::mv(commitRoles)});
   const MirEventKey initialization{
       MirLocation{function.owner, MirPoint::edge(block.id, 0, normalTarget)}, 0};
-  if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
-                       destination->resultType()) ||
-      !appendMarkerUse(markerUses, proofs, input, initialization, linear,
-                       destination->resultType())) {
-    return false;
-  }
-  if (markerUses.size() < 2 ||
-      !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                             *destination, markerUses[markerUses.size() - 2],
-                             markerUses[markerUses.size() - 1], copy, linear)) {
-    return false;
-  }
-  return true;
+  return appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
+                               *destination, copy, linear);
 }
 
 /// \brief Appends one unsafe occurrence for a raw-pointer dereference at the
@@ -385,16 +374,16 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
       roles.add(EventRole::EntryRoot);
       slots.add(MirEventSlot{event, EventStage::Commit, zc::mv(roles)});
       const auto& parameter = function.locals[ordinal];
-      if (!scopedDropPlans || parameter.kind != mir::MirLocalKind::Parameter ||
+      if (parameter.kind != mir::MirLocalKind::Parameter ||
           isReferenceType(input.body.semanticTypes, parameter.type)) {
         continue;
       }
+      const auto hasLinear = proofs.hasLinearComponent(parameter.type);
+      if (hasLinear == zc::none) return zc::none;
+      if (!scopedDropPlans && !ZC_ASSERT_NONNULL(hasLinear)) continue;
       const auto previousUses = markerUses.size();
       const auto root = mir::MirPlace(parameter.id, parameter.type, {}, parameter.type);
-      if (!appendMarkerUse(markerUses, proofs, input, event, copy, parameter.type) ||
-          !appendMarkerUse(markerUses, proofs, input, event, linear, parameter.type) ||
-          !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, event, root,
-                                 markerUses[previousUses], markerUses[previousUses + 1], copy,
+      if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, event, root, copy,
                                  linear, true)) {
         return zc::none;
       }
@@ -402,7 +391,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
       for (const auto& component : logicalDropPlans.back().components) {
         if (component.dropAction != zc::none) hasAction = true;
       }
-      if (!hasAction) {
+      if (!ZC_ASSERT_NONNULL(hasLinear) && !hasAction) {
         logicalDropPlans.removeLast();
         while (markerUses.size() > previousUses) markerUses.removeLast();
       }
@@ -495,17 +484,9 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
-              if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
-                                   statement.assignmentValue().destination.resultType()) ||
-                  !appendMarkerUse(markerUses, proofs, input, initialization, linear,
-                                   statement.assignmentValue().destination.resultType())) {
-                return zc::none;
-              }
-              if (markerUses.size() < 2 ||
-                  !appendLogicalDropPlan(
+              if (!appendLogicalDropPlan(
                       logicalDropPlans, markerUses, proofs, input, initialization,
-                      statement.assignmentValue().destination, markerUses[markerUses.size() - 2],
-                      markerUses[markerUses.size() - 1], copy, linear,
+                      statement.assignmentValue().destination, copy, linear,
                       aggregate_detail::isClosureEnvironmentAssignment(rvalue))) {
                 return zc::none;
               }
@@ -682,16 +663,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             EventStage::Commit, zc::mv(commitRoles)});
         const MirEventKey initialization{
             MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
-        if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
-                             call.destination.resultType()) ||
-            !appendMarkerUse(markerUses, proofs, input, initialization, linear,
-                             call.destination.resultType())) {
-          return zc::none;
-        }
-        if (markerUses.size() < 2 ||
-            !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   call.destination, markerUses[markerUses.size() - 2],
-                                   markerUses[markerUses.size() - 1], copy, linear)) {
+        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
+                                   call.destination, copy, linear)) {
           return zc::none;
         }
       } else if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
@@ -757,16 +730,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             EventStage::Commit, zc::mv(commitRoles)});
         const MirEventKey initialization{
             MirLocation{function.owner, MirPoint::edge(block.id, 0, pointerCall.normalTarget)}, 0};
-        if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
-                             pointerCall.destination.resultType()) ||
-            !appendMarkerUse(markerUses, proofs, input, initialization, linear,
-                             pointerCall.destination.resultType())) {
-          return zc::none;
-        }
-        if (markerUses.size() < 2 ||
-            !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   pointerCall.destination, markerUses[markerUses.size() - 2],
-                                   markerUses[markerUses.size() - 1], copy, linear)) {
+        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
+                                   pointerCall.destination, copy, linear)) {
           return zc::none;
         }
       } else if (block.terminator.kind() == mir::MirTerminatorKind::Call) {
@@ -825,16 +790,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
         }
         const MirEventKey initialization{
             MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
-        if (!appendMarkerUse(markerUses, proofs, input, initialization, copy,
-                             call.destination.resultType()) ||
-            !appendMarkerUse(markerUses, proofs, input, initialization, linear,
-                             call.destination.resultType())) {
-          return zc::none;
-        }
-        if (markerUses.size() < 2 ||
-            !appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   call.destination, markerUses[markerUses.size() - 2],
-                                   markerUses[markerUses.size() - 1], copy, linear)) {
+        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
+                                   call.destination, copy, linear)) {
           return zc::none;
         }
       } else if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {

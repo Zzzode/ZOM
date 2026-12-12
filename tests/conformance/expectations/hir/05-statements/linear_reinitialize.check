@@ -1,0 +1,36 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_reinitialize.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_reinitialize.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_reinitialize.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[RECHARGE:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[DECLARE:h[0-9]+]] statement=h{{[0-9]+}} statement=[[LOOP:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: scope-statement h{{[0-9]+}} statement=[[REPLACE:h[0-9]+]] statement=h{{[0-9]+}}{{$}}
+// CHECK: return [[RETURN]] value=[[RESULT:h[0-9]+]]{{$}}
+// CHECK: local [[DECLARE]] [[CURRENT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK: local-ref [[ARG:h[0-9]+]] [[CURRENT]] type=
+// CHECK: local-ref [[RESULT]] [[CURRENT]] type=
+// CHECK-NEXT: local-write [[REPLACE]] [[CURRENT]] value=[[CALL:h[0-9]+]] kind=overwrite{{$}}
+// CHECK: call [[CALL]] callee=[[RECHARGE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1 arg0-type={{[0-9a-f]+}} arg0-expr=[[ARG]]{{$}}
+// CHECK: loop [[LOOP]] condition=h{{[0-9]+}} type=
+
+// MIR: function recharge -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[ARG:l[0-9]+]]: nominal
+// MIR: return move [[ARG]]{{$}}
+// MIR: function run -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR: initialize [[CURRENT:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR: goto [[HEAD:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[HEAD]] statements=
+// MIR-NEXT: overwrite [[MORE:l[0-9]+]] = gt copy [[LEFT:l[0-9]+]], i32:0 -> bool
+// MIR-NEXT: switch copy [[MORE]] (true=bb{{[0-9]+}}) otherwise [[EXIT:bb[0-9]+]]
+// MIR: call recharge (move [[CURRENT]]) -> [[FRESH:l[0-9]+]] then [[REPLACE:bb[0-9]+]]
+// MIR-NEXT: block [[REPLACE]] statements=
+// MIR-NEXT: overwrite [[CURRENT]] = use move [[FRESH]]{{$}}
+// MIR-NEXT: overwrite [[LEFT]] = sub copy [[LEFT]], i32:1 -> i32
+// MIR: goto [[HEAD]]{{$}}
+// MIR-NEXT: block [[EXIT]] statements=0
+// MIR-NEXT: return move [[CURRENT]]{{$}}

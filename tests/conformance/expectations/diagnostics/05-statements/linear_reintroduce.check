@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_reintroduce.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_reintroduce.zom:9:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |     current = Cell { value: 0 };
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_reintroduce.zom:9:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |     current = Cell { value: 0 };
+// CHECK-NEXT-LITERAL:   |     ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

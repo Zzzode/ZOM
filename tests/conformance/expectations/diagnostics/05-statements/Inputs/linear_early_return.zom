@@ -1,0 +1,9 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn choose(input: Cell, keep: bool) -> Cell {
+  if (keep) { return Cell { value: 0 }; }
+  return input;
+}

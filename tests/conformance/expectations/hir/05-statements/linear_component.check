@@ -1,0 +1,37 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/linear_component.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/linear_component.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/linear_component.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[FORWARD:[0-9a-f]+]] result=[[WRAPPER:[0-9a-f]+]] body=[[HELPER:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[CELL:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[HELPER]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: block [[DIRECT:h[0-9]+]] statement=[[EARLY:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=[[IF:h[0-9]+]] statement=[[SAVE:h[0-9]+]] statement=[[NEXT:h[0-9]+]] statement=[[TAKE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[EARLY]] value=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK-NEXT: local [[SAVE]] [[SLOT:l[0-9]+]] type=[[WRAPPER]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[NEXT]] l{{[0-9]+}} type=[[WRAPPER]] initializer=[[CALL:h[0-9]+]]
+// CHECK-NEXT: local [[TAKE]] [[ITEM:l[0-9]+]] type=[[CELL]] initializer=h{{[0-9]+}}
+// CHECK-NEXT: local-ref [[ARG:h[0-9]+]] [[SLOT]] type=[[WRAPPER]]
+// CHECK-NEXT: local-ref [[READ]] [[ITEM]] type=[[CELL]]
+// CHECK-NEXT: call [[CALL]] callee=[[FORWARD]] callee-type={{[0-9a-f]+}} result=[[WRAPPER]] nargs=1 arg0-type=[[WRAPPER]] arg0-expr=[[ARG]]{{$}}
+// CHECK-NEXT: if-statement [[IF]] condition=h{{[0-9]+}} then=[[DIRECT]]{{$}}
+
+// MIR: function forward -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[WHOLE:l[0-9]+]]: nominal
+// MIR: return move [[WHOLE]]{{$}}
+// MIR: function select -> nominal bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: nominal
+// MIR-NEXT: parameter [[DIRECT:l[0-9]+]]: bool
+// MIR: switch copy [[DIRECT]] (true=[[EARLY:bb[0-9]+]]) otherwise [[SAVE:bb[0-9]+]]
+// MIR-NEXT: block [[EARLY]] statements=0
+// MIR-NEXT: return move [[INPUT]].field{{$}}
+// MIR-NEXT: block [[SAVE]] statements=
+// MIR: initialize [[SAVED:l[0-9]+]] = use move [[INPUT]]{{$}}
+// MIR: call forward (move [[SAVED]]) -> [[NEXT:l[0-9]+]] then [[TAKE:bb[0-9]+]]
+// MIR-NEXT: block [[TAKE]] statements=
+// MIR: initialize [[ITEM:l[0-9]+]] = use move [[NEXT]].field{{$}}
+// MIR-NEXT: return move [[ITEM]]{{$}}

@@ -361,7 +361,11 @@ bool FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
           data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::ReferenceTypeData>();
       if (!local.patternBinding && !reference && !local.moveCaptured &&
           !proofs.prove(copyMarker, local.type).is<checker::marker::MarkerProofPositive>()) {
-        return unsupported(source);
+        // A linear carrier must reach its lexical StorageDead. Ownership checks
+        // the outstanding generation there, including break and continue edges.
+        const auto linear = proofs.hasLinearComponent(local.type);
+        if (linear == zc::none) return false;
+        if (!ZC_ASSERT_NONNULL(linear)) return unsupported(source);
       }
       ctx.appendStatement(MirStatement::deinitialize(localPlace(local.id, local.type), source));
       ctx.appendStatement(MirStatement::storageDead(local.id, source));

@@ -1,0 +1,14 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn duplicate(input: Cell) -> Cell {
+  let copy = input;
+  return copy;
+}
+
+fn retain(input: Cell) -> Cell {
+  let copy = input;
+  return input;
+}

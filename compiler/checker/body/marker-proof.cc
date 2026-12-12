@@ -421,6 +421,8 @@ struct MarkerProofEngine::Impl final {
         identities(input.impl->identities),
         policy(input.impl->policy),
         copyMarker(input.impl->standardMarkers.definition(source::core::CoreSemanticRole::Copy)),
+        linearMarker(
+            input.impl->standardMarkers.definition(source::core::CoreSemanticRole::Linear)),
         localSignatures(input.impl->localSignatures),
         importedSignatures(input.impl->importedSignatures),
         coherence(input.impl->coherence),
@@ -763,6 +765,7 @@ struct MarkerProofEngine::Impl final {
   const CheckerIdentityAuthority& identities;
   const signature::VerifiedMarkerPolicyRegistry& policy;
   const identity::DefId copyMarker;
+  const identity::DefId linearMarker;
   const signature::VerifiedSignatureFacts& localSignatures;
   const cross_module::ImportedSignatureView& importedSignatures;
   const coherence::FrozenCoherenceView& coherence;
@@ -773,6 +776,83 @@ struct MarkerProofEngine::Impl final {
 MarkerProofEngine::MarkerProofEngine(MarkerProofInput&& input)
     : impl(zc::heap<Impl>(zc::mv(input))) {}
 MarkerProofEngine::~MarkerProofEngine() noexcept(false) = default;
+
+zc::Maybe<OwnedStructure> MarkerProofEngine::ownedStructure(identity::SemanticTypeId subject) {
+  const auto lookup = impl->semanticTypes.get(subject);
+  if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (!data.is<type::semantic::NominalTypeData>()) return OwnedStructure{};
+  const auto& nominal = data.get<type::semantic::NominalTypeData>();
+  const auto definition = impl->materializedDefinitionForType(nominal.definition);
+  if (definition == zc::none) return zc::none;
+  const auto owner = ZC_ASSERT_NONNULL(definition);
+  const auto selected = impl->signature(owner);
+  if (selected == zc::none) return zc::none;
+  const auto& declaration = ZC_ASSERT_NONNULL(selected);
+  // Classes carry a reference. Only value storage owns a struct's fields.
+  if (declaration.definitionKind != identity::DefinitionKind::Struct) return OwnedStructure{};
+  if (!declaration.payload.variant().is<signature::NominalSignature>()) return zc::none;
+  const auto& structure = declaration.payload.variant().get<signature::NominalSignature>();
+  OwnedStructure result;
+  for (const auto member : structure.members) {
+    const auto entry = impl->identities.definition(member);
+    if (entry == zc::none) return zc::none;
+    if (ZC_ASSERT_NONNULL(entry).record().kind() == identity::DefinitionKind::Destructor) {
+      result.deinitializer = member;
+      return result;
+    }
+  }
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!signature::nominalTypeSubstitutions(impl->identities, owner, structure, nominal,
+                                           substitutions))
+    return zc::none;
+  ComponentTypeRebuilder rebuilder(impl->semanticTypes, impl->componentInterner,
+                                   substitutions.asPtr());
+  for (const auto field : structure.fields) {
+    const auto fieldSignature = impl->signature(field);
+    if (fieldSignature == zc::none) return zc::none;
+    const auto& value = ZC_ASSERT_NONNULL(fieldSignature);
+    if (value.definitionKind != identity::DefinitionKind::Field ||
+        !value.payload.variant().is<signature::ValueSignature>() ||
+        !value.scope.variant().is<signature::MemberSignatureScope>() ||
+        value.scope.variant().get<signature::MemberSignatureScope>().owner != owner)
+      return zc::none;
+    const auto type =
+        rebuilder.rebuild(value.payload.variant().get<signature::ValueSignature>().type);
+    if (type == zc::none) return zc::none;
+    result.fields.add(OwnedStructure::Field{field, ZC_ASSERT_NONNULL(type)});
+  }
+  return result;
+}
+
+zc::Maybe<bool> MarkerProofEngine::hasLinearComponent(identity::SemanticTypeId subject) {
+  zc::Vector<identity::SemanticTypeId> pending;
+  zc::HashSet<identity::SemanticTypeId> visited;
+  pending.add(subject);
+  while (!pending.empty()) {
+    const auto current = pending.back();
+    pending.removeLast();
+    if (visited.contains(current)) continue;
+    visited.insert(current);
+    const auto proof = prove(impl->linearMarker, current);
+    if (proof.is<MarkerProofInvariantRejected>()) return zc::none;
+    if (proof.is<MarkerProofPositive>()) return true;
+    const auto lookup = impl->semanticTypes.get(current);
+    if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    if (data.is<type::semantic::TupleTypeData>()) {
+      pending.addAll(data.get<type::semantic::TupleTypeData>().elements.asPtr());
+    } else if (data.is<type::semantic::FixedArrayTypeData>()) {
+      const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+      if (array.length != 0) pending.add(array.element);
+    } else if (data.is<type::semantic::NominalTypeData>()) {
+      const auto structure = ownedStructure(current);
+      if (structure == zc::none) return zc::none;
+      for (const auto& field : ZC_ASSERT_NONNULL(structure).fields) pending.add(field.type);
+    }
+  }
+  return false;
+}
 
 zc::Maybe<zc::Vector<identity::DefId>> MarkerProofEngine::requiredExistentialMarkers(
     const type::semantic::ExistentialTypeData& existential) const {

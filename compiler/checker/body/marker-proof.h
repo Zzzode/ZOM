@@ -74,6 +74,17 @@ private:
   friend class MarkerProofEngine;
 };
 
+/// \brief Stored fields of a closed value type, or its direct cleanup boundary.
+struct OwnedStructure final {
+  struct Field final {
+    identity::DefId definition;
+    identity::SemanticTypeId type;
+  };
+
+  zc::Maybe<identity::DefId> deinitializer;
+  zc::Vector<Field> fields;
+};
+
 /// \brief Demand-driven explicit, builtin, and structural marker proof authority.
 class MarkerProofEngine final {
 public:
@@ -83,6 +94,12 @@ public:
 
   /// \brief Resolve and independently reconstruct one exact marker-subject proof query.
   ZC_NODISCARD MarkerProofResult prove(identity::DefId marker, identity::SemanticTypeId subject);
+
+  /// \brief Resolve the owned fields of a nominal value with its exact type substitutions.
+  ZC_NODISCARD zc::Maybe<OwnedStructure> ownedStructure(identity::SemanticTypeId subject);
+
+  /// \brief Check for a positive core Linear marker on a value or an owned component.
+  ZC_NODISCARD zc::Maybe<bool> hasLinearComponent(identity::SemanticTypeId subject);
 
   /// \brief Collect explicit and inherited existential markers in canonical definition order.
   /// \param existential Canonical existential payload in this proof authority's context.

@@ -1,0 +1,7 @@
+import core::marker::{Linear};
+
+struct Bare { value: i32 }
+impl Linear for Bare;
+
+struct Braced { value: i32 }
+impl Linear for Braced {}

@@ -192,16 +192,6 @@ bool sameMovePath(const facts::MovePathKey& left, const facts::MovePathKey& righ
   return left.owner == right.owner && samePlace(left.place, right.place);
 }
 
-/// \brief Returns the current place of a linear obligation after applying its
-/// verified transfers in event order.
-facts::MovePathKey obligationCurrentPlace(const facts::LinearObligationFact& obligation) {
-  if (obligation.transfers.size() == 0) {
-    return facts::MovePathKey{obligation.key.place.owner, obligation.key.place.place.clone()};
-  }
-  const auto& last = obligation.transfers[obligation.transfers.size() - 1];
-  return facts::MovePathKey{last.to.owner, last.to.place.clone()};
-}
-
 /// \brief Finds the linear obligation whose key matches the given subject.
 zc::Maybe<uint32_t> findLinearObligation(
     zc::ArrayPtr<const facts::LinearObligationFact> obligations,
@@ -386,40 +376,29 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
       };
 
       ZC_IF_SOME(obligationIndex, findLinearObligation(obligations, plan.subject)) {
+        if (consumedObligations[obligationIndex]) return zc::none;
         consumedObligations[obligationIndex] = true;
         const auto& obligation = obligations[obligationIndex];
-        if (obligation.consumptions.size() > 0) {
-          // Emit one discharge per consumption. A linear value returned on both
-          // arms of a SwitchInt diamond yields two ReturnTransfer records; a
-          // value returned on one arm and consumed by a call on another yields
-          // one ReturnTransfer and one ConsumingCallTransfer. Each discharge
-          // event is the consumption's own block-correct cutpoint.
-          for (const auto& consumption : obligation.consumptions) {
-            discharges.add(DropDischargeRecord{
-                consumption.event,
-                facts::MovePathKey{plan.subject.origin.owner, plan.subject.origin.place.clone()},
-                dischargeKind(consumption.kind), plan.mode, buildComponents(),
-                consumption.clone()});
+        if (obligation.consumptions.empty()) {
+          // A verified introduction can reach only divergent paths. No
+          // discharge is due there. Require a real root in the verified graph.
+          bool rooted = false;
+          for (const auto& carrier : resourceFunction.linearCarriers) {
+            rooted |= carrier.incoming.empty() &&
+                      carrier.key.creation == obligation.key.introduction &&
+                      sameMovePath(carrier.key.place, obligation.key.place);
           }
-        } else {
-          // The obligation reaches a normal exit unconsumed by a return or call:
-          // it is dropped at each normal-return exit with LogicalDrop. Synthesize
-          // the linked LogicalDrop consume at the obligation's current place and
-          // the exit's cutpoint.
-          const auto currentPlace = obligationCurrentPlace(obligation);
-          if (exits.size() == 0) return zc::none;
-          for (const auto exitBlock : exits) {
-            MirEventKey event{
-                MirLocation{resourceFunction.owner, MirPoint::exit(exitBlock, MirExitKind::Return)},
-                0};
-            discharges.add(DropDischargeRecord{
-                event,
-                facts::MovePathKey{plan.subject.origin.owner, plan.subject.origin.place.clone()},
-                DropDischargeKind::LogicalDrop, plan.mode, buildComponents(),
-                facts::LinearConsumption{
-                    facts::MovePathKey{currentPlace.owner, currentPlace.place.clone()}, event,
-                    facts::LinearConsumptionKind::LogicalDrop}});
-          }
+          if (!rooted) return zc::none;
+        }
+        for (const auto& consumption : obligation.consumptions) {
+          auto components = buildComponents();
+          if (components.size() != 1) return zc::none;
+          components[0].place = {consumption.place.owner, consumption.place.place.clone()};
+          components[0].valueType = consumption.place.place.resultType();
+          discharges.add(DropDischargeRecord{
+              consumption.event,
+              facts::MovePathKey{consumption.place.owner, consumption.place.place.clone()},
+              dischargeKind(consumption.kind), plan.mode, zc::mv(components), consumption.clone()});
         }
       } else {
         // A purely Logical resource (no linear obligation) is dropped with
@@ -458,35 +437,37 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
   return discharges;
 }
 
-/// \brief Certifies that the emitted cleanup discharges every Positive Linear
-/// obligation exactly once. The terminal verifier re-validates this after the
-/// full successor chain has rechecked the lineage.
+/// \brief Match each discharge to its exact introduction and reached carrier.
+/// Different components or generations can share one static call or return.
 bool cleanupConsumed(const DropElaboratedMir& elaborated) {
-  const auto& resources = elaborated.checkedMir().facts().resources();
   const auto discharges = elaborated.discharges();
-  for (const auto& function : resources.functions()) {
+  size_t expected = 0;
+  for (const auto& function : elaborated.checkedMir().facts().resources().functions()) {
     for (const auto& obligation : function.linearObligations) {
-      bool consumed = false;
-      for (const auto& discharge : discharges) {
-        if (discharge.linearConsume == zc::none) continue;
-        ZC_IF_SOME(consume, discharge.linearConsume) {
-          for (const auto& consumption : obligation.consumptions) {
-            if (consume.event == consumption.event && consume.kind == consumption.kind) {
-              consumed = true;
-              break;
-            }
-          }
-          if (!consumed && consume.kind == facts::LinearConsumptionKind::LogicalDrop &&
-              sameMovePath(consume.place, obligationCurrentPlace(obligation))) {
-            consumed = true;
+      for (const auto& consumption : obligation.consumptions) {
+        ++expected;
+        size_t matches = 0;
+        for (const auto& discharge : discharges) {
+          if (discharge.event != consumption.event || discharge.components.size() != 1 ||
+              !sameMovePath(discharge.place, consumption.place))
+            continue;
+          const auto& subject = discharge.components[0].subject;
+          if (subject.introduction != obligation.key.introduction ||
+              !sameMovePath(subject.origin, obligation.key.place))
+            continue;
+          ZC_IF_SOME(link, discharge.linearConsume) {
+            if (link.event == consumption.event && link.kind == consumption.kind &&
+                sameMovePath(link.place, consumption.place))
+              ++matches;
           }
         }
-        if (consumed) break;
+        if (matches != 1) return false;
       }
-      if (!consumed) return false;
     }
   }
-  return true;
+  size_t actual = 0;
+  for (const auto& discharge : discharges) actual += discharge.linearConsume != zc::none;
+  return expected == actual;
 }
 
 }  // namespace

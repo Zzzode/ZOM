@@ -1,0 +1,14 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+struct Wrapper { item: Cell, number: i32 }
+
+fn forward(value: Wrapper) -> Wrapper { return value; }
+fn select(input: Wrapper, direct: bool) -> Cell {
+  if (direct) { return input.item; }
+  let saved = input;
+  let next = forward(saved);
+  let item = next.item;
+  return item;
+}

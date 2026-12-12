@@ -149,10 +149,8 @@ struct BorrowDoesNotLiveLongEnoughFailure final {
 
 /// \brief Linear value is not consumed on all normal paths.
 ///
-/// Produced by `LinearSourceVerifier::verify` for a linear
-/// obligation whose consumptions sequence is empty on a normal exit. With the
-/// current straight-line MIR subset, an obligation is pending at the normal
-/// exit exactly when it has no Return or ConsumingCall consumption.
+/// The primary names the normal exit or rejected write. The single cause
+/// records the introduction of the pending obligation.
 struct LinearNotConsumedFailure final {
   identity::DefId owner;
   MirEventKey primary;

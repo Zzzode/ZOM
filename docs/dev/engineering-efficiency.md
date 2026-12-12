@@ -91,6 +91,11 @@ slice into its own independent full closeout.
     repo-lint run. Longer namespace qualifiers can wrap declarations and calls
     used by these checks.
 
+11. **Repeat focused diagnostic checks on the final binary.** After changing
+    source rejection or suppression, run the affected lit checks alongside
+    the focused unit tests before starting a full suite. Check the complete
+    diagnostic sequence, including notes, spans and the final error count.
+
 ---
 
 ## 3. Code-change efficiency and safety rules
@@ -521,3 +526,12 @@ and module discovery request. Full repo-lint runs reported failures across
 three gates and their mutation tests, with the first run taking seven minutes.
 Repeating the focused checks after formatting catches changes to these source
 markers before repo-lint.
+
+### 2026-12 - Linear consumption on a loop backedge
+
+The focused ownership tests passed after a change to rejected call results.
+The first full Release run took 264 seconds and found a missing diagnostic
+pair in `linear_twice_loop.check`. The call succeeds on the first iteration.
+A later rejected call must preserve the first result's obligation at
+`continue`. The focused sweep now pairs the unit regression with the lit
+checks for `05-statements/linear_` in both diagnostics and HIR.

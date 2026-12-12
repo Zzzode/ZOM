@@ -1,0 +1,13 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn run(repeat: bool) -> Cell {
+  mut current: Cell;
+  while (true) {
+    current = Cell { value: 0 };
+    if (repeat) { continue; }
+    return current;
+  }
+}

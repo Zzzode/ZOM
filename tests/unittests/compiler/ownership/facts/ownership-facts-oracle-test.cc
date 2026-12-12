@@ -338,12 +338,21 @@ void expectOracleMatchesInventory(const OwnershipPipelineFixture& fixture) {
   }
 }
 
-}  // namespace
+zc::Vector<facts::ResourceFunction> checkResourceGraph(const OwnershipPipelineFixture& fixture) {
+  const auto& session = fixture.compilerSession();
+  const auto& inputs = ownershipInputs(session);
+  auto evidence = fixture.cloneBorrowEvidence();
+  const auto& overlay = session.getOwnershipCheckedMirModules()[0].eventOverlay();
+  const test_oracle::OwnershipFactsOracle oracle(fixture.builtMir(), overlay, evidence);
+  auto flow = oracle.flow();
+  ZC_REQUIRE(test_oracle::matchesFlow(ZC_REQUIRE_NONNULL(flow).asPtr(), inputs.flow().functions()));
+  auto functions = oracle.resources();
+  auto& result = ZC_REQUIRE_NONNULL(functions);
+  ZC_REQUIRE(test_oracle::matchesResources(result.asPtr(), inputs.resources().functions()));
+  return zc::mv(result);
+}
 
-// ---------------------------------------------------------------------------
-// Facts oracle tests: three independent recomputations of all eight
-// inventories, compared against production as sets.
-// ---------------------------------------------------------------------------
+}  // namespace
 
 ZC_TEST("Facts oracle matches production for a scalar local return") {
   OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
@@ -369,8 +378,245 @@ ZC_TEST("Facts oracle matches production for a mutable parameter reborrow return
   expectOracleMatchesInventory(fixture);
 }
 
-// ---------------------------------------------------------------------------
-// 512-byte overlay collision oracle.
-// ---------------------------------------------------------------------------
+ZC_TEST("Linear oracle detects missing backedges, consumptions and SCC members") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+fn cycle(input: Cell, count: i32) -> Cell {
+  mut value = input;
+  mut temporary: Cell;
+  mut remaining = count;
+  while (remaining > 0) {
+    temporary = value;
+    value = temporary;
+    remaining -= 1;
+  }
+  return value;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  const auto actual = ownershipInputs(fixture.compilerSession()).resources().functions();
+  ZC_REQUIRE(oracle.size() == 1);
+  auto& graph = oracle[0];
+  ZC_REQUIRE(graph.linearObligations.size() == 1);
+  auto& obligation = graph.linearObligations[0];
+  ZC_EXPECT(obligation.key.introduction.location.point.kind() == MirPointKind::Entry);
+  ZC_EXPECT(obligation.transfers.size() == 3);
+  ZC_REQUIRE(obligation.consumptions.size() == 1);
+  ZC_EXPECT(obligation.consumptions[0].kind == facts::LinearConsumptionKind::Return);
+  ZC_EXPECT(graph.linearCarriers.size() == 4);
+  ZC_EXPECT(graph.linearSccs.size() == 3);
+  size_t merges = 0;
+  for (auto& carrier : graph.linearCarriers) {
+    if (carrier.incoming.size() != 2) continue;
+    ++merges;
+    auto missing = carrier.incoming.back().clone();
+    carrier.incoming.removeLast();
+    ZC_EXPECT(!test_oracle::matchesResources(oracle.asPtr(), actual));
+    carrier.incoming.add(zc::mv(missing));
+  }
+  ZC_EXPECT(merges == 1);
+  size_t cycles = 0;
+  for (auto& component : graph.linearSccs) {
+    if (component.carriers.size() != 2) continue;
+    ++cycles;
+    auto missing = component.carriers.back().clone();
+    component.carriers.removeLast();
+    ZC_EXPECT(!test_oracle::matchesResources(oracle.asPtr(), actual));
+    component.carriers.add(zc::mv(missing));
+  }
+  ZC_EXPECT(cycles == 1);
+  ZC_EXPECT(test_oracle::matchesResources(oracle.asPtr(), actual));
+  obligation.consumptions.removeLast();
+  ZC_EXPECT(!test_oracle::matchesResources(oracle.asPtr(), actual));
+}
+
+ZC_TEST("Linear oracle preserves both diamond predecessors at the shared transfer") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+fn choose(input: Cell, take: bool) -> Cell {
+  mut value = input;
+  mut temporary: Cell;
+  if (take) {
+    temporary = value;
+    value = temporary;
+  } else {
+    temporary = value;
+    value = temporary;
+  }
+  let output = value;
+  return output;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  ZC_REQUIRE(oracle.size() == 1);
+  const auto& graph = oracle[0];
+  ZC_REQUIRE(graph.linearObligations.size() == 1);
+  ZC_EXPECT(graph.linearObligations[0].transfers.size() == 6);
+  ZC_EXPECT(graph.linearCarriers.size() == 7);
+  ZC_EXPECT(graph.linearSccs.size() == 7);
+  size_t merges = 0;
+  for (const auto& carrier : graph.linearCarriers) {
+    if (carrier.incoming.size() != 2) continue;
+    ++merges;
+    const auto& first = carrier.incoming[0];
+    const auto& second = carrier.incoming[1];
+    ZC_EXPECT(first.predecessor.creation != second.predecessor.creation);
+    ZC_EXPECT(first.transfer.event == second.transfer.event);
+  }
+  ZC_EXPECT(merges == 1);
+}
+
+ZC_TEST("Linear oracle distinguishes parameter and normal-edge generations in a loop") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+fn keep(item: Cell) -> Cell { return item; }
+fn refresh(input: Cell, count: i32) -> Cell {
+  mut value = input;
+  mut remaining = count;
+  while (remaining > 0) {
+    value = keep(value);
+    remaining -= 1;
+  }
+  return value;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  size_t generations = 0;
+  for (const auto& graph : oracle) {
+    if (graph.linearObligations.size() != 2) continue;
+    ZC_EXPECT(graph.linearCarriers.size() == 4);
+    for (const auto& obligation : graph.linearObligations) {
+      ZC_EXPECT(obligation.transfers.size() == 1);
+      ZC_REQUIRE(obligation.consumptions.size() == 2);
+      ZC_EXPECT(obligation.consumptions[0].kind != obligation.consumptions[1].kind);
+      ++generations;
+    }
+  }
+  ZC_EXPECT(generations == 2);
+}
+
+ZC_TEST("Linear oracle tracks aggregate moves and separate uses of sibling fields") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+struct Pair { first: Cell, second: Cell }
+fn wrap(a: Cell, b: Cell) -> Pair {
+  let pair = Pair { first: a, second: b };
+  let moved = pair;
+  return moved;
+}
+fn sink(item: Cell) -> i32 { return sink(item); }
+fn unwrap(pair: Pair) -> Cell {
+  let second = pair.second;
+  sink(second);
+  return pair.first;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  size_t fields = 0;
+  size_t wrapped = 0;
+  for (const auto& graph : oracle) {
+    if (graph.linearObligations.size() != 2) continue;
+    for (const auto& obligation : graph.linearObligations) {
+      ZC_REQUIRE(obligation.consumptions.size() == 1);
+      if (obligation.key.place.place.projections().size() == 1) {
+        ++fields;
+      } else {
+        ZC_EXPECT(obligation.transfers.size() == 2);
+        ZC_EXPECT(obligation.consumptions[0].place.place.projections().size() == 1);
+        ++wrapped;
+      }
+    }
+  }
+  ZC_EXPECT(fields == 2);
+  ZC_EXPECT(wrapped == 2);
+}
+
+ZC_TEST("Linear oracle evaluates both sibling sources before an in-place swap commits") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+struct Pair { first: Cell, second: Cell }
+fn swap(input: Pair) -> Pair {
+  mut pair = input;
+  pair = Pair { first: pair.second, second: pair.first };
+  return pair;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  ZC_REQUIRE(oracle.size() == 1);
+  const auto& graph = oracle[0];
+  ZC_REQUIRE(graph.linearObligations.size() == 2);
+  ZC_EXPECT(graph.linearCarriers.size() == 6);
+  ZC_EXPECT(graph.linearSccs.size() == 6);
+  const auto actual = ownershipInputs(fixture.compilerSession()).resources().functions();
+  ZC_REQUIRE(actual.size() == 1);
+  ZC_REQUIRE(actual[0].linearObligations.size() == 2);
+  for (const auto& obligation : graph.linearObligations) {
+    ZC_REQUIRE(obligation.transfers.size() == 2);
+    const auto& move = obligation.transfers[1];
+    ZC_EXPECT(test_oracle::sameMovePathKey(obligation.transfers[0].to, move.from));
+    ZC_EXPECT(move.from.place.local() == move.to.place.local());
+    ZC_EXPECT(!test_oracle::sameMovePathKey(move.from, move.to));
+    ZC_REQUIRE(obligation.consumptions.size() == 1);
+    ZC_EXPECT(test_oracle::sameMovePathKey(obligation.consumptions[0].place, move.to));
+    size_t matches = 0;
+    for (const auto& produced : actual[0].linearObligations) {
+      if (test_oracle::sameObligation(obligation, produced)) ++matches;
+    }
+    ZC_EXPECT(matches == 1);
+  }
+  const auto& first = graph.linearObligations[0].transfers[1];
+  const auto& second = graph.linearObligations[1].transfers[1];
+  ZC_EXPECT(first.event.location == second.event.location);
+  ZC_EXPECT(first.event.operandOrdinal != second.event.operandOrdinal);
+  ZC_EXPECT(test_oracle::sameMovePathKey(first.from, second.to));
+  ZC_EXPECT(test_oracle::sameMovePathKey(first.to, second.from));
+}
+
+ZC_TEST("Linear oracle requires independent consumption of the source and its copy") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Linear};
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+fn sink(item: Cell) -> i32 { return sink(item); }
+fn duplicate(input: Cell) -> Cell {
+  let twin = input;
+  sink(twin);
+  return input;
+}
+)zom"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  size_t copies = 0;
+  for (const auto& graph : oracle) {
+    if (graph.linearObligations.size() != 2) continue;
+    ZC_EXPECT(graph.linearCarriers.size() == 2);
+    for (const auto& obligation : graph.linearObligations) {
+      ZC_EXPECT(obligation.transfers.empty());
+      ZC_REQUIRE(obligation.consumptions.size() == 1);
+      const auto kind = obligation.consumptions[0].kind;
+      if (obligation.key.introduction.location.point.kind() == MirPointKind::BeforeStatement) {
+        ZC_EXPECT(kind == facts::LinearConsumptionKind::ConsumingCall);
+        ++copies;
+      } else {
+        ZC_EXPECT(kind == facts::LinearConsumptionKind::Return);
+      }
+    }
+  }
+  ZC_EXPECT(copies == 1);
+}
 
 }  // namespace zomlang::compiler::ownership

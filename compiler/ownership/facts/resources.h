@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/ownership/facts/flow.h"
 #include "compiler/ownership/facts/linear-source.h"
 #include "compiler/ownership/facts/paths.h"
 #include "compiler/ownership/facts/raw-provenance.h"
@@ -187,9 +188,7 @@ struct LinearCarrierFact final {
 ///
 /// The carrier relation may contain SCCs when a value is transferred around a
 /// loop. Every carrier is reachable from the obligation's unique root, and no
-/// transition may target the root. With the current straight-line MIR (no loop
-/// terminators), every SCC is a singleton, but the computation is exact for
-/// future loop support.
+/// transition may target the root.
 struct LinearCarrierScc final {
   zc::Vector<LinearCarrierKey> carriers;
 
@@ -286,26 +285,18 @@ class ResourceBuilder final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedOwnershipResourceFacts> build(
       const VerifiedMovePaths& movePaths, const mir::VerifiedBuiltMir& builtMir,
-      const VerifiedOwnershipEventOverlay& overlay);
+      const VerifiedOwnershipEventOverlay& overlay, zc::Maybe<const VerifiedFlow&> flow = zc::none);
 };
 
 /// \brief Checks source-level uses of analysis-discovered linear resources.
 class LinearSourceVerifier final {
 public:
-  /// \brief Validates linear obligations against verified resource facts and
-  /// emits one `LinearNotConsumedFailure` per obligation whose consumptions
-  /// sequence is empty on a normal exit.
-  ///
-  /// With the current straight-line MIR subset (single `Return` terminator), an
-  /// obligation is pending at the normal exit exactly when it has no `Return`
-  /// or `ConsumingCall` consumption in the verified resource facts. Suppression
-  /// rule 8 (one failure per obligation) is a producer invariant: the verifier
-  /// iterates each obligation exactly once. The result is separate from RFC
-  /// 0010 feature-boundary results; ownership source rejections are legal only
-  /// at ownership proof validation.
+  /// \brief Checks every reachable generation at each lifetime exit and
+  /// reintroduction. Rejected moves cannot discharge their source.
   ZC_NODISCARD static LinearSourceVerificationResult verify(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-      const VerifiedOwnershipResourceFacts& resources);
+      const VerifiedOwnershipResourceFacts& resources, const VerifiedFlow& flow,
+      zc::ArrayPtr<const SourceFailure> priorFailures = {});
 
 private:
   ZC_NODISCARD static LinearSourceVerificationResult reject(

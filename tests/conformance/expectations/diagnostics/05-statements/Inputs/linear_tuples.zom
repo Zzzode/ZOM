@@ -1,0 +1,12 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+
+fn leak(input: (Cell, i32)) -> i32 {
+  return input.1;
+}
+
+fn omit(input: [Cell; 1]) -> i32 {
+  return 0;
+}

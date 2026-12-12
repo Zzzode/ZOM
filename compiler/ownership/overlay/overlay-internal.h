@@ -19,16 +19,6 @@
 
 namespace zomlang::compiler::ownership::overlay_detail {
 
-struct StoredField final {
-  identity::DefId field;
-  identity::SemanticTypeId type;
-};
-
-zc::Maybe<zc::Vector<StoredField>> enumerateStoredFields(const EventOverlayInput& input,
-                                                         identity::SemanticTypeId typeId);
-zc::Maybe<identity::DefId> directDeinitializerForType(const EventOverlayInput& input,
-                                                      identity::SemanticTypeId typeId);
-
 bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right);
 bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment);
 zc::Maybe<VerifiedCastResourcePlanFact> buildCastResourcePlan(
@@ -54,8 +44,7 @@ bool appendMarkerUse(zc::Vector<MarkerUse>& uses, checker::marker::MarkerProofEn
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, const MarkerUse& copyUse,
-                           const MarkerUse& linearUse, identity::DefId copy, identity::DefId linear,
+                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
                            bool expandTuples = false);
 
 zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(

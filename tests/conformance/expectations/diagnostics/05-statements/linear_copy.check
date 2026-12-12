@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/linear_copy.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_copy.zom:8:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |   return copy;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_copy.zom:6:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 | fn duplicate(input: Cell) -> Cell {
+// CHECK-NEXT-LITERAL:   |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4063]: Linear value is not consumed on all normal paths
+// CHECK-NEXT-LITERAL:   --> conformance/linear_copy.zom:13:3
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 13 |   return input;
+// CHECK-NEXT-LITERAL:    |   ^~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4064]: Linear value is initialized here
+// CHECK-NEXT-LITERAL:   --> conformance/linear_copy.zom:12:14
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 12 |   let copy = input;
+// CHECK-NEXT-LITERAL:    |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

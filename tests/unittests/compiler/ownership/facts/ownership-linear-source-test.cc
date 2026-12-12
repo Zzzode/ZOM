@@ -12,358 +12,444 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "compiler/basic/crypto/sha256.h"
-#include "compiler/driver/session/compiler-session.h"
-#include "compiler/identity/canonical/canonical-encoder.h"
-#include "compiler/interface/borrow-evidence.h"
-#include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/mir/built-mir.h"
-#include "compiler/ownership/diagnostics/ownership-source-failure.h"
 #include "compiler/ownership/facts/inputs.h"
-#include "compiler/ownership/facts/linear-source.h"
-#include "compiler/ownership/facts/resources.h"
-#include "compiler/ownership/overlay/ownership-event-overlay.h"
-#include "compiler/package/manifest-parser.h"
-#include "compiler/package/source-record.h"
-#include "compiler/source/manager.h"
-#include "compiler/target/target-registry.h"
-#include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
-#include "zc/ztest/test.h"
+#include "compiler/ownership/facts/linear-analysis.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 
 namespace zomlang::compiler::ownership {
 namespace {
 
-namespace driver = zomlang::compiler::driver;
-namespace package = ::zomlang::compiler::package;
+using diagnostics::DiagID;
+using facts::LinearSourceVerifier;
 
-template <typename Scalar>
-Scalar scalar(zc::StringPtr text) {
-  auto result = Scalar::fromCanonical(text);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid ownership fixture scalar");
+zc::String program(zc::StringPtr body) {
+  return zc::str(
+      "import core::marker::{Copy, Linear};\n"
+      "struct Cell { value: i32 }\n"
+      "impl !Copy for Cell;\n"
+      "unsafe impl Linear for Cell;\n",
+      body);
 }
 
-identity::SortedFeatureSet emptyFeatures() {
-  zc::Vector<identity::FeatureName> values;
-  auto result = identity::SortedFeatureSet::from(zc::mv(values));
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid ownership fixture feature set");
-}
-
-identity::CanonicalPackageSource packageSource() {
-  zc::Vector<identity::CanonicalPathSegment> segments;
-  return identity::CanonicalPackageSource::localPath(
-      identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(segments)));
-}
-
-identity::PackageBaseKey packageBase() {
-  return identity::PackageBaseKey::from(packageSource(), scalar<identity::PackageName>("app"_zc),
-                                        scalar<identity::ResolvedVersion>("1.0.0"_zc));
-}
-
-identity::PackageKey packageKey() {
-  return identity::PackageKey::from(packageSource(), scalar<identity::PackageName>("app"_zc),
-                                    scalar<identity::ResolvedVersion>("1.0.0"_zc), emptyFeatures());
-}
-
-identity::CanonicalRelativePath mainPath() {
-  zc::Vector<identity::CanonicalPathSegment> segments;
-  segments.add(scalar<identity::CanonicalPathSegment>("src"_zc));
-  segments.add(scalar<identity::CanonicalPathSegment>("main.zom"_zc));
-  return identity::CanonicalRelativePath::from(zc::mv(segments));
-}
-
-identity::CanonicalTargetSpecificationKey targetProjection() {
-  zc::Vector<identity::TargetFeatureName> features;
-  auto sorted = identity::SortedTargetFeatureSet::from(zc::mv(features));
-  ZC_REQUIRE(sorted != zc::none);
-  ZC_IF_SOME(values, sorted) {
-    auto result = identity::CanonicalTargetSpecificationKey::from(
-        scalar<identity::TargetComponentName>("x86_64"_zc),
-        scalar<identity::TargetComponentName>("zom"_zc),
-        scalar<identity::TargetComponentName>("none"_zc),
-        scalar<identity::TargetComponentName>("unknown"_zc),
-        scalar<identity::TargetComponentName>("zom"_zc), 64, identity::Endianness::Little,
-        zc::mv(values));
-    ZC_IF_SOME(value, result) { return zc::mv(value); }
+void rejected(zc::StringPtr source, DiagID primary = DiagID::LinearNotConsumed, size_t count = 1,
+              size_t causes = 1) {
+  mir::MirPipelineProbe probe(source);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_REQUIRE(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.sessionRef().getVerifiedExecutableMirModules().size() == 0);
+  ZC_REQUIRE(probe.hasOnlyDiagnostic(primary));
+  ZC_EXPECT(probe.diagnosticCount(primary) == count);
+  const auto results = probe.diagnostics();
+  const auto errors = ZC_REQUIRE_NONNULL(results).authoritative().diagnostics();
+  const auto note = primary == DiagID::LinearConsumedTwice ? DiagID::LinearFirstConsumedHere
+                                                           : DiagID::LinearInitializedHere;
+  for (const auto& error : errors) {
+    ZC_EXPECT(error.related().size() == causes);
+    for (const auto& cause : error.related()) ZC_EXPECT(cause.code == note);
   }
-  ZC_FAIL_REQUIRE("invalid ownership fixture target projection");
 }
-
-target::RegisteredTargetProfileName targetProfileName() {
-  auto result = target::RegisteredTargetProfileName::from("host"_zc);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid ownership fixture target profile name");
-}
-
-target::TargetRegistrySnapshot targetRegistry() {
-  zc::Vector<target::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = target::CanonicalTargetSpec::from(
-      "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), "zom"_zc,
-      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
-  ZC_REQUIRE(targetSpec != zc::none);
-  zc::Vector<identity::TargetFeatureName> semanticFeatures;
-  zc::Vector<target::CanonicalTargetSpec> specifications;
-  ZC_IF_SOME(value, targetSpec) { specifications.add(zc::mv(value)); }
-  auto profile = target::RegisteredTargetProfileRecord::from(
-      targetProfileName(), targetProjection(), zc::mv(semanticFeatures), zc::mv(specifications));
-  ZC_REQUIRE(profile != zc::none);
-  zc::Vector<target::RegisteredTargetProfileRecord> profiles;
-  ZC_IF_SOME(value, profile) { profiles.add(zc::mv(value)); }
-  auto registry = target::TargetRegistrySnapshot::from(targetProfileName(), zc::mv(profiles));
-  ZC_IF_SOME(value, registry) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid ownership fixture target registry");
-}
-
-target::RegisteredTargetSelection targetSelection(const target::TargetRegistrySnapshot& registry) {
-  auto service = registry.packageTargetService();
-  ZC_REQUIRE(service != zc::none);
-  ZC_IF_SOME(targets, service) {
-    auto result = targets.select(zc::none, target::PackagePanicStrategy::Unwind);
-    ZC_IF_SOME(value, result) { return zc::mv(value); }
-  }
-  ZC_FAIL_REQUIRE("invalid ownership fixture target selection");
-}
-
-target::VerifiedTargetSelection verifiedTargetSelection(
-    const target::TargetRegistrySnapshot& registry) {
-  auto result = registry.verify(targetSelection(registry));
-  ZC_REQUIRE(result.is<target::VerifiedTargetSelection>());
-  return zc::mv(result.get<target::VerifiedTargetSelection>());
-}
-
-package::VerifiedPackageCompilationRequest compilationRequest(
-    const target::TargetRegistrySnapshot& registry) {
-  zc::Vector<package::VerifiedCompilationRoot> roots;
-  roots.add(package::VerifiedCompilationRoot::from(packageKey(), identity::CrateTargetKind::Binary,
-                                                   scalar<identity::TargetName>("app"_zc), 2026,
-                                                   false, mainPath()));
-  auto result = package::VerifiedPackageCompilationRequest::from(
-      zc::mv(roots), targetSelection(registry), targetSelection(registry),
-      package::SelectedLanguageOptions{}, package::PackageLockMode::PreferLocked);
-  ZC_IF_SOME(value, result) { return zc::mv(value); }
-  ZC_FAIL_REQUIRE("invalid ownership fixture compilation request");
-}
-
-class MemoryFreshDirectory final : public package::FreshSourceDirectory {
-public:
-  MemoryFreshDirectory() : rootValue(zc::newInMemoryDirectory(zc::nullClock())) {}
-  ~MemoryFreshDirectory() noexcept override = default;
-  const zc::Directory& root() const override { return *rootValue; }
-  zc::Maybe<package::MaterializationIssue> finish() override { return zc::none; }
-
-private:
-  zc::Own<zc::Directory> rootValue;
-};
-
-class MemoryFreshDirectoryFactory final : public package::FreshSourceDirectoryFactory {
-public:
-  package::FreshSourceDirectoryResult create() override {
-    zc::Own<package::FreshSourceDirectory> result = zc::heap<MemoryFreshDirectory>();
-    return zc::mv(result);
-  }
-};
-
-package::DigestVerifiedSourceSnapshot sourceSnapshot(zc::StringPtr sourceText) {
-  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
-  sourceDirectory
-      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
-                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
-      ->writeAll(sourceText);
-  MemoryFreshDirectoryFactory factory;
-  package::SourceDirectoryMaterializer materializer;
-  auto result = materializer.materialize(*sourceDirectory, factory);
-  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
-  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
-}
-
-package::ResolutionOutput resolution(zc::MemoryResource& resource, zc::StringPtr sourceText) {
-  package::ManifestParser parser;
-  zc::Vector<identity::CanonicalRelativePath> files;
-  auto inventory = package::PackageSourceInventory::from(zc::mv(files));
-  ZC_REQUIRE(inventory != zc::none);
-  package::NormalizedManifest normalized = [&]() {
-    ZC_IF_SOME(sourceInventory, inventory) {
-      zc::Vector<identity::CanonicalPathSegment> documentSegments;
-      documentSegments.add(scalar<identity::CanonicalPathSegment>("Zom.toml"_zc));
-      auto parsed = parser.parseWorkspaceManifest(
-          identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(documentSegments)),
-          "[package]\nname = \"app\"\nversion = \"1.0.0\"\nedition = \"2026\"\n"_zc,
-          sourceInventory);
-      ZC_REQUIRE(parsed.is<package::NormalizedManifest>());
-      return zc::mv(parsed.get<package::NormalizedManifest>());
-    }
-    ZC_UNREACHABLE
-  }();
-  auto record = package::LocalPackageRecord::from(packageBase(), zc::mv(normalized),
-                                                  sourceSnapshot(sourceText));
-  ZC_REQUIRE(record != zc::none);
-  zc::Vector<package::ResolverRelease> releases;
-  ZC_IF_SOME(value, record) { releases.add(package::ResolverRelease::fromLocal(value)); }
-  zc::Vector<package::ResolverRoot> roots;
-  roots.add(package::ResolverRoot::from(packageBase(), emptyFeatures(), false, false));
-  auto result = package::PackageResolver::resolve(resource, roots, releases);
-  ZC_REQUIRE(result.is<package::ResolutionOutput>());
-  return zc::mv(result.get<package::ResolutionOutput>());
-}
-
-zc::Vector<package::ResolvedPackageSourceSnapshot> resolvedSnapshots(zc::StringPtr sourceText) {
-  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
-  snapshots.add(
-      package::ResolvedPackageSourceSnapshot::from(packageBase(), sourceSnapshot(sourceText)));
-  return snapshots;
-}
-
-class OwnershipPipelineFixture final {
-public:
-  explicit OwnershipPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
-    auto registry = targetRegistry();
-    auto input = driver::VerifiedPackageSessionInput::from(
-        compilationRequest(registry), verifiedTargetSelection(registry),
-        verifiedTargetSelection(registry),
-        resolution(session.getPackageResolutionMemoryResource(), sourceText),
-        resolvedSnapshots(sourceText));
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-    driver::core_library_test::installCoreSources(session);
-    const auto roots = session.getFinalizedCompilationRoots();
-    ZC_REQUIRE(roots.size() == 1);
-    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
-    ZC_REQUIRE(session.parseSources());
-    ZC_REQUIRE(session.bindSources());
-    ZC_REQUIRE(session.checkSources());
-    ZC_REQUIRE(!session.hasDiagnosticErrors());
-    ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
-  }
-
-  const mir::VerifiedBuiltMir& builtMir() const {
-    return session.getOwnershipCheckedMirModules()[0].builtMir();
-  }
-
-  EventOverlayInput overlayInput() const {
-    auto input = session.getOwnershipEventOverlayInput(builtMir().module());
-    ZC_REQUIRE(input != zc::none);
-    ZC_IF_SOME(value, input) { return zc::mv(value); }
-    ZC_UNREACHABLE
-  }
-
-  driver::CompilerSession& compilerSession() noexcept { return session; }
-  const driver::CompilerSession& compilerSession() const noexcept { return session; }
-
-private:
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  identity::SemanticContextFactory contextFactory;
-  driver::CompilerSession session;
-};
-
-const facts::VerifiedOwnershipInputs& ownershipInputs(const driver::CompilerSession& session) {
-  const auto checkedMir = session.getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-  return checkedMir[0].facts();
-}
-
-const VerifiedOwnershipEventOverlay& sessionOverlay(const driver::CompilerSession& session) {
-  const auto checkedMir = session.getOwnershipCheckedMirModules();
-  ZC_REQUIRE(checkedMir.size() == 1);
-  return checkedMir[0].eventOverlay();
-}
-
-zc::StringPtr linearReturnSource() {
-  return "import core::marker::{Copy, Linear};\n"
-         "struct Cell { value: i32, }\n"
-         "impl !Copy for Cell;\n"
-         "unsafe impl Linear for Cell;\n"
-         "fn entry() -> Cell { let cell = Cell { value: 0 }; return cell; }"_zc;
-}
-
-zc::StringPtr linearUnconsumedSource() {
-  return "import core::marker::{Copy, Linear};\n"
-         "struct Cell { value: i32, }\n"
-         "impl !Copy for Cell;\n"
-         "unsafe impl Linear for Cell;\n"
-         "fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc;
-}
-
-}  // namespace
-
-// The linear source verifier independently validates linear obligations against
-// verified resource facts. A returned linear value has a Return consumption, so
-// the verifier publishes a verified result.
 
 ZC_TEST("Linear source verifier accepts a returned linear value") {
-  OwnershipPipelineFixture fixture(linearReturnSource());
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = sessionOverlay(session);
-  const auto& resources = ownershipInputs(session).resources();
-
-  auto result = facts::LinearSourceVerifier::verify(builtMir, overlay, resources);
-  ZC_EXPECT(result.isVerified());
-}
-
-// A linear value that is not returned or consumed by a call has an empty
-// consumptions sequence. The verifier emits one LinearNotConsumedFailure for
-// that obligation, with the obligation's introduction event as the primary.
-
-ZC_TEST("Linear source verifier rejects an unconsumed linear value") {
-  OwnershipPipelineFixture fixture(linearUnconsumedSource());
-  const auto& session = fixture.compilerSession();
-  const auto& builtMir = fixture.builtMir();
-  const auto& overlay = sessionOverlay(session);
-  const auto& resources = ownershipInputs(session).resources();
-
-  ZC_REQUIRE(resources.functions().size() == 1);
-  const auto& function = resources.functions()[0];
+  const mir::MirPipelineFixture fixture(
+      program("fn entry(input: Cell) -> Cell { return input; }"_zc));
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& inputs = checked.facts();
+  ZC_EXPECT(LinearSourceVerifier::verify(checked.builtMir(), checked.eventOverlay(),
+                                         inputs.resources(), inputs.flow())
+                .isVerified());
+  const auto& function = inputs.resources().functions()[0];
   ZC_REQUIRE(function.linearObligations.size() == 1);
-
-  auto result = facts::LinearSourceVerifier::verify(builtMir, overlay, resources);
-  ZC_EXPECT(result.isSourceRejected());
+  ZC_REQUIRE(function.linearObligations[0].consumptions.size() == 1);
+  const auto& key = function.linearObligations[0].key;
+  ZC_EXPECT(key.introduction.location.point.kind() == MirPointKind::Entry);
+  const auto& use = function.linearObligations[0].consumptions[0];
+  ZC_EXPECT(use.kind == facts::LinearConsumptionKind::Return);
+  // A loan that blocks this return leaves the obligation pending at exit.
+  // This exercises source verification before the session drops rejected MIR.
+  const auto span = sourceForEvent(checked.builtMir().functions()[0], use.event);
+  zc::Vector<SourceFailure> blocked;
+  blocked.add(
+      MoveOutOfBorrowFailure{function.owner,
+                             use.event,
+                             checked.builtMir().sourceFiles().expand(ZC_REQUIRE_NONNULL(span)),
+                             {function.owner, use.place.place.clone()},
+                             0,
+                             {}});
+  auto result = LinearSourceVerifier::verify(checked.builtMir(), checked.eventOverlay(),
+                                             inputs.resources(), inputs.flow(), blocked.asPtr());
+  ZC_REQUIRE(result.isSourceRejected());
   auto failures = zc::mv(result).takeSourceFailures();
   ZC_REQUIRE(failures.facts().size() == 1);
   ZC_REQUIRE(failures.facts()[0].is<LinearNotConsumedFailure>());
   const auto& failure = failures.facts()[0].get<LinearNotConsumedFailure>();
   ZC_EXPECT(failure.owner == function.owner);
-  ZC_EXPECT(failure.primary == function.linearObligations[0].key.introduction);
+  ZC_EXPECT(failure.primary.location.point.kind() == MirPointKind::Exit);
   ZC_EXPECT(failure.traversalOrdinal == 0);
-  ZC_EXPECT(failure.causes.size() == 0);
+  ZC_REQUIRE(failure.causes.size() == 1);
+  ZC_EXPECT(failure.causes[0].event == key.introduction);
+  ZC_EXPECT(failure.causes[0].span.byteStart() < failure.useSpan.byteStart());
 }
 
-// A foreign resource-facts revision must reject with InputRevisionMismatch
-// before any source-failure collection, publishing no ownership output.
-
-ZC_TEST("Linear source verifier rejects foreign resource facts") {
-  OwnershipPipelineFixture first(linearReturnSource());
-  OwnershipPipelineFixture second(linearUnconsumedSource());
-  const auto& firstSession = first.compilerSession();
-  const auto& secondSession = second.compilerSession();
-  const auto& secondInputs = ownershipInputs(secondSession);
-
-  auto foreign = facts::LinearSourceVerifier::verify(first.builtMir(), sessionOverlay(firstSession),
-                                                     secondInputs.resources());
-  ZC_REQUIRE(foreign.isIrInvariantRejected());
-  auto failures = zc::mv(foreign).takeInvariantFailures();
-  ZC_REQUIRE(failures.facts().size() == 1);
-  ZC_EXPECT(failures.facts()[0].kind() == ir::IrFailureKind::InputRevisionMismatch);
+ZC_TEST("Linear source verifier rejects foreign resources, event overlays and flow") {
+  const auto source = program("fn entry(input: Cell) -> Cell { return input; }"_zc);
+  const mir::MirPipelineFixture first(source);
+  const mir::MirPipelineFixture second(source);
+  const auto& local = first.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& other = second.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto mismatch = [&](const auto& overlay, const auto& resources, const auto& flow) {
+    auto result = LinearSourceVerifier::verify(local.builtMir(), overlay, resources, flow);
+    ZC_REQUIRE(result.isIrInvariantRejected());
+    auto failures = zc::mv(result).takeInvariantFailures();
+    ZC_REQUIRE(failures.facts().size() == 1);
+    ZC_EXPECT(failures.facts()[0].kind() == ir::IrFailureKind::InputRevisionMismatch);
+  };
+  mismatch(local.eventOverlay(), other.facts().resources(), local.facts().flow());
+  mismatch(other.eventOverlay(), local.facts().resources(), local.facts().flow());
+  mismatch(local.eventOverlay(), local.facts().resources(), other.facts().flow());
+  ZC_EXPECT(facts::ResourceBuilder::build(local.facts().movePaths(), local.builtMir(),
+                                          local.eventOverlay(), other.facts().flow())
+                .isIrInvariantRejected());
 }
 
-// A foreign event overlay must reject with InputRevisionMismatch before any
-// source-failure collection, publishing no ownership output.
-
-ZC_TEST("Linear source verifier rejects a foreign event overlay") {
-  OwnershipPipelineFixture first(linearReturnSource());
-  OwnershipPipelineFixture second(linearUnconsumedSource());
-  const auto& firstSession = first.compilerSession();
-  const auto& secondSession = second.compilerSession();
-  const auto& firstInputs = ownershipInputs(firstSession);
-
-  auto foreign = facts::LinearSourceVerifier::verify(
-      first.builtMir(), sessionOverlay(secondSession), firstInputs.resources());
-  ZC_REQUIRE(foreign.isIrInvariantRejected());
-  auto failures = zc::mv(foreign).takeInvariantFailures();
-  ZC_REQUIRE(failures.facts().size() == 1);
-  ZC_EXPECT(failures.facts()[0].kind() == ir::IrFailureKind::InputRevisionMismatch);
+ZC_TEST("Linear source verifier rejects an unconsumed linear value") {
+  rejected(program("fn entry() -> i32 { let cell = Cell { value: 0 }; return cell.value; }"_zc));
+  rejected(program("fn leak(x: Cell) -> i32 { return x.value; }"_zc));
+  rejected(program("fn leak(x: Cell, c: bool) -> i32 { if (c) { return 1; } return 0; }"_zc),
+           DiagID::LinearNotConsumed, 2);
 }
 
+ZC_TEST("Linear consumption on one arm does not discharge the other arm") {
+  rejected(program(R"zom(
+fn entry(x: Cell, c: bool, consume: fn(Cell) -> i32) -> i32 {
+  if (c) { consume(x); }
+  return 0;
+}
+)zom"_zc));
+  rejected(program(R"zom(
+fn entry(x: Cell, c: bool) -> Cell {
+  if (c) { return Cell { value: 0 }; }
+  return x;
+}
+)zom"_zc));
+}
+
+ZC_TEST("Linear storage death covers break, continue, and fallthrough") {
+  rejected(program(R"zom(
+fn entry(c: bool, stop: bool) -> i32 {
+  while (c) {
+    let x = Cell { value: 0 };
+    if (stop) { break; }
+    continue;
+  }
+  return 0;
+}
+)zom"_zc),
+           DiagID::LinearNotConsumed, 2);
+  rejected(program(R"zom(
+fn entry(c: bool, make: fn() -> Cell) -> i32 {
+  while (c) { let t = make(); }
+  return 0;
+}
+)zom"_zc));
+}
+
+ZC_TEST(
+    "Pending overwrites reject the displaced generation even when its replacement is returned") {
+  rejected(program(R"zom(
+fn entry(make: fn() -> Cell) -> Cell {
+  mut x = make();
+  x = make();
+  return x;
+}
+)zom"_zc));
+  rejected(program(R"zom(
+fn entry(x: Cell, y: Cell) -> Cell {
+  mut current = x;
+  current = y;
+  return current;
+}
+)zom"_zc));
+}
+
+ZC_TEST("Linear transfers do not count as first consumptions") {
+  mir::MirPipelineProbe probe(program(R"zom(
+fn entry(x: Cell) -> (Cell, Cell) {
+  let saved = x;
+  return (saved, x);
+}
+)zom"_zc));
+  ZC_REQUIRE(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(DiagID::UseAfterMove));
+}
+
+ZC_TEST("Rule 3 retains all reaching first consumptions and suppresses moved uses") {
+  rejected(program(R"zom(
+fn twice(x: Cell, c: bool, consume: fn(Cell) -> i32) -> i32 {
+  if (c) { consume(x); } else { consume(x); }
+  return consume(x);
+}
+)zom"_zc),
+           DiagID::LinearConsumedTwice, 1, 2);
+  rejected(program(R"zom(
+fn twice(x: Cell, consume: fn(Cell, Cell) -> i32) -> i32 { return consume(x, x); }
+)zom"_zc),
+           DiagID::LinearConsumedTwice);
+  rejected(program(R"zom(
+struct Wrapper { item: Cell }
+fn twice(x: Wrapper, consume: fn(Wrapper) -> i32) -> i32 {
+  consume(x);
+  return consume(x);
+}
+)zom"_zc),
+           DiagID::LinearConsumedTwice);
+}
+
+ZC_TEST("The loop entry retains a pending exit and a first consumption on the backedge") {
+  mir::MirPipelineProbe probe(program(R"zom(
+fn entry(x: Cell, c: bool, consume: fn(Cell) -> i32) -> i32 {
+  while (c) { consume(x); }
+  return 0;
+}
+)zom"_zc));
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::LinearNotConsumed) == 1);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::LinearConsumedTwice) == 1);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::UseAfterMove) == 0);
+}
+
+ZC_TEST("A rejected loop call preserves the first iteration's unconsumed result") {
+  mir::MirPipelineProbe probe(program(R"zom(
+fn take(x: Cell) -> Cell { return x; }
+fn run(input: Cell, again: bool) -> Cell {
+  while (true) {
+    let result = take(input);
+    if (again) { continue; }
+    return result;
+  }
+}
+)zom"_zc));
+  ZC_REQUIRE(!probe.checked() && probe.incidentCount() == 0);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::LinearNotConsumed) == 1);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::LinearConsumedTwice) == 1);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::UseAfterMove) == 0);
+}
+
+ZC_TEST("Pending crosses an unchanged backedge or a cycle of nested local transfers") {
+  const mir::MirPipelineFixture fixture(program(R"zom(
+fn entry(x: Cell, c: bool, moveIt: bool) -> Cell {
+  mut current = x;
+  while (c) {
+    if (moveIt) {
+      let temporary = current;
+      current = temporary;
+    }
+  }
+  return current;
+}
+)zom"_zc));
+  const auto& session = fixture.sessionRef();
+  const auto& checked = session.getOwnershipCheckedMirModules()[0];
+  const auto& function = checked.facts().resources().functions()[0];
+  ZC_REQUIRE(function.facts.size() == 1);
+  ZC_REQUIRE(function.linearObligations.size() == 1);
+  ZC_REQUIRE(function.linearCarriers.size() == 4);
+  bool foundCycle = false;
+  bool foundJoin = false;
+  for (const auto& scc : function.linearSccs) foundCycle |= scc.carriers.size() == 2;
+  for (const auto& carrier : function.linearCarriers) foundJoin |= carrier.incoming.size() == 2;
+  ZC_EXPECT(foundCycle && foundJoin);
+  const auto records = session.getVerifiedExecutableMirModules()[0].discharges();
+  ZC_REQUIRE(records.size() == 1);
+  ZC_EXPECT(records[0].place.place.local() != function.facts[0].subject.origin.place.local());
+  const auto& overlay = checked.eventOverlay().functions()[0];
+  const auto& body = checked.builtMir().functions()[0];
+  const auto& flow = checked.facts().flow();
+  facts::ResourceFunction candidate;
+  candidate.owner = function.owner;
+  ZC_REQUIRE(facts::detail::buildLinear(candidate, body, overlay, flow));
+  ZC_REQUIRE(facts::detail::verifyLinearInventory(candidate, body, overlay, flow));
+  candidate.linearSccs.removeLast();
+  ZC_EXPECT(!facts::detail::verifyLinearInventory(candidate, body, overlay, flow));
+}
+
+ZC_TEST("A verified Copy creates a distinct linear destination obligation") {
+  rejected(R"zom(
+import core::marker::{Linear};
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+fn entry(x: Cell) -> Cell { let y = x; return y; }
+)zom"_zc);
+  rejected(R"zom(
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+unsafe impl Linear for Cell;
+fn entry(x: Cell) -> Cell { let y = x; return x; }
+)zom"_zc);
+}
+
+ZC_TEST("Only the toolchain marker creates a linear obligation") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Linear {}
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+fn entry(x: Cell) -> i32 { let y = x; return y.value; }
+)zom"_zc);
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  ZC_EXPECT(checked.facts().resources().functions()[0].linearObligations.empty());
+  rejected(R"zom(
+import core::marker::{Linear};
+struct Cell { value: i32; deinit() {} }
+unsafe impl Linear for Cell;
+fn leak(x: Cell) -> i32 { return x.value; }
+)zom"_zc);
+}
+
+ZC_TEST("Component obligations follow aggregate moves and independent tuple fields") {
+  rejected(program(R"zom(
+struct Wrapper { item: Cell, count: i32 }
+fn leak(x: Wrapper) -> i32 { let y = x; return y.count; }
+)zom"_zc));
+  rejected(program("fn leak(x: (Cell, Cell)) -> Cell { return x.0; }"_zc));
+  const mir::MirPipelineFixture fixture(program(R"zom(
+fn entry(x: (Cell, Cell), consume: fn(Cell) -> i32) -> i32 {
+  let a = x.0;
+  consume(a);
+  return consume(x.1);
+}
+)zom"_zc));
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& function = checked.facts().resources().functions()[0];
+  ZC_REQUIRE(function.linearObligations.size() == 2);
+  for (const auto& obligation : function.linearObligations) {
+    ZC_REQUIRE(obligation.consumptions.size() == 1);
+    ZC_EXPECT(obligation.consumptions[0].kind == facts::LinearConsumptionKind::ConsumingCall);
+  }
+}
+
+ZC_TEST("Rejected input operands do not generate linear call results") {
+  mir::MirPipelineProbe moved(program(R"zom(
+fn take(x: Cell) -> Cell { return x; }
+fn entry(x: Cell) -> Cell {
+  let saved = x;
+  take(x);
+  return saved;
+}
+)zom"_zc));
+  ZC_REQUIRE(!moved.checked() && moved.incidentCount() == 0);
+  ZC_EXPECT(moved.hasOnlyDiagnostic(DiagID::UseAfterMove));
+  mir::MirPipelineProbe partial(program(R"zom(
+struct Pair { first: Cell, second: Cell }
+fn take(x: Pair) -> Pair { return x; }
+fn run(input: Pair) -> Cell {
+  let saved = input.first;
+  take(input);
+  return saved;
+}
+)zom"_zc));
+  ZC_REQUIRE(!partial.checked() && partial.incidentCount() == 0);
+  ZC_EXPECT(partial.hasOnlyDiagnostic(DiagID::UseAfterMove));
+  mir::MirPipelineProbe blocked(program(R"zom(
+fn take(x: Cell) -> Cell { return x; }
+fn entry(x: Cell) -> Cell {
+  let loan = &x;
+  take(x);
+  let observe = loan.value;
+  return x;
+}
+)zom"_zc));
+  ZC_REQUIRE(!blocked.checked() && blocked.incidentCount() == 0);
+  ZC_EXPECT(blocked.hasOnlyDiagnostic(DiagID::MoveOutOfBorrow));
+}
+
+ZC_TEST("A blocked move retains the pending source until its lifetime exit") {
+  mir::MirPipelineProbe probe(program(R"zom(
+fn entry(x: Cell, consume: fn(Cell) -> i32) -> i32 {
+  let loan = &x;
+  let result = consume(x);
+  return result + loan.value;
+}
+)zom"_zc));
+  ZC_REQUIRE(!probe.checked() && probe.incidentCount() == 0);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::MoveOutOfBorrow) == 1);
+  ZC_EXPECT(probe.diagnosticCount(DiagID::LinearNotConsumed) == 1);
+}
+
+ZC_TEST("Reentering a static introduction rejects only the pending alternative") {
+  rejected(program(R"zom(
+fn entry(repeat: bool) -> Cell {
+  mut current: Cell;
+  while (true) {
+    current = Cell { value: 0 };
+    if (repeat) { continue; }
+    return current;
+  }
+}
+)zom"_zc));
+  const mir::MirPipelineFixture forever(program(R"zom(
+fn entry(input: Cell) -> i32 { while (true) { continue; } }
+)zom"_zc));
+  const auto& session = forever.sessionRef();
+  ZC_REQUIRE(session.getVerifiedExecutableMirModules().size() == 1);
+  ZC_EXPECT(session.getVerifiedExecutableMirModules()[0].discharges().size() == 0);
+}
+
+ZC_TEST("A maximal linear owner retains its moved fields through its own transfer") {
+  const mir::MirPipelineFixture fixture(program(R"zom(
+struct Wrapper { item: Cell }
+unsafe impl Linear for Wrapper;
+fn entry(input: Cell) -> Wrapper {
+  let wrapper = Wrapper { item: input };
+  let saved = wrapper;
+  return saved;
+}
+)zom"_zc));
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& resources = checked.facts().resources().functions()[0];
+  ZC_EXPECT(resources.castRoutes.empty());
+  for (const auto& obligation : resources.linearObligations) {
+    ZC_EXPECT(obligation.consumptions.size() == 1);
+  }
+}
+
+ZC_TEST("Fixed arrays require each component at exit and support owned iteration") {
+  rejected(program("fn entry(input: [Cell; 2]) -> i32 { return 0; }"_zc), DiagID::LinearNotConsumed,
+           2);
+  const mir::MirPipelineFixture fixture(program(R"zom(
+fn entry(x: [Cell; 2], consume: fn(Cell) -> i32) -> i32 {
+  for item in x { consume(item); }
+  return 0;
+}
+)zom"_zc));
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& resources = checked.facts().resources().functions()[0];
+  ZC_REQUIRE(resources.linearObligations.size() == 2);
+  for (const auto& obligation : resources.linearObligations) {
+    ZC_EXPECT(obligation.consumptions.size() == 1);
+  }
+}
+
+ZC_TEST("Constant array slots preserve distinct copy obligations") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Linear};
+struct Cell { value: i32 }
+unsafe impl Linear for Cell;
+fn entry(a: Cell, b: Cell, consume: fn(Cell) -> i32) -> i32 {
+  let x: [Cell; 2] = [a, b];
+  consume(x[0]);
+  consume(x[1]);
+  consume(a);
+  return consume(b);
+}
+)zom"_zc);
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& resources = checked.facts().resources().functions()[0];
+  ZC_EXPECT(resources.linearObligations.size() == 4);
+}
+
+}  // namespace
 }  // namespace zomlang::compiler::ownership

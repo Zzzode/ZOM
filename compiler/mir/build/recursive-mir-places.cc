@@ -127,6 +127,26 @@ zc::Maybe<MirPlace> FunctionBuilder::indexed(const MirPlace& base, HirNodeId ind
                                              SemanticTypeId type) {
   const auto indexType = expressionType(index);
   if (!indexType.isValid()) return zc::none;
+  // Literal slots in a fixed array of linear values share their typed path
+  // with array construction and owned iteration.
+  ZC_IF_SOME(literal, module.expressions(index)) {
+    ZC_IF_SOME(integer, literal.value.integerValue()) {
+      const auto data = typeData(base.resultType());
+      if (data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::FixedArrayTypeData>() &&
+          integer.sign != checker::signature::IntegerSign::Negative &&
+          integer.magnitude.size() <= sizeof(uint32_t)) {
+        const auto& array = ZC_ASSERT_NONNULL(data).get<type::semantic::FixedArrayTypeData>();
+        uint32_t position = 0;
+        for (const auto byte : integer.magnitude) position = (position << 8) | byte;
+        if (position < array.length && array.element == type) {
+          const auto linear = proofs.hasLinearComponent(type);
+          if (linear == zc::none) return zc::none;
+          if (ZC_ASSERT_NONNULL(linear))
+            return project(base, MirProjection::positionalField(position, base.resultType(), type));
+        }
+      }
+    }
+  }
   auto slot = storage(MirLocalKind::Temporary, indexType, span(index));
   if (!into(index, slot.clone(), MirInitializationKind::Initialize, span(index))) return zc::none;
   if (!fallsThrough) return zc::none;
@@ -214,9 +234,13 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
       return indexed(base, value.index, value.type);
     }
   }
-  if (guardAliases.size() != 0 || closureBody) {
-    ZC_IF_SOME(value, module.tupleProjections(node)) {
-      ZC_IF_SOME(base, place(value.object)) {
+  ZC_IF_SOME(value, module.tupleProjections(node)) {
+    const auto linear = proofs.hasLinearComponent(value.tupleType);
+    if (linear == zc::none) return zc::none;
+    if (ZC_ASSERT_NONNULL(linear) || guardAliases.size() != 0 || closureBody) {
+      auto tuple = ZC_ASSERT_NONNULL(linear) ? placeOrTemporary(value.object, value.tupleType)
+                                             : place(value.object);
+      ZC_IF_SOME(base, tuple) {
         return project(base,
                        MirProjection::positionalField(value.index, value.tupleType, value.type));
       }
