@@ -2,8 +2,6 @@
 // RUN: %FileCheck "%s" --input-file "%t"
 
 // The scope evaluates its trailing read before the statement discards the scope's value.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
 // CHECK: block [[BODY]] statement=[[DISCARD:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}

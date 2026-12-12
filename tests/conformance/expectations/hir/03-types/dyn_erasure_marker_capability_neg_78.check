@@ -7,8 +7,6 @@
 
 // The unused existential binding elides before the scalar return.
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
 // CHECK: {{^}}block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}

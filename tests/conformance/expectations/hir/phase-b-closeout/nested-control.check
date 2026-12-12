@@ -4,8 +4,6 @@
 // RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/nested-control.zom > "%t.mir.txt"
 // RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: zom.hir
 // CHECK: function h{{[0-9]+}} def=[[EXERCISE:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[EXERCISE_BODY:h[0-9]+]]
 // CHECK-NEXT: function h{{[0-9]+}} def=[[CLOSURE:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[CLOSURE_BODY:h[0-9]+]]

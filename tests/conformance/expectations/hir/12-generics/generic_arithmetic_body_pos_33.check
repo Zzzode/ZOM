@@ -5,8 +5,6 @@
 // RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
 
 // The add template receives two i32 operands, and the instantiated result feeds the return.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def=[[ADD:[0-9a-f]+]] {{.*}} body=[[ADD_BODY:h[0-9]+]]
 // CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[ENTRY_BODY:h[0-9]+]]

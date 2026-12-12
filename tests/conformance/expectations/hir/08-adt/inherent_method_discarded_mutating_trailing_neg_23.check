@@ -5,8 +5,6 @@
 // RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/08-adt/inherent_method_discarded_mutating_trailing_neg_23.zom > "%t.mir-text"
 // RUN: %FileCheck "%s" --check-prefix=BODY --input-file "%t.mir-text"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000110}} body=[[BODY1:h[0-9]+]]{{$}}
 // CHECK-NEXT: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}

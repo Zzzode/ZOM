@@ -19,6 +19,10 @@ or dispatch when those artifacts add coverage. Capture ordinals with named
 variables for relationships and match digests with regexes. Keep assertions
 independent of host paths, target identities, and canonical hex encodings.
 
+Keep the compiler invocation on its own unnegated `RUN` line so lit checks its
+exit status. Use positive `CHECK:` assertions on the emitted artifact. Omit
+negative FileCheck assertions for compiler diagnostics.
+
 For a single-source fixture, pass the `--dump-mir` output and source path to
 `tests/tools/decode-built-mir.py` to check typed operands, calls, and control
 flow. Match the rendered function count and nonzero record sizes alongside

@@ -1,8 +1,6 @@
 // RUN: cd %corpus && %zomc compile --dump-hir 05-statements/control_flow_semantics_unavailable_neg_01.zom > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY:h[0-9]+]]{{$}}
 // CHECK: {{^}}block [[BODY]] statement=[[LOOP:h[0-9]+]]{{$}}

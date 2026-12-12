@@ -1,8 +1,6 @@
 // RUN: cd %corpus && %zomc compile --dump-hir 03-types/dyn_return_erasure_pos_53.zom > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[DYN_TYPE:[0-9a-f]{42}000e[0-9a-f]+]] body=[[BODY:h[0-9]+]] erase-from={{[0-9a-f]{42}0008[0-9a-f]+}} erase-to=[[DYN_TYPE]]{{$}}
 // CHECK: {{^}}block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
