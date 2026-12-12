@@ -58,18 +58,16 @@ private:
 
 /// \brief Derives the region outlives relation from verified region memberships.
 ///
-/// The relation is the primitive subset relation over live-point sets: for
-/// every distinct pair of regions (R1, R2) present in the membership inventory,
-/// R1 outlives R2 when the points carrying R2 are a subset of the points
-/// carrying R1. The admitted subset therefore produces Input-outlives-Loan
-/// edges (inputs are live from entry, loans only from their borrow issue) and a
-/// Static region live at every point outlives every other region.
+/// Within a function, R1 outlives R2 when they are distinct regions and
+/// the points carrying R2 are a subset of the points carrying R1.
+/// Input regions are live from entry and outlive the function's loans.
+/// A Static region that is live at every point outlives every other
+/// region in its function.
 class RegionOutlivesBuilder final {
 public:
   /// \brief Derives the primitive outlives relation from membership rows.
   ///
-  /// Pure function over the membership inventory: R1 outlives R2 when every
-  /// point carrying R2 also carries R1. Exposed directly so the subset
+  /// Pure function over the function-local live-point sets. Exposed so the subset
   /// semantics can be unit-tested for region kinds the production membership
   /// dataflow does not seed yet (for example Static regions).
   /// \param memberships The region-liveness membership inventory.

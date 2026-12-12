@@ -1,0 +1,30 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/nll_cfg_reborrow.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[INNER:h[0-9]+]] statement=[[WRITE_CHILD:h[0-9]+]] statement=[[READ_CHILD:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[OUTER:h[0-9]+]] statement=[[SECOND:h[0-9]+]] statement=[[INNER_IF:h[0-9]+]] statement=[[WRITE_PARENT:h[0-9]+]] statement=[[READ_PARENT:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=[[FIRST:h[0-9]+]] statement=[[OUTER_IF:h[0-9]+]] statement=[[WRITE_INPUT:h[0-9]+]] statement=[[READ_INPUT:h[0-9]+]]{{$}}
+// CHECK: return [[READ_CHILD]] value=[[CHILD_RESULT:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[READ_PARENT]] value=[[PARENT_RESULT:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[READ_INPUT]] value=[[INPUT_RESULT:h[0-9]+]]{{$}}
+// CHECK: local [[FIRST]] [[FIRST_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[PARENT:h[0-9]+]]
+// CHECK-NEXT: local [[SECOND]] [[SECOND_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[CHILD:h[0-9]+]]
+// CHECK: local-ref [[PARENT_REF:h[0-9]+]] [[FIRST_SLOT]] type=
+// CHECK-NEXT: local-ref [[CHILD_TARGET:h[0-9]+]] [[SECOND_SLOT]] type=
+// CHECK-NEXT: local-ref [[CHILD_USE:h[0-9]+]] [[SECOND_SLOT]] type=
+// CHECK-NEXT: local-ref [[PARENT_TARGET:h[0-9]+]] [[FIRST_SLOT]] type=
+// CHECK-NEXT: local-ref [[PARENT_USE:h[0-9]+]] [[FIRST_SLOT]] type=
+// CHECK: borrow [[PARENT]] place=[[INPUT_PLACE:h[0-9]+]] mut source=
+// CHECK-NEXT: borrow [[CHILD]] place=[[PARENT_PLACE:h[0-9]+]] mut source=
+// CHECK: dereference [[INPUT_PLACE]] operand=h{{[0-9]+}} source=
+// CHECK: dereference [[PARENT_PLACE]] operand=[[PARENT_REF]] source=
+// CHECK: dereference [[CHILD_RESULT]] operand=[[CHILD_USE]] source=
+// CHECK: dereference [[PARENT_RESULT]] operand=[[PARENT_USE]] source=
+// CHECK: dereference [[INPUT_RESULT]] operand=h{{[0-9]+}} source=
+// CHECK: dereference-write [[WRITE_CHILD]] target=[[CHILD_TARGET]] value=h{{[0-9]+}} target-type=
+// CHECK-NEXT: dereference-write [[WRITE_PARENT]] target=[[PARENT_TARGET]] value=h{{[0-9]+}} target-type=
+// CHECK-NEXT: dereference-write [[WRITE_INPUT]] target=h{{[0-9]+}} value=h{{[0-9]+}} target-type=
+// CHECK: if-statement [[INNER_IF]] condition=h{{[0-9]+}} then=[[INNER]]{{$}}
+// CHECK-NEXT: if-statement [[OUTER_IF]] condition=h{{[0-9]+}} then=[[OUTER]]{{$}}

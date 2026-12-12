@@ -1,0 +1,10 @@
+fn choose(replace: bool) -> i32 {
+  mut first: i32 = 1;
+  mut second: i32 = 2;
+  mut loan: &mut i32 = &mut first;
+  if (replace) {
+    loan = &mut second;
+    first = 40;
+  }
+  return *loan;
+}

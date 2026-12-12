@@ -405,6 +405,24 @@ ZC_TEST("Region outlives unrelated loans have no relation") {
   ZC_EXPECT(outlives.size() == 0);
 }
 
+ZC_TEST("Region outlives keeps identical CFG locations in their owning function") {
+  OwnershipPipelineFixture fixture(R"zom(
+fn first(value: &i32) -> i32 { return *value; }
+fn second(value: &i32) -> i32 { return *value; }
+)zom"_zc);
+  const auto functions = fixture.builtMir().functions();
+  ZC_REQUIRE(functions.size() == 2);
+  ZC_REQUIRE(functions[0].owner != functions[1].owner);
+  zc::Vector<facts::RegionMembership> memberships;
+  const auto entry = facts::Point::cfg(MirPoint::entry());
+  for (const auto& function : functions) {
+    memberships.add(makeMembership(
+        facts::RegionKey::inputRegion(function.owner, facts::BorrowInputKey::parameter(0)), entry));
+  }
+  const auto outlives = facts::RegionOutlivesBuilder::derive(memberships.asPtr());
+  ZC_EXPECT(outlives.empty());
+}
+
 // Every region-outlives candidate carries lineage fields that bind it to the
 // Built MIR, event overlay, and borrow-evidence composition. Tampering any one
 // field must make the independent verifier reject the candidate with an input

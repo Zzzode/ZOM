@@ -1,0 +1,10 @@
+fn choose(skip: bool, initial: i32) -> i32 {
+  mut value = initial;
+  let owner = &mut value;
+  let loan = &*owner;
+  if (skip) {
+    let moved = owner;
+    return *moved;
+  }
+  return *loan;
+}

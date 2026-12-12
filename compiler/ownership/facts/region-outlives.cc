@@ -148,6 +148,15 @@ void sortRegions(zc::Vector<RegionKey>& regions) {
                     [&](const auto& left, const auto& right) { return left < right; });
 }
 
+identity::DefId regionOwner(const RegionKey& region) {
+  if (region.isStatic()) return region.staticValue().owner;
+  if (region.isInput()) return region.inputValue().owner;
+  if (region.isLoan()) return region.loanValue().loan.issue.location.owner;
+  if (region.isStorage()) return region.storageValue().live.location.owner;
+  if (region.isLocalValue()) return region.localValueValue().introduction.location.owner;
+  return region.closureValueValue().construction.location.owner;
+}
+
 zc::Vector<RegionOutlivesFact> deriveOutlives(zc::ArrayPtr<const RegionMembership> memberships) {
   // Collect the distinct regions present in the membership inventory.
   zc::Vector<RegionKey> regions;
@@ -176,13 +185,13 @@ zc::Vector<RegionOutlivesFact> deriveOutlives(zc::ArrayPtr<const RegionMembershi
     }
   }
 
-  // Emit R1 outlives R2 for every distinct pair where points(R2) is a subset
-  // of points(R1). Self-pairs are omitted: the primitive relation relates
-  // distinct regions, and reflexivity is the closure's concern (RFC 0007).
+  // CFG points are local to one function. Derive the primitive relation for
+  // distinct regions of that function by live-point inclusion.
   zc::Vector<RegionOutlivesFact> result;
   for (size_t from = 0; from < regions.size(); ++from) {
+    const auto owner = regionOwner(regions[from]);
     for (size_t to = 0; to < regions.size(); ++to) {
-      if (from == to) continue;
+      if (from == to || regionOwner(regions[to]) != owner) continue;
       if (isSubset(livePoints[to].asPtr(), livePoints[from].asPtr())) {
         result.add(RegionOutlivesFact{regions[from].clone(), regions[to].clone()});
       }

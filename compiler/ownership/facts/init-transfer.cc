@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "compiler/mir/mir-cfg.h"
 #include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/init-internal.h"
@@ -391,141 +392,37 @@ zc::Vector<mir::MirBlockId> predecessorBlocks(const FlowFunction& flow, mir::Mir
   return predecessors;
 }
 
+enum class PredecessorAvailability { Partial, Complete };
+
+// Iteration joins available predecessor states. Emission requires every
+// predecessor. The synthetic incoming edge to entry also supplies its seed.
 zc::Maybe<zc::Vector<InitializationPathState>> joinPredecessorStates(
     const mir::MirFunction& function, const FlowFunction& flow, mir::MirBlockId target,
-    zc::ArrayPtr<const zc::Maybe<zc::Vector<InitializationPathState>>> blockExitStates) {
-  const auto predecessors = predecessorBlocks(flow, target);
-  if (predecessors.size() == 0) return zc::none;
+    zc::ArrayPtr<const zc::Maybe<zc::Vector<InitializationPathState>>> blockExitStates,
+    zc::Maybe<zc::ArrayPtr<const InitializationPathState>> entrySeed,
+    PredecessorAvailability availability) {
   zc::Maybe<zc::Vector<InitializationPathState>> joined;
-  for (const auto predecessor : predecessors) {
+  ZC_IF_SOME(seed, entrySeed) { joined = cloneStates(seed); }
+  for (const auto predecessor : predecessorBlocks(flow, target)) {
     auto index = blockIndex(function, predecessor);
     if (index == zc::none) return zc::none;
     const auto& exit = blockExitStates[ZC_ASSERT_NONNULL(index)];
-    if (exit == zc::none) return zc::none;
-    ZC_IF_SOME(states, exit) {
-      if (joined == zc::none) {
-        joined = cloneStates(states.asPtr());
-      } else {
-        zc::Vector<InitializationPathState> merged;
-        if (!joinPathStates(ZC_ASSERT_NONNULL(joined).asPtr(), states.asPtr(), merged)) {
-          return zc::none;
-        }
-        joined = zc::mv(merged);
+    if (exit == zc::none) {
+      if (availability == PredecessorAvailability::Complete) return zc::none;
+      continue;
+    }
+    const auto& states = ZC_ASSERT_NONNULL(exit);
+    if (joined == zc::none) {
+      joined = cloneStates(states.asPtr());
+    } else {
+      zc::Vector<InitializationPathState> merged;
+      if (!joinPathStates(ZC_ASSERT_NONNULL(joined).asPtr(), states.asPtr(), merged)) {
+        return zc::none;
       }
+      joined = zc::mv(merged);
     }
   }
   return joined;
-}
-
-/// \brief Join of the predecessor exit states that have already been computed,
-/// skipping predecessors whose exit state is not yet available.
-///
-/// This is the monotone step of the convergence fixpoint: a diamond join or a
-/// loop header is reached before all of its predecessors are computed, so the
-/// strict joinPredecessorStates (which fails closed on any missing predecessor)
-/// cannot be used during iteration. The join lattice is idempotent and
-/// commutative, so folding whatever predecessors are ready and re-enqueueing on
-/// growth converges to the same fixpoint the strict join produces once every
-/// predecessor is present. Returns none when no predecessor exit is computed
-/// yet, or when a predecessor block cannot be resolved.
-zc::Maybe<zc::Vector<InitializationPathState>> joinComputedPredecessors(
-    const mir::MirFunction& function, const FlowFunction& flow, mir::MirBlockId target,
-    zc::ArrayPtr<const zc::Maybe<zc::Vector<InitializationPathState>>> blockExitStates) {
-  const auto predecessors = predecessorBlocks(flow, target);
-  if (predecessors.size() == 0) return zc::none;
-  zc::Maybe<zc::Vector<InitializationPathState>> joined;
-  for (const auto predecessor : predecessors) {
-    auto index = blockIndex(function, predecessor);
-    if (index == zc::none) return zc::none;
-    const auto& exit = blockExitStates[ZC_ASSERT_NONNULL(index)];
-    if (exit == zc::none) continue;  // Predecessor not yet computed; fold later.
-    ZC_IF_SOME(states, exit) {
-      if (joined == zc::none) {
-        joined = cloneStates(states.asPtr());
-      } else {
-        zc::Vector<InitializationPathState> merged;
-        if (!joinPathStates(ZC_ASSERT_NONNULL(joined).asPtr(), states.asPtr(), merged)) {
-          return zc::none;
-        }
-        joined = zc::mv(merged);
-      }
-    }
-  }
-  return joined;
-}
-
-/// \brief Successor block ids of one terminator on its normal edges.
-///
-/// Call yields its normal target, Goto its target, and SwitchInt every arm
-/// target plus the default. Return and Unreachable have no successors.
-zc::Vector<mir::MirBlockId> terminatorSuccessors(const mir::MirTerminator& terminator) {
-  zc::Vector<mir::MirBlockId> successors;
-  if (terminator.kind() == mir::MirTerminatorKind::Call) {
-    successors.add(terminator.callValue().normalTarget);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-    successors.add(terminator.indirectCallValue().normalTarget);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
-    successors.add(terminator.codePointerCallValue().normalTarget);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-    successors.add(terminator.taskSpawnValue().normalTarget);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
-    successors.add(terminator.taskJoinValue().normalTarget);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::Goto) {
-    successors.add(terminator.gotoValue().target);
-    return successors;
-  }
-  if (terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-    const auto& switchInt = terminator.switchIntValue();
-    for (const auto& arm : switchInt.arms) successors.add(arm.target);
-    successors.add(switchInt.defaultTarget);
-  }
-  return successors;
-}
-
-/// \brief Block indices reachable from the entry block, following terminator
-/// successors without rejecting cycles.
-///
-/// Unlike a topological order, this admits back edges: the initialization
-/// analysis converges on reducible loops through a monotone worklist fixpoint
-/// (see deriveFunction), so it needs the reachable set, not a linear order.
-/// Indices are returned in ascending block-index order for a deterministic
-/// emission pass.
-zc::Maybe<zc::Vector<size_t>> reachableBlocks(const mir::MirFunction& function) {
-  zc::Vector<bool> seen;
-  seen.resize(function.blocks.size());
-  for (size_t index = 0; index < function.blocks.size(); ++index) seen[index] = false;
-  zc::Vector<size_t> stack;
-  stack.add(0);
-  seen[0] = true;
-  while (stack.size() != 0) {
-    const size_t index = stack[stack.size() - 1];
-    stack.removeLast();
-    const auto& block = function.blocks[index];
-    for (const auto successor : terminatorSuccessors(block.terminator)) {
-      auto next = blockIndex(function, successor);
-      if (next == zc::none) return zc::none;
-      const size_t nextIndex = ZC_ASSERT_NONNULL(next);
-      if (!seen[nextIndex]) {
-        seen[nextIndex] = true;
-        stack.add(nextIndex);
-      }
-    }
-  }
-  zc::Vector<size_t> order;
-  for (size_t index = 0; index < function.blocks.size(); ++index) {
-    if (seen[index]) order.add(index);
-  }
-  return order;
 }
 
 /// \brief Equality over one block's incoming state vector for fixpoint
@@ -580,60 +477,44 @@ zc::Maybe<zc::Vector<InitializationPathState>> seedEntryStates(const mir::MirFun
 
 /// \brief Derives the initialization facts for one MIR function.
 ///
-/// The admitted CFG subset is reducible and may carry loop back edges, so the
-/// analysis converges the per-block incoming state through a monotone worklist
-/// fixpoint (mirroring the flow region-membership dataflow) instead of a single
-/// topological pass: each block's incoming state is the join of its
-/// predecessors' exit states, and a successor is re-enqueued whenever its
-/// incoming state grows up the finite lattice or its canonical loss-cause set
-/// enlarges. Once the incoming states are stable, a single deterministic
-/// emission pass over the reachable blocks (ascending index order) replays the
-/// forward transfer from each converged incoming state and appends every fact,
-/// so an acyclic function emits exactly what a topological pass would.
+/// The worklist computes the join of predecessor exit states at each block.
+/// A successor is re-enqueued when either its predecessor's lattice state or
+/// canonical loss-cause set changes. The emission pass replays the transfer
+/// from stable incoming states in ascending block-index order.
 zc::Maybe<InitializationFunction> deriveFunction(const mir::MirFunction& function,
                                                  const FlowFunction& flow,
                                                  const MovePathFunction& paths) {
-  if (function.blocks.size() == 0) return zc::none;
-  if (!isAdmittedFlowSubset(function)) { return zc::none; }
+  if (!isAdmittedFlowSubset(function)) return zc::none;
 
   auto seeded = seedEntryStates(function, paths);
-  if (seeded == zc::none) { return zc::none; }
+  if (seeded == zc::none) return zc::none;
+  const zc::ArrayPtr<const InitializationPathState> initialStates =
+      ZC_ASSERT_NONNULL(seeded).asPtr();
 
-  auto order = reachableBlocks(function);
-  if (order == zc::none) { return zc::none; }
-  const auto& reachable = ZC_ASSERT_NONNULL(order);
-
-  // Converge every block's exit state through a monotone worklist fixpoint,
-  // without emitting facts. The entry block starts from the parameter/never-init
-  // seeds; every other block's incoming state is the join of its already-computed
-  // predecessor exit states (a partial join that skips predecessors not yet
-  // reached. The join lattice is monotone and idempotent, so re-enqueueing on
-  // growth converges to the same fixpoint regardless of visit order).
   zc::Vector<zc::Maybe<zc::Vector<InitializationPathState>>> blockExitStates;
   for (size_t index = 0; index < function.blocks.size(); ++index) blockExitStates.add(zc::none);
 
+  const auto incomingStates = [&](size_t index, PredecessorAvailability availability) {
+    zc::Maybe<zc::ArrayPtr<const InitializationPathState>> entrySeed;
+    if (index == 0) entrySeed = initialStates;
+    return joinPredecessorStates(function, flow, function.blocks[index].id, blockExitStates.asPtr(),
+                                 entrySeed, availability);
+  };
+
   zc::Vector<size_t> worklist;
-  zc::Vector<bool> pending;
-  pending.resize(function.blocks.size());
-  for (size_t index = 0; index < function.blocks.size(); ++index) pending[index] = false;
-  for (size_t position = reachable.size(); position != 0; --position) {
-    worklist.add(reachable[position - 1]);
-    pending[reachable[position - 1]] = true;
+  auto pending = zc::heapArray<bool>(function.blocks.size());
+  for (size_t index = function.blocks.size(); index != 0; --index) {
+    worklist.add(index - 1);
+    pending[index - 1] = true;
   }
   while (worklist.size() != 0) {
     const size_t current = worklist[worklist.size() - 1];
     worklist.removeLast();
     pending[current] = false;
 
-    zc::Vector<InitializationPathState> incoming;
-    if (current == 0) {
-      incoming = cloneStates(ZC_ASSERT_NONNULL(seeded).asPtr());
-    } else {
-      auto joined = joinComputedPredecessors(function, flow, function.blocks[current].id,
-                                             blockExitStates.asPtr());
-      if (joined == zc::none) continue;  // No predecessor exit computed yet.
-      incoming = zc::mv(ZC_ASSERT_NONNULL(joined));
-    }
+    auto joined = incomingStates(current, PredecessorAvailability::Partial);
+    if (joined == zc::none) continue;
+    auto incoming = zc::mv(ZC_ASSERT_NONNULL(joined));
     if (!transferBlock(function, paths, function.blocks[current], incoming, zc::none)) {
       return zc::none;
     }
@@ -641,37 +522,28 @@ zc::Maybe<InitializationFunction> deriveFunction(const mir::MirFunction& functio
                 !statesEqual(ZC_ASSERT_NONNULL(blockExitStates[current]).asPtr(), incoming.asPtr());
     if (!grew) continue;
     blockExitStates[current] = cloneStates(incoming.asPtr());
-    for (const auto successor : terminatorSuccessors(function.blocks[current].terminator)) {
-      auto successorIndex = blockIndex(function, successor);
-      if (successorIndex == zc::none) return zc::none;
-      const size_t next = ZC_ASSERT_NONNULL(successorIndex);
+    const auto enqueueSuccessor = [&](mir::MirBlockId successor) {
+      auto index = blockIndex(function, successor);
+      if (index == zc::none) return false;
+      const size_t next = ZC_ASSERT_NONNULL(index);
       if (!pending[next]) {
         pending[next] = true;
         worklist.add(next);
       }
+      return true;
+    };
+    if (!mir::forEachMirSuccessor(function.blocks[current].terminator, enqueueSuccessor)) {
+      return zc::none;
     }
   }
 
-  // Emit facts from the converged states in a deterministic block-index order.
-  // Non-entry blocks recompute their incoming state through the strict
-  // predecessor join (every reachable predecessor now has a converged exit
-  // state), so an acyclic function emits exactly what a single topological pass
-  // over the same joins would.
   zc::Vector<InitializationFact> facts;
-  if (!appendFacts(facts, MirPoint::entry(), function, paths, ZC_ASSERT_NONNULL(seeded).asPtr())) {
-    return zc::none;
-  }
-  for (const size_t blockIndexValue : reachable) {
-    const auto& block = function.blocks[blockIndexValue];
-    zc::Vector<InitializationPathState> states;
-    if (blockIndexValue == 0) {
-      states = cloneStates(ZC_ASSERT_NONNULL(seeded).asPtr());
-    } else {
-      auto joined = joinPredecessorStates(function, flow, block.id, blockExitStates.asPtr());
-      if (joined == zc::none) { return zc::none; }
-      states = zc::mv(ZC_ASSERT_NONNULL(joined));
-    }
-    if (!transferBlock(function, paths, block, states, facts)) { return zc::none; }
+  if (!appendFacts(facts, MirPoint::entry(), function, paths, initialStates)) return zc::none;
+  for (size_t index = 0; index < function.blocks.size(); ++index) {
+    auto joined = incomingStates(index, PredecessorAvailability::Complete);
+    if (joined == zc::none) return zc::none;
+    auto& states = ZC_ASSERT_NONNULL(joined);
+    if (!transferBlock(function, paths, function.blocks[index], states, facts)) return zc::none;
   }
   return InitializationFunction{function.owner, zc::mv(facts)};
 }

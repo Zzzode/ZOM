@@ -1,0 +1,38 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/nll_cfg_bypass_move.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: cd %corpus && %zomc compile --dump-mir 05-statements/nll_cfg_bypass_move.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/05-statements/nll_cfg_bypass_move.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[BYPASS:h[0-9]+]] statement=[[MOVED:h[0-9]+]] statement=[[MOVE_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=h{{[0-9]+}} statement=[[OWNER:h[0-9]+]] statement=[[LOAN:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[USE_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[MOVE_RETURN]] value=[[MOVE_READ:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[USE_RETURN]] value=[[LOAN_READ:h[0-9]+]]{{$}}
+// CHECK: local [[OWNER]] [[OWNER_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[OWNER_BORROW:h[0-9]+]]
+// CHECK-NEXT: local [[LOAN]] [[LOAN_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[LOAN_BORROW:h[0-9]+]]
+// CHECK-NEXT: local [[MOVED]] [[MOVED_SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[MOVE_REF:h[0-9]+]]
+// CHECK: local-ref [[OWNER_REF:h[0-9]+]] [[OWNER_SLOT]] type=
+// CHECK-NEXT: local-ref [[MOVE_REF]] [[OWNER_SLOT]] type=
+// CHECK-NEXT: local-ref [[MOVED_REF:h[0-9]+]] [[MOVED_SLOT]] type=
+// CHECK-NEXT: local-ref [[LOAN_REF:h[0-9]+]] [[LOAN_SLOT]] type=
+// CHECK: borrow [[OWNER_BORROW]] place=h{{[0-9]+}} mut source=
+// CHECK-NEXT: borrow [[LOAN_BORROW]] place=[[REBORROW_SOURCE:h[0-9]+]] shared source=
+// CHECK: dereference [[REBORROW_SOURCE]] operand=[[OWNER_REF]] source=
+// CHECK-NEXT: dereference [[MOVE_READ]] operand=[[MOVED_REF]] source=
+// CHECK-NEXT: dereference [[LOAN_READ]] operand=[[LOAN_REF]] source=
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=[[BYPASS]]{{$}}
+
+// MIR: function choose -> i32 bytes={{[1-9][0-9]*}}
+// MIR: borrow mutable [[OWNER:l[0-9]+]] = l{{[0-9]+}}
+// MIR: borrow shared [[LOAN:l[0-9]+]] = [[OWNER]].deref
+// MIR-NEXT: switch copy l{{[0-9]+}} (true=[[BYPASS:bb[0-9]+]]) otherwise [[USE:bb[0-9]+]]
+// MIR: block [[BYPASS]] statements=
+// MIR: initialize [[MOVED:l[0-9]+]] = use move [[OWNER]]{{$}}
+// MIR: initialize [[RESULT:l[0-9]+]] = use copy [[MOVED]].deref{{$}}
+// MIR-NEXT: deinitialize [[MOVED]]{{$}}
+// MIR-NEXT: storage-dead [[MOVED]]{{$}}
+// MIR-NEXT: return copy [[RESULT]]{{$}}
+// MIR: block [[USE]] statements=
+// MIR-NEXT: return copy [[LOAN]].deref{{$}}

@@ -1,0 +1,11 @@
+fn choose(outer: bool, inner: bool, initial: i32) -> i32 {
+  mut value = initial;
+  let loan = &value;
+  if (outer) {
+    if (inner) { return *loan; }
+    value = 3;
+    return value;
+  }
+  value = 4;
+  return value;
+}

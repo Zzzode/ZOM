@@ -53,14 +53,10 @@ private:
   friend class RegionMembershipBuilder;
 };
 
-/// \brief Derives region liveness for the admitted ownership subset via forward dataflow.
+/// \brief Derives region liveness over the verified ownership flow graph.
 ///
-/// The builder runs a forward dataflow over each verified FlowFunction. Regions
-/// are seeded at their introduction events and propagated through flow edges
-/// with union at joins. Loan regions are killed at the last use of their
-/// destination. The admitted CFG subset is reducible and may carry loop back
-/// edges, so the analysis converges by worklist fixpoint iteration rather than
-/// a single topological pass.
+/// Input regions cover every reachable point. Loan regions contain their
+/// activation and the points that can reach a use of a loan carrier.
 class RegionMembershipBuilder final {
 public:
   ZC_NODISCARD static ir::IrOperationResult<VerifiedRegionMemberships> build(
