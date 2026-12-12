@@ -1,4 +1,4 @@
-// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/nll_cfg_match_bypass.zom > "%t" 2>&1
+// RUN: %zomc compile --dump-hir "%S/Inputs/nll_cfg_match_bypass.zom" > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
 
 // CHECK: {{^}}zom.hir{{$}}

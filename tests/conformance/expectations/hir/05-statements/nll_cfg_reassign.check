@@ -1,7 +1,7 @@
-// RUN: cd %corpus && %zomc compile --dump-hir 05-statements/nll_cfg_reassign.zom > "%t" 2>&1
+// RUN: %zomc compile --dump-hir "%S/Inputs/nll_cfg_reassign.zom" > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
-// RUN: cd %corpus && %zomc compile --dump-mir 05-statements/nll_cfg_reassign.zom > "%t.mir" 2>&1
-// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/05-statements/nll_cfg_reassign.zom > "%t.mir.txt"
+// RUN: %zomc compile --dump-mir "%S/Inputs/nll_cfg_reassign.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/nll_cfg_reassign.zom" > "%t.mir.txt"
 // RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
 
 // CHECK: {{^}}zom.hir{{$}}
