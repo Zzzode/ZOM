@@ -370,7 +370,7 @@ void Parser::Impl::diagnoseTokenPatterns() {
     if (!insideMatchArmPattern && braceDepth > 0 && kind == ast::SyntaxKind::Identifier &&
         i + 3 < count && kindAt(i + 1) == ast::SyntaxKind::Colon &&
         kindAt(i + 2) != ast::SyntaxKind::Semicolon &&
-        kindAt(i + 2) != ast::SyntaxKind::RightBrace &&
+        kindAt(i + 2) != ast::SyntaxKind::RightBrace && !isPrefixUnaryOperator(kindAt(i + 2)) &&
         !followsFieldTypeColonWithoutSemicolon(i + 2) &&
         !(isIdentifierText(i + 2, "dyn"_zc) && kindAt(i + 3) == ast::SyntaxKind::Identifier &&
           continuesDynType(i + 3)) &&

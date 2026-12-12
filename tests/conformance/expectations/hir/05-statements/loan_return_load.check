@@ -1,0 +1,20 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_return_load.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_return_load.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_return_load.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block h{{[0-9]+}} statement=[[LOCAL:h[0-9]+]] statement=[[HOLDER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[LOAD:h[0-9]+]]{{$}}
+// CHECK: aggregate [[INIT:h[0-9]+]] field={{[0-9a-f]+}} value=[[BORROW:h[0-9]+]]{{$}}
+// CHECK: local [[LOCAL]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[HOLDER]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[INIT]]
+// CHECK: local-ref [[PLACE:h[0-9]+]] [[SLOT]] type=
+// CHECK: borrow [[BORROW]] place=[[PLACE]] shared source=
+// CHECK: dereference [[LOAD]] operand=h{{[0-9]+}} source=
+
+// MIR: function load -> i32 bytes={{[1-9][0-9]*}}
+// MIR: borrow shared [[LOAN:l[0-9]+]] = l{{[0-9]+}}{{$}}
+// MIR: initialize [[HOLDER:l[0-9]+]] = aggregate nominal (copy [[LOAN]])
+// MIR-NEXT: return copy [[HOLDER]].field.deref{{$}}
