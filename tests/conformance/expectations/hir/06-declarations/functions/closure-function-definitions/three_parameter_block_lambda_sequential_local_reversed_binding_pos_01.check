@@ -1,8 +1,6 @@
 // RUN: cd %corpus && %zomc compile --dump-hir 06-declarations/functions/closure-function-definitions/three_parameter_block_lambda_sequential_local_reversed_binding_pos_01.zom > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]{42}000103}} body=[[BODY1:h[0-9]+]]{{$}}
 // CHECK-NEXT: {{^}}function h{{[0-9]+}} def=[[CALLEE:[0-9a-f]+]] result={{[0-9a-f]{42}000103}} body=[[BODY2:h[0-9]+]]{{$}}

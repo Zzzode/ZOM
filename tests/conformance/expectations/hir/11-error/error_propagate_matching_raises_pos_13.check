@@ -5,8 +5,6 @@
 // RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
 
 // Matching raises clauses let the caller return the propagated call result directly.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def=[[FAIL:[0-9a-f]+]] result=[[I32:[0-9a-f]+]] body=[[FAIL_BODY:h[0-9]+]]
 // CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[MAIN_BODY:h[0-9]+]]

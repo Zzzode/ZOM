@@ -73,11 +73,13 @@ from `expectations/diagnostics/` and add a positive artifact oracle for the
 same source under `expectations/hir/`. Emit HIR with `--dump-hir` and use
 `--dump-mir` or `--dump-dispatch` when those artifacts provide additional evidence.
 
-In the oracle, write the dump to `%t` and run `%FileCheck` on a separate `RUN`
-line so the compiler exit status is checked. Positively match the operations
-and producer-to-consumer links exercised by the fixture. Use named captures
-to relate node IDs, and avoid machine paths, host target digests, and raw
-canonical MIR encodings. `CHECK-NOT` can supplement positive checks.
+Run `%zomc compile --dump-hir` on its own unnegated `RUN` line and write the
+dump to `%t`. Lit requires the compiler command to succeed. Run `%FileCheck`
+on a separate `RUN` line and use positive `CHECK:` assertions for the
+operations and producer-to-consumer links exercised by the fixture. Use named
+captures to relate node IDs, and avoid machine paths, host target digests,
+and raw canonical MIR encodings. HIR oracles must omit the diagnostic headers
+`CHECK-NOT: internal compiler error` and `CHECK-NOT: Error [`.
 
 Run the layer with `ctest --preset default -L conformance-hir` and run its
 hygiene checks with `ctest --preset default -R conformance-expectations-hygiene`.

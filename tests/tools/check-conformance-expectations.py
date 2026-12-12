@@ -11,6 +11,10 @@ import tempfile
 
 EXPECTATIONS = Path(__file__).resolve().parents[1] / "conformance" / "expectations"
 RUN = re.compile(r"^\s*//\s*RUN:\s*(.+)$", re.MULTILINE)
+DIAGNOSTIC_NEGATION = re.compile(
+    r"^[ \t]*(?://[ \t]*)?[A-Z0-9_-]+-NOT:[^\n]*(?:internal compiler error|error \[)",
+    re.IGNORECASE | re.MULTILINE,
+)
 ARTIFACT_FLAGS = {"--dump-hir", "--dump-mir", "--dump-dispatch"}
 TARGET_HEX = ("61617263683634", "6170706c65", "64617277696e", "7838365f3634", "6c696e7578")
 MACHINE_PATHS = ("/Users/", "/home/")
@@ -72,6 +76,8 @@ def violations(layer: str, content: str) -> list[str]:
             problems.append("artifact compiler commands cannot use --check")
         if not any(arg in ARTIFACT_FLAGS or (arg.startswith("--emit=") and arg[7:]) for arg in command):
             problems.append("artifact compiler commands must emit an artifact")
+    if DIAGNOSTIC_NEGATION.search(content):
+        problems.append("artifact expectations cannot use diagnostic CHECK-NOT assertions")
     if any(fragment in content.lower() for fragment in TARGET_HEX):
         problems.append("hardcoded host target triple in hex")
     if any(path in content for path in MACHINE_PATHS):
@@ -101,7 +107,7 @@ def self_test() -> None:
     diagnostic_run = "// RUN: cd %corpus && ! %zomc compile --check bad.zom > %t 2>&1\n" + filecheck_run
     artifact_run = "// RUN: %zomc compile --dump-hir %corpus/good.zom > %t 2>&1\n" + filecheck_run
     positive = "// CHECK: expected record\n"
-    negative_only = "// CHECK-NOT: internal compiler error\n"
+    negative_only = "// CHECK-NOT: unexpected artifact record\n"
     with tempfile.TemporaryDirectory(prefix="zom-expectation-hygiene-") as directory:
         root = Path(directory)
         diagnostic = root / "diagnostics" / "diagnostic.check"
@@ -126,12 +132,21 @@ def self_test() -> None:
             (artifact, artifact_run.replace("--input-file", "--check-prefix=MIR --input-file")
              + positive + "// MIR: built-mir\n", "default CHECK assertions must be used"),
             (artifact, artifact_run + filecheck_run.replace("--input-file", "--check-prefix MIR --input-file")
-             + positive + "// MIR-NOT: Error [\n", "missing a nonempty positive MIR assertion"),
+             + positive + "// MIR-NOT: unexpected artifact record\n", "missing a nonempty positive MIR assertion"),
             (artifact, artifact_run.replace("--dump-hir", "--check") + positive, "cannot use --check"),
             (artifact, artifact_run.replace("--dump-hir ", "") + positive, "must emit an artifact"),
             (artifact, artifact_run.replace("--dump-hir", "--emit=") + positive, "must emit an artifact"),
             (artifact, artifact_run.replace("%zomc", "! %zomc") + positive, "must succeed"),
         ]
+        mutations.extend(
+            (artifact, artifact_run + directive + positive, "diagnostic CHECK-NOT assertions")
+            for directive in (
+                "// CHECK-NOT: internal compiler error\n",
+                "// CHECK-NOT: Error [\n",
+                "// MIR-NOT: Internal Compiler Error\n",
+                "// BUILT-NOT: eRrOr [\n",
+            )
+        )
         mutations.extend(
             (artifact, artifact_run + f"// CHECK-NEXT: module {fragment}\n", "host target triple")
             for fragment in (*TARGET_HEX, "7838365F3634")

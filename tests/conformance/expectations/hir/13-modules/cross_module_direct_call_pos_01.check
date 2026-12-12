@@ -4,8 +4,6 @@
 // RUN: %FileCheck "%s" --input-file "%t.mir" --check-prefix MIR
 
 // The consumer imports the sibling's interface and returns the call to its exported function.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: interface user:[[MATH_INTERFACE:[0-9a-f]+]]
 // CHECK: function h{{[0-9]+}} def=[[DOUBLE:[0-9a-f]+]] result=[[I32:[0-9a-f]+]] body=[[DOUBLE_BODY:h[0-9]+]]

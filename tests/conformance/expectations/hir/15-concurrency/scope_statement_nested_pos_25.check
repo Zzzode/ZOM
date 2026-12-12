@@ -2,8 +2,6 @@
 // RUN: %FileCheck "%s" --input-file "%t"
 
 // Both nested scopes overwrite the same accumulator, with the inner write before the outer write.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
 // CHECK: block [[BODY]] statement=[[ACC:h[0-9]+]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}

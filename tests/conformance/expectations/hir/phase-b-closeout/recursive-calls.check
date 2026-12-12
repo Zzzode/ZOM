@@ -4,8 +4,6 @@
 // RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/phase-b-closeout/src/recursive-calls.zom > "%t.mir.txt"
 // RUN: %FileCheck "%s" --check-prefix=MIR --input-file="%t.mir.txt"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: zom.hir
 // CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=h{{[0-9]+}}
 // CHECK-NEXT: function h{{[0-9]+}} def=[[ADJUST:[0-9a-f]+]] result={{[0-9a-f]+}} body=h{{[0-9]+}}

@@ -2,8 +2,6 @@
 // RUN: %FileCheck "%s" --input-file "%t"
 
 // The explicit i32 identity instance feeds the caller's return.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def=[[IDENTITY:[0-9a-f]+]] {{.*}} body=[[IDENTITY_BODY:h[0-9]+]]
 // CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] body=[[ENTRY_BODY:h[0-9]+]]

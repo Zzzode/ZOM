@@ -3,8 +3,6 @@
 // RUN: cd %corpus && %zomc compile --dump-mir 03-types/type_alias_empty_tuple_neg_01.zom > "%t.mir" 2>&1
 // RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}checked {{[0-9a-f]+}}{{$}}
 // CHECK: {{^}}interface user:{{[0-9a-f]+}}{{$}}

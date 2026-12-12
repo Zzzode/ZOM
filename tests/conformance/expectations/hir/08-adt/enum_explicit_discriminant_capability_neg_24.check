@@ -3,8 +3,6 @@
 // RUN: cd %corpus && %zomc compile --dump-mir 08-adt/enum_explicit_discriminant_capability_neg_24.zom > "%t.mir" 2>&1
 // RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir"
 
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK: {{^}}zom.hir{{$}}
 // CHECK: {{^}}checked {{[0-9a-f]+}}{{$}}
 // CHECK: {{^}}interface user:{{[0-9a-f]+}}{{$}}

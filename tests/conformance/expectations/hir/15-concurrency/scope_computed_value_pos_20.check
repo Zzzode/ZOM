@@ -5,8 +5,6 @@
 // RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
 
 // The value of the scope is the binary expression over its local and the trailing literal.
-// CHECK-NOT: internal compiler error
-// CHECK-NOT: Error [
 // CHECK-LITERAL: zom.hir
 // CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I64:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
 // CHECK: block [[BODY]] statement=[[OUTER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
