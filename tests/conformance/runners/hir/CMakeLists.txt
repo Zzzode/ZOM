@@ -23,20 +23,31 @@ endif()
 
 set(HIR_TEST_TIMEOUT 900)
 set(HIR_CASE_TIMEOUT 90)
+set(HIR_TEST_WORKERS 8)
 if(ZOM_ENABLE_ADDRESS_SANITIZER OR ZOM_ENABLE_UNDEFINED_SANITIZER)
   set(HIR_TEST_TIMEOUT 1500)
   set(HIR_CASE_TIMEOUT 180)
+  if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    # Match the four slots available in the Ubuntu sanitizer workflow.
+    set(HIR_TEST_WORKERS 4)
+  endif()
+  include(ProcessorCount)
+  ProcessorCount(HIR_AVAILABLE_PROCESSORS)
+  if(HIR_AVAILABLE_PROCESSORS GREATER 0 AND HIR_AVAILABLE_PROCESSORS LESS HIR_TEST_WORKERS)
+    set(HIR_TEST_WORKERS ${HIR_AVAILABLE_PROCESSORS})
+  endif()
+  message(STATUS "HIR sanitizer conformance uses ${HIR_TEST_WORKERS} lit workers")
 endif()
 
 add_test(
   NAME conformance-hir
-  COMMAND ${ZOM_LIT_COMMAND} -v -j 8 --timeout=${HIR_CASE_TIMEOUT} ${HIR_EXPECTATION_ROOT}
+  COMMAND ${ZOM_LIT_COMMAND} -v -j ${HIR_TEST_WORKERS} --timeout=${HIR_CASE_TIMEOUT} ${HIR_EXPECTATION_ROOT}
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests
 )
 
 set_tests_properties(conformance-hir PROPERTIES
   LABELS "conformance;conformance-hir;hir;lit;filecheck;specification"
   TIMEOUT ${HIR_TEST_TIMEOUT}
-  PROCESSORS 8
+  PROCESSORS ${HIR_TEST_WORKERS}
   ENVIRONMENT "${HIR_TEST_ENV}"
 )
