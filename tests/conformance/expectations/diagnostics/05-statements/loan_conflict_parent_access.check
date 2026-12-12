@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/loan_conflict_parent_access.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4059]: Shared borrow conflicts with an active mutable borrow
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_parent_access.zom:3:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 3 |   let copy = *parent;
+// CHECK-NEXT-LITERAL:   |              ^~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_parent_access.zom:2:15
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 |   let child = &mut *parent;
+// CHECK-NEXT-LITERAL:   |               ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4058]: Mutable borrow conflicts with an active borrow
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_parent_access.zom:10:3
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |   *parent = 10;
+// CHECK-NEXT-LITERAL:    |   ^~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_parent_access.zom:9:15
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |   let child = &mut *parent;
+// CHECK-NEXT-LITERAL:   |               ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

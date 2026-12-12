@@ -1,0 +1,6 @@
+struct Holder { item: &i32 }
+
+fn select(input: &i32) -> &i32 {
+  let holder = Holder { item: input };
+  return holder.item;
+}

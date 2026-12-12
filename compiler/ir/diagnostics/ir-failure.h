@@ -519,6 +519,9 @@ public:
 
   ZC_NODISCARD zc::ArrayPtr<const Fact> facts() const noexcept { return values.asPtr(); }
 
+  /// \brief Transfers the facts to a consumer combining independent verification results.
+  ZC_NODISCARD zc::Vector<Fact> takeFacts() && noexcept { return zc::mv(values); }
+
 private:
   explicit SortedNonEmptyFailureSequence(zc::Vector<Fact>&& facts) noexcept
       : values(zc::mv(facts)) {}

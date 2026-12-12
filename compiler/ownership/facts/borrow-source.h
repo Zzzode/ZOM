@@ -108,28 +108,17 @@ private:
 
 /// \brief Independently validates borrow conflicts, move-out-of-borrow, and local-borrow escape.
 ///
-/// The verifier runs after the loan and reference inventories are independently
-/// verified. It uses loan liveness at verified CFG event points, then:
-///
-/// - emits `MutableBorrowConflictFailure` for a mutable borrow whose place
-///   carries an active overlapping loan;
-/// - emits `SharedBorrowConflictFailure` for a shared borrow whose place
-///   carries an active mutable loan;
-/// - emits `MoveOutOfBorrowFailure` for a `Move` operand whose place carries
-///   an active overlapping loan;
-/// - emits `BorrowDoesNotLiveLongEnoughFailure` for a returned reference whose
-///   origin is a function-local binding, because the local storage does not
-///   outlive the return.
-///
-/// Suppression rules 5 and 6 (a rejected borrow issues no loan, a rejected
-/// escape extends no provenance) are producer invariants: the verifier emits
-/// each primary exactly once per conflicting loan or escaping definition.
+/// The verifier checks reads, writes, borrows and moves at CFG event points.
+/// A move through a reference is invalid even for an incoming parameter with
+/// no local loan. Returns, escaping stores and uses past storage end report
+/// the reaching origins carried by the selected value.
 class BorrowSourceVerifier final {
 public:
   ZC_NODISCARD static BorrowSourceVerificationResult verify(
       const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
       const VerifiedMovePaths& movePaths, const VerifiedLoanFacts& loans,
-      const VerifiedReferenceDefinitions& references, const VerifiedFlow& flow);
+      const VerifiedReferenceDefinitions& references, const VerifiedFlow& flow,
+      const type::SemanticTypeStore& types);
 
 private:
   ZC_NODISCARD static BorrowSourceVerificationResult reject(

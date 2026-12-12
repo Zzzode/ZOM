@@ -1,0 +1,38 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_read_after_use.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_read_after_use.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_read_after_use.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[VALUE:h[0-9]+]] statement=[[EXCLUSIVE:h[0-9]+]] statement=[[THROUGH:h[0-9]+]] statement=[[AFTER:h[0-9]+]] statement=[[SHARED:h[0-9]+]] statement=[[DURING:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[SUM:h[0-9]+]]{{$}}
+// CHECK: local [[VALUE]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[EXCLUSIVE]] [[MUT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW_MUT:h[0-9]+]]
+// CHECK-NEXT: local [[THROUGH]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[MUT_READ:h[0-9]+]]
+// CHECK-NEXT: local [[AFTER]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[AFTER_READ:h[0-9]+]]
+// CHECK-NEXT: local [[SHARED]] [[REF:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW_REF:h[0-9]+]]
+// CHECK-NEXT: local [[DURING]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[DURING_READ:h[0-9]+]]
+// CHECK: local-ref [[FIRST:h[0-9]+]] [[SLOT]] type=
+// CHECK-NEXT: local-ref [[MUT_USE:h[0-9]+]] [[MUT]] type=
+// CHECK-NEXT: local-ref [[AFTER_READ]] [[SLOT]] type=
+// CHECK-NEXT: local-ref [[SECOND:h[0-9]+]] [[SLOT]] type=
+// CHECK-NEXT: local-ref [[DURING_READ]] [[SLOT]] type=
+// CHECK: local-ref [[REF_USE:h[0-9]+]] [[REF]] type=
+// CHECK: borrow [[BORROW_MUT]] place=[[FIRST]] mut source=
+// CHECK-NEXT: borrow [[BORROW_REF]] place=[[SECOND]] shared source=
+// CHECK: dereference [[MUT_READ]] operand=[[MUT_USE]] source=
+// CHECK-NEXT: dereference [[REF_READ:h[0-9]+]] operand=[[REF_USE]] source=
+// CHECK: equality [[SUM]] left=h{{[0-9]+}} right=[[REF_READ]] type=
+
+// MIR: function read -> i32 bytes={{[1-9][0-9]*}}
+// MIR: borrow mutable [[MUT:l[0-9]+]] = [[SLOT:l[0-9]+]]{{$}}
+// MIR: initialize [[THROUGH:l[0-9]+]] = use copy [[MUT]].deref{{$}}
+// MIR: initialize [[AFTER:l[0-9]+]] = use copy [[SLOT]]{{$}}
+// MIR: borrow shared [[REF:l[0-9]+]] = [[SLOT]]{{$}}
+// MIR: initialize [[DURING:l[0-9]+]] = use copy [[SLOT]]{{$}}
+// MIR: initialize [[FIRST:l[0-9]+]] = add copy [[THROUGH]], copy [[AFTER]] -> i32
+// MIR-NEXT: initialize [[SECOND:l[0-9]+]] = add copy [[FIRST]], copy [[DURING]] -> i32
+// MIR-NEXT: initialize [[SUM:l[0-9]+]] = add copy [[SECOND]], copy [[REF]].deref -> i32
+// MIR-NEXT: return copy [[SUM]]{{$}}

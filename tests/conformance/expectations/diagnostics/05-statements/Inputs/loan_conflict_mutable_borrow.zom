@@ -1,0 +1,7 @@
+fn overlap(initial: i32) -> i32 {
+  mut value = initial;
+  let first = &value;
+  let second = &value;
+  let exclusive = &mut value;
+  return *first + *second;
+}

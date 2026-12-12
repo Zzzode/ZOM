@@ -736,8 +736,8 @@ void verifyLoopFixpoints(const mir::MirPipelineFixture& seed, LoopShape shape,
   }
   ZC_EXPECT(inputOutlivesLoan);
   for (size_t run = 0; run < 2; ++run) {
-    const auto borrow =
-        facts::BorrowSourceVerifier::verify(verifiedMir, overlay, paths, loans, references, flow);
+    const auto borrow = facts::BorrowSourceVerifier::verify(
+        verifiedMir, overlay, paths, loans, references, flow, overlayInput.body.semanticTypes);
     ZC_EXPECT(borrow.isVerified());
   }
 }

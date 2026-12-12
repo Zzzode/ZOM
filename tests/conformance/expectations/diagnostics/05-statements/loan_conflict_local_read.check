@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/loan_conflict_local_read.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4059]: Shared borrow conflicts with an active mutable borrow
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_local_read.zom:4:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 4 |   let copy = value;
+// CHECK-NEXT-LITERAL:   |              ^~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_local_read.zom:3:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 3 |   let loan = &mut value;
+// CHECK-NEXT-LITERAL:   |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

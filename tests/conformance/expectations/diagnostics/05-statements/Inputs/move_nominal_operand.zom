@@ -1,0 +1,12 @@
+class Owner { }
+struct Boxed { a: Owner, b: Owner }
+
+fn moved(x: Owner, y: Owner) -> Boxed {
+  let first = x;
+  return Boxed { a: x, b: y };
+}
+
+fn uninitialized(y: Owner) -> Boxed {
+  let x: Owner;
+  return Boxed { a: y, b: x };
+}

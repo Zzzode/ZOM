@@ -16,6 +16,7 @@
 #include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/init-internal.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace detail {
@@ -99,6 +100,86 @@ bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
 
 MovePathKey cloneKey(const MovePathKey& key) { return MovePathKey{key.owner, key.place.clone()}; }
 
+// A path is possibly complete if one predecessor has had all of its losses
+// repaired. Joining sibling bits independently would invent such a predecessor
+// when one branch loses a and the other loses b. Represent the combinations as
+// a reduced ordered decision diagram, sharing subgraphs within this function.
+// Variables are stable move-path indices. 0 means a direct loss that no field
+// can repair, 1 means a complete alternative. Only partial losses need nodes.
+class RepairConditions final {
+public:
+  explicit RepairConditions(const MovePathFunction& paths) : paths(paths) {}
+
+  size_t either(size_t left, size_t right) {
+    if (!left || left == right) return right;
+    if (!right) return left;
+    if (left == 1 || right == 1) return 1;
+    const auto a = nodes[left - 2];
+    const auto b = nodes[right - 2];
+    if (a.path > b.path) return either(right, left);
+    const Request request{Action::Join, left, right};
+    ZC_IF_SOME(value, results.find(request)) { return value; }
+    // Both operations recurse only on strictly increasing variable indices.
+    const auto no = either(a.no, a.path == b.path ? b.no : right);
+    const auto yes = either(a.yes, a.path == b.path ? b.yes : right);
+    return results.insert(request, branch(a.path, no, yes)).value;
+  }
+
+  size_t update(size_t root, size_t path, bool lost) {
+    if (!root) return 0;
+    if (root == 1 || nodes[root - 2].path >= path) {
+      // Prefix order makes a whole subtree contiguous. Its replacement
+      // satisfies every earlier requirement there, even on a fresh loss.
+      while (root > 1 && isPathWithin(paths.facts[path].key.place,
+                                      paths.facts[nodes[root - 2].path].key.place)) {
+        root = nodes[root - 2].yes;
+      }
+      return lost ? branch(path, 0, root) : root;
+    }
+    const Request request{lost ? Action::Loss : Action::Write, root, path};
+    ZC_IF_SOME(value, results.find(request)) { return value; }
+    const auto node = nodes[root - 2];
+    const auto no = update(node.no, path, lost);
+    const auto yes = update(node.yes, path, lost);
+    return results.insert(request, branch(node.path, no, yes)).value;
+  }
+
+private:
+  struct Node final {
+    size_t path;
+    size_t no;
+    size_t yes;
+    bool operator==(const Node&) const noexcept = default;
+    uint32_t hashCode() const noexcept { return zc::hashCode(path, no, yes); }
+  };
+
+  enum class Action { Join, Loss, Write };
+  struct Request final {
+    Action action;
+    size_t left;
+    size_t right;
+    bool operator==(const Request&) const noexcept = default;
+    uint32_t hashCode() const noexcept {
+      return zc::hashCode(static_cast<unsigned>(action), left, right);
+    }
+  };
+
+  size_t branch(size_t path, size_t no, size_t yes) {
+    if (no == yes) return no;
+    const Node node{path, no, yes};
+    return unique.findOrCreate(node, [&] {
+      const size_t index = nodes.size() + 2;
+      nodes.add(node);
+      return zc::HashMap<Node, size_t>::Entry{node, index};
+    });
+  }
+
+  const MovePathFunction& paths;
+  zc::Vector<Node> nodes;
+  zc::HashMap<Node, size_t> unique;
+  zc::HashMap<Request, size_t> results;
+};
+
 namespace {
 
 zc::Vector<InitializationLossCause> oneLossCause(InitializationLossKind kind, MirEventKey&& event,
@@ -122,7 +203,8 @@ zc::Vector<InitializationPathState> cloneStates(
     zc::ArrayPtr<const InitializationPathState> states) {
   zc::Vector<InitializationPathState> cloned;
   for (const auto& state : states) {
-    cloned.add(InitializationPathState{state.state, cloneLossCauses(state.lossCauses.asPtr())});
+    cloned.add(InitializationPathState{state.repairs, state.state,
+                                       cloneLossCauses(state.lossCauses.asPtr()), state.condition});
   }
   return cloned;
 }
@@ -132,24 +214,24 @@ bool joinPathStates(zc::ArrayPtr<const InitializationPathState> left,
                     zc::Vector<InitializationPathState>& joined) {
   if (left.size() != right.size()) return false;
   for (size_t index = 0; index < left.size(); ++index) {
+    auto& repairs = left[index].repairs;
     joined.add(InitializationPathState{
-        InitializationLattice::joinState(left[index].state, right[index].state),
+        repairs, InitializationLattice::joinState(left[index].state, right[index].state),
         InitializationLattice::mergeLossCauses(left[index].lossCauses.asPtr(),
-                                               right[index].lossCauses.asPtr())});
+                                               right[index].lossCauses.asPtr()),
+        repairs.either(left[index].condition, right[index].condition)});
   }
   return true;
 }
 
-void setUnavailable(InitializationPathState& state, InitializationLossKind kind,
-                    MirEventKey&& event, MovePathKey&& path, InitializationState unavailable) {
-  state.state = unavailable;
-  state.lossCauses = oneLossCause(kind, zc::mv(event), zc::mv(path));
-}
-
-void setInitialized(InitializationPathState& state) {
-  state.state = InitializationState::initialized();
-  zc::Vector<InitializationLossCause> noCauses;
-  state.lossCauses = zc::mv(noCauses);
+// Remove exactly the causes superseded by replacing a subtree. Keeping
+// the remaining order preserves the canonical union from predecessor joins.
+void clearSubtreeLosses(InitializationPathState& state, const mir::MirPlace& place) {
+  zc::Vector<InitializationLossCause> kept;
+  for (auto& cause : state.lossCauses) {
+    if (!isPathWithin(place, cause.path.place)) kept.add(zc::mv(cause));
+  }
+  state.lossCauses = zc::mv(kept);
 }
 
 zc::Maybe<size_t> pathIndex(const MovePathFunction& paths, const mir::MirPlace& place) {
@@ -163,43 +245,69 @@ bool setUnavailable(const MovePathFunction& paths, zc::Vector<InitializationPath
                     const mir::MirPlace& place, InitializationLossKind kind, MirEventKey&& event,
                     InitializationState unavailable) {
   if (states.size() != paths.facts.size()) return false;
-  // A loss at `place` reaches the place itself, every descendant (the moved projection carries
-  // its children with it), and every ancestor (a partial move makes the aggregate unavailable).
-  // The causal path is always the operation place, so an ancestor fact records exactly which
-  // descendant moved. For a root place the ancestor test matches only the root itself, leaving
-  // storage-live and storage-dead behavior unchanged.
-  MovePathKey causePath{paths.owner, place.clone()};
-  bool found = false;
+  const auto lost = pathIndex(paths, place);
+  if (lost == zc::none) return false;
   for (size_t index = 0; index < paths.facts.size(); ++index) {
     const auto& path = paths.facts[index].key.place;
-    if (!isPathWithin(place, path) && !isPathWithin(path, place)) continue;
-    setUnavailable(states[index], kind, cloneEvent(event),
-                   MovePathKey{causePath.owner, causePath.place.clone()}, unavailable);
-    found = true;
+    const bool subtree = isPathWithin(place, path);
+    if (!subtree && !isPathWithin(path, place)) continue;
+    auto& state = states[index];
+    auto loss = oneLossCause(kind, cloneEvent(event), MovePathKey{paths.owner, place.clone()});
+    if (subtree) {
+      state.state = unavailable;
+      state.lossCauses = zc::mv(loss);
+      state.condition = 0;
+      continue;
+    }
+    // The aggregate loses availability, but earlier losses of disjoint
+    // siblings still prevent a later write to this field from restoring it.
+    clearSubtreeLosses(state, place);
+    state.lossCauses =
+        InitializationLattice::mergeLossCauses(state.lossCauses.asPtr(), loss.asPtr());
+    state.condition = state.repairs.update(state.condition, ZC_ASSERT_NONNULL(lost), true);
+    state.state.mayBeInitialized = false;
+    state.state.mustBeInitialized = false;
   }
-  return found;
+  return true;
 }
 
 bool setInitialized(const MovePathFunction& paths, zc::Vector<InitializationPathState>& states,
-                    const mir::MirPlace& place) {
+                    size_t replacement) {
   if (states.size() != paths.facts.size()) return false;
-  bool found = false;
+  const auto& place = paths.facts[replacement].key.place;
   for (size_t index = 0; index < paths.facts.size(); ++index) {
-    if (!isPathWithin(place, paths.facts[index].key.place)) continue;
-    setInitialized(states[index]);
-    found = true;
+    const auto& path = paths.facts[index].key.place;
+    auto& state = states[index];
+    if (isPathWithin(place, path)) {
+      state.state = InitializationState::initialized();
+      state.lossCauses.clear();
+      state.condition = 1;
+    } else if (isPathWithin(path, place)) {
+      clearSubtreeLosses(state, place);
+      state.condition = state.repairs.update(state.condition, replacement, false);
+      state.state.mayBeInitialized = state.condition == 1;
+      state.state.mustBeInitialized = state.state.storageLive && state.lossCauses.empty();
+    }
   }
-  return found;
+  return true;
 }
 
 }  // namespace
+
+bool throughDereference(const mir::MirPlace& place) {
+  for (const auto& projection : place.projections()) {
+    if (projection.kind() == mir::MirProjectionKind::Dereference) return true;
+  }
+  return false;
+}
 
 bool applyOperand(const mir::MirFunction& function, const MovePathFunction& paths,
                   const mir::MirOperand& operand, MirEventKey&& event,
                   zc::Vector<InitializationPathState>& states) {
   if (operand.kind() == mir::MirOperandKind::Constant) return true;
-  if (!validLocalPlace(function, operand.place())) { return false; }
-  if (operand.kind() == mir::MirOperandKind::Move) {
+  if (!validLocalPlace(function, operand.place())) return false;
+  // A rejected move through a reference cannot consume the referent.
+  if (operand.kind() == mir::MirOperandKind::Move && !throughDereference(operand.place())) {
     return setUnavailable(paths, states, operand.place(), InitializationLossKind::Moved,
                           zc::mv(event), InitializationState::uninitialized());
   }
@@ -211,62 +319,28 @@ namespace {
 bool applyRvalue(const mir::MirFunction& function, const MovePathFunction& paths,
                  const mir::MirRvalue& rvalue, MirEventKey&& event,
                  zc::Vector<InitializationPathState>& states) {
-  if (rvalue.kind() == mir::MirRvalueKind::Use) {
-    return applyOperand(function, paths, rvalue.useValue().operand, zc::mv(event), states);
-  }
-  if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
-    const auto operand = mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone());
-    return applyOperand(function, paths, operand, zc::mv(event), states);
-  }
-  if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
-    const auto& comparison = rvalue.comparisonValue();
-    MirEventKey leftEvent = event;
-    ++event.operandOrdinal;
-    return applyOperand(function, paths, comparison.left, zc::mv(leftEvent), states) &&
-           applyOperand(function, paths, comparison.right, zc::mv(event), states);
-  }
-  if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
-    const auto& arithmetic = rvalue.arithmeticValue();
-    MirEventKey leftEvent = event;
-    ++event.operandOrdinal;
-    return applyOperand(function, paths, arithmetic.left, zc::mv(leftEvent), states) &&
-           applyOperand(function, paths, arithmetic.right, zc::mv(event), states);
-  }
-  if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
-    return applyOperand(function, paths, rvalue.extractFieldValue().source, zc::mv(event), states);
-  }
   if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
     return validLocalPlace(function, rvalue.discriminantValue().source);
   }
-  if (rvalue.kind() == mir::MirRvalueKind::Erase) {
-    return applyOperand(function, paths, rvalue.eraseValue().source, zc::mv(event), states);
+  if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
+    // The verifier proves that this entry projection receives an owned tuple.
+    const auto& source = rvalue.takeClosureEnvironmentValue().source;
+    return validLocalPlace(function, source) &&
+           setUnavailable(paths, states, source, InitializationLossKind::Moved, zc::mv(event),
+                          InitializationState::uninitialized());
   }
-  if (rvalue.kind() == mir::MirRvalueKind::ErrorUnion) {
-    return applyOperand(function, paths, rvalue.errorUnionValue().payload, zc::mv(event), states);
-  }
-  if (rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
-    // A code pointer reads no owner local; only the destination becomes
-    // initialized through the assign event.
-    return true;
-  }
-  if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
-    return aggregate_detail::visitAggregateOperands(
-        rvalue, [&](const mir::MirOperand& operand, uint32_t ordinal) {
-          MirEventKey source = event;
-          source.operandOrdinal += ordinal;
-          return applyOperand(function, paths, operand, zc::mv(source), states);
-        });
-  }
-  const auto& aggregate = rvalue.nominalAggregateValue();
-  if (!aggregate.definition.isValid() || !aggregate.type.isValid()) return false;
-  for (const auto& element : aggregate.elements) {
-    if (!element.field.isValid()) return false;
-    MirEventKey elementEvent = event;
-    if (!applyOperand(function, paths, element.operand, zc::mv(elementEvent), states)) {
-      return false;
+  if (rvalue.kind() == mir::MirRvalueKind::NominalAggregate) {
+    const auto& aggregate = rvalue.nominalAggregateValue();
+    if (!aggregate.definition.isValid() || !aggregate.type.isValid()) return false;
+    for (const auto& element : aggregate.elements) {
+      if (!element.field.isValid()) return false;
     }
   }
-  return true;
+  return aggregate_detail::visitRvalueOperands(
+      rvalue, [&](const mir::MirOperand& operand, uint32_t ordinal) {
+        event.operandOrdinal = ordinal;
+        return applyOperand(function, paths, operand, cloneEvent(event), states);
+      });
 }
 
 }  // namespace
@@ -281,7 +355,7 @@ bool initialize(const mir::MirFunction& function, const MovePathFunction& paths,
     const auto state = states[value].state;
     if (!state.storageLive) { return false; }
     if (!overwrite && state.mayBeInitialized) { return false; }
-    return setInitialized(paths, states, place);
+    return setInitialized(paths, states, value);
   }
   ZC_UNREACHABLE
 }
@@ -433,7 +507,9 @@ bool statesEqual(zc::ArrayPtr<const InitializationPathState> left,
                  zc::ArrayPtr<const InitializationPathState> right) {
   if (left.size() != right.size()) return false;
   for (size_t index = 0; index < left.size(); ++index) {
-    if (!(left[index].state == right[index].state)) return false;
+    if (!(left[index].state == right[index].state) ||
+        left[index].condition != right[index].condition)
+      return false;
     if (left[index].lossCauses.size() != right[index].lossCauses.size()) return false;
     for (size_t cause = 0; cause < left[index].lossCauses.size(); ++cause) {
       const auto& l = left[index].lossCauses[cause];
@@ -450,7 +526,8 @@ bool statesEqual(zc::ArrayPtr<const InitializationPathState> left,
 /// \brief Seeds the entry-block incoming state: parameters are initialized,
 /// every other move path is dead with a NeverInitialized loss cause.
 zc::Maybe<zc::Vector<InitializationPathState>> seedEntryStates(const mir::MirFunction& function,
-                                                               const MovePathFunction& paths) {
+                                                               const MovePathFunction& paths,
+                                                               RepairConditions& repairs) {
   zc::Vector<InitializationPathState> states;
   for (const auto& path : paths.facts) {
     if (path.key.owner != function.owner || !validLocalPlace(function, path.key.place)) {
@@ -460,11 +537,11 @@ zc::Maybe<zc::Vector<InitializationPathState>> seedEntryStates(const mir::MirFun
     if (localIndexValue == zc::none) return zc::none;
     const auto& local = function.locals[ZC_ASSERT_NONNULL(localIndexValue)];
     if (local.kind == mir::MirLocalKind::Parameter) {
-      states.add(InitializationPathState{InitializationState::initialized(),
+      states.add(InitializationPathState{repairs, InitializationState::initialized(),
                                          zc::Vector<InitializationLossCause>()});
     } else {
       states.add(InitializationPathState{
-          InitializationState::dead(),
+          repairs, InitializationState::dead(),
           oneLossCause(InitializationLossKind::NeverInitialized,
                        eventAt(function.owner, MirPoint::entry(),
                                static_cast<uint32_t>(ZC_ASSERT_NONNULL(localIndexValue))),
@@ -486,7 +563,8 @@ zc::Maybe<InitializationFunction> deriveFunction(const mir::MirFunction& functio
                                                  const MovePathFunction& paths) {
   if (!isAdmittedFlowSubset(function)) return zc::none;
 
-  auto seeded = seedEntryStates(function, paths);
+  RepairConditions repairs(paths);
+  auto seeded = seedEntryStates(function, paths, repairs);
   if (seeded == zc::none) return zc::none;
   const zc::ArrayPtr<const InitializationPathState> initialStates =
       ZC_ASSERT_NONNULL(seeded).asPtr();

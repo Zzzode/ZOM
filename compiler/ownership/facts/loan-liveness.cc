@@ -13,7 +13,7 @@
 #include "compiler/ownership/facts/loan-liveness.h"
 
 #include "compiler/ownership/aggregate-events.h"
-#include "compiler/ownership/facts/reference-provenance.h"
+#include "compiler/ownership/facts/loan-access.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
@@ -248,16 +248,16 @@ struct LoanLiveness::Impl final {
     steps[from].transfers.add(Transfer{zc::mv(source), zc::mv(destination), to, kind, neededAt});
   }
 
-  void collectAssignment(const MirLocation& location,
-                         const mir::MirAssignmentStatement& assignment) {
+  void collectAssignment(const MirLocation& location, const mir::MirAssignmentStatement& assignment,
+                         const mir::MirPlace& target, bool strong) {
     const auto& rvalue = assignment.value;
     const MirEventKey commit{location, aggregate_detail::assignmentCommitOrdinal(rvalue)};
-    auto destination = accessOf(assignment.destination);
+    auto destination = accessOf(target);
     const auto propagate = [&](const mir::MirPlace& source, uint32_t ordinal,
                                zc::Maybe<uint32_t> selected, zc::Maybe<Component> component,
                                bool capture) {
       if (destination.indirect) return;
-      auto output = accessOf(assignment.destination).carrier;
+      auto output = accessOf(target).carrier;
       ZC_IF_SOME(element, component) { output.path.add(element); }
       transfer(MirEventKey{location, ordinal}, accessOf(source, selected), zc::mv(output), commit,
                TransferKind::Value, capture);
@@ -280,6 +280,13 @@ struct LoanLiveness::Impl final {
       operand(rvalue.errorUnionValue().payload, 0, zc::none, position(1));
     } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
       propagate(rvalue.takeClosureEnvironmentValue().source, 0, zc::none, zc::none, false);
+    } else if (rvalue.kind() == mir::MirRvalueKind::NominalAggregate &&
+               !aggregate_detail::isRuntimeEnumAggregate(rvalue.nominalAggregateValue())) {
+      uint32_t ordinal = 0;
+      for (const auto& field : rvalue.nominalAggregateValue().elements) {
+        operand(field.operand, ordinal++, zc::none,
+                Component{ComponentKind::Field, 0, 0, field.field});
+      }
     } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
       aggregate_detail::visitAggregateOperands(
           rvalue, [&](const mir::MirOperand& item, uint32_t n) {
@@ -287,19 +294,29 @@ struct LoanLiveness::Impl final {
                     rvalue.kind() == mir::MirRvalueKind::ClosureEnvironment);
             return true;
           });
-    } else if (rvalue.kind() == mir::MirRvalueKind::NominalAggregate) {
-      for (const auto& field : rvalue.nominalAggregateValue().elements) {
-        operand(field.operand, 0, zc::none, Component{ComponentKind::Field, 0, 0, field.field});
-      }
     }
-    write(commit, zc::mv(destination));
+    if (strong) write(commit, zc::mv(destination));
   }
 
-  void collectStatement(const MirLocation& location, const mir::MirStatement& statement) {
+  void collectStatement(const MirLocation& location, const mir::MirStatement& statement,
+                        const reference_detail::LoanAccesses& accesses) {
     switch (statement.kind()) {
-      case mir::MirStatementKind::Assign:
-        collectAssignment(location, statement.assignmentValue());
+      case mir::MirStatementKind::Assign: {
+        const auto& assignment = statement.assignmentValue();
+        const auto& dest = assignment.destination;
+        if (reference_detail::dereferenceIndex(dest) == zc::none) {
+          collectAssignment(location, assignment, dest, true);
+          break;
+        }
+        // A local reference can receive a loan through a pointer. Propagate
+        // into every reaching slot and kill old values only for a unique slot.
+        const auto& point = location.point.beforeStatementValue();
+        const auto targets = accesses.resolve(dest, {point.block, point.ordinal, dest.local()});
+        for (const auto& target : targets) {
+          collectAssignment(location, assignment, target.place, targets.size() == 1);
+        }
         break;
+      }
       case mir::MirStatementKind::BorrowCreation: {
         const auto& borrow = statement.borrowCreationValue();
         const MirEventKey commit{location, 2};
@@ -343,9 +360,11 @@ struct LoanLiveness::Impl final {
   void collect(const mir::MirFunction& body, const FunctionEventOverlay& overlay,
                const checker::CheckerIdentityAuthority& identities,
                const interface::borrow_evidence::VerifiedBorrowEvidence& evidence) {
+    const reference_detail::LoanAccesses accesses(body, identities, evidence);
     for (const auto& block : body.blocks) {
       for (uint32_t i = 0; i < block.statements.size(); ++i) {
-        collectStatement({body.owner, MirPoint::beforeStatement(block.id, i)}, block.statements[i]);
+        collectStatement({body.owner, MirPoint::beforeStatement(block.id, i)}, block.statements[i],
+                         accesses);
       }
       const MirLocation location{body.owner, MirPoint::beforeTerminator(block.id)};
       const auto& terminator = block.terminator;
@@ -384,21 +403,20 @@ struct LoanLiveness::Impl final {
           break;
       }
     }
-    reference_detail::visitReferenceUses(
-        body, [&](ReferenceUse use, const MirEventKey& event, ir::CompactSpan,
-                  const mir::MirPlace& place, UseKind kind) {
-          auto source = accessOf(place, use.field);
-          bool projectedWrite = false;
-          const auto& point = event.location.point;
-          if (kind == UseKind::Lineage && point.kind() == MirPointKind::BeforeStatement) {
-            const auto& statement = point.beforeStatementValue();
-            projectedWrite =
-                body.blocks[statement.block.ordinal() - 1].statements[statement.ordinal].kind() ==
-                mir::MirStatementKind::Assign;
-          }
-          steps[pointIndex(Point::beforeEvent(event))].uses.add(
-              Use{zc::mv(source), kind == UseKind::Move, projectedWrite});
-        });
+    reference_detail::visitReferenceUses(body, [&](ReferenceUse use, const MirEventKey& event,
+                                                   const mir::MirPlace& place, UseKind kind) {
+      auto source = accessOf(place, use.field);
+      bool projectedWrite = false;
+      const auto& point = event.location.point;
+      if (kind == UseKind::Lineage && point.kind() == MirPointKind::BeforeStatement) {
+        const auto& statement = point.beforeStatementValue();
+        projectedWrite =
+            body.blocks[statement.block.ordinal() - 1].statements[statement.ordinal].kind() ==
+            mir::MirStatementKind::Assign;
+      }
+      steps[pointIndex(Point::beforeEvent(event))].uses.add(
+          Use{zc::mv(source), kind == UseKind::Move, projectedWrite});
+    });
     for (const auto& deferred : overlay.deferredActivations) {
       const auto& event = deferred.receiverSource;
       const auto block = event.location.point.beforeTerminatorValue().block;

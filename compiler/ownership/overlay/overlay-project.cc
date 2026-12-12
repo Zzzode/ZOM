@@ -429,7 +429,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             const auto& rvalue = statement.assignmentValue().value;
             const bool typeChangingCast = isTypeChangingMove(statement.assignmentValue());
             uint32_t nextOrdinal = 0;
-            const auto emitOperand = [&](const mir::MirOperand& operand) {
+            const auto emitOperand = [&](const mir::MirOperand& operand, uint32_t ordinal) {
+              if (ordinal != nextOrdinal) return false;
               zc::Vector<EventRole> operandRoles;
               switch (operand.kind()) {
                 case mir::MirOperandKind::Copy: {
@@ -457,34 +458,13 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
               emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
               return true;
             };
-            if (rvalue.kind() == mir::MirRvalueKind::Use) {
-              if (!emitOperand(rvalue.useValue().operand)) return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
-              if (!emitOperand(
-                      mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone()))) {
-                return zc::none;
-              }
-            } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
-              const auto& binary = rvalue.arithmeticValue();
-              if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
-              const auto& binary = rvalue.comparisonValue();
-              if (!emitOperand(binary.left) || !emitOperand(binary.right)) return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
-              if (!emitOperand(rvalue.extractFieldValue().source)) return zc::none;
-            } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
-              if (!aggregate_detail::visitAggregateOperands(
-                      rvalue, [&](const mir::MirOperand& operand, uint32_t) {
-                        return emitOperand(operand);
-                      }))
-                return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+            if (!aggregate_detail::visitRvalueOperands(rvalue, emitOperand)) return zc::none;
+            if (rvalue.kind() == mir::MirRvalueKind::Discriminant ||
+                rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
               zc::Vector<EventRole> operandRoles;
-              operandRoles.add(EventRole::OperandRead);
-              emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
-            } else {
-              zc::Vector<EventRole> operandRoles;
-              operandRoles.add(EventRole::ConstantOperand);
+              operandRoles.add(rvalue.kind() == mir::MirRvalueKind::Discriminant
+                                   ? EventRole::OperandRead
+                                   : EventRole::ConstantOperand);
               emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
             }
             zc::Vector<EventRole> effectRoles;

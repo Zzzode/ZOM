@@ -1,0 +1,15 @@
+// RUN: ! %zomc compile --check "%S/Inputs/loan_conflict_field_write.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4058]: Mutable borrow conflicts with an active borrow
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_field_write.zom:6:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   pair.a = 1;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_conflict_field_write.zom:5:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |   let loan = &pair.a;
+// CHECK-NEXT-LITERAL:   |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

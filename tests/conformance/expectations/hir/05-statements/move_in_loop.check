@@ -1,0 +1,41 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/move_in_loop.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/move_in_loop.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/move_in_loop.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def=[[RECYCLE:[0-9a-f]+]] result={{[0-9a-f]+}} body=[[HELPER:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[HELPER]] statement=h{{[0-9]+}}{{$}}
+// CHECK-NEXT: block [[UPDATE:h[0-9]+]] statement=[[WRITE:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[BODY]] statement=[[PAIR:h[0-9]+]] statement=h{{[0-9]+}} statement=[[WHILE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-statement h{{[0-9]+}} statement=[[IF:h[0-9]+]] statement=[[DECREMENT:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[WHOLE:h[0-9]+]]{{$}}
+// CHECK: aggregate [[INIT:h[0-9]+]] field=[[A:[0-9a-f]+]] value=h{{[0-9]+}} field={{[0-9a-f]+}} value=h{{[0-9]+}}{{$}}
+// CHECK: local [[PAIR]] [[SLOT:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[INIT]]
+// CHECK: local-ref [[WHOLE]] [[SLOT]] type=
+// CHECK: local-write [[WRITE]] [[SLOT]] value=[[CALL:h[0-9]+]] kind=overwrite field=[[A]]{{$}}
+// CHECK-NEXT: local-write [[DECREMENT]] l{{[0-9]+}} value=h{{[0-9]+}} kind=overwrite{{$}}
+// CHECK: call [[CALL]] callee=[[RECYCLE]] callee-type={{[0-9a-f]+}} result={{[0-9a-f]+}} nargs=1
+// CHECK: loop [[WHILE]] condition=h{{[0-9]+}} type=
+// CHECK: if-statement [[IF]] condition=h{{[0-9]+}} then=[[UPDATE]]{{$}}
+
+// MIR: function restore -> nominal bytes={{[1-9][0-9]*}}
+// MIR: parameter [[UPDATE:l[0-9]+]]: bool
+// MIR: initialize [[PAIR:l[0-9]+]] = aggregate nominal (move l{{[0-9]+}}, move l{{[0-9]+}})
+// MIR: goto [[HEAD:bb[0-9]+]]{{$}}
+// MIR-NEXT: block [[HEAD]] statements=
+// MIR-NEXT: overwrite [[MORE:l[0-9]+]] = gt copy [[COUNT:l[0-9]+]], i32:0 -> bool
+// MIR-NEXT: switch copy [[MORE]] (true=bb{{[0-9]+}}) otherwise [[EXIT:bb[0-9]+]]
+// MIR: switch copy [[UPDATE]] (true=[[TAKE:bb[0-9]+]]) otherwise [[JOIN:bb[0-9]+]]
+// MIR-NEXT: block [[TAKE]] statements=
+// MIR: call recycle (move [[PAIR]].field) -> [[ITEM:l[0-9]+]] then [[RESTORE:bb[0-9]+]]
+// MIR-NEXT: block [[RESTORE]] statements=
+// MIR-NEXT: overwrite [[PAIR]].field = use move [[ITEM]]{{$}}
+// MIR-NEXT: goto [[JOIN]]{{$}}
+// MIR-NEXT: block [[JOIN]] statements=
+// MIR-NEXT: overwrite [[COUNT]] = sub copy [[COUNT]], i32:1 -> i32
+// MIR: goto [[HEAD]]{{$}}
+// MIR: block [[EXIT]] statements=
+// MIR-NEXT: return move [[PAIR]]{{$}}

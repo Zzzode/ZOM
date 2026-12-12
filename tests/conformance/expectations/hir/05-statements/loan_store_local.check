@@ -1,0 +1,28 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_store_local.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_store_local.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_store_local.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block h{{[0-9]+}} statement=[[LOCAL:h[0-9]+]] statement=[[SLOT:h[0-9]+]] statement=[[DEST:h[0-9]+]] statement=[[LOAN:h[0-9]+]] statement=[[STORE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[LOAD:h[0-9]+]]{{$}}
+// CHECK: local [[LOCAL]] [[VALUE:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[SLOT]] [[STORAGE:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[DEST]] [[POINTER:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[MUT:h[0-9]+]]
+// CHECK-NEXT: local [[LOAN]] [[REF:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[SHARED:h[0-9]+]]
+// CHECK: local-ref [[OUT:h[0-9]+]] [[STORAGE]] type=
+// CHECK-NEXT: local-ref [[IN:h[0-9]+]] [[VALUE]] type=
+// CHECK-NEXT: local-ref [[TARGET:h[0-9]+]] [[POINTER]] type=
+// CHECK-NEXT: local-ref [[SOURCE:h[0-9]+]] [[REF]] type=
+// CHECK-NEXT: local-ref [[READ:h[0-9]+]] [[STORAGE]] type=
+// CHECK: borrow [[MUT]] place=[[OUT]] mut source=
+// CHECK-NEXT: borrow [[SHARED]] place=[[IN]] shared source=
+// CHECK: dereference [[LOAD]] operand=[[READ]] source=
+// CHECK: dereference-write [[STORE]] target=[[TARGET]] value=[[SOURCE]] target-type=
+
+// MIR: function read -> i32 bytes={{[1-9][0-9]*}}
+// MIR: borrow mutable [[DEST:l[0-9]+]] = [[SLOT:l[0-9]+]]{{$}}
+// MIR: borrow shared [[LOAN:l[0-9]+]] = l{{[0-9]+}}{{$}}
+// MIR-NEXT: overwrite [[DEST]].deref = use copy [[LOAN]]{{$}}
+// MIR-NEXT: return copy [[SLOT]].deref{{$}}

@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/move_through_local.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4070]: Cannot move a value while it is borrowed
+// CHECK-NEXT-LITERAL:   --> conformance/move_through_local.zom:6:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return *loan;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/move_through_local.zom:5:14
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |   let loan = &input;
+// CHECK-NEXT-LITERAL:   |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4070]: Cannot move a value while it is borrowed
+// CHECK-NEXT-LITERAL:   --> conformance/move_through_local.zom:11:3
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 11 |   return (*loan).item;
+// CHECK-NEXT-LITERAL:    |   ^~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4060]: Conflicting borrow starts here
+// CHECK-NEXT-LITERAL:   --> conformance/move_through_local.zom:10:14
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |   let loan = &input;
+// CHECK-NEXT-LITERAL:    |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

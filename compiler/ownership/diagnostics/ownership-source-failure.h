@@ -54,14 +54,21 @@ struct MoveFailureCause final {
 
 /// \brief Canonical identity+span cause for a conflicting borrow.
 ///
-/// `loan` is the conflicting loan, `source` is the loan's referenced move path,
-/// `event` is the span-source-map validation event, and `span` is the source-map
-/// span for `loan.issue`.
+/// Local loans use their issue event. A caller-provided reference has no local
+/// issue and uses the entry event and root move path of its parameter.
 struct LoanFailureCause final {
-  LoanKey loan;
+  zc::Maybe<LoanKey> loan;
   facts::MovePathKey source;
   MirEventKey event;
   identity::SourceSpan span;
+
+  bool validFor(identity::DefId owner) const noexcept {
+    if (source.owner != owner || event.location.owner != owner) return false;
+    ZC_IF_SOME(key, loan) { return key.issue == event; }
+    return event.location.point.kind() == MirPointKind::Entry &&
+           source.place.local().ordinal() - 1 == event.operandOrdinal &&
+           source.place.projections().size() == 0;
+  }
 };
 
 /// \brief Minimal canonical identity+span cause for a linear value consumption.
@@ -284,8 +291,9 @@ inline bool lessMovePath(const facts::MovePathKey& left, const facts::MovePathKe
 }
 
 inline bool lessCause(const LoanFailureCause& left, const LoanFailureCause& right) noexcept {
-  if (lessEvent(left.loan.issue, right.loan.issue)) return true;
-  if (lessEvent(right.loan.issue, left.loan.issue)) return false;
+  if (lessEvent(left.event, right.event)) return true;
+  if (lessEvent(right.event, left.event)) return false;
+  if ((left.loan == zc::none) != (right.loan == zc::none)) return left.loan == zc::none;
   if (lessMovePath(left.source, right.source)) return true;
   if (lessMovePath(right.source, left.source)) return false;
   return lessSpan(left.span, right.span);

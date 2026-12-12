@@ -1,0 +1,17 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_return_input.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_return_input.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_return_input.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[HOLDER:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=h{{[0-9]+}}{{$}}
+// CHECK: aggregate [[INIT:h[0-9]+]] field={{[0-9a-f]+}} value=h{{[0-9]+}}{{$}}
+// CHECK: local [[HOLDER]] l{{[0-9]+}} type={{[0-9a-f]+}} initializer=[[INIT]]{{$}}
+
+// MIR: function select -> reference-const bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[INPUT:l[0-9]+]]: reference-const
+// MIR: initialize [[HOLDER:l[0-9]+]] = aggregate nominal (copy [[INPUT]])
+// MIR-NEXT: return copy [[HOLDER]].field{{$}}

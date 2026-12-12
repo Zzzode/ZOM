@@ -27,6 +27,9 @@ add_ztest_unit_test(
   facts-ownership-region-outlives-test facts/ownership-region-outlives-test.cc
   LIBRARIES driver)
 add_ztest_unit_test(
+  facts-reference-provenance-test facts/reference-provenance-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
   overlay-ownership-drop-elaboration-test overlay/ownership-drop-elaboration-test.cc
   LIBRARIES driver)
 add_ztest_unit_test(

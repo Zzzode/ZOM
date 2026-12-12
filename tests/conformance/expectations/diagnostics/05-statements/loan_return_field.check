@@ -1,0 +1,26 @@
+// RUN: ! %zomc compile --check "%S/Inputs/loan_return_field.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4061]: Borrowed value does not live long enough
+// CHECK-NEXT-LITERAL:   --> conformance/loan_return_field.zom:6:3
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return holder.item;
+// CHECK-NEXT-LITERAL:   |   ^~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4062]: Borrowed value is created here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_return_field.zom:5:31
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |   let holder = Holder { item: &local };
+// CHECK-NEXT-LITERAL:   |                               ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4061]: Borrowed value does not live long enough
+// CHECK-NEXT-LITERAL:   --> conformance/loan_return_field.zom:14:3
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 14 |   return copy;
+// CHECK-NEXT-LITERAL:    |   ^~~~~~~~~~~~
+// CHECK-NEXT-LITERAL: Note [ZOM4062]: Borrowed value is created here
+// CHECK-NEXT-LITERAL:   --> conformance/loan_return_field.zom:11:14
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 11 |   let loan = &local;
+// CHECK-NEXT-LITERAL:    |              ^
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

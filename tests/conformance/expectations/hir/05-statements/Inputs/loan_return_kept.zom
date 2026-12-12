@@ -1,0 +1,8 @@
+struct Holder { kept: &i32, sibling: &i32 }
+
+fn select(input: &i32, initial: i32) -> &i32 {
+  let local = initial;
+  let loan = &local;
+  let holder = Holder { kept: input, sibling: loan };
+  return holder.kept;
+}

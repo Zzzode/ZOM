@@ -1,0 +1,8 @@
+fn change(input: &i32, initial: i32) -> i32 {
+  mut slot = input;
+  mut local = initial;
+  let dest = &mut slot;
+  *dest = &local;
+  local = 2;
+  return *slot;
+}

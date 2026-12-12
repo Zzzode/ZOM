@@ -1,0 +1,23 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/loan_store_scalar.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/loan_store_scalar.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/loan_store_scalar.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block h{{[0-9]+}} statement=[[VALUE:h[0-9]+]] statement=[[LOAN:h[0-9]+]] statement=[[STORE:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[RESULT:h[0-9]+]]{{$}}
+// CHECK: local [[VALUE]] [[LOCAL:l[0-9]+]] type={{[0-9a-f]+}} initializer=h{{[0-9]+}}
+// CHECK-NEXT: local [[LOAN]] [[REF:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[BORROW:h[0-9]+]]
+// CHECK: local-ref [[PLACE:h[0-9]+]] [[LOCAL]] type=
+// CHECK-NEXT: local-ref [[USE:h[0-9]+]] [[REF]] type=
+// CHECK: borrow [[BORROW]] place=[[PLACE]] shared source=
+// CHECK: dereference [[LOAD:h[0-9]+]] operand=[[USE]] source=
+// CHECK-NEXT: dereference [[RESULT]] operand=h{{[0-9]+}} source=
+// CHECK: dereference-write [[STORE]] target=h{{[0-9]+}} value=[[LOAD]] target-type=
+
+// MIR: function store -> i32 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[DEST:l[0-9]+]]: reference-mutable
+// MIR: borrow shared [[LOAN:l[0-9]+]] = l{{[0-9]+}}{{$}}
+// MIR-NEXT: overwrite [[DEST]].deref = use copy [[LOAN]].deref{{$}}
+// MIR-NEXT: return copy [[DEST]].deref{{$}}

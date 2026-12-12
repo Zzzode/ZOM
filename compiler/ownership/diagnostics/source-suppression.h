@@ -25,19 +25,20 @@ namespace zomlang::compiler::ownership {
 /// removes only the cascading failures named by the event-local transition
 /// rules:
 ///
+/// - Rules 2 and 5: a failed borrow operand or conflicting borrow cannot
+///   contribute a loan to later conflicts, moves or escapes.
 /// - Rule 3: a `LinearConsumedTwice` primary at event E suppresses
 ///   `UseAfterMove` at the same event E. The second consumption is the
 ///   authoritative diagnostic; the moved-use cascade is redundant.
 /// - Rule 4: a `MoveOutOfBorrow` primary at event E suppresses `UseAfterMove`
-///   at the same event E. A blocked move does not move, drop, or consume the
-///   place, so no moved-use cascade follows.
+///   at the same event E and removes that blocked move from later initialization
+///   losses. Independent losses still produce a diagnostic.
 /// - Rule 7: unsafe-acknowledgement primaries are independent. They neither
 ///   suppress another unsafe occurrence nor any independent safe ownership
 ///   failure, so the pass retains them untouched.
 ///
-/// Rules 5, 6, and 8 are producer invariants (a rejected borrow issues no loan,
-/// a rejected escape extends no provenance, and `LinearNotConsumed` is emitted
-/// once per obligation) and require no post-hoc suppression.
+/// Rules 6 and 8 are producer invariants (a rejected escape extends no provenance, and
+/// `LinearNotConsumed` is emitted once per obligation) and require no post-hoc suppression.
 class SourceSuppression final {
 public:
   ZC_NODISCARD static zc::Vector<SourceFailure> suppress(

@@ -431,37 +431,20 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
         case mir::MirStatementKind::Assign: {
           const auto& assignment = statement.assignmentValue();
           if (!appendPlace(paths, assignment.destination)) return zc::none;
-          const auto appendOperand = [&](const mir::MirOperand& operand) {
-            return operand.kind() == mir::MirOperandKind::Constant ||
-                   appendPlace(paths, operand.place());
-          };
           const auto& value = assignment.value;
-          if (value.kind() == mir::MirRvalueKind::Use) {
-            if (!appendOperand(value.useValue().operand)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::Erase) {
-            if (!appendOperand(value.eraseValue().source)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::Comparison) {
-            const auto& binary = value.comparisonValue();
-            if (!appendOperand(binary.left) || !appendOperand(binary.right)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::Arithmetic) {
-            const auto& binary = value.arithmeticValue();
-            if (!appendOperand(binary.left) || !appendOperand(binary.right)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::ExtractField) {
-            if (!appendOperand(value.extractFieldValue().source)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::Discriminant) {
-            if (!appendPlace(paths, value.discriminantValue().source)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
-            if (!appendPlace(paths, value.takeClosureEnvironmentValue().source)) return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::ErrorUnion) {
-            if (!appendOperand(value.errorUnionValue().payload)) return zc::none;
-          } else if (aggregate_detail::aggregateOperandCount(value) != zc::none) {
-            // Tuple positions and enum payload positions have no nominal field identity.
-            if (!aggregate_detail::visitAggregateOperands(
-                    value, [&](const mir::MirOperand& operand, uint32_t) {
-                      return appendOperand(operand);
-                    }))
-              return zc::none;
-          } else if (value.kind() == mir::MirRvalueKind::NominalAggregate) {
+          if (!aggregate_detail::visitRvalueOperands(
+                  value, [&](const mir::MirOperand& operand, uint32_t) {
+                    return operand.kind() == mir::MirOperandKind::Constant ||
+                           appendPlace(paths, operand.place());
+                  })) {
+            return zc::none;
+          }
+          if (value.kind() == mir::MirRvalueKind::Discriminant &&
+              !appendPlace(paths, value.discriminantValue().source)) {
+            return zc::none;
+          }
+          if (value.kind() == mir::MirRvalueKind::NominalAggregate &&
+              !aggregate_detail::isRuntimeEnumAggregate(value.nominalAggregateValue())) {
             const auto& aggregate = value.nominalAggregateValue();
             // Only create field-projection paths when the aggregate has
             // non-constant (Move) operands. All-constant aggregates are
@@ -491,9 +474,7 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
                 auto fieldPlace =
                     mir::MirPlace(assignment.destination.local(), assignment.destination.rootType(),
                                   zc::mv(fieldProjections), fieldType);
-                if (!appendPlace(paths, fieldPlace) || !appendOperand(element.operand)) {
-                  return zc::none;
-                }
+                if (!appendPlace(paths, fieldPlace)) return zc::none;
               }
             }
           }
@@ -590,17 +571,9 @@ zc::Maybe<MovePathFunction> deriveFunction(const mir::MirFunction& function,
     }
   }
 
+  // Every drop component must have a path, even a field never read
+  // explicitly after moving an aggregate from a parameter or call result.
   for (const auto& plan : overlay.logicalDropPlans) {
-    const auto& point = plan.initialization.location.point;
-    if (point.kind() != MirPointKind::Entry) {
-      if (point.kind() != MirPointKind::BeforeStatement) continue;
-      const auto& site = point.beforeStatementValue();
-      const auto& statement = function.blocks[site.block.ordinal() - 1].statements[site.ordinal];
-      if (statement.kind() != mir::MirStatementKind::Assign ||
-          !aggregate_detail::isClosureEnvironmentAssignment(statement.assignmentValue().value)) {
-        continue;
-      }
-    }
     for (const auto& component : plan.components) {
       if (!appendPlace(paths, component.place)) return zc::none;
     }

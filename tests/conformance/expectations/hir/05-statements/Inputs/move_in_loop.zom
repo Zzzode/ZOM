@@ -1,0 +1,14 @@
+class Owner { }
+struct Pair { mut a: Owner, b: Owner }
+
+fn recycle(item: Owner) -> Owner { return item; }
+
+fn restore(a: Owner, b: Owner, count: i32, update: bool) -> Pair {
+  mut value = Pair { a: a, b: b };
+  mut remaining = count;
+  while (remaining > 0) {
+    if (update) { value.a = recycle(value.a); }
+    remaining -= 1;
+  }
+  return value;
+}

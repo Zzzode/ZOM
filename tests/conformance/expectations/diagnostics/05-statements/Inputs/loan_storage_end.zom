@@ -1,0 +1,10 @@
+struct Holder { mut item: &i32 }
+
+fn read(input: &i32, initial: i32) -> i32 {
+  mut holder = Holder { item: input };
+  {
+    let local = initial;
+    holder.item = &local;
+  }
+  return *holder.item;
+}

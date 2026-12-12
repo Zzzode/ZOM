@@ -18,6 +18,7 @@
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
 #include "compiler/mono/instance-set-builder.h"
 #include "compiler/ownership/diagnostics/ownership-source-diagnostic-projector.h"
+#include "compiler/ownership/diagnostics/source-suppression.h"
 
 namespace zomlang::compiler::driver {
 
@@ -155,12 +156,11 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         verifiedInitialization.verifiedValue());
+    // A blocked move and an unavailable operand can name the same event.
+    // Keep both producers' facts until event-local suppression is complete.
+    zc::Vector<ownership::SourceFailure> sourceFailures;
     if (initializationSource.isSourceRejected()) {
-      auto failures = zc::mv(initializationSource).takeSourceFailures();
-      static_cast<void>(session.collectSemanticDiagnostics(
-          ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
-          diagnostics::DiagnosticIncidentProducer::Ownership));
-      return false;
+      sourceFailures = zc::mv(initializationSource).takeSourceFailures().takeFacts();
     }
     if (initializationSource.isIdentityInvariantRejected()) {
       return rejectIrIdentity(zc::mv(initializationSource).takeIdentityFailures());
@@ -186,19 +186,25 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
         stagedBuiltMirModules[stagedBuiltMirModules.size() - 1],
         stagedOwnershipEventOverlays[stagedOwnershipEventOverlays.size() - 1],
         verifiedMovePaths.verifiedValue(), verifiedLoans.verifiedValue(),
-        verifiedReferences.verifiedValue(), verifiedFlow.verifiedValue());
-    if (borrowSource.isSourceRejected()) {
-      auto failures = zc::mv(borrowSource).takeSourceFailures();
-      static_cast<void>(session.collectSemanticDiagnostics(
-          ownership::projectOwnershipSourceFailures(input.authority, failures.facts()),
-          diagnostics::DiagnosticIncidentProducer::Ownership));
-      return false;
-    }
+        verifiedReferences.verifiedValue(), verifiedFlow.verifiedValue(),
+        *session.semanticTypeStore);
     if (borrowSource.isIdentityInvariantRejected()) {
       return rejectIrIdentity(zc::mv(borrowSource).takeIdentityFailures());
     }
     if (borrowSource.isIrInvariantRejected()) {
       return rejectIrInvariant(zc::mv(borrowSource).takeInvariantFailures());
+    }
+    if (borrowSource.isSourceRejected()) {
+      auto borrowed = zc::mv(borrowSource).takeSourceFailures().takeFacts();
+      for (auto& failure : borrowed) { sourceFailures.add(zc::mv(failure)); }
+    }
+    if (!sourceFailures.empty()) {
+      auto failures = ownership::SourceFailureOrdering::deduplicate(
+          ownership::SourceSuppression::suppress(zc::mv(sourceFailures)));
+      static_cast<void>(session.collectSemanticDiagnostics(
+          ownership::projectOwnershipSourceFailures(input.authority, failures.asPtr()),
+          diagnostics::DiagnosticIncidentProducer::Ownership));
+      return false;
     }
     auto verifiedRegions = ownership::facts::ReborrowRegionBuilder::build(
         verifiedFlow.verifiedValue(), verifiedLoans.verifiedValue(),

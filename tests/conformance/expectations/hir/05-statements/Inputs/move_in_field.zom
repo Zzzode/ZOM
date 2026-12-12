@@ -1,0 +1,12 @@
+class Owner { }
+struct Pair { mut a: Owner, b: Owner }
+
+fn consume(item: Owner) -> i32 { return 1; }
+fn use_pair(pair: Pair) -> i32 { return 2; }
+
+fn restore(a: Owner, b: Owner, c: Owner) -> i32 {
+  mut pair = Pair { a: a, b: b };
+  let first = consume(pair.a);
+  pair.a = c;
+  return first + use_pair(pair);
+}

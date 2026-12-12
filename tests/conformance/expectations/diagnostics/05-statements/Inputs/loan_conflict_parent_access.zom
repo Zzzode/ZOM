@@ -1,0 +1,12 @@
+fn read(parent: &mut i32) -> i32 {
+  let child = &mut *parent;
+  let copy = *parent;
+  *child = 10;
+  return copy;
+}
+
+fn write(parent: &mut i32) -> i32 {
+  let child = &mut *parent;
+  *parent = 10;
+  return *child;
+}

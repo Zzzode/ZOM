@@ -17,13 +17,20 @@
 #include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/ownership/aggregate-events.h"
-#include "compiler/ownership/diagnostics/source-suppression.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/init-internal.h"
 
 namespace zomlang::compiler::ownership::facts {
 
 namespace detail {
+
+zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOverlay& overlay,
+                                                  identity::DefId owner) {
+  for (const auto& function : overlay.functions()) {
+    if (function.owner == owner) return function;
+  }
+  return zc::none;
+}
 
 MirEventKey cloneEvent(const MirEventKey& event) {
   return eventAt(event.location.owner, MirPoint(event.location.point), event.operandOrdinal);
@@ -152,14 +159,6 @@ ir::IrOperationResult<Result> rejectInvariant(const mir::VerifiedBuiltMir& built
   ZC_UNREACHABLE
 }
 
-zc::Maybe<const FunctionEventOverlay&> overlayFor(const VerifiedOwnershipEventOverlay& overlay,
-                                                  identity::DefId owner) {
-  for (const auto& function : overlay.functions()) {
-    if (function.owner == owner) return function;
-  }
-  return zc::none;
-}
-
 bool hasInitializationPlan(const FunctionEventOverlay& overlay, const MirEventKey& initialization,
                            const mir::MirPlace& root) {
   bool found = false;
@@ -282,166 +281,58 @@ bool transferBlock(const mir::MirFunction& function, const MovePathFunction& pat
                    states.asPtr())) {
     return false;
   }
-  if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
-    ZC_IF_SOME(value, block.terminator.returnValue().value) {
-      if (!applyOperand(function, paths, value,
-                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-        if (value.kind() == mir::MirOperandKind::Constant ||
-            !validLocalPlace(function, value.place())) {
+  const auto& end = block.terminator;
+  const auto consume = [&](const mir::MirOperand& value, uint32_t ordinal) {
+    return applyOperand(function, paths, value,
+                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal),
+                        states);
+  };
+  if (!aggregate_detail::visitTerminatorOperands(end, consume)) return false;
+  const auto emit = [&](MirPoint point) {
+    return facts == zc::none ||
+           appendFacts(ZC_ASSERT_NONNULL(facts), point, function, paths, states.asPtr());
+  };
+  const auto commit = [&](const auto& call) {
+    return initialize(function, paths, call.destination, states, false) &&
+           emit(MirPoint::edge(block.id, 0, call.normalTarget));
+  };
+  switch (end.kind()) {
+    case mir::MirTerminatorKind::Return:
+      return emit(MirPoint::exit(block.id, MirExitKind::Return));
+    case mir::MirTerminatorKind::Unreachable:
+      return emit(MirPoint::exit(block.id, MirExitKind::Unreachable));
+    case mir::MirTerminatorKind::Goto:
+      return emit(MirPoint::edge(block.id, 0, end.gotoValue().target));
+    case mir::MirTerminatorKind::SwitchInt: {
+      const auto& branch = end.switchIntValue();
+      uint32_t ordinal = 0;
+      for (const auto& arm : branch.arms) {
+        if (!emit(MirPoint::edge(block.id, ordinal++, arm.target))) return false;
+      }
+      return emit(MirPoint::edge(block.id, ordinal, branch.defaultTarget));
+    }
+    case mir::MirTerminatorKind::Call: {
+      const auto& call = end.callValue();
+      // The leading argument's borrow checks availability. The call transfers
+      // the environment after all explicit arguments have been evaluated.
+      ZC_IF_SOME(environment, aggregate_detail::consumedEnvironmentPlace(function, call)) {
+        if (!consume(mir::MirOperand::move(zc::mv(environment)),
+                     static_cast<uint32_t>(call.arguments.size()))) {
           return false;
         }
       }
+      return commit(call);
     }
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::exit(block.id, MirExitKind::Return),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
+    case mir::MirTerminatorKind::IndirectCall:
+      return commit(end.indirectCallValue());
+    case mir::MirTerminatorKind::CodePointerCall:
+      return commit(end.codePointerCallValue());
+    case mir::MirTerminatorKind::TaskSpawn:
+      return commit(end.taskSpawnValue());
+    case mir::MirTerminatorKind::TaskJoin:
+      return commit(end.taskJoinValue());
   }
-  if (block.terminator.kind() == mir::MirTerminatorKind::Goto) {
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts),
-                     MirPoint::edge(block.id, 0, block.terminator.gotoValue().target), function,
-                     paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable) {
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::exit(block.id, MirExitKind::Unreachable),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-    const auto& switchInt = block.terminator.switchIntValue();
-    if (!applyOperand(function, paths, switchInt.discriminant,
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-      return false;
-    }
-    if (facts != zc::none) {
-      for (uint32_t ordinal = 0; ordinal < switchInt.arms.size(); ++ordinal) {
-        if (!appendFacts(ZC_ASSERT_NONNULL(facts),
-                         MirPoint::edge(block.id, ordinal, switchInt.arms[ordinal].target),
-                         function, paths, states.asPtr())) {
-          return false;
-        }
-      }
-      if (!appendFacts(ZC_ASSERT_NONNULL(facts),
-                       MirPoint::edge(block.id, static_cast<uint32_t>(switchInt.arms.size()),
-                                      switchInt.defaultTarget),
-                       function, paths, states.asPtr())) {
-        return false;
-      }
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-    const auto& call = block.terminator.indirectCallValue();
-    if (call.unwindTarget != zc::none) { return false; }
-    if (!applyOperand(function, paths, call.receiver,
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-      return false;
-    }
-    for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
-      if (!applyOperand(function, paths, call.arguments[ordinal],
-                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal + 1),
-                        states)) {
-        return false;
-      }
-    }
-    if (!initialize(function, paths, call.destination, states, false)) { return false; }
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
-    const auto& call = block.terminator.codePointerCallValue();
-    if (call.unwindTarget != zc::none) { return false; }
-    if (!applyOperand(function, paths, call.function,
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-      return false;
-    }
-    for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
-      if (!applyOperand(function, paths, call.arguments[ordinal],
-                        eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal + 1),
-                        states)) {
-        return false;
-      }
-    }
-    if (!initialize(function, paths, call.destination, states, false)) { return false; }
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-    const auto& spawn = block.terminator.taskSpawnValue();
-    // The i64 user argument is copied; the task-handle destination becomes
-    // initialized on the normal edge.
-    if (!applyOperand(function, paths, spawn.argument,
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-      return false;
-    }
-    if (!initialize(function, paths, spawn.destination, states, false)) return false;
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, spawn.normalTarget),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
-    const auto& join = block.terminator.taskJoinValue();
-    // The Move operand is the single Linear consumption: applyOperand marks
-    // the task-handle path moved, then the scalar destination initializes.
-    if (!applyOperand(function, paths, join.handle,
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), 0), states)) {
-      return false;
-    }
-    if (!initialize(function, paths, join.destination, states, false)) return false;
-    if (facts != zc::none &&
-        !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, join.normalTarget),
-                     function, paths, states.asPtr())) {
-      return false;
-    }
-    return true;
-  }
-  if (block.terminator.kind() != mir::MirTerminatorKind::Call) return false;
-  const auto& call = block.terminator.callValue();
-  if (call.unwindTarget != zc::none) return false;
-  for (uint32_t ordinal = 0; ordinal < call.arguments.size(); ++ordinal) {
-    if (!applyOperand(function, paths, call.arguments[ordinal],
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id), ordinal),
-                      states)) {
-      return false;
-    }
-  }
-  // The leading argument's borrow checks availability. The call takes the
-  // referent's ownership so later uses and exit cleanup see the moved state.
-  ZC_IF_SOME(environment, aggregate_detail::consumedEnvironmentPlace(function, call)) {
-    if (!applyOperand(function, paths, mir::MirOperand::move(zc::mv(environment)),
-                      eventAt(function.owner, MirPoint::beforeTerminator(block.id),
-                              static_cast<uint32_t>(call.arguments.size())),
-                      states)) {
-      return false;
-    }
-  }
-  if (!initialize(function, paths, call.destination, states, false)) return false;
-  if (facts != zc::none &&
-      !appendFacts(ZC_ASSERT_NONNULL(facts), MirPoint::edge(block.id, 0, call.normalTarget),
-                   function, paths, states.asPtr())) {
-    return false;
-  }
-  return true;
+  return false;
 }
 
 }  // namespace detail
@@ -595,30 +486,13 @@ bool validInputs(const mir::VerifiedBuiltMir& builtMir,
         return false;
       }
     }
-    auto functionOverlay = overlayFor(overlay, function.owner);
+    auto functionOverlay = detail::overlayFor(overlay, function.owner);
     if (functionOverlay == zc::none) { return false; }
     ZC_IF_SOME(value, functionOverlay) {
       if (!hasCompleteInitializationPlans(function, value)) { return false; }
     }
   }
   return true;
-}
-
-zc::Maybe<const InitializationFunction&> initializationFor(
-    const VerifiedInitializationFacts& initialization, identity::DefId owner) {
-  for (const auto& function : initialization.functions()) {
-    if (function.owner == owner) return function;
-  }
-  return zc::none;
-}
-
-zc::Maybe<const InitializationFact&> initializationAt(const InitializationFunction& function,
-                                                      const MirPoint& point,
-                                                      const mir::MirPlace& place) {
-  for (const auto& fact : function.facts) {
-    if (fact.point == point && detail::samePlace(fact.key.place, place)) return fact;
-  }
-  return zc::none;
 }
 
 bool hasRole(const MirEventSlot& slot, EventRole role) {
@@ -646,314 +520,19 @@ bool hasDestinationWrite(const FunctionEventOverlay& overlay, const MirEventKey&
   return false;
 }
 
-bool sameMarkerUseKey(const MarkerUseKey& left, const MarkerUseKey& right) {
-  return left.event == right.event && left.marker == right.marker &&
-         left.subject == right.subject &&
-         left.markerPolicyRevision.digest() == right.markerPolicyRevision.digest() &&
-         left.coherenceRevision.digest() == right.coherenceRevision.digest();
-}
+}  // namespace
 
-/// \brief Returns the places carrying a Positive Linear obligation, derived
-/// from the overlay's logical-drop plans and their marker decisions.
-///
-/// Each drop-plan component records the marker-use key queried for its Linear
-/// obligation; the place is Linear-positive exactly when that key resolves to
-/// an `MarkerDecisionPositive` in the overlay's marker-use inventory.
-zc::Vector<mir::MirPlace> linearPositivePlaces(const FunctionEventOverlay& overlay) {
-  zc::Vector<mir::MirPlace> places;
-  for (const auto& plan : overlay.logicalDropPlans) {
-    for (const auto& component : plan.components) {
-      for (const auto& use : overlay.markerUses) {
-        if (!sameMarkerUseKey(use.key, component.linearDecision)) continue;
-        if (use.decision.is<MarkerDecisionPositive>()) { places.add(component.place.clone()); }
-        break;
-      }
-    }
-  }
-  return places;
-}
-
-bool isLinearPositive(const mir::MirPlace& place, const zc::Vector<mir::MirPlace>& linearPlaces) {
-  for (const auto& linear : linearPlaces) {
-    if (detail::samePlace(place, linear)) return true;
-  }
-  return false;
-}
-
-enum class InitializationRead { WholeValue, Discriminant };
-
-bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirFunction& function,
-                         const FunctionEventOverlay& overlay,
-                         const InitializationFunction& initialization, const MirPoint& point,
-                         const mir::MirPlace& source, ir::CompactSpan useSpan,
-                         uint32_t operandOrdinal, uint32_t& traversalOrdinal,
-                         zc::Vector<SourceFailure>& failures,
-                         const zc::Vector<mir::MirPlace>& linearPlaces, bool moving = false,
-                         EventRole use = EventRole::OperandRead,
-                         InitializationRead read = InitializationRead::WholeValue) {
-  const auto primary = detail::eventAt(function.owner, MirPoint(point), operandOrdinal);
+bool detail::validSourceSlot(const FunctionEventOverlay& overlay, const MirEventKey& primary,
+                             EventRole use) {
   if (use == EventRole::DestinationWrite) {
     if (!hasDestinationWrite(overlay, primary)) return false;
   } else {
     if (!hasOperandRead(overlay, primary)) return false;
   }
-  const auto fact = initializationAt(initialization, point, source);
-  if (fact == zc::none) return false;
-  ZC_IF_SOME(state, fact) {
-    if (state.state.mustBeInitialized) return true;
-    if (state.lossCauses.size() == 0) return false;
-    bool allMoves = true;
-    zc::Vector<InitializationFailureCause> causes;
-    causes.reserve(state.lossCauses.size());
-    for (const auto& cause : state.lossCauses) {
-      const bool moved = cause.kind == InitializationLossKind::Moved;
-      if (read == InitializationRead::Discriminant && moved &&
-          cause.path.place.projections().size() > source.projections().size() &&
-          detail::isPathWithin(source, cause.path.place)) {
-        // A partial move consumes an enum payload, leaving the tag readable.
-        continue;
-      }
-      allMoves &= moved;
-      auto span = sourceForEvent(function, cause.event);
-      if (span == zc::none) return false;
-      causes.add(InitializationFailureCause{cause.kind, cause.event,
-                                            sourceFiles.expand(ZC_ASSERT_NONNULL(span))});
-    }
-    if (causes.empty()) return true;
-    auto place = MovePathKey{function.owner, source.clone()};
-    if (allMoves) {
-      // Rule 3: a second consumption of a Positive Linear obligation emits
-      // LinearConsumedTwice with every sorted reaching first-consumption cause.
-      // The suppression pass removes the UseAfterMove cascade at this event.
-      if (moving && isLinearPositive(source, linearPlaces)) {
-        zc::Vector<LinearConsumptionCause> consumptionCauses;
-        consumptionCauses.reserve(causes.size());
-        for (const auto& cause : causes) {
-          consumptionCauses.add(LinearConsumptionCause{cause.event, cause.span.clone()});
-        }
-        ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
-        failures.add(LinearConsumedTwiceFailure{
-            function.owner, primary, sourceFiles.expand(useSpan), detail::cloneKey(place),
-            traversalOrdinal++, zc::mv(consumptionCauses)});
-      }
-      ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
-      failures.add(UseAfterMoveFailure{function.owner, primary, sourceFiles.expand(useSpan),
-                                       zc::mv(place), traversalOrdinal++, zc::mv(causes)});
-    } else {
-      ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
-      failures.add(UninitializedPlaceUseFailure{function.owner, primary,
-                                                sourceFiles.expand(useSpan), zc::mv(place),
-                                                traversalOrdinal++, zc::mv(causes)});
-    }
-    return true;
-  }
-  ZC_UNREACHABLE
-}
-
-bool appendSourceFailure(const ir::SourceFileTable& sourceFiles, const mir::MirFunction& function,
-                         const FunctionEventOverlay& overlay,
-                         const InitializationFunction& initialization, const MirPoint& point,
-                         const mir::MirOperand& operand, ir::CompactSpan useSpan,
-                         uint32_t operandOrdinal, uint32_t& traversalOrdinal,
-                         zc::Vector<SourceFailure>& failures,
-                         const zc::Vector<mir::MirPlace>& linearPlaces) {
-  if (operand.kind() == mir::MirOperandKind::Constant) return true;
-  return appendSourceFailure(sourceFiles, function, overlay, initialization, point, operand.place(),
-                             useSpan, operandOrdinal, traversalOrdinal, failures, linearPlaces,
-                             operand.kind() == mir::MirOperandKind::Move);
-}
-
-/// \brief Rule 7: each missing unsafe acknowledgement emits the failure for its
-/// complete boundary key.
-///
-/// Acknowledged occurrences are skipped. Unsafe primaries are independent: they
-/// neither suppress another unsafe occurrence nor any independent safe
-/// ownership failure, so the caller retains every emitted failure and the
-/// suppression pass leaves them untouched.
-bool appendUnsafeAcknowledgementFailures(zc::Vector<SourceFailure>& failures,
-                                         const mir::VerifiedBuiltMir& builtMir,
-                                         const VerifiedOwnershipEventOverlay& overlay,
-                                         uint32_t& traversalOrdinal) {
-  for (const auto& function : builtMir.functions()) {
-    if (!mir::isOwnershipAnalyzedFunction(function)) continue;
-    auto functionOverlay = overlayFor(overlay, function.owner);
-    if (functionOverlay == zc::none) return false;
-    ZC_IF_SOME(slice, functionOverlay) {
-      for (const auto& occurrence : slice.unsafeOccurrences) {
-        if (occurrence.acknowledgement != zc::none) continue;
-        ZC_IREQUIRE(traversalOrdinal != UINT32_MAX, "ownership source traversal overflow");
-        failures.add(RawPointerBoundaryRequiresUnsafeFailure{
-            occurrence.key.event.location.owner, occurrence.key.event,
-            overlay.sourceFiles().expand(occurrence.sourceSpan), traversalOrdinal++,
-            occurrence.key});
-      }
-    }
-  }
   return true;
 }
 
-zc::Maybe<zc::Vector<SourceFailure>> sourceFailures(
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const VerifiedInitializationFacts& initialization) {
-  zc::Vector<SourceFailure> failures;
-  uint32_t traversalOrdinal = 0;
-  for (const auto& function : builtMir.functions()) {
-    if (!mir::isOwnershipAnalyzedFunction(function)) continue;
-    auto facts = initializationFor(initialization, function.owner);
-    auto functionOverlay = overlayFor(overlay, function.owner);
-    if (facts == zc::none || functionOverlay == zc::none) return zc::none;
-    const auto linearPlaces = linearPositivePlaces(ZC_ASSERT_NONNULL(functionOverlay));
-    for (const auto& block : function.blocks) {
-      for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
-        const auto& statement = block.statements[ordinal];
-        const auto point = MirPoint::beforeStatement(block.id, ordinal);
-        switch (statement.kind()) {
-          case mir::MirStatementKind::Assign: {
-            const auto appendOperand = [&](const mir::MirOperand& operand, uint32_t index) {
-              return appendSourceFailure(
-                  builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
-                  ZC_ASSERT_NONNULL(facts), point, operand, statement.sourceSpan(), index,
-                  traversalOrdinal, failures, linearPlaces);
-            };
-            const auto& assignment = statement.assignmentValue();
-            const auto& rvalue = assignment.value;
-            if (rvalue.kind() == mir::MirRvalueKind::Use) {
-              if (!appendOperand(rvalue.useValue().operand, 0)) return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment) {
-              if (!appendOperand(
-                      mir::MirOperand::move(rvalue.takeClosureEnvironmentValue().source.clone()),
-                      0)) {
-                return zc::none;
-              }
-            } else if (rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
-              const auto& binary = rvalue.arithmeticValue();
-              if (!appendOperand(binary.left, 0) || !appendOperand(binary.right, 1))
-                return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
-              const auto& binary = rvalue.comparisonValue();
-              if (!appendOperand(binary.left, 0) || !appendOperand(binary.right, 1))
-                return zc::none;
-            } else if (rvalue.kind() == mir::MirRvalueKind::ExtractField) {
-              if (!appendOperand(rvalue.extractFieldValue().source, 0)) return zc::none;
-            } else if (aggregate_detail::aggregateOperandCount(rvalue) != zc::none) {
-              if (!aggregate_detail::visitAggregateOperands(rvalue, appendOperand)) {
-                return zc::none;
-              }
-            } else if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
-              if (!appendSourceFailure(
-                      builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
-                      ZC_ASSERT_NONNULL(facts), point, rvalue.discriminantValue().source,
-                      statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces, false,
-                      EventRole::OperandRead, InitializationRead::Discriminant)) {
-                return zc::none;
-              }
-            }
-            zc::Vector<mir::MirProjection> address;
-            for (const auto& projection : assignment.destination.projections()) {
-              if (projection.kind() == mir::MirProjectionKind::Dereference) {
-                const auto parent =
-                    mir::MirPlace(assignment.destination.local(), assignment.destination.rootType(),
-                                  zc::mv(address), projection.inputType());
-                const auto destinationOrdinal = aggregate_detail::assignmentCommitOrdinal(rvalue);
-                if (!appendSourceFailure(
-                        builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
-                        ZC_ASSERT_NONNULL(facts), point, parent, statement.sourceSpan(),
-                        destinationOrdinal, traversalOrdinal, failures, linearPlaces, false,
-                        EventRole::DestinationWrite)) {
-                  return zc::none;
-                }
-                break;
-              }
-              address.add(projection.clone());
-            }
-            break;
-          }
-          case mir::MirStatementKind::BorrowCreation:
-            if (!appendSourceFailure(
-                    builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
-                    ZC_ASSERT_NONNULL(facts), point, statement.borrowCreationValue().source,
-                    statement.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces)) {
-              return zc::none;
-            }
-            break;
-          case mir::MirStatementKind::StorageLive:
-          case mir::MirStatementKind::StorageDead:
-          case mir::MirStatementKind::SetDiscriminant:
-          case mir::MirStatementKind::Deinitialize:
-          case mir::MirStatementKind::UnsafeScopeBoundary:
-            break;
-        }
-      }
-      const auto point = MirPoint::beforeTerminator(block.id);
-      if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
-        ZC_IF_SOME(value, block.terminator.returnValue().value) {
-          if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                   ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                   point, value, block.terminator.sourceSpan(), 0, traversalOrdinal,
-                                   failures, linearPlaces)) {
-            return zc::none;
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::Call) {
-        const auto& call = block.terminator.callValue();
-        uint32_t argumentOrdinal = 0;
-        for (const auto& argument : call.arguments) {
-          if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                   ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                   point, argument, block.terminator.sourceSpan(),
-                                   argumentOrdinal++, traversalOrdinal, failures, linearPlaces)) {
-            return zc::none;
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-        const auto& call = block.terminator.indirectCallValue();
-        if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                 ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                 point, call.receiver, block.terminator.sourceSpan(), 0,
-                                 traversalOrdinal, failures, linearPlaces)) {
-          return zc::none;
-        }
-        uint32_t argumentOrdinal = 1;
-        for (const auto& argument : call.arguments) {
-          if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                   ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                   point, argument, block.terminator.sourceSpan(),
-                                   argumentOrdinal++, traversalOrdinal, failures, linearPlaces)) {
-            return zc::none;
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
-        const auto& call = block.terminator.codePointerCallValue();
-        if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                 ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                 point, call.function, block.terminator.sourceSpan(), 0,
-                                 traversalOrdinal, failures, linearPlaces)) {
-          return zc::none;
-        }
-        uint32_t argumentOrdinal = 1;
-        for (const auto& argument : call.arguments) {
-          if (!appendSourceFailure(builtMir.sourceFiles(), function,
-                                   ZC_ASSERT_NONNULL(functionOverlay), ZC_ASSERT_NONNULL(facts),
-                                   point, argument, block.terminator.sourceSpan(),
-                                   argumentOrdinal++, traversalOrdinal, failures, linearPlaces)) {
-            return zc::none;
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-        if (!appendSourceFailure(
-                builtMir.sourceFiles(), function, ZC_ASSERT_NONNULL(functionOverlay),
-                ZC_ASSERT_NONNULL(facts), point, block.terminator.switchIntValue().discriminant,
-                block.terminator.sourceSpan(), 0, traversalOrdinal, failures, linearPlaces)) {
-          return zc::none;
-        }
-      }
-    }
-  }
-  if (!appendUnsafeAcknowledgementFailures(failures, builtMir, overlay, traversalOrdinal)) {
-    return zc::none;
-  }
-  return failures;
-}
+namespace {
 
 zc::Maybe<zc::Vector<InitializationFunction>> derive(const mir::VerifiedBuiltMir& builtMir,
                                                      const VerifiedOwnershipEventOverlay& overlay,
@@ -1045,38 +624,6 @@ const EventOverlayRevision& VerifiedInitializationFacts::overlayRevision() const
 }
 zc::ArrayPtr<const InitializationFunction> VerifiedInitializationFacts::functions() const noexcept {
   return impl->functions;
-}
-
-InitializationSourceVerificationResult InitializationSourceVerifier::verify(
-    const mir::VerifiedBuiltMir& builtMir, const VerifiedOwnershipEventOverlay& overlay,
-    const VerifiedInitializationFacts& initialization) {
-  if (initialization.semanticContext() != builtMir.semanticContext() ||
-      initialization.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
-      initialization.module() != builtMir.module() ||
-      initialization.builtRevision().digest() != builtMir.revision().digest() ||
-      initialization.overlayRevision() != overlay.revision() ||
-      overlay.semanticContext() != builtMir.semanticContext() ||
-      overlay.contextFingerprint().digest() != builtMir.contextFingerprint().digest() ||
-      overlay.module() != builtMir.module() ||
-      overlay.builtRevision().digest() != builtMir.revision().digest()) {
-    const auto identities = builtMir.retainIdentityAuthority();
-    return reject(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch, 0);
-  }
-  auto failures = sourceFailures(builtMir, overlay, initialization);
-  if (failures == zc::none) {
-    const auto identities = builtMir.retainIdentityAuthority();
-    return reject(builtMir, identities, ir::IrFailureKind::InvalidOwnershipProof, 0);
-  }
-  ZC_IF_SOME(values, failures) {
-    auto suppressed = SourceSuppression::suppress(zc::mv(values));
-    auto deduplicated = SourceFailureOrdering::deduplicate(zc::mv(suppressed));
-    auto sorted = ir::SortedSourceFailureFacts<SourceFailure, SourceFailureOrdering>::from(
-        zc::mv(deduplicated));
-    ZC_IF_SOME(value, sorted) {
-      return InitializationSourceVerificationResult::sourceRejected(zc::mv(value));
-    }
-  }
-  return InitializationSourceVerificationResult::verified(InitializationSourceAccepted{});
 }
 
 InitializationSourceVerificationResult InitializationSourceVerifier::reject(
