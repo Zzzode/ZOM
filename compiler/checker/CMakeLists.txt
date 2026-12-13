@@ -22,6 +22,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-return-paths.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-statements.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-tasks.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-members.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-types.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-arrays.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-match.cc
