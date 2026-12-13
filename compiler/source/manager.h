@@ -81,7 +81,7 @@ public:
   ZC_DISALLOW_COPY_AND_MOVE(SourceManager);
 
   /// Buffer management
-  BufferId addNewSourceBuffer(zc::Array<const zc::byte> inputData, zc::StringPtr bufIdentifier);
+  BufferId addNewSourceBuffer(zc::Array<zc::byte> inputData, zc::StringPtr bufIdentifier);
   BufferId addMemBufferCopy(zc::ArrayPtr<const zc::byte> inputData, zc::StringPtr bufIdentifier);
 
   /// Virtual file management

@@ -41,7 +41,7 @@ class SourceManager;
 }  // namespace source
 
 namespace lexer {
-class ContextualLexer;
+class Lexer;
 }  // namespace lexer
 
 namespace parser {
@@ -85,7 +85,7 @@ public:
   ZC_NODISCARD zc::Array<lexer::Token> copyBufferedTokens() const;
 
 private:
-  mutable zc::Own<lexer::ContextualLexer> state;
+  mutable zc::Own<lexer::Lexer> lexer;
   mutable zc::Vector<lexer::Token> tokens;
   mutable bool reachedEof = false;
 

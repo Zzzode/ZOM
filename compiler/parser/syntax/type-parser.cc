@@ -958,10 +958,6 @@ Parser::Impl::TypeParseResult Parser::Impl::parseAtomType(ParserSyntaxFactory& b
   switch (atomStart) {
     case ast::SyntaxKind::Ampersand: {
       cursor.advance();
-      // A named extern reference retains the complete span for ZOM4084.
-      if (cursor.position() < limit && cursor.peek() == ast::SyntaxKind::Identifier &&
-          tokenAt(cursor.position()).getValue().startsWith("'"_zc))
-        cursor.advance();
       bool isMut = false;
       if (cursor.position() < limit && cursor.peek() == ast::SyntaxKind::MutKeyword) {
         isMut = true;
