@@ -38,8 +38,12 @@ void Parser::Impl::diagnoseExpressionExpected(size_t index) const {
 
 ast::NodeId Parser::Impl::parseRequiredExpression(ParserSyntaxFactory& builder, size_t start,
                                                   size_t end) const {
+  const size_t errors = diagnosticFacts.errorCount();
   const ast::NodeId expr = parseExpressionRange(builder, start, end);
-  if (!expr) { diagnoseExpressionExpected(start); }
+  if (!expr &&
+      (diagnosticFacts.errorCount() == errors || kindAt(start) != ast::SyntaxKind::MatchKeyword)) {
+    diagnoseExpressionExpected(start);
+  }
   return expr;
 }
 
@@ -1242,6 +1246,7 @@ Parser::Impl::ExpressionParseResult Parser::Impl::parseMatchExpression(ParserSyn
                                                                        size_t start,
                                                                        size_t limit) const {
   const MatchStatementParts parts = parseMatchStatementParts(start, limit);
+  if (!requireMatchParentheses(start, limit, parts)) { return ExpressionParseResult(); }
 
   zc::Vector<ast::NodeId> arms;
   if (parts.bodyOpen < limit && kindAt(parts.bodyOpen) == ast::SyntaxKind::LeftBrace) {

@@ -1,0 +1,11 @@
+interface Sub { type Item; }
+interface Generic<T> { type Item; }
+interface Mark {}
+
+alias Bound = dyn Sub<Item = i32> + Mark;
+alias Both<T> = dyn Generic<T><Item = i32> + Mark;
+
+fn identity(value: dyn Sub<Item = i32> + Mark) -> dyn Sub<Item = i32> + Mark {
+    let local: dyn Sub<Item = i32> + Mark = value;
+    return local;
+}

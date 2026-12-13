@@ -6891,7 +6891,7 @@ ZC_TEST("HIR pipeline lowers an existential aggregate construction return") {
 
 ZC_TEST("HIR pipeline lowers a destructor empty body") {
   HirPipelineFixture fixture(
-      "struct Resource { let handle: i32, deinit() { } }\n"
+      "struct Resource { handle: i32, deinit() { } }\n"
       "fn entry() -> i32 { return 41; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 2);
@@ -6908,7 +6908,7 @@ ZC_TEST("HIR pipeline lowers a destructor empty body") {
 
 ZC_TEST("HIR pipeline lowers a destructor void-let body") {
   HirPipelineFixture fixture(
-      "struct Resource { let handle: i32, deinit() { let x: i32 = 0; } }\n"
+      "struct Resource { handle: i32, deinit() { let x: i32 = 0; } }\n"
       "fn entry() -> i32 { return 41; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 2);
@@ -6930,7 +6930,7 @@ ZC_TEST("HIR pipeline lowers a destructor void-let body") {
 
 ZC_TEST("HIR preserves the destructor field write and its receiver") {
   HirPipelineFixture fixture(
-      "struct Resource { let handle: i32, deinit() { this.handle = 0; } }\n"
+      "struct Resource { handle: i32, deinit() { this.handle = 0; } }\n"
       "fn entry() -> i32 { return 41; }"_zc);
   const auto& module = fixture.hirModule();
   ZC_REQUIRE(module.functions().size() == 2);
@@ -7324,11 +7324,11 @@ enum Either { Left(i32), Right(i32) }
 enum Triple { First(i32), Second(i32), Third(i32) }
 
 fn byNumber(value: i32) -> i32 {
-  match value { when 1 => return 41; when 2 => return 7; default => return 0; }
+  match (value) { when 1 => return 41; when 2 => return 7; default => return 0; }
 }
 
 fn byColor(value: Color) -> i32 {
-  match value {
+  match (value) {
     when Color::Red => return 41;
     when Color::Green => return 7;
     when Color::Blue => return 0;
@@ -7336,11 +7336,11 @@ fn byColor(value: Color) -> i32 {
 }
 
 fn byEither(value: Either) -> i32 {
-  match value { when Either::Left(n) => return n; when Either::Right(n) => return n; }
+  match (value) { when Either::Left(n) => return n; when Either::Right(n) => return n; }
 }
 
 fn byTriple(value: Triple) -> i32 {
-  match value {
+  match (value) {
     when Triple::First(n) => return n;
     when Triple::Second(n) => return n;
     when Triple::Third(n) => return n;
@@ -7384,7 +7384,7 @@ fn withCall(flag: bool) -> i32 {
 }
 
 fn withMatchGuard(b: bool, x: i32) -> i32 {
-  match b { when true if (x > 0) => return 41; default => return 7; }
+  match (b) { when true if (x > 0) => return 41; default => return 7; }
 }
 
 fn withNot(b: bool) -> i32 {
@@ -7463,7 +7463,7 @@ fn localGuard(x: i32) -> i32 {
 }
 
 fn matchHoisted(b: bool) -> i32 {
-  match b {
+  match (b) {
     when true => { let n = 40; let result = n; return result + 1; }
     when false => { let n = 42; let result = n; return result - 1; }
   }

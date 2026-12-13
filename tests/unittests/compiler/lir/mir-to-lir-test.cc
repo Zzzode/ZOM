@@ -875,7 +875,7 @@ ZC_TEST("MIR to LIR emits one tag and one shared payload slot for three enum var
   const mir::MirPipelineFixture fixture(R"zom(
 enum Tri { A(i32), B(i32), C(i32) }
 fn pick(t: Tri) -> i32 {
-  match t {
+  match (t) {
     when Tri::A(value) => { return value; }
     when Tri::B(value) => { return value; }
     when Tri::C(value) => { return value; }

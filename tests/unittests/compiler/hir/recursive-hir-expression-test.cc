@@ -54,7 +54,7 @@ fn called(i: i32) -> i32 {
   if (test(i, 3)) { return 40; } else { return 41; }
 }
 fn selected(b: bool) -> i32 {
-  match b {
+  match (b) {
     when true => { let x = 40; let y = x; return y + 1; }
     when false => { let x = 42; let y = x; return y - 1; }
   }
@@ -99,7 +99,7 @@ fn selected(b: bool) -> i32 {
 ZC_TEST("Recursive HIR preserves integer match cases and the final default") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn entry(i: i32) -> i32 {
-  match i {
+  match (i) {
     when 0 => { return 40; }
     when 1 => { return 41; }
     default => { return 42; }

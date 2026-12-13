@@ -257,6 +257,23 @@ Parser::Impl::MatchStatementParts Parser::Impl::parseMatchStatementParts(size_t 
   return parts;
 }
 
+bool Parser::Impl::requireMatchParentheses(size_t start, size_t limit,
+                                           const MatchStatementParts& parts) const {
+  // Boundary discovery can recover at a brace. Only a parenthesized subject is valid.
+  const bool hasOpen = start + 1 < limit && kindAt(start + 1) == ast::SyntaxKind::LeftParen;
+  if (hasOpen && parts.scrutineeEnd < limit) { return true; }
+  size_t missing = start + 1;
+  if (hasOpen) {
+    TokenCursor subject = tokenCursorAt(parts.scrutineeStart);
+    missing = consumeBalancedUntil(subject, limit, ast::SyntaxKind::LeftBrace);
+  }
+  if (!shouldSuppressDiagnostic(missing)) {
+    diagnosticEngine.report<diagnostics::DiagID::ExpectedToken>(diagnosticLoc(missing),
+                                                                hasOpen ? ")"_zc : "("_zc);
+  }
+  return false;
+}
+
 size_t Parser::Impl::consumeMatchStatementEnd(size_t start, size_t limit) const {
   return parseMatchStatementParts(start, limit).end;
 }
@@ -678,6 +695,7 @@ ast::NodeId Parser::Impl::parseForInStatement(ParserSyntaxFactory& builder, size
 ast::NodeId Parser::Impl::parseMatchStatement(ParserSyntaxFactory& builder, size_t start,
                                               size_t end) const {
   const MatchStatementParts parts = parseMatchStatementParts(start, end);
+  if (!requireMatchParentheses(start, end, parts)) { return ast::NodeId(); }
 
   zc::Vector<ast::NodeId> arms;
   if (parts.bodyOpen < end && kindAt(parts.bodyOpen) == ast::SyntaxKind::LeftBrace) {
@@ -875,7 +893,7 @@ bool Parser::Impl::canContinueLetInitializerBefore(size_t index) const {
   const ast::SyntaxKind kind = kindAt(index);
   const ast::SyntaxKind previous = kindAt(index - 1);
   if ((kind == ast::SyntaxKind::FnKeyword || kind == ast::SyntaxKind::ImportKeyword ||
-       kind == ast::SyntaxKind::SpawnKeyword) &&
+       kind == ast::SyntaxKind::SpawnKeyword || kind == ast::SyntaxKind::MatchKeyword) &&
       previous == ast::SyntaxKind::Equals) {
     return true;
   }

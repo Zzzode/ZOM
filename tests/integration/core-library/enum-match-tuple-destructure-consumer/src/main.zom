@@ -5,7 +5,7 @@ fn fetch() -> Result {
 }
 
 fn entry(r: Result) -> i32 {
-  match r {
+  match (r) {
     when Result::Ok(v) => {
       return v;
     }

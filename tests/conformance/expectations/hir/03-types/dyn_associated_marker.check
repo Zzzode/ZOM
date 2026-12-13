@@ -1,0 +1,9 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/dyn_associated_marker.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[DYN:[0-9a-f]{42}000e[0-9a-f]+]] body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}block [[BODY]] statement=[[LOCAL:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RETURN]] value=[[READ:h[0-9]+]]{{$}}
+// CHECK: {{^}}local [[LOCAL]] [[SLOT:l[0-9]+]] type=[[DYN]] initializer=h{{[0-9]+}}{{$}}
+// CHECK: {{^}}local-ref [[READ]] [[SLOT]] type=[[DYN]]{{$}}
