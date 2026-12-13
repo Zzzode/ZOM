@@ -111,58 +111,24 @@ ZC_TEST("TokenStreamTest.LexesOnDemand") {
   ZC_EXPECT(stream.hasBufferedEof());
 }
 
-ZC_TEST("TokenStreamTest.ExternRegionsPreserveSpansAndCharacterLiterals") {
-  source::SourceManager sources;
-  const auto text = "extern \"C\" { fn echo(p: &'arg i32) -> &'ret mut i32; } let c = &'r';"_zc;
-  const auto buffer = sources.addMemBufferCopy(text.asBytes(), "regions.zom"_zc);
-  CapturedSourceDiagnostics diagnostics;
-  basic::LangOptions options;
-  basic::StringPool pool;
-  TokenStream stream(sources, diagnostics, options, pool, buffer);
-  size_t names = 0;
-  size_t literals = 0;
-  for (size_t i = 0; stream.kindAt(i) != ast::SyntaxKind::EndOfFile; ++i) {
-    const auto& token = stream.tokenAt(i);
-    const auto spelling = sources.extractTextFastAsStringPtr(token.getRange(), buffer);
-    if (token.is(ast::SyntaxKind::CharacterLiteral)) {
-      ZC_EXPECT(spelling == "'r'"_zc);
-      ++literals;
-    } else if (spelling.startsWith("'"_zc)) {
-      ZC_EXPECT(token.is(ast::SyntaxKind::Identifier));
-      ZC_EXPECT(token.getValue() == spelling);
-      ZC_EXPECT(spelling == (names == 0 ? "'arg"_zc : "'ret"_zc));
-      ++names;
-    }
+ZC_TEST("TokenStreamTest.UnterminatedQuoteAfterAmpersandReportsLexerError") {
+  for (auto text : {"extern \"C\" { fn named(x: &'r i32); }"_zc, "fn named(x: &'r i32) {}"_zc}) {
+    source::SourceManager sources;
+    const auto buffer = sources.addMemBufferCopy(text.asBytes(), "reference.zom"_zc);
+    CapturedSourceDiagnostics sink;
+    basic::LangOptions options;
+    basic::StringPool pool;
+    TokenStream stream(sources, sink, options, pool, buffer);
+    TokenCursor cursor(stream);
+    while (!cursor.isAtEnd() && cursor.peek() != ast::SyntaxKind::Ampersand) cursor.advance();
+    ZC_REQUIRE(!cursor.isAtEnd());
+    cursor.advance();
+    const auto& token = stream.tokenAt(cursor.position());
+    ZC_EXPECT(token.is(ast::SyntaxKind::StringLiteral));
+    ZC_EXPECT(token.hasFlag(lexer::TokenFlags::Unterminated));
+    ZC_REQUIRE(sink.diagnostics().size() == 1);
+    ZC_EXPECT(sink.diagnostics()[0] == diagnostics::DiagID::UnterminatedString);
   }
-  ZC_EXPECT(names == 2);
-  ZC_EXPECT(literals == 1);
-  ZC_EXPECT(diagnostics.diagnostics().size() == 0);
-}
-
-ZC_TEST("TokenStreamTest.OnlyUnquotedExternTypeRegionsChangeTokenization") {
-  source::SourceManager sources;
-  const auto text =
-      "fn local(p: &'a') {} extern { fn a(p: &'b', q: &'0') -> &'c'; "
-      "fn b(x: &'arg_2\ti32) -> &'ret\ni32; variable y: &'d'; } "
-      "fn tail(p: &'e') {}"_zc;
-  const auto buffer = sources.addMemBufferCopy(text.asBytes(), "contexts.zom"_zc);
-  CapturedSourceDiagnostics diagnostics;
-  basic::LangOptions options;
-  basic::StringPool pool;
-  TokenStream stream(sources, diagnostics, options, pool, buffer);
-  constexpr auto literal = ast::SyntaxKind::CharacterLiteral;
-  constexpr auto name = ast::SyntaxKind::Identifier;
-  constexpr ast::SyntaxKind expected[] = {literal, literal, literal, literal,
-                                          name,    name,    literal, literal};
-  size_t index = 0;
-  for (size_t i = 0; stream.kindAt(i) != ast::SyntaxKind::EndOfFile; ++i) {
-    if (stream.kindAt(i) != ast::SyntaxKind::Ampersand) continue;
-    ZC_REQUIRE(index < zc::arrayPtr(expected).size());
-    ZC_EXPECT(stream.kindAt(i + 1) == expected[index]);
-    ++index;
-  }
-  ZC_EXPECT(index == zc::arrayPtr(expected).size());
-  ZC_EXPECT(diagnostics.diagnostics().size() == 0);
 }
 
 ZC_TEST("TokenCursorTest.EatMarkAndRewind") {

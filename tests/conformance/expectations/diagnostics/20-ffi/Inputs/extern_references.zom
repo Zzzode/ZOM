@@ -3,7 +3,4 @@ extern "C" {
     fn change(y: &mut u8);
     fn output() -> &i64;
     fn update() -> &mut u32;
-    fn named(x: &'r i32);
-    fn named_result() -> &'r mut u32;
-    fn both(x: &'a i32) -> &'b i32;
 }

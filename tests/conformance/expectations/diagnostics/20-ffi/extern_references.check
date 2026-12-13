@@ -25,22 +25,4 @@
 // CHECK-NEXT-LITERAL: 5 |     fn update() -> &mut u32;
 // CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~
 // CHECK-NEXT: {{^$}}
-// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
-// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:6:5
-// CHECK-NEXT-LITERAL:   |
-// CHECK-NEXT-LITERAL: 6 |     fn named(x: &'r i32);
-// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~
-// CHECK-NEXT: {{^$}}
-// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
-// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:7:5
-// CHECK-NEXT-LITERAL:   |
-// CHECK-NEXT-LITERAL: 7 |     fn named_result() -> &'r mut u32;
-// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// CHECK-NEXT: {{^$}}
-// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
-// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:8:5
-// CHECK-NEXT-LITERAL:   |
-// CHECK-NEXT-LITERAL: 8 |     fn both(x: &'a i32) -> &'b i32;
-// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// CHECK-NEXT: {{^$}}
-// CHECK-NEXT-LITERAL: 7 errors generated.
+// CHECK-NEXT-LITERAL: 4 errors generated.

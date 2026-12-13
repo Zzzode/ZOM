@@ -42,8 +42,7 @@ are `bool`, `char` (a 32-bit Unicode scalar), fixed-width signed and unsigned
 integers of 8, 16, 32 or 64 bits, `f32`, `f64`, and `*const` or `*mut` pointers
 to these types, including pointers to pointers. A unit result is a C void
 return. Direct reference parameters and results lack a verified borrowing
-contract and produce `ZOM4084`. The same diagnostic covers a named region
-in an extern reference such as `&'r i32`. Other unsupported signatures,
+contract and produce `ZOM4084`. Other unsupported signatures,
 including strings and aggregates, produce `ZOM4127`.
 
 ## 18.2 Unsafe Block Expressions
