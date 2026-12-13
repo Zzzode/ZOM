@@ -288,9 +288,17 @@ private:
 
 zc::Maybe<MonoBodyRejection> validateInstanceBody(
     const MirFunction& body, zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys,
+    zc::ArrayPtr<const identity::SemanticTypeId> typeArguments,
     const SemanticTypeStore& semanticTypes) noexcept {
   BodyPredicateWalker walker(calleeKeys, semanticTypes);
   MonoBodyRejectionKind failure{};
+  // An unused type parameter still contributes to the instance identity,
+  // even when its argument appears in no MIR slot.
+  for (const auto argument : typeArguments) {
+    if (!walker.inspectType(argument, /*allowUnit=*/false, failure)) {
+      return MonoBodyRejection{failure, 0, 0};
+    }
+  }
   bool rejected = false;
   size_t slot = 0;
   forEachFunctionTypeSlot(body, [&](identity::SemanticTypeId id) {

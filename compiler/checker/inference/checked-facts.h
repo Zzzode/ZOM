@@ -1112,6 +1112,10 @@ public:
   ZC_NODISCARD static zc::Maybe<identity::Sha256Digest> computeConstantEvaluationRevision(
       const ConstantEvaluationFact& fact, const CheckedFactsCandidate& candidate,
       const CheckedFactsVerificationInput& input);
+  /// \brief Encode the sort key for a substitution before issuing any store handles.
+  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSubstitution(
+      const SubstitutionData& value, const CheckerIdentityAuthority& identities,
+      const type::SemanticTypeStore& semanticTypes);
   /// \brief Re-encode one substitution store record from its typed value.
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSubstitution(
       uint32_t recordIndex, const CheckedFactsCandidate& candidate,

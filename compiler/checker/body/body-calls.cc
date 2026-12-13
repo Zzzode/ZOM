@@ -411,12 +411,12 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
 CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site,
                                                   TypeHint& producedType) {
   auto shape = directCallShape(input, site.node);
-  const bool nongeneric = shape != zc::none;
   // RFC 0056: false for a generic call whose substituted carrier set is
   // outside the first slice. The ordinary argument loop still runs so
   // narrowing and mismatch diagnostics take precedence; the capability
   // drain follows conformance.
   bool genericCarrierAdmitted = true;
+  zc::Maybe<checked::SubstitutionData> substitution;
   if (shape == zc::none) {
     // RFC 0056: try admitting a free, unbounded generic direct call
     // before falling through to the arity check and capability drain.
@@ -434,10 +434,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
           shape = zc::Maybe<DirectCallableShape>(
               DirectCallableShape{admitted.callee, admitted.calleeType, admitted.success,
                                   zc::mv(admitted.raises), zc::mv(admitted.parameters)});
-          if (genericCarrierAdmitted) {
-            pendingGenericCalls.add(PendingGenericCall{site.node, zc::mv(admitted.parameterKeys),
-                                                       zc::mv(admitted.arguments)});
-          }
+          substitution = zc::mv(admitted.substitution);
         }
       }
     }
@@ -525,7 +522,7 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       auto argumentType = nodeTypeFact(argument);
       auto literal = factEntry(literals.asPtr(), argument);
       const bool acceptsScalarOwnerLocal =
-          ordinaryCall && nongeneric && value.raises == zc::none &&
+          ordinaryCall && value.raises == zc::none &&
           isOrdinaryScalarParameter(input.semanticTypes, value.parameters[index]);
       const bool isLiteralArgument = input.boundModule.tree().contains(argument) &&
                                      isScalarLiteral(input.boundModule.tree().node(argument).kind);
@@ -796,6 +793,17 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
     zc::Maybe<checked::WitnessArgumentsId> noWitnesses;
     const identity::SemanticTypeId resultType =
         raisingResultType != zc::none ? ZC_ASSERT_NONNULL(raisingResultType) : value.success;
+    ZC_IF_SOME(data, substitution) {
+      auto key = checked::CheckedFactsCanonicalCodec::encodeSubstitution(data, input.identities,
+                                                                         input.semanticTypes);
+      if (key == zc::none) {
+        return BodyCheckingResult(
+            rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module,
+                            site.key.schemaPreorder));
+      }
+      pendingGenericCalls.add(
+          PendingGenericCall{calls.size(), {zc::mv(data), zc::mv(ZC_ASSERT_NONNULL(key))}});
+    }
     calls.add(checked::CallFactMap::Entry{
         site.node,
         checked::TypedCallFact{

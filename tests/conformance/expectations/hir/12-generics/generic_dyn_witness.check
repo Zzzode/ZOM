@@ -1,0 +1,27 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/generic_dyn_witness.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/generic_dyn_witness.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/generic_dyn_witness.zom" > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// An empty generic witness and a concrete erasure coexist in one module.
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}}
+// CHECK: function h{{[0-9]+}} def=[[ID:[0-9a-f]+]] {{.*}} body=[[TEMPLATE:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[DYN:[0-9a-f]+]] body=[[ERASE:h[0-9]+]] erase-from={{[0-9a-f]+}} erase-to=[[DYN]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[INT:[0-9a-f]+]] body=[[CALLER:h[0-9]+]]
+// CHECK: block [[ERASE]] statement=[[ERASE_RET:h[0-9]+]]
+// CHECK-NEXT: block [[CALLER]] statement=[[RET:h[0-9]+]]
+// CHECK: return [[ERASE_RET]] value=h{{[0-9]+}}
+// CHECK-NEXT: return [[RET]] value=[[CALL:h[0-9]+]]
+// CHECK: call [[CALL]] callee=[[ID]] {{.*}}result=[[INT]] nargs=1 generic= witnessed= arg0-type=[[INT]]
+
+// BUILT: built-mir functions=4 instances=1
+// BUILT: instance identity -> i32
+// BUILT: function erase -> existential
+// BUILT-NEXT: parameter [[SOURCE:l[0-9]+]]: nominal
+// BUILT: initialize [[ERASED:l[0-9]+]] = erase move [[SOURCE]] (nominal -> existential)
+// BUILT-NEXT: return move [[ERASED]]
+// BUILT: function generic -> i32
+// BUILT: call identity<instance> (i32:42) -> [[DEST:l[0-9]+]]
+// BUILT: return copy [[DEST]]

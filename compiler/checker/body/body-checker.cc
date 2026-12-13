@@ -457,35 +457,19 @@ BodyCheckingResult BodyCheckingContext::publish() {
   }
   zc::Maybe<checked::FrozenSubstitutionStore> substitutions;
   zc::Maybe<checked::FrozenWitnessStore> witnesses;
+  zc::Vector<uint32_t> substitutionSlots(pendingGenericCalls.size());
   ZC_IF_SOME(brand, substitutionBrand) {
+    // Sort complete records, retaining the index of each original call.
+    basic::stableSort(pendingGenericCalls.asPtr(), [](const auto& left, const auto& right) {
+      return left.record.canonicalRecord.asPtr() < right.record.canonicalRecord.asPtr();
+    });
     zc::Vector<checked::FrozenSubstitutionStore::Record> records;
-    // RFC 0056: one record per distinct generic-call substitution, in site
-    // order. Canonical bytes are filled by writeCanonicalRecords below.
-    for (const auto& pending : pendingGenericCalls) {
-      bool duplicate = false;
-      for (const auto& existing : records) {
-        if (existing.value.parameters.size() != pending.parameters.size()) continue;
-        bool same = true;
-        for (size_t index = 0; index < existing.value.parameters.size(); ++index) {
-          if (existing.value.parameters[index] != pending.parameters[index] ||
-              existing.value.arguments[index] != pending.arguments[index]) {
-            same = false;
-            break;
-          }
-        }
-        if (same) {
-          duplicate = true;
-          break;
-        }
+    for (auto& call : pendingGenericCalls) {
+      if (records.size() == 0 ||
+          records.back().canonicalRecord.asPtr() != call.record.canonicalRecord.asPtr()) {
+        records.add(zc::mv(call.record));
       }
-      if (duplicate) { continue; }
-      zc::Vector<identity::GenericParameterKey> parameters;
-      zc::Vector<identity::SemanticTypeId> arguments;
-      for (const auto& parameter : pending.parameters) { parameters.add(parameter.clone()); }
-      for (const auto argument : pending.arguments) { arguments.add(argument); }
-      records.add(checked::FrozenSubstitutionStore::Record{
-          checked::SubstitutionData{zc::mv(parameters), zc::mv(arguments)},
-          zc::heapArray<uint8_t>(1, uint8_t{0xa1})});
+      substitutionSlots.add(static_cast<uint32_t>(records.size() - 1));
     }
     substitutions = checked::FrozenSubstitutionStore::from(context, brand, zc::mv(records));
   }
@@ -496,6 +480,11 @@ BodyCheckingResult BodyCheckingContext::publish() {
   };
   ZC_IF_SOME(brand, witnessBrand) {
     zc::Vector<checked::FrozenWitnessStore::Record> records;
+    // Witness records begin with their entry count. The shared empty
+    // generic witness therefore sorts before any concrete erasure evidence.
+    if (pendingGenericCalls.size() != 0) {
+      records.add(checked::FrozenWitnessStore::Record{checked::WitnessArgumentsData{}, {}});
+    }
     if (dynErases.size() != 0) {
       // Collect one entry per distinct concrete subject and impl instantiation.
       zc::Vector<checked::WitnessEntry> entries;
@@ -519,18 +508,7 @@ BodyCheckingResult BodyCheckingContext::publish() {
       }
       checked::WitnessArgumentsData data;
       for (auto& entry : entries) { data.entries.add(zc::mv(entry)); }
-      // The store canonical-order gate requires a non-empty record; with a
-      // single record the byte content is not compared here. Field validity is
-      // independently checked when a coercion references this witness set.
-      records.add(checked::FrozenWitnessStore::Record{zc::mv(data),
-                                                      zc::heapArray<uint8_t>(1, uint8_t{0xa1})});
-    }
-    // RFC 0056: generic calls (slice 1) share one canonical empty witness set,
-    // appended after dyn-erase records so it never shifts the erase idAt(0).
-    if (pendingGenericCalls.size() != 0) {
-      records.add(checked::FrozenWitnessStore::Record{
-          checked::WitnessArgumentsData{zc::Vector<checked::WitnessEntry>()},
-          zc::heapArray<uint8_t>(1, uint8_t{0xa0})});
+      records.add(checked::FrozenWitnessStore::Record{zc::mv(data), {}});
     }
     witnesses = checked::FrozenWitnessStore::from(context, brand, zc::mv(records));
   }
@@ -541,54 +519,20 @@ BodyCheckingResult BodyCheckingContext::publish() {
   // RFC 0056: attach the frozen substitution and empty-witness record ids to
   // each admitted generic call's checked envelope. Dispatch facts copy these
   // fields during dispatch-fact construction.
-  zc::Maybe<checked::WitnessArgumentsId> genericWitnessId;
   if (pendingGenericCalls.size() != 0) {
-    ZC_IF_SOME(substitutionView, substitutions) {
-      ZC_IF_SOME(witnessView, witnesses) {
-        // The generic empty witness record is the last witness record.
-        if (witnessView.records().size() == 0) {
-          return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module,
-                                 0);
-        }
-        genericWitnessId = witnessView.idAt(witnessView.records().size() - 1);
-        if (genericWitnessId == zc::none) {
-          return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module,
-                                 0);
-        }
-        auto findSubstitutionId = [&](zc::ArrayPtr<const identity::GenericParameterKey> parameters,
-                                      zc::ArrayPtr<const identity::SemanticTypeId> arguments)
-            -> zc::Maybe<checked::CanonicalSubstitutionId> {
-          const auto& storeRecords = substitutionView.records();
-          for (uint32_t index = 0; index < storeRecords.size(); ++index) {
-            const auto& candidate = storeRecords[index].value;
-            if (candidate.parameters.size() != parameters.size()) continue;
-            bool same = true;
-            for (size_t field = 0; field < parameters.size(); ++field) {
-              if (candidate.parameters[field] != parameters[field] ||
-                  candidate.arguments[field] != arguments[field]) {
-                same = false;
-                break;
-              }
-            }
-            if (same) { return substitutionView.idAt(index); }
-          }
-          return zc::none;
-        };
-        for (auto& callEntry : calls) {
-          for (const auto& pending : pendingGenericCalls) {
-            if (callEntry.key != pending.node) continue;
-            auto substitutionId =
-                findSubstitutionId(pending.parameters.asPtr(), pending.arguments.asPtr());
-            if (substitutionId == zc::none || genericWitnessId == zc::none) {
-              return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch,
-                                     module, 0);
-            }
-            callEntry.value.invocation.substitutions = zc::mv(substitutionId);
-            callEntry.value.invocation.witnesses = genericWitnessId;
-            break;
-          }
-        }
+    const auto& substitutionView = ZC_ASSERT_NONNULL(substitutions);
+    const auto genericWitnessId = ZC_ASSERT_NONNULL(witnesses).idAt(0);
+    if (genericWitnessId == zc::none) {
+      return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
+    }
+    for (size_t index = 0; index < pendingGenericCalls.size(); ++index) {
+      auto id = substitutionView.idAt(substitutionSlots[index]);
+      if (id == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
       }
+      auto& invocation = calls[pendingGenericCalls[index].callIndex].value.invocation;
+      invocation.substitutions = zc::mv(id);
+      invocation.witnesses = genericWitnessId;
     }
   }
 
@@ -596,7 +540,7 @@ BodyCheckingResult BodyCheckingContext::publish() {
   // since each DynErase step references the frozen witness set id.
   zc::Maybe<checked::WitnessArgumentsId> eraseWitnessId;
   if (dynErases.size() != 0) {
-    ZC_IF_SOME(witnessView, witnesses) { eraseWitnessId = witnessView.idAt(0); }
+    eraseWitnessId = ZC_ASSERT_NONNULL(witnesses).idAt(pendingGenericCalls.size() == 0 ? 0 : 1);
     if (eraseWitnessId == zc::none) {
       return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
     }

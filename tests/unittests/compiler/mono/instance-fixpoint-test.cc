@@ -576,15 +576,56 @@ ZC_TEST("MonoInstanceBody.rejectsResidualGenericParameterKey") {
   zc::Vector<GenericParameterKey> keys;
   keys.add(key.clone());
 
-  auto rejection = validateInstanceBody(body, keys.asPtr(), fixture.store());
+  const identity::SemanticTypeId arguments[] = {fixture.primitive(tpsem::PrimitiveKind::I32)};
+  auto rejection =
+      validateInstanceBody(body, keys.asPtr(), zc::arrayPtr(arguments), fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ResidualGenericKey);
   // With the callee key removed from the residual set, the same slot is simply a
   // non-scalar carrier.
   zc::Vector<GenericParameterKey> noKeys;
-  auto carrier = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto carrier = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(carrier != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(carrier).kind == MonoBodyRejectionKind::NonScalarCarrier);
+}
+
+ZC_TEST("MonoInstanceBody.acceptsUnusedScalarArgumentsWithUnitResult") {
+  MonoCoreFixture fixture;
+  const auto genericDef = fixture.functionDefinition("empty"_zc);
+  const auto body = voidFunction(genericDef, fixture.primitive(tpsem::PrimitiveKind::Unit));
+  const GenericParameterKey keys[] = {fixture.genericKey(genericDef, 0),
+                                      fixture.genericKey(genericDef, 1),
+                                      fixture.genericKey(genericDef, 2)};
+  const identity::SemanticTypeId arguments[] = {fixture.primitive(tpsem::PrimitiveKind::I32),
+                                                fixture.primitive(tpsem::PrimitiveKind::I64),
+                                                fixture.primitive(tpsem::PrimitiveKind::Bool)};
+  ZC_EXPECT(validateInstanceBody(body, zc::arrayPtr(keys), zc::arrayPtr(arguments),
+                                 fixture.store()) == zc::none);
+}
+
+ZC_TEST("MonoInstanceBody.rejectsUnsupportedUnusedArgumentAfterAdmittedArgument") {
+  MonoCoreFixture fixture;
+  const auto genericDef = fixture.functionDefinition("empty"_zc);
+  const auto unit = fixture.primitive(tpsem::PrimitiveKind::Unit);
+  const auto body = voidFunction(genericDef, unit);
+  const GenericParameterKey keys[] = {fixture.genericKey(genericDef, 0),
+                                      fixture.genericKey(genericDef, 1)};
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto expectRejection = [&](identity::SemanticTypeId unused, MonoBodyRejectionKind kind) {
+    const identity::SemanticTypeId arguments[] = {i32, unused};
+    const auto rejection =
+        validateInstanceBody(body, zc::arrayPtr(keys), zc::arrayPtr(arguments), fixture.store());
+    ZC_REQUIRE(rejection != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == kind);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).blockOrdinal == 0);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).statementOrdinal == 0);
+  };
+  expectRejection(fixture.primitive(tpsem::PrimitiveKind::U8),
+                  MonoBodyRejectionKind::NonScalarCarrier);
+  expectRejection(unit, MonoBodyRejectionKind::NonScalarCarrier);
+  expectRejection(fixture.rawPointer(tpsem::Mutability::Const, i32),
+                  MonoBodyRejectionKind::ReferenceCarrier);
+  expectRejection(fixture.typeParameter(keys[1]), MonoBodyRejectionKind::ResidualGenericKey);
 }
 
 ZC_TEST("MonoInstanceBody.rejectsNonScalarCarrierType") {
@@ -594,7 +635,7 @@ ZC_TEST("MonoInstanceBody.rejectsNonScalarCarrierType") {
   auto body = voidFunction(genericDef, u8);
   zc::Vector<GenericParameterKey> noKeys;
 
-  auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
 }
@@ -612,7 +653,7 @@ ZC_TEST("MonoInstanceBody.rejectsReferenceCarrierType") {
   auto body = voidFunction(genericDef, reference);
   zc::Vector<GenericParameterKey> noKeys;
 
-  auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ReferenceCarrier);
 }
@@ -635,7 +676,7 @@ ZC_TEST("MonoInstanceBody.rejectsBorrowCreationStatement") {
   auto body = statementBody(genericDef, i32, zc::mv(statement));
   zc::Vector<GenericParameterKey> noKeys;
 
-  auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::BorrowCreationStatement);
 }
@@ -649,7 +690,7 @@ ZC_TEST("MonoInstanceBody.rejectsUnsafeScopeBoundaryStatement") {
   auto body = statementBody(genericDef, i32, zc::mv(statement));
   zc::Vector<GenericParameterKey> noKeys;
 
-  auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind ==
             MonoBodyRejectionKind::UnsafeScopeBoundaryStatement);
@@ -663,7 +704,7 @@ ZC_TEST("MonoInstanceBody.rejectsDeinitializeStatement") {
   auto body = statementBody(genericDef, i32, zc::mv(statement));
   zc::Vector<GenericParameterKey> noKeys;
 
-  auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::DeinitializeStatement);
 }
@@ -675,7 +716,7 @@ ZC_TEST("MonoInstanceBody.acceptsAdmittedScalarBodyWithNoActivationCalls") {
   auto body = voidFunction(genericDef, i32);
   zc::Vector<GenericParameterKey> noKeys;
 
-  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), fixture.store()) == zc::none);
+  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store()) == zc::none);
 }
 
 ZC_TEST("MonoInstanceBody.acceptsUnitResultAndDiscardedTemporary") {
@@ -687,10 +728,10 @@ ZC_TEST("MonoInstanceBody.acceptsUnitResultAndDiscardedTemporary") {
   body.locals[0].kind = MirLocalKind::Temporary;
   zc::Vector<GenericParameterKey> noKeys;
 
-  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), fixture.store()) == zc::none);
+  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store()) == zc::none);
 
   body.locals[0].kind = MirLocalKind::Parameter;
-  const auto rejection = validateInstanceBody(body, noKeys.asPtr(), fixture.store());
+  const auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
 }
@@ -702,7 +743,7 @@ ZC_TEST("MonoInstanceBody.acceptsI64ScalarCarrier") {
   auto body = voidFunction(genericDef, i64);
   zc::Vector<GenericParameterKey> noKeys;
 
-  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), fixture.store()) == zc::none);
+  ZC_EXPECT(validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store()) == zc::none);
 }
 
 ZC_TEST("MonoCallEdges.rejectsArityMismatchAgainstCalleeGenericParameters") {

@@ -1,0 +1,36 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/generic_scalar_instances.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/generic_scalar_instances.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/generic_scalar_instances.zom" > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// The first and last calls share a specialization across a narrower call.
+// CHECK-LITERAL: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[IDENTITY:[0-9a-f]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[WIDE:[0-9a-f]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[NARROW:[0-9a-f]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[WIDE]]
+// CHECK: local-ref [[FIRST:h[0-9]+]] l{{[0-9]+}} type=[[WIDE]]
+// CHECK-NEXT: local-ref [[LAST:h[0-9]+]] l{{[0-9]+}} type=[[WIDE]]
+// CHECK: call h{{[0-9]+}} callee=[[IDENTITY]] {{.*}}result=[[WIDE]] nargs=1 generic= witnessed= arg0-type=[[WIDE]] arg0-expr=[[FIRST]]
+// CHECK-NEXT: call h{{[0-9]+}} callee=[[IDENTITY]] {{.*}}result=[[NARROW]] nargs=1 generic= witnessed= arg0-type=[[NARROW]]
+// CHECK-NEXT: call h{{[0-9]+}} callee=[[IDENTITY]] {{.*}}result=[[WIDE]] nargs=1 generic= witnessed= arg0-type=[[WIDE]] arg0-expr=[[LAST]]
+
+// BUILT: built-mir functions=4 instances=2
+// BUILT: instance identity -> i32 bytes={{[1-9][0-9]*}}
+// BUILT-NEXT: parameter [[SMALL:l[0-9]+]]: i32
+// BUILT: return move [[SMALL]]
+// BUILT: instance identity -> i64 bytes={{[1-9][0-9]*}}
+// BUILT-NEXT: parameter [[LARGE:l[0-9]+]]: i64
+// BUILT: return move [[LARGE]]
+// BUILT: function wide -> i64
+// BUILT: initialize [[A:l[0-9]+]] = use i64:42
+// BUILT: call identity<instance> (copy [[A]]) -> [[A_RESULT:l[0-9]+]]
+// BUILT: return copy [[A_RESULT]]
+// BUILT: function narrow -> i32
+// BUILT: call identity<instance> (i32:7) -> [[B_RESULT:l[0-9]+]]
+// BUILT: return copy [[B_RESULT]]
+// BUILT: function explicitWide -> i64
+// BUILT: initialize [[C:l[0-9]+]] = use i64:9
+// BUILT: call identity<instance> (copy [[C]]) -> [[C_RESULT:l[0-9]+]]
+// BUILT: return copy [[C_RESULT]]

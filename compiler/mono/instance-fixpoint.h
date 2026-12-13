@@ -125,11 +125,13 @@ struct MonoBodyRejection final {
 /// \brief Enforces residual-key absence, scalar carrier membership, and
 /// ownership triviality on one substituted instance body.
 ///
-/// Parameters admit i32, i64, or bool. Other slots also admit Unit.
+/// Every substitution argument and value parameter must be i32, i64, or bool.
+/// Results and their temporary storage also admit Unit.
 /// Temp storage can be deinitialized as a whole place. Borrow creation,
 /// unsafe boundaries, and call receiver activation fail validation.
 ZC_NODISCARD zc::Maybe<MonoBodyRejection> validateInstanceBody(
     const mir::MirFunction& body, zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys,
+    zc::ArrayPtr<const identity::SemanticTypeId> typeArguments,
     const type::SemanticTypeStore& semanticTypes) noexcept;
 
 /// \brief Edge predicate failure kinds.

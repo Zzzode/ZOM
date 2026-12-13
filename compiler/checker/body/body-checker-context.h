@@ -397,14 +397,11 @@ struct DirectCallableShape final {
 
 /// \brief One resolved generic direct call: the resolved parameter mapping in
 /// canonical generic-parameter order plus the substituted scalar shape.
-/// `carrierAdmitted` records whether every substituted parameter and the
-/// success type belongs to the RFC 0056 first-slice carrier set; the call arm
-/// still runs ordinary argument conformance (literal narrowing, ZOM4009)
-/// before the carrier rejection so user diagnostics win over ZOM4099.
+/// `carrierAdmitted` covers all type arguments, including unused ones, and
+/// the result. The call checks value arguments before reporting ZOM4099.
 struct GenericCallAdmission final {
   identity::DefId callee;
-  zc::Vector<identity::GenericParameterKey> parameterKeys;
-  zc::Vector<identity::SemanticTypeId> arguments;
+  checked::SubstitutionData substitution;
   identity::SemanticTypeId calleeType;
   zc::Vector<identity::SemanticTypeId> parameters;
   identity::SemanticTypeId success;
@@ -1612,9 +1609,9 @@ private:
   zc::Vector<SelectedDynErase> dynErases;
 
   struct PendingGenericCall final {
-    ast::NodeId node;
-    zc::Vector<identity::GenericParameterKey> parameters;
-    zc::Vector<identity::SemanticTypeId> arguments;
+    // Calls are append-only until publication freezes the call fact map.
+    size_t callIndex;
+    checked::FrozenSubstitutionStore::Record record;
   };
   zc::Vector<PendingGenericCall> pendingGenericCalls;
 };

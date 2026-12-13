@@ -307,9 +307,7 @@ IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
     const auto& instance = candidate.instances[index];
     const auto id = instance.identity;
     if (!id.isValid() || id.definition() != instance.body.owner ||
-        provider.templateFor(id.definition()) == zc::none ||
-        provider.substitution(id.substitution()) == zc::none ||
-        provider.witnessRecord(id.witnesses()) == zc::none || members.find(id) != zc::none ||
+        provider.templateFor(id.definition()) == zc::none || members.find(id) != zc::none ||
         !input.checkedMir.builtMir().sourceFiles().contains(instance.callSiteSpan) ||
         instance.identityFrame.size() == 0 ||
         (previousFrame.size() != 0 && !lessBytes(previousFrame, instance.identityFrame.asPtr()))) {
@@ -331,11 +329,16 @@ IrOperationResult<VerifiedMonoInstanceSet> MonoInstanceSetVerifier::verify(
       return false;
     };
     auto keys = provider.genericParameterKeys(instance.identity.definition());
-    if (keys == zc::none) {
+    auto substitution = provider.substitution(instance.identity.substitution());
+    // Unbounded scalar instances always use the canonical empty witness.
+    const auto witness = input.records.witnesses(instance.identity.witnesses());
+    if (keys == zc::none || substitution == zc::none || witness == zc::none ||
+        !ZC_ASSERT_NONNULL(witness).entries.empty()) {
       return rejectMonoIdentity<VerifiedMonoInstanceSet>(invalidMonoIdentity());
     }
-    auto body =
-        validateInstanceBody(instance.body, ZC_ASSERT_NONNULL(keys).asPtr(), input.semanticTypes);
+    auto body = validateInstanceBody(instance.body, ZC_ASSERT_NONNULL(keys).asPtr(),
+                                     ZC_ASSERT_NONNULL(substitution).arguments.asPtr(),
+                                     input.semanticTypes);
     auto edge = validateCallEdges(instance.body, provider, recordEdge);
     if (body != zc::none || edge != zc::none) {
       const uint32_t block = body != zc::none ? ZC_ASSERT_NONNULL(body).blockOrdinal

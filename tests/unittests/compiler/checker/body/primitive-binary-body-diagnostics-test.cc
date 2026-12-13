@@ -565,6 +565,56 @@ ZC_TEST("BodyCallDiagnostics.NameResolvedMethodsWhenCallCarriersCannotLower") {
       zc::arrayPtr(localMethod));
 }
 
+ZC_TEST("BodyCallDiagnostics.CheckEveryExplicitSubstitutionArgument") {
+  expectBodyFailure(
+      "fn make<T>() -> i32 { return 42; }\n"
+      "fn f() -> i32 { return make<u8>(); }\n"_zc,
+      Error::FunctionBodySemanticsUnavailable(), Producer::Inference, "make<u8>()"_zc);
+  expectBodyFailure(
+      "fn keep<T, U>(x: T) -> T { return x; }\n"
+      "fn f() -> i32 { return keep<i32, ()>(42); }\n"_zc,
+      Error::FunctionBodySemanticsUnavailable(), Producer::Inference, "keep<i32, ()>(42)"_zc);
+}
+
+ZC_TEST("BodyCallDiagnostics.CheckLaterArgumentsBeforeRejectingAnUnusedType") {
+  const zc::StringPtr mismatch[] = {"i64"_zc, "bool"_zc};
+  expectBodyFailure(
+      "fn first<T, U>(a: T, b: T) -> T { return a; }\n"
+      "fn f() -> i64 { let n: i64 = 42; return first<i64, u8>(n, true); }\n"_zc,
+      Error::TypeCheckerTypeMismatch(), Producer::Inference, "first<i64, u8>(n, true)"_zc,
+      zc::arrayPtr(mismatch));
+}
+
+ZC_TEST("BodyCallDiagnostics.CheckLiteralRangeBeforeRejectingAnUnusedType") {
+  const zc::StringPtr range[] = {"300"_zc, "u8"_zc};
+  expectBodyFailure(
+      "fn first<T, U, V>(a: T, b: U) -> T { return a; }\n"
+      "fn f() -> i64 { let n: i64 = 42; return first<i64, u8, u8>(n, 300); }\n"_zc,
+      Error::BodyLiteralOutOfRange(), Producer::Constant, "300"_zc, zc::arrayPtr(range));
+}
+
+ZC_TEST("DirectCall.MapsReorderedValueParametersByGenericKey") {
+  PrimitiveBinaryFixture fixture(
+      "fn choose<T, U>(other: U, value: T) -> T { return value; }\n"
+      "fn f() -> i64 { let n: i64 = 42; return choose<i64, bool>(true, n); }\n"
+      "fn g() -> i64 { let n: i64 = 7; return choose(true, n); }\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto i64 = fixture.primitive(type::semantic::PrimitiveKind::I64);
+  const auto boolean = fixture.primitive(type::semantic::PrimitiveKind::Bool);
+  ZC_REQUIRE(facts.substitutionStore().records().size() == 1);
+  ZC_REQUIRE(facts.calls().entries().size() == 2);
+  for (const auto& call : facts.calls().entries()) {
+    const auto& invocation = call.value.invocation;
+    const auto id = ZC_REQUIRE_NONNULL(invocation.substitutions);
+    const auto& data = ZC_REQUIRE_NONNULL(facts.substitutionStore().lookup(id)).value;
+    ZC_REQUIRE(data.arguments.size() == 2 && invocation.arguments.size() == 2);
+    ZC_EXPECT(data.arguments[0] == i64 && data.arguments[1] == boolean);
+    ZC_EXPECT(invocation.arguments[0].parameterType == boolean);
+    ZC_EXPECT(invocation.arguments[1].parameterType == i64);
+    ZC_EXPECT(invocation.resultType == i64);
+  }
+}
+
 ZC_TEST("BodyCallDiagnostics.PreserveResolvedGenericCarrierRejection") {
   expectBodyFailure(
       "fn id<T>(value: T) -> T { return value; }\n"

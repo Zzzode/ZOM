@@ -25,9 +25,8 @@ namespace zomlang::compiler::mono {
 
 /// \brief Fixed instance-count budget for one module's fixpoint expansion.
 ///
-/// With the slice-1 admitted carrier set of two scalars and no
-/// generic-to-generic edges, the reachable count is bounded by twice the
-/// number of generic definitions; the fixed limit only guards resource use.
+/// Each distinct complete substitution consumes a slot, even if the
+/// differing type arguments do not appear in the function signature.
 constexpr uint64_t kMonomorphizationInstanceBudget = 256;
 
 /// \brief Fixed budget on type carrier slots rewritten across all instances.

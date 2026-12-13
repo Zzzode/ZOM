@@ -251,29 +251,19 @@ private:
   }
 
   bool encodeStoreRecord(identity::CanonicalEncoder& encoder, checked::CanonicalSubstitutionId id) {
-    const auto records = checkedFacts.substitutionStore().records();
-    for (uint32_t index = 0; index < records.size(); ++index) {
-      ZC_IF_SOME(candidate, checkedFacts.substitutionStore().idAt(index)) {
-        if (candidate == id) {
-          if (records[index].canonicalRecord.size() == 0) return false;
-          encodeRaw(encoder, records[index].canonicalRecord.asPtr());
-          return true;
-        }
-      }
+    ZC_IF_SOME(record, checkedFacts.substitutionStore().lookup(id)) {
+      if (record.canonicalRecord.size() == 0) return false;
+      encodeRaw(encoder, record.canonicalRecord.asPtr());
+      return true;
     }
     return false;
   }
 
   bool encodeWitnessRecord(identity::CanonicalEncoder& encoder, checked::WitnessArgumentsId id) {
-    const auto records = checkedFacts.witnessStore().records();
-    for (uint32_t index = 0; index < records.size(); ++index) {
-      ZC_IF_SOME(candidate, checkedFacts.witnessStore().idAt(index)) {
-        if (candidate == id) {
-          if (records[index].canonicalRecord.size() == 0) return false;
-          encodeRaw(encoder, records[index].canonicalRecord.asPtr());
-          return true;
-        }
-      }
+    ZC_IF_SOME(record, checkedFacts.witnessStore().lookup(id)) {
+      if (record.canonicalRecord.size() == 0) return false;
+      encodeRaw(encoder, record.canonicalRecord.asPtr());
+      return true;
     }
     return false;
   }

@@ -3,7 +3,9 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
+#include "compiler/ir/instance-identity.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mir/built-mir.h"
@@ -35,7 +37,7 @@ constexpr char kIdentityInitializerProgram[] =
 
 // Explicit i64 instantiation in direct-return position. The inferred literal
 // form stays rejected (the literal defaults to i32 and cannot bootstrap from
-// the return context); only the explicit type argument admits i64.
+// the return context); an explicit argument selects i64 for this literal.
 constexpr char kIdentityI64Program[] =
     "fn identity<T>(value: T) -> T {\n"
     "    return value;\n"
@@ -169,6 +171,15 @@ ZC_TEST("MonoSession.i64InstanceCallLowersAndValidatesUnderInstanceIdentity") {
   expectInstanceCallLowersAndValidates(kIdentityI64Program);
 }
 
+ZC_TEST("MonoSession.inferredAndExplicitCallsLowerI64LocalArguments") {
+  expectInstanceCallLowersAndValidates(
+      "fn identity<T>(x: T) -> T { return x; }\n"
+      "fn entry() -> i64 { let n: i64 = 42; return identity(n); }\n"_zc);
+  expectInstanceCallLowersAndValidates(
+      "fn identity<T>(x: T) -> T { return x; }\n"
+      "fn entry() -> i64 { let n: i64 = 42; return identity<i64>(n); }\n"_zc);
+}
+
 ZC_TEST("MonoSession.genericArithmeticInstanceLowersAndValidatesUnderInstanceIdentity") {
   expectInstanceCallLowersAndValidates(kAddProgram);
 }
@@ -233,6 +244,65 @@ checker::checked::CheckedFactsRecordView monoRecords(const driver::CompilerSessi
   const auto leases = session.getCheckedEvidenceLeases();
   ZC_REQUIRE(leases.size() == 1);
   return {ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository()), leases[0]};
+}
+
+// Each fixture varies the final type argument in source order. Follow the MIR
+// edge through its frozen substitution and check the actual LIR target.
+void expectScalarInstanceCalls(zc::StringPtr program, size_t roots, size_t arity,
+                               zc::ArrayPtr<const type::semantic::PrimitiveKind> lastArguments) {
+  const mir::MirPipelineFixture fixture(program);
+  const auto& session = fixture.sessionRef();
+  const auto records = monoRecords(session);
+  const auto& types = ZC_REQUIRE_NONNULL(session.getSemanticTypeStore());
+  const auto sets = session.getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(sets.size() == 1);
+  const auto instances = sets[0].instances();
+  ZC_REQUIRE(instances.size() == 2);
+  const auto module = lowerConcreteModule(fixture);
+  const auto functions = module.functions();
+  ZC_REQUIRE(functions.size() == roots + 2);
+  ZC_EXPECT(functions[roots].symbolName() != functions[roots + 1].symbolName());
+
+  struct ArgumentAtSite final {
+    uint64_t start;
+    type::semantic::PrimitiveKind kind;
+  };
+  zc::Vector<ArgumentAtSite> calls;
+  size_t root = 0;
+  for (const auto& source : fixture.builtMir().functions()) {
+    if (source.owner == instances[0].body.owner) continue;
+    ZC_REQUIRE(root < roots && functions[root].owner() == source.owner);
+    const auto blocks = functions[root++].blocks();
+    ZC_REQUIRE(blocks.size() == source.blocks.size());
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      const auto& term = source.blocks[i].terminator;
+      if (term.kind() != mir::MirTerminatorKind::Call) continue;
+      const auto& call = term.callValue();
+      ZC_REQUIRE(call.callee.kind() == mir::MirCallableIdentityKind::Instance);
+      const auto id = call.callee.instanceValue();
+      const auto& data = ZC_REQUIRE_NONNULL(records.substitution(id.substitution()));
+      ZC_REQUIRE(data.arguments.size() == arity);
+      const auto last = types.get(data.arguments.back());
+      ZC_REQUIRE(last.is<type::SemanticTypeLookup>());
+      const auto site = fixture.builtMir().sourceFiles().expand(term.sourceSpan());
+      const auto kind = last.get<type::SemanticTypeLookup>().data().primitiveKind();
+      calls.add(ArgumentAtSite{site.byteStart(), ZC_REQUIRE_NONNULL(kind)});
+
+      const auto& instance = instances[0].identity == id ? instances[0] : instances[1];
+      ZC_REQUIRE(instance.identity == id);
+      ZC_EXPECT(instance.body.resultType == data.arguments[0]);
+      ZC_EXPECT(instance.body.resultType == call.destination.resultType());
+      const auto& lowered = blocks[i].terminator();
+      ZC_REQUIRE(lowered.kind() == lir::TerminatorKind::Call);
+      ZC_REQUIRE(lowered.calleeIndex() >= roots && lowered.calleeIndex() < functions.size());
+      const auto symbol = ir::deriveMonoInstanceSymbol(instance.identityFrame.asPtr());
+      ZC_EXPECT(functions[lowered.calleeIndex()].symbolName() == ZC_REQUIRE_NONNULL(symbol));
+    }
+  }
+  // MIR functions use canonical definition order. Compare calls in source order.
+  basic::stableSort(calls.asPtr(), [](const auto& a, const auto& b) { return a.start < b.start; });
+  ZC_REQUIRE(root == roots && calls.size() == lastArguments.size());
+  for (size_t i = 0; i < calls.size(); ++i) { ZC_EXPECT(calls[i].kind == lastArguments[i]); }
 }
 
 void expectBudgetDiagnostic(const diagnostics::SemanticDiagnosticFactBatch& batch, size_t index,
@@ -314,6 +384,57 @@ ir::IrFailureFact admitCapability(const PublishedIdentityResolver& identities,
 }
 
 }  // namespace
+
+ZC_TEST("MonoSession.genericAndErasureWitnessesResolveToTheirOwnRecords") {
+  mir::MirPipelineFixture fixture(
+      "interface Tagged { fn tag(this) -> i32; }\n"
+      "struct Cell { value: i32, }\n"
+      "impl Tagged for Cell { fn tag(this) -> i32 { return this.value; } }\n"
+      "fn identity<T>(x: T) -> T { return x; }\n"
+      "fn erase(cell: Cell) -> dyn Tagged { return cell; }\n"
+      "fn entry() -> i32 { return identity(42); }\n"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto records = monoRecords(session);
+  const auto& facts = ZC_REQUIRE_NONNULL(records.facts());
+  const auto& store = facts.witnessStore();
+  ZC_REQUIRE(store.records().size() == 2);
+  const auto sets = session.getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(sets.size() == 1 && sets[0].instances().size() == 1);
+  const auto generic = sets[0].instances()[0].identity.witnesses();
+  ZC_EXPECT(generic == ZC_REQUIRE_NONNULL(store.idAt(0)));
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(records.witnesses(generic)).entries.empty());
+
+  ZC_REQUIRE(facts.coercions().size() == 1);
+  const auto& adjustment = facts.coercions().entries()[0].value;
+  ZC_REQUIRE(adjustment.steps.size() == 1);
+  const auto& step = adjustment.steps[0].variant();
+  ZC_REQUIRE(step.is<checker::checked::DynEraseStep>());
+  const auto& erase = step.get<checker::checked::DynEraseStep>();
+  ZC_EXPECT(erase.witnesses == ZC_REQUIRE_NONNULL(store.idAt(1)));
+  const auto& concrete = ZC_REQUIRE_NONNULL(records.witnesses(erase.witnesses));
+  ZC_REQUIRE(concrete.entries.size() == 1);
+  ZC_EXPECT(concrete.entries[0].subject == adjustment.source);
+  ZC_EXPECT(concrete.entries[0].interface.interface == erase.interface.interface);
+  ZC_EXPECT(concrete.entries[0].impl == erase.impl);
+}
+
+ZC_TEST("MonoSession.reversedScalarRootsCallTheirOwnResultTypes") {
+  using type::semantic::PrimitiveKind;
+  expectScalarInstanceCalls(
+      "fn identity<T>(x: T) -> T { return x; }\n"
+      "fn entry() -> i64 { return identity<i64>(42); }\n"
+      "fn other() -> i32 { return identity<i32>(7); }\n"_zc,
+      2, 1, {PrimitiveKind::I64, PrimitiveKind::I32});
+}
+
+ZC_TEST("MonoSession.repeatedSubstitutionSharesItsTargetAcrossAnUnusedArgumentChange") {
+  using type::semantic::PrimitiveKind;
+  expectScalarInstanceCalls(
+      "fn keep<T, U>(x: T) -> T { return x; }\n"
+      "fn entry() -> i32 { let first = keep<i32, bool>(1); "
+      "let second = keep<i32, i64>(2); return keep<i32, bool>(42); }\n"_zc,
+      1, 2, {PrimitiveKind::Bool, PrimitiveKind::I64, PrimitiveKind::Bool});
+}
 
 ZC_TEST("MonoInstanceSet reports instance and substitution budgets at the demanding call") {
   mir::MirPipelineFixture fixture(kTwoDistinctInstancesProgram);

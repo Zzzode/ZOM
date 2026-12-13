@@ -1,0 +1,7 @@
+// RUN: ! %zomc compile --check "%S/Inputs/generic_unused_argument.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// Even an unused argument contributes to the canonical substitution.
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-NEXT-LITERAL:   --> conformance/generic_unused_argument.zom:6:12
+// CHECK-LITERAL: 1 error generated.
