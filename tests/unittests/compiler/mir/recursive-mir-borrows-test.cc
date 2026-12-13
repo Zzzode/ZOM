@@ -54,6 +54,10 @@ ZC_TEST("Unsafe CFG entries identify the same acknowledgement along both branch 
   }
   ZC_EXPECT(verifyMirStructure(function));
 
+  function.sourceScopes[1].sourceSpan = {ir::SourceFileId::ModuleSource, 1, 10};
+  ZC_EXPECT(computeUnsafeScopeEntries(function) == zc::none);
+  function.sourceScopes[1].sourceSpan = span;
+
   function.blocks[1].statements.add(
       MirStatement::unsafeScopeBoundary(MirUnsafeScopeBoundaryKind::Exit, scope, span));
   ZC_EXPECT(!verifyMirStructure(function));
@@ -63,6 +67,17 @@ ZC_TEST("Unsafe CFG entries identify the same acknowledgement along both branch 
   function.blocks[1].statements.clear();
   function.blocks[3].statements.clear();
   ZC_EXPECT(!verifyMirStructure(function));
+}
+
+ZC_TEST("A cloned C call retains its definition and stays distinct from a source edge") {
+  const auto owner = tests::testDefinition(0);
+  const auto external = MirCallableIdentity::externalCdecl(owner);
+  const auto clone = external.clone();
+  ZC_EXPECT(clone == external);
+  ZC_EXPECT(clone.externalDefinition() == owner);
+  ZC_EXPECT(clone != MirCallableIdentity::externalCdecl(tests::testDefinition(1)));
+  ZC_EXPECT(clone != MirCallableIdentity::source(owner));
+  ZC_EXPECT(!clone.isSourceFor(owner));
 }
 
 ZC_TEST("Built MIR balances an unsafe scope on branch, loop jump, and return paths") {

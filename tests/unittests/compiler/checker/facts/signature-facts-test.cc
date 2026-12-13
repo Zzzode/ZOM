@@ -922,11 +922,13 @@ impl !Copy for &i32;
 unsafe impl Copy for fn(i32) -> bool;
 impl !Copy for (i32, *const i32);
 unsafe impl Copy for [(u8, i32); 3];
+alias Point = { x: i32, y: *mut i32 };
+impl !Copy for Point;
 )zom"_zc;
   auto result = buildSignatures(source, true);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
   const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
-  ZC_REQUIRE(failures.size() == 7);
+  ZC_REQUIRE(failures.size() == 8);
   for (const auto& failure : failures) {
     ZC_EXPECT(failure.diagnostic ==
               SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker);
@@ -949,10 +951,12 @@ struct User { value: i32 }
 impl !Copy for &mut i32;
 impl !Copy for User;
 unsafe impl Copy for (User, i32);
+alias WithUser = { x: i32, y: User };
+unsafe impl Copy for WithUser;
 )zom"_zc,
                                       true);
   ZC_REQUIRE(explicitOnly.is<VerifiedSignatureFacts>());
-  ZC_EXPECT(explicitOnly.get<VerifiedSignatureFacts>().markerFacts().size() == 3);
+  ZC_EXPECT(explicitOnly.get<VerifiedSignatureFacts>().markerFacts().size() == 4);
 }
 
 ZC_TEST(

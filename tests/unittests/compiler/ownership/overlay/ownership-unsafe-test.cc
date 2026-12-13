@@ -109,6 +109,93 @@ fn sum(a: *const *const i32, b: *const i32) -> i32 {
   }
 }
 
+ZC_TEST("A shared borrow between raw accesses introduces no unsafe occurrence") {
+  constexpr auto source = R"zom(
+fn read(left: *const i32, right: *const i32) -> i32 {
+  return unsafe {
+    let first = *left;
+    let loan = &first;
+    *loan + *right
+  };
+}
+)zom"_zc;
+  const MirPipelineFixture fixture(source);
+  const auto items = occurrences(fixture);
+  ZC_REQUIRE(items.size() == 2);
+  for (const auto& item : items) {
+    ZC_REQUIRE(item.key.event.location.point.kind() == MirPointKind::BeforeStatement);
+  }
+  expectSite(items[0], source, "*left"_zc, 0, 0);
+  expectSite(items[1], source, "*right"_zc, 1, 0);
+  ZC_EXPECT(items[0].acknowledgement == items[1].acknowledgement);
+  const auto& first = items[0].key.event.location.point.beforeStatementValue();
+  const auto& last = items[1].key.event.location.point.beforeStatementValue();
+  ZC_REQUIRE(first.block == last.block && first.ordinal < last.ordinal);
+  const auto& block = fixture.builtMir().functions()[0].blocks[first.block.ordinal() - 1];
+  size_t borrows = 0;
+  for (auto index = first.ordinal + 1; index < last.ordinal; ++index) {
+    if (block.statements[index].kind() == mir::MirStatementKind::BorrowCreation) ++borrows;
+  }
+  ZC_EXPECT(borrows == 1);
+}
+
+ZC_TEST("Code pointer arguments follow the callee slot and keep their scope on return") {
+  constexpr auto source = R"zom(
+fn update(operation: fn(i32, i32) -> i32, a: *const *const i32, b: *const i32, c: *const i32) -> i32 {
+  return unsafe {
+    let sum = operation(* *a, *b);
+    sum + *c
+  };
+}
+)zom"_zc;
+  const MirPipelineFixture fixture(source);
+  const auto items = occurrences(fixture);
+  ZC_REQUIRE(items.size() == 4);
+  expectSite(items[0], source, "*a"_zc, 1, 0);
+  expectSite(items[1], source, "* *a"_zc, 1, 1);
+  expectSite(items[2], source, "*b"_zc, 2, 0);
+  expectSite(items[3], source, "*c"_zc, 1, 0);
+  ZC_EXPECT(items[0].key.event == items[1].key.event);
+  ZC_EXPECT(items[0].key.event.location == items[2].key.event.location);
+  for (const auto& item : items) { ZC_EXPECT(item.acknowledgement == items[0].acknowledgement); }
+  ZC_REQUIRE(items[0].key.event.location.point.kind() == MirPointKind::BeforeTerminator);
+  ZC_REQUIRE(items[3].key.event.location.point.kind() == MirPointKind::BeforeStatement);
+  const auto& point = items[0].key.event.location.point.beforeTerminatorValue();
+  const auto& end = fixture.builtMir().functions()[0].blocks[point.block.ordinal() - 1].terminator;
+  ZC_REQUIRE(end.kind() == mir::MirTerminatorKind::CodePointerCall);
+  ZC_EXPECT(items[3].key.event.location.point.beforeStatementValue().block ==
+            end.codePointerCallValue().normalTarget);
+}
+
+ZC_TEST("Enum tag reads leave the enclosing unsafe scope active in both match arms") {
+  constexpr auto source = R"zom(
+enum Side { Left, Right }
+fn choose(side: Side, left: *const i32, right: *const i32) -> i32 {
+  return unsafe {
+    let selected = match (side) {
+      when Side::Left => *left;
+      when Side::Right => *right;
+    };
+    selected
+  };
+}
+)zom"_zc;
+  const MirPipelineFixture fixture(source);
+  const auto items = occurrences(fixture);
+  ZC_REQUIRE(items.size() == 2);
+  for (const auto& item : items) {
+    ZC_REQUIRE(item.key.event.location.point.kind() == MirPointKind::BeforeStatement);
+  }
+  expectSite(items[0], source, "*left"_zc, 0, 0);
+  expectSite(items[1], source, "*right"_zc, 0, 0);
+  ZC_EXPECT(items[0].acknowledgement == items[1].acknowledgement);
+  const auto& enter = ZC_REQUIRE_NONNULL(items[0].acknowledgement);
+  const auto scopeBlock = enter.location.point.beforeStatementValue().block;
+  const auto left = items[0].key.event.location.point.beforeStatementValue().block;
+  const auto right = items[1].key.event.location.point.beforeStatementValue().block;
+  ZC_EXPECT(left != right && left != scopeBlock && right != scopeBlock);
+}
+
 ZC_TEST("Unsafe acknowledgement follows branches and early exits and restores its parent") {
   constexpr auto source = R"zom(
 fn choose(a: *const i32, b: *const i32, dst: *mut i32, flag: bool, early: bool) -> i32 {

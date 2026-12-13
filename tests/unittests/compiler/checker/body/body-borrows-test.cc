@@ -169,6 +169,55 @@ fn entry() -> i32 {
   ZC_EXPECT(methodCalls == 1);
 }
 
+ZC_TEST("BodyBorrows.DestructorCallsSharedMethodThroughMutableReceiver") {
+  PrimitiveBinaryFixture fixture(R"zom(
+struct Resource {
+  handle: i32,
+  fn cleanup(this) -> i32 { return this.handle; }
+  deinit() { this.cleanup(); }
+}
+)zom"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.calls().size() == 1);
+  const auto& call = facts.calls().entries()[0].value.invocation;
+  ZC_EXPECT(call.selected.variant().is<checked::ConcreteMethodCallable>());
+  ZC_EXPECT(call.arguments.empty());
+  ZC_EXPECT(call.resultType == fixture.primitive(type::semantic::PrimitiveKind::I32));
+  ZC_EXPECT(call.receiverMode == checked::ReceiverMode::Shared);
+  const auto& receiver = ZC_REQUIRE_NONNULL(call.receiver);
+  ZC_EXPECT(fixture.tree().node(receiver.sourceNode).kind == ast::SyntaxKind::ThisExpr);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(facts.nodeTypes().entryFor(receiver.sourceNode)).value ==
+            receiver.sourceType);
+  const auto& adjustment = ZC_REQUIRE_NONNULL(call.receiverAdjustment);
+  ZC_EXPECT(adjustment.source == receiver.sourceType);
+  ZC_EXPECT(adjustment.destination == receiver.parameterType);
+  ZC_REQUIRE(adjustment.steps.size() == 1);
+  ZC_EXPECT(adjustment.steps[0] == checked::ReceiverAdjustmentStep::BorrowShared);
+  auto source = fixture.semanticTypes().get(receiver.sourceType);
+  auto parameter = fixture.semanticTypes().get(receiver.parameterType);
+  ZC_REQUIRE(source.is<type::SemanticTypeLookup>());
+  ZC_REQUIRE(parameter.is<type::SemanticTypeLookup>());
+  const auto& from = source.get<type::SemanticTypeLookup>().data();
+  const auto& to = parameter.get<type::SemanticTypeLookup>().data();
+  using type::semantic::ReferenceTypeData;
+  ZC_REQUIRE(from.is<ReferenceTypeData>());
+  ZC_REQUIRE(to.is<ReferenceTypeData>());
+  ZC_EXPECT(from.get<ReferenceTypeData>().mutability == type::semantic::Mutability::Mutable);
+  ZC_EXPECT(to.get<ReferenceTypeData>().mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(from.get<ReferenceTypeData>().referent == to.get<ReferenceTypeData>().referent);
+}
+
+ZC_TEST("BodyBorrows.DestructorRejectsMutatingSelfCall") {
+  expectBodyFailure(R"zom(
+struct Resource {
+  mut handle: i32,
+  mutating fn cleanup(this) { this.handle = 0; }
+  deinit() { this.cleanup(); }
+}
+)zom"_zc,
+                    Error::FunctionBodySemanticsUnavailable(), Producer::Inference, "this"_zc);
+}
+
 ZC_TEST("BodyBorrows.UnsafeStatementsAndExpressionTailProduceDistinctTypes") {
   PrimitiveBinaryFixture fixture(R"zom(
 fn sink() -> i32 { return 1; }
