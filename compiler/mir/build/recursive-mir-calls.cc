@@ -260,7 +260,7 @@ bool FunctionBuilder::unwrap(const hir::HirReturnStatement& value) {
          MirInitializationKind::Initialize, value.sourceSpan);
   auto extracted = read(zc::mv(payload));
   if (extracted == zc::none) return false;
-  if (!cleanupLocals(0, value.sourceSpan)) return false;
+  cleanupLocals(0, value.sourceSpan);
   appendUnsafeExits(0);
   ctx.terminateBlock(
       MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(extracted)), value.sourceSpan));

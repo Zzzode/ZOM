@@ -904,7 +904,11 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Call, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Place, node, key);
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Index, node, key);
-        if (!isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node) &&
+        // Literal positions can be owned projections. Only runtime reads
+        // unconditionally require a Copy proof before element types are known.
+        const ast::NodeId index(syntax.payload.words[ast::kIndexExpressionIndexWord]);
+        if (tree.contains(index) && tree.node(index).kind != ast::SyntaxKind::IntLiteral &&
+            !isIndexAssignmentTarget(tree, node) && !isUpdateOperand(tree, node) &&
             !isBorrowOperand(tree, node) && !isProjectionBase(tree, node)) {
           addNodeRequirement(nodeRequirements, CheckedFactGroup::MarkerObligation, node, key);
         }

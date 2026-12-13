@@ -1,5 +1,6 @@
 set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-algebra-codec.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/lir-drop-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-function-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module.cc

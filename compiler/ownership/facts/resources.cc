@@ -15,10 +15,8 @@
 #include "compiler/ownership/facts/resources.h"
 
 #include "compiler/ir/diagnostics/ir-failure.h"
-#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/flow-subset.h"
 #include "compiler/ownership/facts/linear-analysis.h"
-#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::facts {
 namespace {
@@ -278,10 +276,23 @@ zc::Maybe<uint32_t> parameterEntryOrdinal(const mir::MirFunction& function,
   return zc::none;
 }
 
-bool isParameterRootTransfer(const LogicalDropPlan& plan, const LogicalDropPlanComponent& component,
-                             const MoveTransferInitialization& transfer) {
-  return transfer.source.projections().size() == 0 && equalPlace(plan.root, component.place) &&
-         component.valueType == transfer.source.resultType();
+bool isParameterRootTransfer(const LogicalDropPlan& plan, const mir::MirPlace& source,
+                             const LogicalDropPlanComponent& component) {
+  return source.projections().size() == 0 && equalPlace(plan.root, component.place) &&
+         source.resultType() == component.valueType;
+}
+
+// A whole-value move rebases each destination component on the corresponding
+// source projection. Siblings retain independent carrier paths.
+mir::MirPlace movedComponent(const mir::MirPlace& source, const mir::MirPlace& root,
+                             const mir::MirPlace& component) {
+  if (equalPlace(root, component)) return source.clone();
+  zc::Vector<mir::MirProjection> steps;
+  for (const auto& step : source.projections()) steps.add(step.clone());
+  for (size_t i = root.projections().size(); i < component.projections().size(); ++i) {
+    steps.add(component.projections()[i].clone());
+  }
+  return mir::MirPlace(source.local(), source.rootType(), zc::mv(steps), component.resultType());
 }
 
 zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePaths,
@@ -290,20 +301,8 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                                                zc::Maybe<const VerifiedFlow&> flow) {
   zc::Maybe<VerifiedFlow> localFlow;
   zc::Vector<ResourceFunction> functions;
-  const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   for (const auto& mirFunction : builtMir.functions()) {
     if (!mir::isOwnershipAnalyzedFunction(mirFunction)) continue;
-    zc::HashSet<uint32_t> scopedTemporaries;
-    for (const auto& block : mirFunction.blocks) {
-      for (const auto& statement : block.statements) {
-        if (statement.kind() != mir::MirStatementKind::StorageDead) continue;
-        const auto local = statement.storageLocal();
-        if (mirFunction.locals[local.ordinal() - 1].kind == mir::MirLocalKind::Temporary &&
-            !scopedTemporaries.contains(local.ordinal())) {
-          scopedTemporaries.insert(local.ordinal());
-        }
-      }
-    }
     zc::Maybe<const FunctionEventOverlay&> overlayFunction;
     for (const auto& candidate : overlay.functions()) {
       if (candidate.owner == mirFunction.owner) {
@@ -334,129 +333,83 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
               parameterOrdinal = parameterEntryOrdinal(mirFunction, transferValue.source);
             }
           }
-          zc::Vector<DropPlanComponent> planComponents;
-          zc::Maybe<DropResourceSubject> rootSubject;
           for (const auto& component : plan.components) {
-            if (!containsMovePath(movePaths, mirFunction.owner, component.place)) {
-              return zc::none;
+            if (!containsMovePath(movePaths, mirFunction.owner, component.place)) return zc::none;
+            const auto requirement = detail::requirement(component, value);
+            if (requirement == zc::none) return zc::none;
+            if (ZC_ASSERT_NONNULL(requirement) != DropRequirement::Logical) {
+              hasLinear = true;
+              continue;
             }
-            auto componentRequirement = detail::requirement(component, value);
-            if (componentRequirement == zc::none) { return zc::none; }
-            ZC_IF_SOME(expectedRequirement, componentRequirement) {
-              // Linear component origins and their projected transfers depend on
-              // every reaching carrier. Derive them together over the verified CFG.
-              if (expectedRequirement != DropRequirement::Logical) {
-                hasLinear = true;
-                continue;
-              }
-              auto introduction = plan.initialization;
-              auto origin = MovePathKey{mirFunction.owner, component.place.clone()};
-              zc::Maybe<identity::SemanticTypeId> castOriginType;
-              zc::Maybe<uint32_t> factOrdinal;
-              if (transfer != zc::none) {
-                ZC_IF_SOME(transferValue, transfer) {
-                  const auto source = MovePathKey{mirFunction.owner, transferValue.source.clone()};
-                  const auto resource = resourceAt(facts, transfers, castRoutes, source);
-                  if (isParameterRootTransfer(plan, component, transferValue) &&
-                      parameterOrdinal != zc::none && resource == zc::none) {
-                    ZC_IF_SOME(entryOrdinal, parameterOrdinal) {
-                      introduction = MirEventKey{MirLocation{mirFunction.owner, MirPoint::entry()},
-                                                 entryOrdinal};
-                      origin = MovePathKey{source.owner, source.place.clone()};
-                      transfers.add(
-                          DropTransfer{MovePathKey{mirFunction.owner, transferValue.source.clone()},
-                                       MovePathKey{mirFunction.owner, component.place.clone()},
-                                       transferValue.event});
-                    }
-                  } else {
-                    if (resource == zc::none) {
-                      // A parameter root moved through a type-changing cast
-                      // introduces the resource at the parameter entry and
-                      // preserves its subject across the cast.
-                      if (parameterOrdinal != zc::none &&
-                          transferValue.source.projections().size() == 0 &&
-                          equalPlace(plan.root, component.place)) {
-                        ZC_IF_SOME(entryOrdinal, parameterOrdinal) {
-                          introduction = MirEventKey{
-                              MirLocation{mirFunction.owner, MirPoint::entry()}, entryOrdinal};
-                          origin = MovePathKey{source.owner, source.place.clone()};
-                          castOriginType = transferValue.source.resultType();
-                          castRoutes.add(CastResourceRoute{
-                              DropResourceSubject{introduction,
-                                                  MovePathKey{source.owner, source.place.clone()},
-                                                  transferValue.source.resultType()},
-                              MovePathKey{mirFunction.owner, transferValue.source.clone()},
-                              MovePathKey{mirFunction.owner, component.place.clone()},
-                              transferValue.event});
-                        }
-                      } else {
-                        continue;
-                      }
-                    } else {
-                      ZC_IF_SOME(resourceOrdinal, resource) {
-                        const auto& sourceFact = facts[resourceOrdinal];
-                        if (sourceFact.requirement != expectedRequirement ||
-                            !sameActions(sourceFact.dropAction, component.dropAction)) {
-                          return zc::none;
-                        }
-                        if (sourceFact.subject.originType != component.valueType) {
-                          // Type-changing cast: preserve the resource subject
-                          // across the cast and record the exact route.
-                          castRoutes.add(CastResourceRoute{
-                              sourceFact.subject.clone(),
-                              MovePathKey{mirFunction.owner, transferValue.source.clone()},
-                              MovePathKey{mirFunction.owner, component.place.clone()},
-                              transferValue.event});
-                        } else {
-                          transfers.add(DropTransfer{
-                              MovePathKey{mirFunction.owner, transferValue.source.clone()},
-                              MovePathKey{mirFunction.owner, component.place.clone()},
-                              transferValue.event});
-                        }
-                        factOrdinal = resourceOrdinal;
-                      }
-                    }
-                  }
+            // The resource identifies a generation. Its cleanup location is the
+            // destination of this particular commit, including after a move.
+            DropResourceSubject destination{plan.initialization,
+                                            {mirFunction.owner, component.place.clone()},
+                                            component.valueType};
+            auto subject = destination.clone();
+            zc::Maybe<uint32_t> factOrdinal;
+            ZC_IF_SOME(move, transfer) {
+              MoveTransferInitialization transferValue{
+                  move.event, movedComponent(move.source, plan.root, component.place)};
+              const auto& place = transferValue.source;
+              const MovePathKey source{mirFunction.owner, place.clone()};
+              const auto existing = resourceAt(facts, transfers, castRoutes, source);
+              if (existing == zc::none && parameterOrdinal != zc::none &&
+                  containsMovePath(movePaths, mirFunction.owner, place)) {
+                // A parameter forwarded directly at entry has no separate local generation.
+                const MirEventKey entry{{mirFunction.owner, MirPoint::entry()},
+                                        ZC_ASSERT_NONNULL(parameterOrdinal)};
+                subject = DropResourceSubject{
+                    entry, {mirFunction.owner, place.clone()}, place.resultType()};
+                if (isParameterRootTransfer(plan, place, component)) {
+                  transfers.add(
+                      DropTransfer{MovePathKey{mirFunction.owner, transferValue.source.clone()},
+                                   {mirFunction.owner, component.place.clone()},
+                                   move.event});
+                } else if (place.resultType() != component.valueType) {
+                  castRoutes.add(CastResourceRoute{
+                      DropResourceSubject{
+                          entry, {mirFunction.owner, place.clone()}, place.resultType()},
+                      {mirFunction.owner, place.clone()},
+                      {mirFunction.owner, component.place.clone()},
+                      move.event});
+                } else {
+                  transfers.add(DropTransfer{{mirFunction.owner, place.clone()},
+                                             {mirFunction.owner, component.place.clone()},
+                                             move.event});
                 }
-              }
-              if (factOrdinal == zc::none) {
-                factOrdinal = static_cast<uint32_t>(facts.size());
-                identity::SemanticTypeId subjectType = component.valueType;
-                if (castOriginType != zc::none) subjectType = ZC_ASSERT_NONNULL(castOriginType);
-                facts.add(ResourceFact{
-                    DropResourceSubject{introduction, zc::mv(origin), subjectType},
-                    expectedRequirement, component.dropAction, component.declarationOrdinal});
-              }
-              ZC_IF_SOME(ordinal, factOrdinal) {
-                if (expectedRequirement == DropRequirement::Logical &&
-                    (scopedDropPlans || scopedTemporaries.contains(plan.root.local().ordinal()))) {
-                  zc::Vector<DropPlanComponent> components;
-                  components.add(DropPlanComponent{ordinal, component.dropAction});
-                  dropPlans.add(DropPlan{
-                      DropResourceSubject{plan.initialization,
-                                          MovePathKey{mirFunction.owner, component.place.clone()},
-                                          component.valueType},
-                      DropPlanMode::Open, zc::mv(components)});
-                  continue;
+              } else ZC_IF_SOME(index, existing) {
+                const auto& resource = facts[index];
+                if (resource.requirement != DropRequirement::Logical ||
+                    !sameActions(resource.dropAction, component.dropAction))
+                  return zc::none;
+                factOrdinal = index;
+                if (place.resultType() != component.valueType) {
+                  castRoutes.add(CastResourceRoute{resource.subject.clone(),
+                                                   {mirFunction.owner, place.clone()},
+                                                   {mirFunction.owner, component.place.clone()},
+                                                   move.event});
+                } else {
+                  transfers.add(
+                      DropTransfer{MovePathKey{mirFunction.owner, transferValue.source.clone()},
+                                   {mirFunction.owner, component.place.clone()},
+                                   move.event});
                 }
-                if (rootSubject == zc::none && equalPlace(component.place, plan.root)) {
-                  rootSubject = facts[ordinal].subject.clone();
-                }
-                planComponents.add(DropPlanComponent{ordinal, component.dropAction});
               }
             }
-          }
-          ZC_IF_SOME(subject, rootSubject) {
-            dropPlans.add(DropPlan{zc::mv(subject), DropPlanMode::Closed, zc::mv(planComponents)});
-          } else if (planComponents.size() > 0) {
-            // The projection fold omitted the root (a Linear- root whose
-            // children carry the drop obligations). Build a subject from the
-            // plan's root so the children's facts receive a discharge plan.
-            dropPlans.add(
-                DropPlan{DropResourceSubject{plan.initialization,
-                                             MovePathKey{mirFunction.owner, plan.root.clone()},
-                                             plan.root.resultType()},
-                         DropPlanMode::Closed, zc::mv(planComponents)});
+            if (factOrdinal == zc::none) {
+              factOrdinal = static_cast<uint32_t>(facts.size());
+              facts.add(ResourceFact{zc::mv(subject), DropRequirement::Logical,
+                                     component.dropAction, component.declarationOrdinal});
+            }
+            zc::Vector<DropPlanComponent> steps;
+            steps.add(DropPlanComponent{ZC_ASSERT_NONNULL(factOrdinal), component.dropAction});
+            const bool perPlace =
+                component.dropAction != zc::none || component.place.projections().size() != 0;
+            dropPlans.add(DropPlan{perPlace ? zc::mv(destination)
+                                            : facts[ZC_ASSERT_NONNULL(factOrdinal)].subject.clone(),
+                                   perPlace ? DropPlanMode::Open : DropPlanMode::Closed,
+                                   zc::mv(steps)});
           }
         }
       }

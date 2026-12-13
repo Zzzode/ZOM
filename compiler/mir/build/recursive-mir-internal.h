@@ -42,8 +42,6 @@ private:
   struct Local final {
     MirLocalId id;
     SemanticTypeId type;
-    bool patternBinding = false;
-    bool moveCaptured = false;
   };
 
   struct PatternBinding final {
@@ -81,7 +79,7 @@ private:
                       zc::Maybe<HirNodeId> tail = zc::none,
                       zc::Maybe<MirPlace> destination = zc::none,
                       MirInitializationKind initialization = MirInitializationKind::Initialize);
-  bool cleanupLocals(size_t depth, CompactSpan source);
+  void cleanupLocals(size_t depth, CompactSpan source);
   MirSourceScopeId enterUnsafe(CompactSpan source);
   void appendUnsafeExits(size_t depth);
   void leaveUnsafe(MirSourceScopeId parent);

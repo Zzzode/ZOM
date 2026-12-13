@@ -136,24 +136,14 @@ inline bool isClosureEnvironmentAssignment(const mir::MirRvalue& rvalue) {
          rvalue.kind() == mir::MirRvalueKind::TakeClosureEnvironment;
 }
 
-inline bool hasClosureEnvironment(const mir::MirFunction& function,
-                                  zc::Maybe<mir::MirLocalId> local = zc::none) {
+inline bool hasClosureEnvironment(const mir::MirFunction& function) {
   for (const auto& block : function.blocks) {
     for (const auto& statement : block.statements) {
       if (statement.kind() == mir::MirStatementKind::Assign &&
-          isClosureEnvironmentAssignment(statement.assignmentValue().value) &&
-          (local == zc::none ||
-           statement.assignmentValue().destination.local() == ZC_ASSERT_NONNULL(local))) {
+          isClosureEnvironmentAssignment(statement.assignmentValue().value)) {
         return true;
       }
     }
-  }
-  return false;
-}
-
-inline bool hasClosureEnvironment(zc::ArrayPtr<const mir::MirFunction> functions) {
-  for (const auto& function : functions) {
-    if (hasClosureEnvironment(function)) return true;
   }
   return false;
 }

@@ -44,8 +44,7 @@ bool appendMarkerUse(zc::Vector<MarkerUse>& uses, checker::marker::MarkerProofEn
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
-                           bool expandTuples = false);
+                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear);
 
 zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     const EventOverlayInput& input, const checker::CheckerIdentityAuthority& identities,

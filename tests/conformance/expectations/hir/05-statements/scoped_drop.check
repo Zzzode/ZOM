@@ -1,0 +1,36 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/scoped_drop.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/scoped_drop.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/scoped_drop.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block [[THEN:h[0-9]+]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: scope-statement h{{[0-9]+}} statement=[[FIRST:h[0-9]+]] statement=[[SECOND:h[0-9]+]] statement=[[BRANCH:h[0-9]+]] statement=[[JUMP:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RETURN]] value=unit
+// CHECK: local [[FIRST]] l{{[0-9]+}} type=[[TYPE:[0-9a-f]+]] initializer=
+// CHECK-NEXT: local [[SECOND]] l{{[0-9]+}} type=[[TYPE]] initializer=
+// CHECK-NEXT: loop h{{[0-9]+}} condition=always
+// CHECK-NEXT: if-statement [[BRANCH]] condition=h{{[0-9]+}} then=[[THEN]]
+// CHECK-NEXT: loop-jump [[JUMP]] kind=break target-depth=0
+
+// MIR: function cleanup -> unit
+// MIR-NEXT: parameter [[STOP:l[0-9]+]]: bool
+// MIR: initialize [[FIRST:l[0-9]+]] = aggregate nominal (i32:1)
+// MIR-NEXT: storage-live [[SECOND:l[0-9]+]]
+// MIR-NEXT: initialize [[SECOND]] = aggregate nominal (i32:2)
+// MIR-NEXT: switch copy [[STOP]] (true=[[EARLY:bb[0-9]+]]) otherwise [[BREAK:bb[0-9]+]]
+// MIR-NEXT: block [[EARLY]] statements=4
+// MIR-NEXT: deinitialize [[SECOND]]
+// MIR-NEXT: storage-dead [[SECOND]]
+// MIR-NEXT: deinitialize [[FIRST]]
+// MIR-NEXT: storage-dead [[FIRST]]
+// MIR-NEXT: return unit
+// MIR-NEXT: block [[BREAK]] statements=4
+// MIR-NEXT: deinitialize [[SECOND]]
+// MIR-NEXT: storage-dead [[SECOND]]
+// MIR-NEXT: deinitialize [[FIRST]]
+// MIR-NEXT: storage-dead [[FIRST]]
+// MIR-NEXT: goto [[EXIT:bb[0-9]+]]
+// MIR-NEXT: block [[EXIT]] statements=0
+// MIR-NEXT: return unit

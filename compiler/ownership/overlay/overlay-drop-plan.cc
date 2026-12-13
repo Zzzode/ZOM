@@ -309,31 +309,39 @@ struct ProjectionQueryNode final {
 zc::Maybe<zc::Vector<mir::MirProjection>> storedFieldProjections(
     checker::marker::MarkerProofEngine& proofs, const EventOverlayInput& input,
     identity::SemanticTypeId typeId, const checker::marker::OwnedStructure& structure,
-    bool expandTuples) {
+    bool copyPositive) {
   zc::Vector<mir::MirProjection> projections;
   const auto lookup = input.body.semanticTypes.get(typeId);
   if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (data.is<type::semantic::TupleTypeData>() || data.is<type::semantic::FixedArrayTypeData>()) {
-    const bool tuple = data.is<type::semantic::TupleTypeData>();
-    if (!tuple || !expandTuples) {
-      const auto linear = proofs.hasLinearComponent(typeId);
-      if (linear == zc::none) return zc::none;
-      if (!ZC_ASSERT_NONNULL(linear)) return projections;
-    }
-    if (tuple) {
-      const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
-      for (uint32_t index = 0; index < elements.size(); ++index)
-        projections.add(mir::MirProjection::positionalField(index, typeId, elements[index]));
-    } else {
-      const auto& array = data.get<type::semantic::FixedArrayTypeData>();
-      if (array.length > UINT32_MAX) return zc::none;
-      for (uint32_t index = 0; index < array.length; ++index)
-        projections.add(mir::MirProjection::positionalField(index, typeId, array.element));
-    }
+  const bool tuple = data.is<type::semantic::TupleTypeData>();
+  const bool array = data.is<type::semantic::FixedArrayTypeData>();
+  const bool tagged = !structure.fields.empty() && structure.fields[0].payloadIndex != 0;
+  // Positional Copy storage needs no descendant keys unless a component
+  // carries its own cleanup or Linear obligation.
+  if (copyPositive && (tuple || array || tagged)) {
+    const auto drop = proofs.hasDropComponent(typeId);
+    if (drop == zc::none) return zc::none;
+    if (!ZC_ASSERT_NONNULL(drop)) return projections;
+  }
+  if (tuple) {
+    const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
+    if (elements.size() > UINT32_MAX) return zc::none;
+    for (uint32_t index = 0; index < elements.size(); ++index)
+      projections.add(mir::MirProjection::positionalField(index, typeId, elements[index]));
+  } else if (array) {
+    const auto& storage = data.get<type::semantic::FixedArrayTypeData>();
+    if (storage.length > UINT32_MAX) return zc::none;
+    for (uint32_t index = 0; index < storage.length; ++index)
+      projections.add(mir::MirProjection::positionalField(index, typeId, storage.element));
   }
   for (const auto& field : structure.fields) {
-    projections.add(mir::MirProjection::field(field.definition, typeId, field.type));
+    if (field.payloadIndex != 0) {
+      projections.add(mir::MirProjection::positionalField(field.payloadIndex, typeId, field.type,
+                                                          field.definition));
+    } else {
+      projections.add(mir::MirProjection::field(field.definition, typeId, field.type));
+    }
   }
   return projections;
 }
@@ -352,7 +360,7 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
                                                       const EventOverlayInput& input,
                                                       const MirEventKey& initialization,
                                                       mir::MirPlace&& place, identity::DefId copy,
-                                                      identity::DefId linear, bool expandTuples) {
+                                                      identity::DefId linear) {
   const auto valueType = place.resultType();
   auto copyDecision = markerDecision(proofs, copy, valueType);
   if (copyDecision == zc::none) return zc::none;
@@ -377,12 +385,11 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
   auto& storage = ZC_ASSERT_NONNULL(structure);
   zc::Vector<ProjectionQueryNode> children;
   if (storage.deinitializer == zc::none) {
-    auto fields = storedFieldProjections(proofs, input, valueType, storage, expandTuples);
+    auto fields = storedFieldProjections(proofs, input, valueType, storage, copyPositive);
     if (fields == zc::none) return zc::none;
     for (auto& projection : ZC_ASSERT_NONNULL(fields)) {
       auto child = discoverProjectionNode(markerUses, proofs, input, initialization,
-                                          projectChild(place, zc::mv(projection)), copy, linear,
-                                          expandTuples);
+                                          projectChild(place, zc::mv(projection)), copy, linear);
       if (child == zc::none) return zc::none;
       ZC_IF_SOME(value, child) { children.add(zc::mv(value)); }
     }
@@ -401,6 +408,7 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
 zc::Maybe<zc::Vector<LogicalDropPlanComponent>> foldProjectionTree(ProjectionQueryNode&& node) {
   if (node.directDeinitializer != zc::none) {
     // Case 1: direct deinitializer action; emit maximal component, suppress descendants.
+    if (node.copyPositive) return zc::none;
     zc::Maybe<LogicalDropAction> action;
     ZC_IF_SOME(deinitializer, node.directDeinitializer) {
       action = LogicalDropAction(LogicalDropDeclaredAction{deinitializer});
@@ -522,10 +530,10 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
-                           bool expandTuples) {
-  auto rootNode = discoverProjectionNode(markerUses, proofs, input, initialization, root.clone(),
-                                         copy, linear, expandTuples);
+                           const mir::MirPlace& root, identity::DefId copy,
+                           identity::DefId linear) {
+  auto rootNode =
+      discoverProjectionNode(markerUses, proofs, input, initialization, root.clone(), copy, linear);
   if (rootNode == zc::none) return false;
   auto components = foldProjectionTree(zc::mv(ZC_ASSERT_NONNULL(rootNode)));
   if (components == zc::none) return false;

@@ -63,8 +63,8 @@ struct DropDischargeRecord final {
   facts::DropPlanMode mode;
   zc::Vector<DropDischargeComponent> components;
   zc::Maybe<facts::LinearConsumption> linearConsume;
-  /// \brief Carries a physical cleanup obligation for native closure lowering.
-  bool nativeClosureDrop = false;
+  /// \brief Carries a physical cleanup obligation for native lowering.
+  bool nativeDrop = false;
 };
 
 /// \brief Immutable RFC 0007 drop-elaborated MIR capability.
@@ -147,7 +147,8 @@ private:
 /// yields one ReturnTransfer plus one ConsumingCallTransfer. Every recorded
 /// consumption becomes one discharge, bound to that consumption's exact
 /// cutpoint (BeforeTerminator for a return or call). A purely Logical
-/// resource receives a LogicalDrop at initialized normal exits. Divergent
+/// resource is discharged at lexical death, an overwrite or a normal exit
+/// when its component may still be initialized. Divergent
 /// paths require no synthetic discharge. Ownership source verification has
 /// already rejected pending obligations on all normal lifetime exits.
 class DropElaborator final {
@@ -167,7 +168,8 @@ public:
   ZC_NODISCARD static zc::Maybe<zc::Vector<DropDischargeRecord>> computeDischarges(
       zc::ArrayPtr<const facts::ResourceFunction> resources,
       zc::ArrayPtr<const mir::MirFunction> mirFunctions,
-      zc::ArrayPtr<const facts::InitializationFunction> initialization);
+      zc::ArrayPtr<const facts::InitializationFunction> initialization,
+      zc::Maybe<const checker::CheckerIdentityAuthority&> identities = zc::none);
 
   /// \brief Rechecks the full ownership-rail lineage without dereferencing
   /// unvalidated handles.

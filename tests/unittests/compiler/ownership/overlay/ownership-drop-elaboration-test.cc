@@ -620,6 +620,145 @@ ZC_TEST("Session publishes verified executable mir modules after checkSources") 
   }
 }
 
+namespace {
+
+zc::ArrayPtr<const DropDischargeRecord> executableDrops(const DropElaborationFixture& fixture) {
+  const auto modules = fixture.compilerSession().getVerifiedExecutableMirModules();
+  ZC_REQUIRE(modules.size() == 1);
+  return modules[0].discharges();
+}
+
+}  // namespace
+
+ZC_TEST("An action-free resource discharges at its final carrier") {
+  DropElaborationFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Cell { value: i32, }\n"
+      "impl !Copy for Cell;\n"
+      "fn entry() { let first = Cell { value: 1 }; let next = first; let last = next; }"_zc);
+  const auto drops = executableDrops(fixture);
+  ZC_REQUIRE(drops.size() == 1);
+  ZC_EXPECT(drops[0].kind == DropDischargeKind::LogicalDrop);
+  ZC_EXPECT(drops[0].mode == facts::DropPlanMode::Closed);
+  ZC_EXPECT(!drops[0].nativeDrop);
+  ZC_EXPECT(drops[0].place.place.local().ordinal() == 3);
+  ZC_REQUIRE(drops[0].components.size() == 1);
+  ZC_EXPECT(drops[0].components[0].subject.origin.place.local().ordinal() == 1);
+}
+
+ZC_TEST("A diamond selects an open overwrite and a closed final generation") {
+  DropElaborationFixture fixture(
+      "struct Parcel { digit: i32, deinit() {} }\n"
+      "fn take(value: Parcel) {}\n"
+      "fn entry(moved: bool) {\n"
+      "  mut x = Parcel { digit: 1 };\n"
+      "  if (moved) { take(x); }\n"
+      "  x = Parcel { digit: 2 };\n"
+      "}"_zc);
+  const auto drops = executableDrops(fixture);
+  ZC_REQUIRE(drops.size() == 3);
+  uint32_t overwrites = 0;
+  uint32_t parameters = 0;
+  uint32_t locals = 0;
+  for (const auto& drop : drops) {
+    ZC_REQUIRE(drop.nativeDrop);
+    ZC_REQUIRE(drop.components.size() == 1);
+    const auto& component = drop.components[0];
+    ZC_REQUIRE(ZC_REQUIRE_NONNULL(component.action).is<LogicalDropDeclaredAction>());
+    if (drop.kind == DropDischargeKind::OverwriteDrop) {
+      ZC_EXPECT(drop.mode == facts::DropPlanMode::Open);
+      ZC_EXPECT(drop.event.location.point.kind() == MirPointKind::BeforeStatement);
+      ++overwrites;
+    } else {
+      ZC_EXPECT(drop.kind == DropDischargeKind::LogicalDrop);
+      ZC_EXPECT(drop.mode == facts::DropPlanMode::Closed);
+      ZC_EXPECT(drop.event.location.point.kind() == MirPointKind::Exit);
+      if (component.subject.introduction.location.point.kind() == MirPointKind::Entry)
+        ++parameters;
+      else
+        ++locals;
+    }
+  }
+  ZC_EXPECT(overwrites == 1 && parameters == 1 && locals == 1);
+}
+
+ZC_TEST("Overwriting a live value drops it once and a moving RHS transfers it") {
+  DropElaborationFixture fixture(
+      "struct Parcel { digit: i32, deinit() {} }\n"
+      "fn transform(value: Parcel) -> Parcel { return value; }\n"
+      "fn entry() {\n"
+      "  mut x = Parcel { digit: 1 };\n"
+      "  x = Parcel { digit: 2 };\n"
+      "  x = transform(x);\n"
+      "  x = x;\n"
+      "}"_zc);
+  const auto drops = executableDrops(fixture);
+  ZC_REQUIRE(drops.size() == 2);
+  ZC_EXPECT(drops[0].kind == DropDischargeKind::OverwriteDrop);
+  ZC_EXPECT(drops[1].kind == DropDischargeKind::LogicalDrop);
+  for (const auto& drop : drops) {
+    ZC_EXPECT(drop.nativeDrop);
+    ZC_EXPECT(drop.mode == facts::DropPlanMode::Closed);
+    ZC_EXPECT(drop.place.place.local() == drops[0].place.place.local());
+  }
+}
+
+ZC_TEST("Lexical death precedes reverse frame cleanup on both loop exits") {
+  DropElaborationFixture fixture(
+      "struct Parcel { digit: i32, deinit() {} }\n"
+      "fn entry(first: Parcel, second: Parcel, stop: bool) {\n"
+      "  let outer = Parcel { digit: 3 };\n"
+      "  while (true) {\n"
+      "    let inner = Parcel { digit: 4 };\n"
+      "    if (stop) { return; }\n"
+      "    break;\n"
+      "  }\n"
+      "}"_zc);
+  const auto drops = executableDrops(fixture);
+  ZC_REQUIRE(drops.size() == 8);
+  size_t lexical = 0;
+  size_t exits = 0;
+  for (size_t i = 0; i < drops.size(); ++i) {
+    const auto& drop = drops[i];
+    ZC_EXPECT(drop.kind == DropDischargeKind::LogicalDrop);
+    ZC_EXPECT(drop.mode == facts::DropPlanMode::Closed);
+    ZC_EXPECT(drop.nativeDrop);
+    if (drop.event.location.point.kind() == MirPointKind::BeforeStatement) {
+      ZC_EXPECT(drop.place.place.local().ordinal() == 5);
+      ++lexical;
+    } else {
+      ZC_REQUIRE(drop.event.location.point.kind() == MirPointKind::Exit);
+      const uint32_t expected[] = {4, 2, 1};
+      ZC_EXPECT(drop.place.place.local().ordinal() == expected[exits % 3]);
+      if (exits % 3 != 0) { ZC_EXPECT(drops[i - 1].event == drop.event); }
+      ++exits;
+    }
+  }
+  ZC_EXPECT(lexical == 2 && exits == 6);
+}
+
+ZC_TEST("Independent field writes retain declaration order and conditional liveness") {
+  DropElaborationFixture fixture(
+      "struct Parcel { digit: i32, deinit() {} }\n"
+      "struct Pair { mut first: Parcel, mut second: Parcel }\n"
+      "fn entry(fill: bool) {\n"
+      "  mut p: Pair;\n"
+      "  p.first = Parcel { digit: 1 };\n"
+      "  if (fill) { p.second = Parcel { digit: 2 }; }\n"
+      "}"_zc);
+  const auto drops = executableDrops(fixture);
+  ZC_REQUIRE(drops.size() == 2);
+  ZC_EXPECT(drops[0].event == drops[1].event);
+  ZC_EXPECT(drops[0].mode == facts::DropPlanMode::Open);
+  ZC_EXPECT(drops[1].mode == facts::DropPlanMode::Closed);
+  for (const auto& drop : drops) {
+    ZC_EXPECT(drop.nativeDrop);
+    ZC_EXPECT(drop.kind == DropDischargeKind::LogicalDrop);
+    ZC_REQUIRE(drop.place.place.projections().size() == 1);
+    ZC_EXPECT(drop.place.place.projections()[0].kind() == mir::MirProjectionKind::Field);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Multi-block cleanup graph (hand-built MIR + facts, no session)
 // ---------------------------------------------------------------------------

@@ -789,8 +789,10 @@ zc::Maybe<OwnedStructure> MarkerProofEngine::ownedStructure(identity::SemanticTy
   const auto selected = impl->signature(owner);
   if (selected == zc::none) return zc::none;
   const auto& declaration = ZC_ASSERT_NONNULL(selected);
-  // Classes carry a reference. Only value storage owns a struct's fields.
-  if (declaration.definitionKind != identity::DefinitionKind::Struct) return OwnedStructure{};
+  if (declaration.definitionKind != identity::DefinitionKind::Struct &&
+      declaration.definitionKind != identity::DefinitionKind::Class &&
+      declaration.definitionKind != identity::DefinitionKind::Enum)
+    return OwnedStructure{};
   if (!declaration.payload.variant().is<signature::NominalSignature>()) return zc::none;
   const auto& structure = declaration.payload.variant().get<signature::NominalSignature>();
   OwnedStructure result;
@@ -798,17 +800,43 @@ zc::Maybe<OwnedStructure> MarkerProofEngine::ownedStructure(identity::SemanticTy
     const auto entry = impl->identities.definition(member);
     if (entry == zc::none) return zc::none;
     if (ZC_ASSERT_NONNULL(entry).record().kind() == identity::DefinitionKind::Destructor) {
+      if (result.deinitializer != zc::none) return zc::none;
       result.deinitializer = member;
-      return result;
     }
   }
+  if (result.deinitializer != zc::none) return result;
+  // The storage of a class reference does not contain the instance fields.
+  if (declaration.definitionKind == identity::DefinitionKind::Class) return result;
   zc::Vector<type::semantic::TypeSubstitution> substitutions;
   if (!signature::nominalTypeSubstitutions(impl->identities, owner, structure, nominal,
                                            substitutions))
     return zc::none;
   ComponentTypeRebuilder rebuilder(impl->semanticTypes, impl->componentInterner,
                                    substitutions.asPtr());
-  for (const auto field : structure.fields) {
+  if (declaration.definitionKind == identity::DefinitionKind::Enum) {
+    for (const auto variant : structure.variants) {
+      const auto variantSignature = impl->signature(variant);
+      if (variantSignature == zc::none) return zc::none;
+      const auto& value = ZC_ASSERT_NONNULL(variantSignature);
+      if (value.definitionKind != identity::DefinitionKind::EnumVariant ||
+          !value.payload.variant().is<signature::EnumVariantSignature>() ||
+          !value.scope.variant().is<signature::EnclosedSignatureScope>() ||
+          value.scope.variant().get<signature::EnclosedSignatureScope>().owner != owner)
+        return zc::none;
+      const auto& payload = value.payload.variant().get<signature::EnumVariantSignature>().payload;
+      for (size_t index = 0; index < payload.size(); ++index) {
+        if (index >= UINT32_MAX) return zc::none;
+        const auto type = rebuilder.rebuild(payload[index]);
+        if (type == zc::none) return zc::none;
+        result.fields.add(OwnedStructure::Field{variant, ZC_ASSERT_NONNULL(type),
+                                                static_cast<uint32_t>(index + 1)});
+      }
+    }
+    return result;
+  }
+  // Cleanup reverses source declaration order. The signature's canonical
+  // field set is sorted by identity digest, independently of that order.
+  for (const auto field : structure.declaredFields) {
     const auto fieldSignature = impl->signature(field);
     if (fieldSignature == zc::none) return zc::none;
     const auto& value = ZC_ASSERT_NONNULL(fieldSignature);
@@ -825,7 +853,7 @@ zc::Maybe<OwnedStructure> MarkerProofEngine::ownedStructure(identity::SemanticTy
   return result;
 }
 
-zc::Maybe<bool> MarkerProofEngine::hasLinearComponent(identity::SemanticTypeId subject) {
+zc::Maybe<bool> MarkerProofEngine::hasDropComponent(identity::SemanticTypeId subject) {
   zc::Vector<identity::SemanticTypeId> pending;
   zc::HashSet<identity::SemanticTypeId> visited;
   pending.add(subject);
@@ -848,6 +876,7 @@ zc::Maybe<bool> MarkerProofEngine::hasLinearComponent(identity::SemanticTypeId s
     } else if (data.is<type::semantic::NominalTypeData>()) {
       const auto structure = ownedStructure(current);
       if (structure == zc::none) return zc::none;
+      if (ZC_ASSERT_NONNULL(structure).deinitializer != zc::none) return true;
       for (const auto& field : ZC_ASSERT_NONNULL(structure).fields) pending.add(field.type);
     }
   }

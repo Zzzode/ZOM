@@ -1,0 +1,136 @@
+import core::marker::{Copy};
+
+struct Trace { digits: *mut i32, count: *mut i32 }
+
+struct Parcel {
+  trace: Trace,
+  digit: i32,
+
+  deinit() {
+    unsafe {
+      let trace = this.trace;
+      let digits = trace.digits;
+      let count = trace.count;
+      *digits = *digits * 10 + this.digit;
+      *count = *count + 1;
+    };
+  }
+}
+impl !Copy for Parcel;
+
+struct Pair { mut first: Parcel, mut second: Parcel }
+
+fn mark(trace: Trace, digit: i32) {
+  unsafe {
+    let digits = trace.digits;
+    *digits = *digits * 10 + digit;
+  };
+}
+
+fn make(trace: Trace, digit: i32) -> Parcel {
+  return Parcel { trace: trace, digit: digit };
+}
+
+fn take(value: Parcel) {}
+
+struct Owner {
+  trace: Trace,
+  mut item: Parcel,
+  deinit() {
+    unsafe {
+      let trace = this.trace;
+      let digits = trace.digits;
+      let count = trace.count;
+      *digits = *digits * 10 + 7;
+      *count = *count + 1;
+    };
+  }
+}
+impl !Copy for Owner;
+
+fn takeOwner(value: Owner) {}
+
+fn replaceField(trace: Trace, handOff: bool, moveFirst: bool) {
+  mut owner = Owner { trace: trace, item: make(trace, 1) };
+  if (moveFirst) { take(owner.item); }
+  owner.item = make(trace, 2);
+  if (handOff) { takeOwner(owner); }
+  mark(trace, 9);
+}
+
+fn replaceOwner(trace: Trace, complete: bool) {
+  mut owner: Owner;
+  if (complete) {
+    owner = Owner { trace: trace, item: make(trace, 1) };
+  } else {
+    owner.item = make(trace, 1);
+  }
+  owner = Owner { trace: trace, item: make(trace, 2) };
+  mark(trace, 9);
+}
+
+class Freight {
+  trace: Trace,
+  deinit() {
+    unsafe {
+      let trace = this.trace;
+      let digits = trace.digits;
+      let count = trace.count;
+      *digits = *digits * 10 + 5;
+      *count = *count + 1;
+    };
+  }
+}
+
+enum Load { Left(Parcel), Right(Parcel) }
+enum FreightBay { Neither, Packed(Load, Parcel) }
+
+fn choose(trace: Trace, moveIt: bool) {
+  let item = FreightBay::Packed(Load::Right(make(trace, 1)), make(trace, 2));
+  if (moveIt) {
+    match (item) {
+      when FreightBay::Neither => {}
+      when FreightBay::Packed(cargo, _) => {
+        match (cargo) {
+          when Load::Left(first) => take(first);
+          when Load::Right(last) => take(last);
+        }
+      }
+    }
+  }
+  mark(trace, 9);
+}
+
+fn replacementCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 1 => replaceField(trace, false, false);
+    when 2 => replaceField(trace, true, false);
+    when 3 => replaceField(trace, false, true);
+    when 4 => replaceOwner(trace, false);
+    when 5 => replaceOwner(trace, true);
+    when 6 => {
+      mut pair = Pair { first: make(trace, 1), second: make(trace, 2) };
+      pair = Pair { first: pair.second, second: pair.first };
+      mark(trace, 9);
+    }
+    when 7 => {
+      {
+        let item = Freight { trace: trace };
+      }
+      mark(trace, 9);
+    }
+    when 8 => choose(trace, false);
+    when 9 => choose(trace, true);
+    when 10 => {
+      let item = FreightBay::Neither;
+      mark(trace, 9);
+    }
+    default => {}
+  }
+}
+
+fn entry(digits: *mut i32, count: *mut i32, choice: i32) -> i32 {
+  let trace = Trace { digits: digits, count: count };
+  replacementCases(trace, choice);
+  return choice;
+}

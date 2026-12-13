@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Verify destructor timing and multiplicity through the emitted native object."""
 
+import argparse
 from hashlib import sha256
 from io import BytesIO
 import re
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -31,10 +31,9 @@ def read_frame(record: BytesIO) -> bytes:
     return read_exact(record, read_size(record))
 
 
-def entry_parameters(record: BytesIO) -> list[bytes]:
+def entry_parameters(record: BytesIO, filename: bytes) -> list[bytes]:
     # The fixture is a single source file. Canonical spans repeat its SourceFileKey
     # (ending in the framed filename) and two u64 byte offsets.
-    filename = b"discarded-drop.zom"
     path_end = len(filename).to_bytes(8, "big") + filename
     start = record.tell()
     end = record.getvalue().index(path_end, start) + len(path_end)
@@ -66,20 +65,11 @@ def entry_parameters(record: BytesIO) -> list[bytes]:
     return parameters
 
 
-def fixture_compile(zomc: str | Path, manifest: Path) -> list[str]:
-    return [str(zomc), "compile", "--manifest-path", str(manifest), "--package", "phase_b_closeout",
-            "--bin", "discarded_drop"]
-
-
-def entry_symbol(zomc: str | Path, manifest: Path, directory: Path,
-                 target: str | None = None) -> str:
-    command = [*fixture_compile(zomc, manifest), "--dump-mir"]
-    if target:
-        command.extend(["--target", target])
-    dump = subprocess.check_output(command, cwd=directory, text=True)
+def entry_symbol(dump: str, filename: bytes, function_count: int, parameters: list[bytes]) -> str:
     records = FUNCTION_RECORD.findall(dump)
-    if [int(index) for index, _, _ in records] != [0, 1, 2] or "--- instance " in dump:
-        raise ValueError("expected three concrete source functions in the discarded-drop fixture")
+    ordinals = [int(index) for index, _, _ in records]
+    if ordinals != list(range(function_count)) or "--- instance " in dump:
+        raise ValueError("unexpected functions or instances in native drop fixture")
 
     entries = []
     for index, size, payload in records:
@@ -90,30 +80,43 @@ def entry_symbol(zomc: str | Path, manifest: Path, directory: Path,
         read_frame(record)  # Canonical owner identity.
         kind = read_exact(record, 2)  # MirFunctionKind and DefinitionKind.
         if read_frame(record) == I32:
-            if kind != b"\x02\x02" or entry_parameters(record) != [MUT_I32_POINTER, I32]:
-                raise ValueError("expected a free function with ABI (*mut i32, i32) -> i32")
+            if kind != b"\x02\x02" or entry_parameters(record, filename) != parameters:
+                raise ValueError("native drop entry does not match its C driver ABI")
             entries.append(index)
     if len(entries) != 1:
-        raise ValueError("expected one i32-returning function in the discarded-drop fixture")
+        raise ValueError("expected one i32-returning function in native drop fixture")
     # LIR numbers concrete source functions in Built MIR order. That order can
     # change with the target's canonical identities.
     return f"zom.function.{entries[0]}"
 
 
-def main(zomc: str, manifest: str, cc: str) -> None:
-    package = Path(manifest).resolve(strict=True)
-    driver = package.parent / "discarded-drop-driver.c"
-    with tempfile.TemporaryDirectory(prefix="zom-discarded-drop-") as temporary:
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("zomc", type=Path)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("cc")
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--bin", required=True)
+    parser.add_argument("--functions", required=True, type=int)
+    parser.add_argument("--count-drops", action="store_true")
+    args = parser.parse_args()
+    manifest = args.manifest.resolve(strict=True)
+    stem = args.bin.replace("_", "-")
+    driver = manifest.parent / f"{stem}-driver.c"
+    command = [str(args.zomc.resolve(strict=True)), "compile", "--manifest-path", str(manifest),
+               "--package", args.package, "--bin", args.bin]
+    parameters = [MUT_I32_POINTER] * (2 if args.count_drops else 1) + [I32]
+    with tempfile.TemporaryDirectory(prefix="zom-native-drop-") as temporary:
         directory = Path(temporary)
-        obj = directory / "discarded-drop.o"
-        exe = directory / "discarded-drop"
-        symbol = entry_symbol(zomc, package, directory)
+        obj = directory / f"{stem}.o"
+        exe = directory / stem
+        dump = subprocess.check_output([*command, "--dump-mir"], cwd=directory, text=True)
+        symbol = entry_symbol(dump, f"{stem}.zom".encode(), args.functions, parameters)
         subprocess.run(
-            [*fixture_compile(zomc, package), "--emit=binary", "-o", str(obj)],
-            cwd=directory, check=True,
+            [*command, "--emit=binary", "-o", str(obj)], cwd=directory, check=True,
         )
         subprocess.run(
-            [cc, "-std=c11", f'-DZOM_TEST_ENTRY_SYMBOL="{symbol}"', str(driver), str(obj),
+            [args.cc, "-std=c11", f'-DZOM_TEST_ENTRY_SYMBOL="{symbol}"', str(driver), str(obj),
              "-o", str(exe)],
             cwd=directory, check=True,
         )
@@ -121,4 +124,4 @@ def main(zomc: str, manifest: str, cc: str) -> None:
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main()

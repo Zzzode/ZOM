@@ -1,0 +1,9 @@
+struct Parcel { digit: i32, deinit() {} }
+
+fn take(item: Parcel) {}
+
+fn replace(moved: bool) {
+  mut item = Parcel { digit: 1 };
+  if (moved) { take(item); }
+  item = Parcel { digit: 2 };
+}

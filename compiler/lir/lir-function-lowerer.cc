@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and limitations under
 
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/lir/lir-function-lowerer-internal.h"
 #include "compiler/lir/mir-operand-type.h"
-#include "compiler/lir/mir-to-lir-internal.h"
 #include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::lir::detail {
@@ -81,94 +81,7 @@ zc::Maybe<ArithmeticOp> lirArithmeticOpFor(const mir::MirArithmeticRvalue& arith
   return zc::none;
 }
 
-struct Address final {
-  uint32_t slot;
-  uint32_t offset;
-};
-
-struct CodePointerOrigin final {
-  DefId definition;
-  uint32_t alias = 0;
-  bool assigned = false;
-  bool ambiguous = false;
-};
-
-class FunctionLowerer final {
-public:
-  FunctionLowerer(ModuleLowerer& module, const mir::MirFunction& source)
-      : module(module), source(source) {}
-
-  zc::OneOf<Function, UnsupportedFeature, InvalidMir> lower(zc::String&& symbol, bool internal,
-                                                            SemanticTypeId resultType);
-
-private:
-  struct DropFlag final {
-    const mir::MirPlace& place;
-    uint32_t slot;
-  };
-
-  void declareDropFlags();
-  void updateDropFlags(const mir::MirPlace& place, bool initialized);
-  void finishBlock(LirBlockId block, Terminator ending);
-  bool lowerClosureDrops(mir::MirBlockId origin, zc::Maybe<uint32_t> beforeStatement,
-                         LirBlockId& current);
-  bool lowerClosureDrop(const ClosureDropAction& drop, LirBlockId& current);
-  zc::Maybe<ValueType> local(uint32_t ordinal) const;
-  uint32_t temporary(ValueType carrier);
-  zc::Maybe<Address> address(const mir::MirPlace& place);
-  zc::Maybe<uint32_t> addressSlot(const mir::MirPlace& place);
-  zc::Maybe<Operand> read(const mir::MirPlace& place);
-  zc::Maybe<Operand> operand(const mir::MirOperand& value);
-  zc::Maybe<Operand> tagOperand(const mir::MirOperand& value);
-  zc::Maybe<Operand> readTag(Operand&& lowered);
-  uint32_t materialize(Operand&& value);
-  zc::Maybe<zc::Vector<Operand>> arguments(zc::ArrayPtr<const mir::MirOperand> values);
-  bool write(const mir::MirPlace& destination, Operand&& value);
-  bool statement(const mir::MirStatement& statement);
-  bool assignment(const mir::MirAssignmentStatement& assignment);
-  bool rvalue(uint32_t destination, const mir::MirRvalue& value);
-  bool construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value);
-  bool constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
-                                 zc::ArrayPtr<const mir::MirOperand> elements);
-  bool erase(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
-             SemanticTypeId targetType);
-  bool upcastExistential(uint32_t destination, const mir::MirOperand& value,
-                         const type::semantic::ExistentialTypeData& from,
-                         const type::semantic::ExistentialTypeData& to);
-  void buildExistential(uint32_t destination, uint32_t data, uint32_t table);
-  zc::Maybe<Terminator> terminator(const mir::MirTerminator& terminator);
-  zc::Maybe<Terminator> returnValue(const mir::MirReturnTerminator& value);
-  zc::Maybe<Terminator> switchInt(const mir::MirSwitchIntTerminator& value);
-  zc::Maybe<Terminator> directCall(const mir::MirCallTerminator& value);
-  zc::Maybe<Terminator> indirectCall(const mir::MirIndirectCallTerminator& value);
-  zc::Maybe<Terminator> codePointerCall(const mir::MirCodePointerCallTerminator& value);
-  zc::Maybe<Terminator> taskSpawn(const mir::MirTaskSpawnTerminator& value);
-  zc::Maybe<Terminator> taskJoin(const mir::MirTaskJoinTerminator& value);
-  zc::Maybe<Terminator> callPointer(uint32_t pointer, const mir::MirPlace& destination,
-                                    mir::MirBlockId target, zc::Vector<Operand>&& arguments);
-  zc::Maybe<LirBlockId> target(mir::MirBlockId id) const;
-  void note(const char* reason) { failure = reason; }
-  zc::Maybe<const mir::MirNominalAggregateRvalue&> soleConstantConstruction(
-      const mir::MirPlace& source) const;
-  void discoverCodePointers();
-  zc::Maybe<uint32_t> pointerTarget(const mir::MirOperand& pointer) const;
-
-  ModuleLowerer& module;
-  const mir::MirFunction& source;
-  ValueType returnCarrier;
-  bool wrapSuccess = false;
-  bool escapingErasure = false;
-  zc::Vector<Local> parameters;
-  zc::Vector<Local> locals;
-  zc::Vector<Statement> statements;
-  zc::Vector<BasicBlock> blocks;
-  zc::Vector<BasicBlock> cleanupBlocks;
-  zc::Vector<DropFlag> dropFlags;
-  zc::HashMap<uint32_t, CodePointerOrigin> codeOrigins;
-  bool codeOriginsReady = false;
-  zc::Maybe<mir::MirLocalId> freshMutableBorrow;
-  zc::StringPtr failure;
-};
+}  // namespace
 
 zc::Maybe<ValueType> FunctionLowerer::local(uint32_t ordinal) const {
   if (ordinal == 0) { return zc::none; }
@@ -294,7 +207,7 @@ zc::Maybe<Operand> FunctionLowerer::read(const mir::MirPlace& place) {
 zc::Maybe<Operand> FunctionLowerer::operand(const mir::MirOperand& value) {
   if (value.kind() != mir::MirOperandKind::Constant) {
     auto result = read(value.place());
-    if (value.kind() == mir::MirOperandKind::Move) updateDropFlags(value.place(), false);
+    if (value.kind() == mir::MirOperandKind::Move) moveOut(value.place());
     return zc::mv(result);
   }
   const auto& constant = value.constantValue();
@@ -584,6 +497,7 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     case mir::MirRvalueKind::TakeClosureEnvironment: {
       ZC_IF_SOME(source, read(value.takeClosureEnvironmentValue().source)) {
         statements.add(Statement::assign(destination, zc::mv(source)));
+        moveOut(value.takeClosureEnvironmentValue().source);
         return true;
       }
       return false;
@@ -644,7 +558,11 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
 }
 
 bool FunctionLowerer::assignment(const mir::MirAssignmentStatement& assignment) {
-  if (assignment.destination.projections().size() == 0) {
+  // Moving every field out of the destination may leave no drop actions.
+  // Construct into separate storage before replacing any aliased source.
+  const bool rebuild = assignment.initialization == mir::MirInitializationKind::Overwrite &&
+                       assignment.value.kind() == mir::MirRvalueKind::NominalAggregate;
+  if (!rebuild && assignment.destination.projections().size() == 0) {
     return rvalue(assignment.destination.local().ordinal(), assignment.value);
   }
   if (assignment.value.kind() == mir::MirRvalueKind::Use) {
@@ -772,7 +690,8 @@ zc::Maybe<Terminator> FunctionLowerer::switchInt(const mir::MirSwitchIntTerminat
   return Terminator::switchInt(discr, ZC_ASSERT_NONNULL(fallback), zc::mv(arms));
 }
 
-zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& value) {
+zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& value,
+                                                  CallOutput output) {
   if (value.unwindTarget != zc::none) {
     note("native call lowering does not support unwind edges");
     return zc::none;
@@ -826,34 +745,24 @@ zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& 
     return zc::none;
   }
   const auto returnType = module.carrier(callee.result);
-  const auto continuation = target(value.normalTarget);
-  if (continuation == zc::none || returnType == zc::none) { return zc::none; }
+  if (returnType == zc::none) return zc::none;
   ZC_IF_SOME(environment, value.effect.consumedClosureEnvironment()) {
     const auto& local = source.locals[environment.ordinal() - 1];
     updateDropFlags(mir::MirPlace(environment, local.type, {}, local.type), false);
   }
-  updateDropFlags(value.destination, true);
   if (ZC_ASSERT_NONNULL(returnType).kind() == ValueTypeKind::Unit) {
-    return Terminator::callVoidFunction(ZC_ASSERT_NONNULL(index), zc::mv(operands),
-                                        ZC_ASSERT_NONNULL(continuation));
+    return Terminator::callVoidFunction(ZC_ASSERT_NONNULL(index), zc::mv(operands), output.next);
   }
-  if (value.destination.projections().size() != 0) {
-    note("a call result requires a whole destination local");
-    return zc::none;
-  }
-  return Terminator::callFunction(ZC_ASSERT_NONNULL(index), value.destination.local().ordinal(),
-                                  zc::mv(operands), ZC_ASSERT_NONNULL(continuation));
+  return Terminator::callFunction(ZC_ASSERT_NONNULL(index), output.slot, zc::mv(operands),
+                                  output.next);
 }
 
 zc::Maybe<Terminator> FunctionLowerer::callPointer(uint32_t pointer,
                                                    const mir::MirPlace& destination,
-                                                   mir::MirBlockId continuation,
+                                                   CallOutput output,
                                                    zc::Vector<Operand>&& operands) {
-  const auto next = target(continuation);
   const auto returnType = module.carrier(destination.resultType());
-  if (next == zc::none || returnType == zc::none || destination.projections().size() != 0) {
-    return zc::none;
-  }
+  if (returnType == zc::none) return zc::none;
   zc::Vector<ValueType> parameterTypes;
   for (const auto& operand : operands) {
     const auto carrier = operand.isConstant() ? zc::Maybe<ValueType>(operand.constantCarrier())
@@ -862,13 +771,12 @@ zc::Maybe<Terminator> FunctionLowerer::callPointer(uint32_t pointer,
     parameterTypes.add(ZC_ASSERT_NONNULL(carrier));
   }
   const auto result = ZC_ASSERT_NONNULL(returnType);
-  updateDropFlags(destination, true);
-  return Terminator::indirectCall(
-      pointer, result.kind() == ValueTypeKind::Unit ? 0 : destination.local().ordinal(),
-      zc::mv(operands), result, zc::mv(parameterTypes), ZC_ASSERT_NONNULL(next));
+  return Terminator::indirectCall(pointer, result.kind() == ValueTypeKind::Unit ? 0 : output.slot,
+                                  zc::mv(operands), result, zc::mv(parameterTypes), output.next);
 }
 
-zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTerminator& value) {
+zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTerminator& value,
+                                                    CallOutput output) {
   auto receiver = operand(value.receiver);
   if (receiver == zc::none) { return zc::none; }
   auto base = materialize(zc::mv(ZC_ASSERT_NONNULL(receiver)));
@@ -905,7 +813,7 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   zc::Vector<Operand> operands;
   operands.add(Operand::localUse(data));
   for (auto& argument : ZC_ASSERT_NONNULL(explicitArgs)) { operands.add(zc::mv(argument)); }
-  return callPointer(function, value.destination, value.normalTarget, zc::mv(operands));
+  return callPointer(function, value.destination, output, zc::mv(operands));
 }
 
 void FunctionLowerer::discoverCodePointers() {
@@ -980,7 +888,7 @@ zc::Maybe<uint32_t> FunctionLowerer::pointerTarget(const mir::MirOperand& pointe
 }
 
 zc::Maybe<Terminator> FunctionLowerer::codePointerCall(
-    const mir::MirCodePointerCallTerminator& value) {
+    const mir::MirCodePointerCallTerminator& value, CallOutput output) {
   if (value.unwindTarget != zc::none) { return zc::none; }
   const auto data = module.typeData(operandType(value.function));
   if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<type::semantic::FunctionTypeData>()) {
@@ -1018,11 +926,12 @@ zc::Maybe<Terminator> FunctionLowerer::codePointerCall(
   auto pointer = operand(value.function);
   auto operands = arguments(value.arguments.asPtr());
   if (pointer == zc::none || operands == zc::none) { return zc::none; }
-  return callPointer(materialize(zc::mv(ZC_ASSERT_NONNULL(pointer))), value.destination,
-                     value.normalTarget, zc::mv(ZC_ASSERT_NONNULL(operands)));
+  return callPointer(materialize(zc::mv(ZC_ASSERT_NONNULL(pointer))), value.destination, output,
+                     zc::mv(ZC_ASSERT_NONNULL(operands)));
 }
 
-zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminator& value) {
+zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminator& value,
+                                                 CallOutput output) {
   const auto index = module.callable(value.entry);
   if (index == zc::none) {
     note("task spawn entry does not resolve to an emitted function");
@@ -1030,11 +939,7 @@ zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminat
   }
   const auto& entry = module.callables[ZC_ASSERT_NONNULL(index)];
   auto argument = operand(value.argument);
-  auto continuation = target(value.normalTarget);
-  if (argument == zc::none || continuation == zc::none ||
-      value.destination.projections().size() != 0) {
-    return zc::none;
-  }
+  if (argument == zc::none) return zc::none;
   const auto pointer = ValueType::pointer(0);
   const auto thunk = temporary(pointer);
   uint32_t thunkIndex = ZC_ASSERT_NONNULL(index);
@@ -1043,185 +948,18 @@ zc::Maybe<Terminator> FunctionLowerer::taskSpawn(const mir::MirTaskSpawnTerminat
   zc::Vector<Operand> operands;
   operands.add(Operand::localUse(thunk));
   operands.add(zc::mv(ZC_ASSERT_NONNULL(argument)));
-  return Terminator::externCall(module.declareTaskRuntimeSymbol(true),
-                                value.destination.local().ordinal(), zc::mv(operands),
-                                ZC_ASSERT_NONNULL(continuation));
+  return Terminator::externCall(module.declareTaskRuntimeSymbol(true), output.slot,
+                                zc::mv(operands), output.next);
 }
 
-zc::Maybe<Terminator> FunctionLowerer::taskJoin(const mir::MirTaskJoinTerminator& value) {
+zc::Maybe<Terminator> FunctionLowerer::taskJoin(const mir::MirTaskJoinTerminator& value,
+                                                CallOutput output) {
   auto handle = operand(value.handle);
-  const auto continuation = target(value.normalTarget);
-  if (handle == zc::none || continuation == zc::none ||
-      value.destination.projections().size() != 0) {
-    return zc::none;
-  }
+  if (handle == zc::none) return zc::none;
   zc::Vector<Operand> operands;
   operands.add(zc::mv(ZC_ASSERT_NONNULL(handle)));
-  return Terminator::externCall(module.declareTaskRuntimeSymbol(false),
-                                value.destination.local().ordinal(), zc::mv(operands),
-                                ZC_ASSERT_NONNULL(continuation));
-}
-
-zc::Maybe<Terminator> FunctionLowerer::terminator(const mir::MirTerminator& terminator) {
-  switch (terminator.kind()) {
-    case mir::MirTerminatorKind::Return:
-      note("return value has no native representation");
-      return returnValue(terminator.returnValue());
-    case mir::MirTerminatorKind::Goto:
-      ZC_IF_SOME(next, target(terminator.gotoValue().target)) {
-        return Terminator::gotoBlock(next);
-      }
-      return zc::none;
-    case mir::MirTerminatorKind::SwitchInt:
-      note("switch discriminant or arm has no integer representation");
-      return switchInt(terminator.switchIntValue());
-    case mir::MirTerminatorKind::Call:
-      note("direct call has no native argument, destination, or continuation representation");
-      return directCall(terminator.callValue());
-    case mir::MirTerminatorKind::IndirectCall:
-      note("indirect call has no native signature or receiver representation");
-      return indirectCall(terminator.indirectCallValue());
-    case mir::MirTerminatorKind::CodePointerCall:
-      note("code pointer call has no native signature representation");
-      return codePointerCall(terminator.codePointerCallValue());
-    case mir::MirTerminatorKind::TaskSpawn:
-      note("task spawn has no freestanding runtime ABI representation");
-      return taskSpawn(terminator.taskSpawnValue());
-    case mir::MirTerminatorKind::TaskJoin:
-      note("task join has no freestanding runtime ABI representation");
-      return taskJoin(terminator.taskJoinValue());
-    case mir::MirTerminatorKind::Unreachable:
-      return Terminator::unreachable();
-  }
-  ZC_UNREACHABLE;
-}
-
-bool containsDropPlace(const mir::MirPlace& outer, const mir::MirPlace& inner) {
-  if (outer.local() != inner.local() || outer.projections().size() > inner.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < outer.projections().size(); ++index) {
-    const auto& left = outer.projections()[index];
-    const auto& right = inner.projections()[index];
-    if (left.kind() != right.kind()) return false;
-    switch (left.kind()) {
-      case mir::MirProjectionKind::Field:
-        if (left.fieldValue().field != right.fieldValue().field) return false;
-        break;
-      case mir::MirProjectionKind::PositionalField:
-        if (left.positionalFieldValue() != right.positionalFieldValue()) return false;
-        break;
-      case mir::MirProjectionKind::Downcast:
-        if (left.downcastValue().variant != right.downcastValue().variant) return false;
-        break;
-      case mir::MirProjectionKind::Index:
-      case mir::MirProjectionKind::Dereference:
-      case mir::MirProjectionKind::Subslice:
-        return false;
-    }
-  }
-  return true;
-}
-
-bool sameDropPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  return left.projections().size() == right.projections().size() && containsDropPlace(left, right);
-}
-
-void FunctionLowerer::declareDropFlags() {
-  const auto carrier = integerType(IntegerBitWidth::Bit1);
-  for (const auto& drop : module.metadata.closureDrops) {
-    if (drop.owner != source.owner || !drop.conditional) continue;
-    bool declared = false;
-    for (const auto& flag : dropFlags) {
-      if (sameDropPlace(flag.place, drop.place)) {
-        declared = true;
-        break;
-      }
-    }
-    if (declared) continue;
-    const auto slot = temporary(carrier);
-    const bool parameter =
-        source.locals[drop.place.local().ordinal() - 1].kind == mir::MirLocalKind::Parameter;
-    statements.add(Statement::assign(slot, integerOperand(carrier, parameter ? 1 : 0)));
-    dropFlags.add(DropFlag{drop.place, slot});
-  }
-}
-
-void FunctionLowerer::updateDropFlags(const mir::MirPlace& place, bool initialized) {
-  if (dropFlags.empty()) return;
-  const auto carrier = integerType(IntegerBitWidth::Bit1);
-  for (const auto& flag : dropFlags) {
-    if (containsDropPlace(place, flag.place) ||
-        (!initialized && containsDropPlace(flag.place, place))) {
-      statements.add(Statement::assign(flag.slot, integerOperand(carrier, initialized ? 1 : 0)));
-    }
-  }
-}
-
-void FunctionLowerer::finishBlock(LirBlockId block, Terminator ending) {
-  auto& list = block.ordinal() <= source.blocks.size() ? blocks : cleanupBlocks;
-  list.add(BasicBlock(block, zc::mv(statements), zc::mv(ending)));
-}
-
-bool FunctionLowerer::lowerClosureDrop(const ClosureDropAction& drop, LirBlockId& current) {
-  const auto index = module.callable(drop.deinitializer);
-  if (index == zc::none) return false;
-  const auto& callee = module.callables[ZC_ASSERT_NONNULL(index)];
-  if (callee.body.sourceDefinitionKind != identity::DefinitionKind::Destructor ||
-      module.carrier(callee.result) != ValueType::unit()) {
-    return false;
-  }
-  auto nextOrdinal = static_cast<uint32_t>(source.blocks.size() + cleanupBlocks.size() + 1);
-  if (current.ordinal() > source.blocks.size()) ++nextOrdinal;
-  if (drop.conditional) {
-    zc::Maybe<uint32_t> condition;
-    for (const auto& flag : dropFlags) {
-      if (sameDropPlace(flag.place, drop.place)) {
-        condition = flag.slot;
-        break;
-      }
-    }
-    if (condition == zc::none) return false;
-    const auto action = LirBlockId::fromOrdinal(nextOrdinal++);
-    const auto skip = LirBlockId::fromOrdinal(nextOrdinal);
-    if (action == zc::none || skip == zc::none) return false;
-    finishBlock(current,
-                Terminator::condBranch(ZC_ASSERT_NONNULL(condition), ZC_ASSERT_NONNULL(action),
-                                       ZC_ASSERT_NONNULL(skip)));
-    current = ZC_ASSERT_NONNULL(action);
-  }
-  const auto continuation = LirBlockId::fromOrdinal(nextOrdinal);
-  if (continuation == zc::none) return false;
-  zc::Vector<Operand> arguments;
-  if (!callee.body.locals.empty() && callee.body.locals[0].kind == mir::MirLocalKind::Parameter) {
-    const auto data = module.typeData(callee.body.locals[0].type);
-    using type::semantic::ReferenceTypeData;
-    if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<ReferenceTypeData>() ||
-        ZC_ASSERT_NONNULL(data).get<ReferenceTypeData>().referent != drop.place.resultType()) {
-      return false;
-    }
-    const auto address = addressSlot(drop.place);
-    if (address == zc::none) return false;
-    arguments.add(Operand::localUse(ZC_ASSERT_NONNULL(address)));
-  }
-  updateDropFlags(drop.place, false);
-  auto call = Terminator::callVoidFunction(ZC_ASSERT_NONNULL(index), zc::mv(arguments),
-                                           ZC_ASSERT_NONNULL(continuation));
-  if (call == zc::none) return false;
-  finishBlock(current, zc::mv(ZC_ASSERT_NONNULL(call)));
-  current = ZC_ASSERT_NONNULL(continuation);
-  return true;
-}
-
-bool FunctionLowerer::lowerClosureDrops(mir::MirBlockId block, zc::Maybe<uint32_t> beforeStatement,
-                                        LirBlockId& current) {
-  for (const auto& drop : module.metadata.closureDrops) {
-    if (drop.owner == source.owner && drop.block == block &&
-        drop.beforeStatement == beforeStatement && !lowerClosureDrop(drop, current)) {
-      return false;
-    }
-  }
-  return true;
+  return Terminator::externCall(module.declareTaskRuntimeSymbol(false), output.slot,
+                                zc::mv(operands), output.next);
 }
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
@@ -1257,46 +995,25 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     (parameter ? parameters : locals).add(Local(sourceLocal.id.ordinal(), slot));
   }
   if (source.blocks.empty()) { return InvalidMir{zc::str("MIR function has no entry block")}; }
+  indexDrops();
   for (const auto& block : source.blocks) {
     const auto id = target(block.id);
     if (id == zc::none || block.id.ordinal() != blocks.size() + 1) {
       return InvalidMir{zc::str("MIR function has a non-dense block ID")};
     }
     auto current = ZC_ASSERT_NONNULL(id);
-    if (blocks.empty()) declareDropFlags();
     freshMutableBorrow = zc::none;
     uint32_t statementIndex = 0;
     for (const auto& item : block.statements) {
-      if (!lowerClosureDrops(block.id, statementIndex, current)) {
-        return UnsupportedFeature{zc::str("closure scope cleanup has no native representation")};
-      }
-      ++statementIndex;
-      if (!statement(item)) {
+      if (!lowerStatement(item, block.id, statementIndex++, current)) {
         return UnsupportedFeature{
             zc::str("block ", block.id.ordinal(), " statement ", statementIndex, ": ", failure)};
       }
-      if (!dropFlags.empty()) {
-        if (item.kind() == mir::MirStatementKind::Assign) {
-          updateDropFlags(item.assignmentValue().destination, true);
-        } else if (item.kind() == mir::MirStatementKind::Deinitialize) {
-          updateDropFlags(item.deinitializeValue().destination, false);
-        } else if (item.kind() == mir::MirStatementKind::StorageDead) {
-          const auto local = item.storageLocal();
-          const auto type = source.locals[local.ordinal() - 1].type;
-          updateDropFlags(mir::MirPlace(local, type, {}, type), false);
-        }
-      }
     }
     note("terminator has an unresolved continuation");
-    auto ending = terminator(block.terminator);
-    if (ending == zc::none) {
+    if (!lowerTerminator(block, current)) {
       return UnsupportedFeature{zc::str("block ", block.id.ordinal(), ": ", failure)};
     }
-    if (block.terminator.kind() == mir::MirTerminatorKind::Return &&
-        !lowerClosureDrops(block.id, zc::none, current)) {
-      return UnsupportedFeature{zc::str("closure return cleanup has no native representation")};
-    }
-    finishBlock(current, zc::mv(ZC_ASSERT_NONNULL(ending)));
   }
   for (auto& block : cleanupBlocks) blocks.add(zc::mv(block));
   auto function = Function(source.owner, zc::mv(symbol), returnCarrier, zc::mv(parameters),
@@ -1304,8 +1021,6 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
   if (internal) { return zc::mv(function).withLinkage(FunctionLinkage::Internal); }
   return function;
 }
-
-}  // namespace
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(ModuleLowerer& module,
                                                                   const mir::MirFunction& source,

@@ -634,6 +634,106 @@ ZC_TEST("A string module initializer lowers to a pointer producer and an i32 ent
   ZC_EXPECT(blocks[1].terminator().returnIntegerValue().bits() == 0);
 }
 
+ZC_TEST("A call overwrite tests old ownership and installs the staged result on its normal edge") {
+  tests::TestSemanticTypeContext context;
+  const auto unit = context.internPrimitive(semantic::PrimitiveKind::Unit);
+  const auto boolean = context.internPrimitive(semantic::PrimitiveKind::Bool);
+  const auto i32 = context.internPrimitive(semantic::PrimitiveKind::I32);
+  const auto definition = context.declareStruct("Parcel"_zc);
+  const auto parcel =
+      context.internType(semantic::TypeData(semantic::NominalTypeData{definition, {}}));
+  const auto receiver = context.internType(
+      semantic::TypeData(semantic::ReferenceTypeData{semantic::Mutability::Mutable, parcel}));
+
+  auto make = mirFunction(0, parcel);
+  declareLocal(make, parcel);
+  zc::Vector<mir::MirNominalAggregateElement> fields;
+  fields.add(mir::MirNominalAggregateElement{tests::testDefinition(4), integerUse(i32, 7)});
+  zc::Vector<mir::MirStatement> construction;
+  construction.add(
+      initialize(1, parcel, mir::MirRvalue::nominalAggregate(definition, parcel, zc::mv(fields))));
+  appendBlock(make,
+              mir::MirTerminator::returnValue(mir::MirOperand::move(place(1, parcel)), kMirSpan),
+              zc::mv(construction));
+  auto destroy = mirFunction(1, unit);
+  destroy.sourceDefinitionKind = identity::DefinitionKind::Destructor;
+  declareLocal(destroy, receiver, mir::MirLocalKind::Parameter);
+  appendBlock(destroy, mir::MirTerminator::returnVoid(kMirSpan));
+  auto take = mirFunction(2, unit);
+  declareLocal(take, parcel, mir::MirLocalKind::Parameter);
+  appendBlock(take, mir::MirTerminator::returnVoid(kMirSpan));
+
+  auto caller = mirFunction(3, parcel);
+  declareLocal(caller, parcel, mir::MirLocalKind::Parameter);
+  declareLocal(caller, boolean, mir::MirLocalKind::Parameter);
+  declareLocal(caller, unit);
+  const auto item = place(1, parcel);
+  zc::Vector<mir::MirSwitchIntArm> arms;
+  arms.add(mir::MirSwitchIntArm{CanonicalConstValue::boolean(true), mirBlock(2)});
+  appendBlock(caller, mir::MirTerminator::switchInt(mir::MirOperand::copy(place(2, boolean)),
+                                                    zc::mv(arms), mirBlock(3), kMirSpan));
+  zc::Vector<mir::MirOperand> arguments;
+  arguments.add(mir::MirOperand::move(item.clone()));
+  appendBlock(caller,
+              mir::MirTerminator::call(mir::MirCallableIdentity::source(take.owner),
+                                       zc::mv(arguments), mir::MirCallEffect::noActivation(),
+                                       place(3, unit), mirBlock(3), zc::none, kMirSpan));
+  appendBlock(caller, mir::MirTerminator::call(mir::MirCallableIdentity::source(make.owner), {},
+                                               mir::MirCallEffect::noActivation(), item.clone(),
+                                               mirBlock(4), zc::none, kMirSpan));
+  appendBlock(caller,
+              mir::MirTerminator::returnValue(mir::MirOperand::move(item.clone()), kMirSpan));
+
+  NativeDropAction drops[] = {{NativeDropKind::Overwrite, caller.owner, mirBlock(3), zc::none, item,
+                               NativeDeclaredDrop{destroy.owner}, true},
+                              {NativeDropKind::Logical, take.owner, mirBlock(1), zc::none, item,
+                               NativeDeclaredDrop{destroy.owner}, false}};
+  const mir::MirFunction bodies[] = {zc::mv(make), zc::mv(destroy), zc::mv(take), zc::mv(caller)};
+  const auto lower = [&] {
+    return MirToLirLowering::lowerModule(bodies, context.semanticTypes(), zc::none, {},
+                                         LoweringMetadata{{}, zc::none, zc::none, {}, drops});
+  };
+  auto lowered = lower();
+  ZC_REQUIRE(lowered.is<Module>());
+  const auto& module = lowered.get<Module>();
+  ZC_REQUIRE(LirStructuralVerifier::verify(module) == zc::none);
+  const auto blocks = module.functions()[3].blocks();
+  ZC_REQUIRE(blocks.size() == 7);
+  const auto& produce = blocks[2].terminator();
+  ZC_REQUIRE(produce.kind() == TerminatorKind::Call);
+  ZC_EXPECT(produce.calleeIndex() == 0);
+  ZC_EXPECT(produce.callDestinationOrdinal() != 1);
+  const auto& guard = blocks[produce.callNormalTarget().ordinal() - 1].terminator();
+  ZC_REQUIRE(guard.kind() == TerminatorKind::CondBranch);
+  const auto flag = guard.conditionOrdinal();
+  const auto& cleanup = blocks[guard.condTrueTarget().ordinal() - 1].terminator();
+  ZC_REQUIRE(cleanup.kind() == TerminatorKind::Call);
+  ZC_EXPECT(cleanup.calleeIndex() == 1);
+  ZC_EXPECT(cleanup.callNormalTarget() == guard.condFalseTarget());
+  const auto& commit = blocks[guard.condFalseTarget().ordinal() - 1];
+  ZC_REQUIRE(commit.statements().size() == 2);
+  ZC_EXPECT(commit.statements()[0].kind() == StatementKind::Assign);
+  ZC_EXPECT(commit.statements()[0].destinationOrdinal() == 1);
+  ZC_EXPECT(commit.statements()[0].sourceOrdinal() == produce.callDestinationOrdinal());
+  ZC_REQUIRE(commit.terminator().kind() == TerminatorKind::Goto);
+  ZC_EXPECT(commit.terminator().gotoTarget() == blocks[3].id());
+  const auto expectFlag = [&](const BasicBlock& block, uint64_t bit) {
+    const auto statements = block.statements();
+    ZC_REQUIRE(statements.size() != 0);
+    const auto& write = statements[statements.size() - 1];
+    ZC_REQUIRE(write.kind() == StatementKind::Assign && write.destinationOrdinal() == flag);
+    ZC_REQUIRE(write.value().isConstant());
+    ZC_EXPECT(write.value().constantValue().bits() == bit);
+  };
+  expectFlag(blocks[0], 1);
+  expectFlag(blocks[1], 0);
+  expectFlag(commit, 1);
+  expectFlag(blocks[3], 0);
+
+  drops[0].beforeStatement = uint32_t{0};
+  ZC_EXPECT(lower().is<InvalidMir>());
+}
+
 ZC_TEST("Direct calls lower typed arguments, a void call, and a stored return value") {
   tests::TestSemanticTypeContext context;
   const auto i64 = context.internPrimitive(semantic::PrimitiveKind::I64);

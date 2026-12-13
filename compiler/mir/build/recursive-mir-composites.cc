@@ -53,9 +53,9 @@ bool FunctionBuilder::tupleProjection(const hir::HirTupleProjectionExpression& v
                                       MirPlace destination, MirInitializationKind initialization,
                                       CompactSpan source) {
   // Moving a component must leave sibling carriers available.
-  const auto linear = proofs.hasLinearComponent(value.tupleType);
-  if (linear == zc::none) return false;
-  if (guardAliases.size() != 0 || ZC_ASSERT_NONNULL(linear)) {
+  const auto needsDrop = proofs.hasDropComponent(value.tupleType);
+  if (needsDrop == zc::none) return false;
+  if (guardAliases.size() != 0 || ZC_ASSERT_NONNULL(needsDrop)) {
     ZC_IF_SOME(projected, place(value.node)) {
       auto field = read(zc::mv(projected));
       if (field == zc::none) return false;

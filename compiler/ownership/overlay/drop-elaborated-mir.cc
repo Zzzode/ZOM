@@ -14,9 +14,12 @@
 
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
 
+#include "compiler/basic/sort.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
 #include "compiler/mir/built-mir.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/facts/flow-subset.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership {
 namespace {
@@ -153,44 +156,8 @@ const mir::MirFunction* findFunction(zc::ArrayPtr<const mir::MirFunction> functi
   return nullptr;
 }
 
-bool sameProjection(const mir::MirProjection& left, const mir::MirProjection& right) {
-  if (left.kind() != right.kind() || left.inputType() != right.inputType() ||
-      left.resultType() != right.resultType()) {
-    return false;
-  }
-  switch (left.kind()) {
-    case mir::MirProjectionKind::Field:
-      return left.fieldValue().field == right.fieldValue().field;
-    case mir::MirProjectionKind::Index:
-      return left.indexValue().index == right.indexValue().index;
-    case mir::MirProjectionKind::Dereference:
-      return true;
-    case mir::MirProjectionKind::Downcast:
-      return left.downcastValue().variant == right.downcastValue().variant;
-    case mir::MirProjectionKind::PositionalField:
-      return left.positionalFieldValue() == right.positionalFieldValue();
-    case mir::MirProjectionKind::Subslice:
-      return left.subsliceValue().first == right.subsliceValue().first &&
-             left.subsliceValue().pastLast == right.subsliceValue().pastLast;
-  }
-  return false;
-}
-
-bool samePlace(const mir::MirPlace& left, const mir::MirPlace& right) {
-  if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
-    return false;
-  }
-  for (size_t index = 0; index < left.projections().size(); ++index) {
-    if (!sameProjection(left.projections()[index], right.projections()[index])) return false;
-  }
-  return true;
-}
-
-bool sameMovePath(const facts::MovePathKey& left, const facts::MovePathKey& right) {
-  return left.owner == right.owner && samePlace(left.place, right.place);
-}
+using detail::equalMovePath;
+using facts::detail::isPathWithin;
 
 /// \brief Finds the linear obligation whose key matches the given subject.
 zc::Maybe<uint32_t> findLinearObligation(
@@ -198,7 +165,7 @@ zc::Maybe<uint32_t> findLinearObligation(
     const facts::DropResourceSubject& subject) {
   for (uint32_t index = 0; index < obligations.size(); ++index) {
     if (obligations[index].key.introduction == subject.introduction &&
-        sameMovePath(obligations[index].key.place, subject.origin)) {
+        equalMovePath(obligations[index].key.place, subject.origin)) {
       return index;
     }
   }
@@ -218,22 +185,6 @@ DropDischargeKind dischargeKind(facts::LinearConsumptionKind kind) {
   ZC_UNREACHABLE
 }
 
-/// \brief Collects the block ids of every normal-return exit of a function.
-///
-/// A normal-return exit is a block whose terminator is Return. Unreachable is a
-/// divergent exit that owns no drop discharge, and Call/Goto/SwitchInt/
-/// TaskSpawn/TaskJoin are internal edges. Unwind exits do not occur: the
-/// admitted flow subset rejects any Call with an unwind target, so the
-/// multi-block walk only ever observes normal edges. The returned order
-/// follows the function's block order.
-zc::Vector<mir::MirBlockId> normalReturnExitBlocks(const mir::MirFunction& function) {
-  zc::Vector<mir::MirBlockId> exits;
-  for (const auto& block : function.blocks) {
-    if (block.terminator.kind() == mir::MirTerminatorKind::Return) exits.add(block.id);
-  }
-  return exits;
-}
-
 /// \brief Finds the initialization inventory for one function owner.
 const facts::InitializationFunction* findInitialization(
     zc::ArrayPtr<const facts::InitializationFunction> initialization, identity::DefId owner) {
@@ -243,71 +194,251 @@ const facts::InitializationFunction* findInitialization(
   return nullptr;
 }
 
-/// \brief Returns true when the move path is initialized at the given normal
-/// return exit in the verified initialization facts.
-///
-/// A logical resource is dropped at a normal-return exit only where its subject
-/// is live-and-initialized. The initialization builder records one
-/// `MirPoint::exit(block, Return)` fact per return block; the subject is
-/// discharged at that exit when the fact's state is initialized.
-facts::InitializationState stateAt(const facts::InitializationFunction& initialization,
-                                   const facts::MovePathKey& place, const MirPoint& point) {
-  for (const auto& fact : initialization.facts) {
-    if (fact.point == point && sameMovePath(fact.key, place)) return fact.state;
+// A component may be initialized by several assignments or call edges. The
+// reaching initialization lattice decides whether its slot needs cleanup.
+// Keep the declaration order from the enclosing aggregate across field writes.
+void addCarrier(zc::Vector<DropDischargeComponent>& carriers, const facts::MovePathKey& path,
+                const facts::ResourceFact& fact) {
+  for (const auto& existing : carriers) {
+    if (equalMovePath(existing.place, path)) return;
   }
-  return facts::InitializationState::dead();
+  carriers.add(DropDischargeComponent{{path.owner, path.place.clone()},
+                                      fact.subject.clone(),
+                                      path.place.resultType(),
+                                      fact.dropAction,
+                                      fact.declarationOrdinal});
 }
 
-bool endsScopedStorage(const mir::MirBasicBlock& block, uint32_t ordinal, mir::MirLocalId local) {
-  const auto& current = block.statements[ordinal];
-  if (current.kind() == mir::MirStatementKind::Deinitialize &&
-      current.deinitializeValue().destination.local() == local &&
-      current.deinitializeValue().destination.projections().size() == 0 &&
-      ordinal + 1 < block.statements.size()) {
-    const auto& next = block.statements[ordinal + 1];
-    return next.kind() == mir::MirStatementKind::StorageDead && next.storageLocal() == local;
+zc::Maybe<const mir::MirPlace&> callDestination(const mir::MirTerminator& end) {
+  switch (end.kind()) {
+    case mir::MirTerminatorKind::Call:
+      return end.callValue().destination;
+    case mir::MirTerminatorKind::IndirectCall:
+      return end.indirectCallValue().destination;
+    case mir::MirTerminatorKind::CodePointerCall:
+      return end.codePointerCallValue().destination;
+    case mir::MirTerminatorKind::TaskSpawn:
+      return end.taskSpawnValue().destination;
+    case mir::MirTerminatorKind::TaskJoin:
+      return end.taskJoinValue().destination;
+    case mir::MirTerminatorKind::Return:
+    case mir::MirTerminatorKind::Unreachable:
+    case mir::MirTerminatorKind::Goto:
+    case mir::MirTerminatorKind::SwitchInt:
+      return zc::none;
   }
-  return current.kind() == mir::MirStatementKind::StorageDead && current.storageLocal() == local;
+  ZC_UNREACHABLE
 }
 
-/// \brief Schedules component cleanup at lexical death or a frame exit.
-void appendScopedDischarges(const facts::DropPlan& plan, const facts::ResourceFact& resource,
-                            const mir::MirFunction& function,
-                            const facts::InitializationFunction& initialization,
-                            zc::ArrayPtr<const mir::MirBlockId> exits,
-                            zc::Vector<DropDischargeRecord>& discharges) {
-  const auto& place = plan.subject.origin;
-  const auto append = [&](MirPoint point) {
-    const auto state = stateAt(initialization, place, point);
-    if (!state.mayBeInitialized) return;
-    const MirEventKey event{MirLocation{function.owner, point}, 0};
-    for (const auto& discharge : discharges) {
-      if (discharge.event == event && sameMovePath(discharge.place, place)) return;
+// BeforeStatement and BeforeTerminator precede operand evaluation. A move on
+// the RHS transfers the old generation before the destination is replaced.
+bool survivesOperands(const mir::MirPlace& place, const mir::MirRvalue& value) {
+  return aggregate_detail::visitRvalueOperands(value, [&](const auto& operand, uint32_t) {
+    return operand.kind() != mir::MirOperandKind::Move ||
+           (!isPathWithin(operand.place(), place) && !isPathWithin(place, operand.place()));
+  });
+}
+
+bool survivesOperands(const mir::MirPlace& place, const mir::MirTerminator& end) {
+  if (end.kind() == mir::MirTerminatorKind::Call &&
+      end.callValue().effect.consumedClosureEnvironment() == place.local())
+    return false;
+  return aggregate_detail::visitTerminatorOperands(end, [&](const auto& operand, uint32_t) {
+    return operand.kind() != mir::MirOperandKind::Move ||
+           (!isPathWithin(operand.place(), place) && !isPathWithin(place, operand.place()));
+  });
+}
+
+// Independent field assignments have local component ordinal zero, and a
+// transferred fact retains its source ordinal. Order the destination paths by
+// their first differing selector, using the declaring field's source position.
+bool dropsFirst(const DropDischargeComponent& left, const DropDischargeComponent& right,
+                zc::Maybe<const checker::CheckerIdentityAuthority&> identities) {
+  const auto& a = left.place.place;
+  const auto& b = right.place.place;
+  if (a.local() != b.local()) return a.local().ordinal() > b.local().ordinal();
+  const auto x = a.projections();
+  const auto y = b.projections();
+  for (size_t i = 0; i < zc::min(x.size(), y.size()); ++i) {
+    if (detail::equalProjection(x[i], y[i])) continue;
+    if (x[i].kind() != y[i].kind()) return x[i].kind() < y[i].kind();
+    if (x[i].kind() == mir::MirProjectionKind::PositionalField) {
+      const auto& first = x[i].positionalFieldValue();
+      const auto& second = y[i].positionalFieldValue();
+      if (first.variant == second.variant) return first.index > second.index;
     }
-    zc::Vector<DropDischargeComponent> components;
-    components.add(DropDischargeComponent{facts::MovePathKey{place.owner, place.place.clone()},
-                                          resource.subject.clone(), plan.subject.originType,
-                                          plan.components[0].action, resource.declarationOrdinal});
-    const auto mode =
-        state.mustBeInitialized ? facts::DropPlanMode::Closed : facts::DropPlanMode::Open;
-    discharges.add(DropDischargeRecord{event, facts::MovePathKey{place.owner, place.place.clone()},
-                                       DropDischargeKind::LogicalDrop, mode, zc::mv(components),
-                                       zc::none, true});
-  };
-  for (const auto& block : function.blocks) {
-    for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
-      if (endsScopedStorage(block, ordinal, place.place.local())) {
-        append(MirPoint::beforeStatement(block.id, ordinal));
+    ZC_IF_SOME(authority, identities) {
+      const auto declaration = [&](const auto& projection) {
+        auto field = identity::DefId{};
+        if (projection.kind() == mir::MirProjectionKind::Field)
+          field = projection.fieldValue().field;
+        if (projection.kind() == mir::MirProjectionKind::PositionalField)
+          field = projection.positionalFieldValue().variant;
+        return authority.definitionDeclaration(field);
+      };
+      ZC_IF_SOME(first, declaration(x[i])) {
+        ZC_IF_SOME(second, declaration(y[i])) {
+          return first.source.byteStart() > second.source.byteStart();
+        }
       }
     }
+    return left.declarationOrdinal > right.declarationOrdinal;
   }
-  for (const auto exit : exits) { append(MirPoint::exit(exit, MirExitKind::Return)); }
+  // A maximal destructor must run before any conditional fallback for a field.
+  if (x.size() != y.size()) return x.size() < y.size();
+  return left.declarationOrdinal > right.declarationOrdinal;
 }
 
-zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
+bool appendLogicalDischarges(const mir::MirFunction& function,
+                             const facts::InitializationFunction& initialization,
+                             zc::Vector<DropDischargeComponent>& carriers,
+                             zc::Vector<DropDischargeRecord>& discharges,
+                             zc::Maybe<const checker::CheckerIdentityAuthority&> identities) {
+  basic::stableSort(carriers.asPtr(), [&](const auto& left, const auto& right) {
+    return dropsFirst(left, right, identities);
+  });
+
+  // Index the verified table once. A loop with many live slots otherwise
+  // rescans every block's facts for each individual cleanup component.
+  zc::HashMap<MirPoint, zc::Vector<size_t>> byPoint;
+  for (size_t i = 0; i < initialization.facts.size(); ++i) {
+    const auto& point = initialization.facts[i].point;
+    if (point.kind() == MirPointKind::BeforeStatement ||
+        point.kind() == MirPointKind::BeforeTerminator || point.kind() == MirPointKind::Exit)
+      byPoint.findOrCreate(point, [&] { return decltype(byPoint)::Entry{point, {}}; }).add(i);
+  }
+
+  const auto emit = [&](MirPoint point, DropDischargeKind kind, auto applies) {
+    const auto atPoint = byPoint.find(point);
+    const size_t start = discharges.size();
+    for (const auto& carrier : carriers) {
+      const auto& path = carrier.place;
+      if (!applies(path.place)) continue;
+      // A live maximal destructor owns all its fields. A conditional parent
+      // clears the child flags only on paths where it actually runs.
+      bool covered = false;
+      bool conditional = false;
+      for (size_t i = start; i < discharges.size(); ++i) {
+        const auto& parent = discharges[i];
+        if (!parent.nativeDrop || !isPathWithin(parent.place.place, path.place)) continue;
+        if (parent.mode == facts::DropPlanMode::Closed)
+          covered = true;
+        else
+          conditional = true;
+      }
+      if (covered) continue;
+      zc::Maybe<facts::InitializationState> state;
+      if (atPoint == zc::none) return false;
+      for (const auto index : ZC_ASSERT_NONNULL(atPoint)) {
+        const auto& fact = initialization.facts[index];
+        if (equalMovePath(fact.key, path)) {
+          state = fact.state;
+          break;
+        }
+      }
+      if (state == zc::none) return false;
+      const auto live = ZC_ASSERT_NONNULL(state);
+      if (!live.mayBeInitialized) continue;
+      const auto mode = live.mustBeInitialized && !conditional ? facts::DropPlanMode::Closed
+                                                               : facts::DropPlanMode::Open;
+      zc::Vector<DropDischargeComponent> steps;
+      steps.add(DropDischargeComponent{{path.owner, path.place.clone()},
+                                       carrier.subject.clone(),
+                                       carrier.valueType,
+                                       carrier.action,
+                                       carrier.declarationOrdinal});
+      discharges.add(DropDischargeRecord{{{function.owner, point}, 0},
+                                         {path.owner, path.place.clone()},
+                                         kind,
+                                         mode,
+                                         zc::mv(steps),
+                                         zc::none,
+                                         carrier.action != zc::none});
+    }
+    return true;
+  };
+
+  for (const auto& block : function.blocks) {
+    for (uint32_t index = 0; index < block.statements.size(); ++index) {
+      const auto& statement = block.statements[index];
+      const auto point = MirPoint::beforeStatement(block.id, index);
+      if (statement.kind() == mir::MirStatementKind::StorageDead) {
+        if (!emit(point, DropDischargeKind::LogicalDrop,
+                  [&](const auto& place) { return statement.storageLocal() == place.local(); }))
+          return false;
+      } else if (statement.kind() == mir::MirStatementKind::Deinitialize) {
+        if (!emit(point, DropDischargeKind::LogicalDrop, [&](const auto& place) {
+              return isPathWithin(statement.deinitializeValue().destination, place);
+            }))
+          return false;
+      } else if (statement.kind() == mir::MirStatementKind::Assign) {
+        const auto& assign = statement.assignmentValue();
+        if (!emit(point, DropDischargeKind::OverwriteDrop, [&](const auto& place) {
+              return isPathWithin(assign.destination, place) &&
+                     survivesOperands(place, assign.value);
+            }))
+          return false;
+      }
+    }
+    const auto& end = block.terminator;
+    if (end.kind() == mir::MirTerminatorKind::Return) {
+      // Return exit facts already reflect the result operand's move.
+      if (!emit(MirPoint::exit(block.id, MirExitKind::Return), DropDischargeKind::LogicalDrop,
+                [](const auto&) { return true; }))
+        return false;
+    }
+    ZC_IF_SOME(destination, callDestination(end)) {
+      if (!emit(MirPoint::beforeTerminator(block.id), DropDischargeKind::OverwriteDrop,
+                [&](const auto& place) {
+                  return isPathWithin(destination, place) && survivesOperands(place, end);
+                }))
+        return false;
+    }
+  }
+  return true;
+}
+
+bool elaborateLinear(const facts::ResourceFunction& resourceFunction,
+                     const facts::LinearObligationFact& obligation, const facts::DropPlan& plan,
+                     zc::Vector<DropDischargeRecord>& discharges) {
+  if (obligation.consumptions.empty()) {
+    // A verified introduction can reach only divergent paths. No
+    // discharge is due there. Require a real root in the verified graph.
+    bool rooted = false;
+    for (const auto& carrier : resourceFunction.linearCarriers) {
+      rooted |= carrier.incoming.empty() && carrier.key.creation == obligation.key.introduction &&
+                equalMovePath(carrier.key.place, obligation.key.place);
+    }
+    if (!rooted) return false;
+  }
+  for (const auto& consumption : obligation.consumptions) {
+    const auto& step = plan.components[0];
+    const auto& fact = resourceFunction.facts[step.factOrdinal];
+    zc::Vector<DropDischargeComponent> components;
+    components.add(
+        DropDischargeComponent{{consumption.place.owner, consumption.place.place.clone()},
+                               fact.subject.clone(),
+                               consumption.place.place.resultType(),
+                               step.action,
+                               fact.declarationOrdinal});
+    const auto kind = dischargeKind(consumption.kind);
+    discharges.add(
+        DropDischargeRecord{consumption.event,
+                            {consumption.place.owner, consumption.place.place.clone()},
+                            kind,
+                            plan.mode,
+                            zc::mv(components),
+                            consumption.clone(),
+                            kind == DropDischargeKind::LogicalDrop && step.action != zc::none});
+  }
+  return true;
+}
+
+zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateResources(
     zc::ArrayPtr<const facts::ResourceFunction> resources,
     zc::ArrayPtr<const mir::MirFunction> mirFunctions,
-    zc::ArrayPtr<const facts::InitializationFunction> initialization) {
+    zc::ArrayPtr<const facts::InitializationFunction> initialization,
+    zc::Maybe<const checker::CheckerIdentityAuthority&> identities) {
   zc::Vector<DropDischargeRecord> discharges;
   for (const auto& resourceFunction : resources) {
     const auto* mirFunction = findFunction(mirFunctions, resourceFunction.owner);
@@ -316,7 +447,7 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
     // and SwitchInt edges ending in Return or Unreachable, no unwind edges).
     if (!facts::isAdmittedFlowSubset(*mirFunction)) return zc::none;
     const auto* initFunction = findInitialization(initialization, resourceFunction.owner);
-    const auto exits = normalReturnExitBlocks(*mirFunction);
+    zc::Vector<DropDischargeComponent> carriers;
     const auto& facts = resourceFunction.facts;
     const auto& plans = resourceFunction.dropPlans;
     const auto& obligations = resourceFunction.linearObligations;
@@ -335,16 +466,7 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
 
     for (const auto& plan : plans) {
       if (plan.components.size() == 0) return zc::none;
-      if (plan.mode == facts::DropPlanMode::Open) {
-        const auto ordinal = plan.components[0].factOrdinal;
-        if (initFunction == nullptr || plan.components.size() != 1 || ordinal >= facts.size()) {
-          return zc::none;
-        }
-        discharged[ordinal] = true;
-        appendScopedDischarges(plan, facts[ordinal], *mirFunction, *initFunction, exits.asPtr(),
-                               discharges);
-        continue;
-      }
+      if (plan.mode == facts::DropPlanMode::Open && plan.components.size() != 1) return zc::none;
       for (size_t index = 0; index < plan.components.size(); ++index) {
         const auto factOrdinal = plan.components[index].factOrdinal;
         if (factOrdinal >= facts.size()) return zc::none;
@@ -360,68 +482,37 @@ zc::Maybe<zc::Vector<DropDischargeRecord>> elaborateLinear(
         }
       }
 
-      // Build the ordered component prototype once; it is cloned per emitted
-      // discharge because a linear value consumed on more than one branch fans
-      // out to one record per consumption.
-      auto buildComponents = [&]() {
-        zc::Vector<DropDischargeComponent> components;
-        for (const auto& component : plan.components) {
-          const auto& fact = facts[component.factOrdinal];
-          components.add(DropDischargeComponent{
-              facts::MovePathKey{fact.subject.origin.owner, fact.subject.origin.place.clone()},
-              fact.subject.clone(), fact.subject.originType, component.action,
-              fact.declarationOrdinal});
-        }
-        return components;
-      };
-
       ZC_IF_SOME(obligationIndex, findLinearObligation(obligations, plan.subject)) {
-        if (consumedObligations[obligationIndex]) return zc::none;
+        if (consumedObligations[obligationIndex] || plan.mode != facts::DropPlanMode::Closed ||
+            plan.components.size() != 1)
+          return zc::none;
         consumedObligations[obligationIndex] = true;
-        const auto& obligation = obligations[obligationIndex];
-        if (obligation.consumptions.empty()) {
-          // A verified introduction can reach only divergent paths. No
-          // discharge is due there. Require a real root in the verified graph.
-          bool rooted = false;
-          for (const auto& carrier : resourceFunction.linearCarriers) {
-            rooted |= carrier.incoming.empty() &&
-                      carrier.key.creation == obligation.key.introduction &&
-                      sameMovePath(carrier.key.place, obligation.key.place);
-          }
-          if (!rooted) return zc::none;
-        }
-        for (const auto& consumption : obligation.consumptions) {
-          auto components = buildComponents();
-          if (components.size() != 1) return zc::none;
-          components[0].place = {consumption.place.owner, consumption.place.place.clone()};
-          components[0].valueType = consumption.place.place.resultType();
-          discharges.add(DropDischargeRecord{
-              consumption.event,
-              facts::MovePathKey{consumption.place.owner, consumption.place.place.clone()},
-              dischargeKind(consumption.kind), plan.mode, zc::mv(components), consumption.clone()});
-        }
+        if (!elaborateLinear(resourceFunction, obligations[obligationIndex], plan, discharges))
+          return zc::none;
       } else {
-        // A purely Logical resource (no linear obligation) is dropped with
-        // LogicalDrop at each normal-return exit where the subject is
-        // live-and-initialized in the verified initialization facts. A subject
-        // that is moved out before every normal-return exit (its ownership
-        // transferred into the return value or a callee) is initialized at no
-        // exit and correctly emits zero drops: the drop obligation left with the
-        // move, so there is nothing to discharge here. The plan's fact is still
-        // marked discharged above, so the completeness check below holds.
-        const auto subjectPlace =
-            facts::MovePathKey{plan.subject.origin.owner, plan.subject.origin.place.clone()};
-        for (const auto exitBlock : exits) {
-          const auto point = MirPoint::exit(exitBlock, MirExitKind::Return);
-          if (initFunction != nullptr && stateAt(*initFunction, subjectPlace, point) !=
-                                             facts::InitializationState::initialized()) {
-            continue;
+        for (const auto& step : plan.components) {
+          const auto& fact = facts[step.factOrdinal];
+          if (fact.requirement != facts::DropRequirement::Logical) return zc::none;
+          const auto& path =
+              plan.components.size() == 1 ? plan.subject.origin : fact.subject.origin;
+          const size_t first = carriers.size();
+          addCarrier(carriers, path, fact);
+          // Closed plans preserve the introduction subject. Grow a worklist
+          // from each new action-free carrier to its move destinations.
+          if (step.action != zc::none) continue;
+          for (size_t i = first; i < carriers.size(); ++i) {
+            for (const auto& transfer : resourceFunction.transfers) {
+              if (equalMovePath(carriers[i].place, transfer.from))
+                addCarrier(carriers, transfer.to, fact);
+            }
           }
-          MirEventKey event{MirLocation{resourceFunction.owner, point}, 0};
-          discharges.add(DropDischargeRecord{
-              event, facts::MovePathKey{subjectPlace.owner, subjectPlace.place.clone()},
-              DropDischargeKind::LogicalDrop, plan.mode, buildComponents(), zc::none});
         }
+      }
+    }
+    if (!carriers.empty()) {
+      if (initFunction == nullptr ||
+          !appendLogicalDischarges(*mirFunction, *initFunction, carriers, discharges, identities)) {
+        return zc::none;
       }
     }
 
@@ -449,15 +540,15 @@ bool cleanupConsumed(const DropElaboratedMir& elaborated) {
         size_t matches = 0;
         for (const auto& discharge : discharges) {
           if (discharge.event != consumption.event || discharge.components.size() != 1 ||
-              !sameMovePath(discharge.place, consumption.place))
+              !equalMovePath(discharge.place, consumption.place))
             continue;
           const auto& subject = discharge.components[0].subject;
           if (subject.introduction != obligation.key.introduction ||
-              !sameMovePath(subject.origin, obligation.key.place))
+              !equalMovePath(subject.origin, obligation.key.place))
             continue;
           ZC_IF_SOME(link, discharge.linearConsume) {
             if (link.event == consumption.event && link.kind == consumption.kind &&
-                sameMovePath(link.place, consumption.place))
+                equalMovePath(link.place, consumption.place))
               ++matches;
           }
         }
@@ -514,9 +605,9 @@ ir::IrOperationResult<DropElaboratedMir> DropElaborator::elaborateDrops(
     return reject<DropElaboratedMir>(builtMir, identities, ir::IrFailureKind::InputRevisionMismatch,
                                      0);
   }
-  auto discharges = DropElaborator::computeDischarges(checked.facts().resources().functions(),
-                                                      builtMir.functions(),
-                                                      checked.facts().initialization().functions());
+  auto discharges = DropElaborator::computeDischarges(
+      checked.facts().resources().functions(), builtMir.functions(),
+      checked.facts().initialization().functions(), identities);
   if (discharges == zc::none) {
     return reject<DropElaboratedMir>(builtMir, identities, ir::IrFailureKind::InvalidCleanup, 1);
   }
@@ -530,8 +621,9 @@ ir::IrOperationResult<DropElaboratedMir> DropElaborator::elaborateDrops(
 zc::Maybe<zc::Vector<DropDischargeRecord>> DropElaborator::computeDischarges(
     zc::ArrayPtr<const facts::ResourceFunction> resources,
     zc::ArrayPtr<const mir::MirFunction> mirFunctions,
-    zc::ArrayPtr<const facts::InitializationFunction> initialization) {
-  return elaborateLinear(resources, mirFunctions, initialization);
+    zc::ArrayPtr<const facts::InitializationFunction> initialization,
+    zc::Maybe<const checker::CheckerIdentityAuthority&> identities) {
+  return elaborateResources(resources, mirFunctions, initialization, identities);
 }
 
 bool DropElaborator::recheckLineage(

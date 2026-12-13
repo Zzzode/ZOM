@@ -1,0 +1,190 @@
+import core::marker::{Copy};
+
+struct Trace { digits: *mut i32, count: *mut i32 }
+
+struct Parcel {
+  trace: Trace,
+  digit: i32,
+
+  deinit() {
+    unsafe {
+      let trace = this.trace;
+      let digits = trace.digits;
+      let count = trace.count;
+      *digits = *digits * 10 + this.digit;
+      *count = *count + 1;
+    };
+  }
+}
+impl !Copy for Parcel;
+
+struct Pair { mut first: Parcel, mut second: Parcel }
+
+fn mark(trace: Trace, digit: i32) {
+  unsafe {
+    let digits = trace.digits;
+    *digits = *digits * 10 + digit;
+  };
+}
+
+fn make(trace: Trace, digit: i32) -> Parcel {
+  return Parcel { trace: trace, digit: digit };
+}
+
+fn incoming(trace: Trace) -> Parcel {
+  mark(trace, 8);
+  return make(trace, 2);
+}
+
+fn take(value: Parcel) {}
+
+fn transform(value: Parcel) -> Parcel {
+  mark(value.trace, 7);
+  return value;
+}
+
+fn conditionalMove(trace: Trace, moved: bool) {
+  let local = make(trace, 1);
+  if (moved) { take(local); } else { mark(trace, 6); }
+  mark(trace, 9);
+}
+
+fn conditionalInit(trace: Trace, initialized: bool) {
+  mut local: Parcel;
+  if (initialized) { local = make(trace, 1); }
+  mark(trace, 9);
+}
+
+fn conditionalOverwrite(trace: Trace, moved: bool) {
+  mut local = make(trace, 1);
+  if (moved) { take(local); }
+  local = incoming(trace);
+  mark(trace, 9);
+}
+
+fn parameter(value: Parcel, moved: bool) {
+  let trace = value.trace;
+  if (moved) { take(value); }
+  mark(trace, 9);
+}
+
+fn early(trace: Trace, stop: bool) {
+  let first = make(trace, 1);
+  while (true) {
+    let second = make(trace, 2);
+    if (stop) {
+      let third = make(trace, 3);
+      return;
+    }
+    break;
+  }
+  mark(trace, 9);
+}
+
+fn localCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 1 => {
+      let first = make(trace, 1);
+      let second = make(trace, 2);
+      {
+        let third = make(trace, 3);
+        let fourth = make(trace, 4);
+      }
+      mark(trace, 9);
+    }
+    when 2 => conditionalMove(trace, false);
+    when 3 => conditionalMove(trace, true);
+    when 4 => conditionalInit(trace, false);
+    when 5 => conditionalInit(trace, true);
+    default => {}
+  }
+}
+
+fn overwriteCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 6 => {
+      mut local = make(trace, 1);
+      local = incoming(trace);
+      mark(trace, 9);
+    }
+    when 7 => {
+      mut local = make(trace, 1);
+      local = transform(local);
+      mark(trace, 9);
+    }
+    when 8 => conditionalOverwrite(trace, false);
+    when 9 => conditionalOverwrite(trace, true);
+    when 10 => {
+      mut pair = Pair { first: make(trace, 1), second: make(trace, 3) };
+      pair.first = incoming(trace);
+      mark(trace, 9);
+    }
+    default => {}
+  }
+}
+
+fn loopCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 11 => {
+      mut index: i32 = 0;
+      while (index < 4) {
+        index += 1;
+        let item = make(trace, index);
+        if (index == 2) { continue; }
+        if (index == 3) { break; }
+        mark(trace, 9);
+      }
+      mark(trace, 8);
+    }
+    when 12 => {
+      for (let index: i32 = 1; index < 4; index = index + 1) {
+        let item = make(trace, index);
+        if (index == 2) { continue; }
+        mark(trace, 9);
+      }
+    }
+    when 13 => {
+      mut carried = make(trace, 1);
+      for (let index: i32 = 2; index <= 4; index = index + 1) {
+        if (index == 3) { take(carried); }
+        mark(trace, 5);
+        carried = make(trace, index);
+      }
+      mark(trace, 6);
+    }
+    when 14 => early(trace, true);
+    when 15 => early(trace, false);
+    default => {}
+  }
+}
+
+fn parameterCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 16 => {
+      take(make(trace, 1));
+      mark(trace, 9);
+    }
+    when 17 => {
+      parameter(make(trace, 1), false);
+      mark(trace, 8);
+    }
+    when 18 => {
+      parameter(make(trace, 1), true);
+      mark(trace, 8);
+    }
+    when 19 => {
+      let returned = transform(make(trace, 1));
+      mark(trace, 9);
+    }
+    default => {}
+  }
+}
+
+fn entry(digits: *mut i32, count: *mut i32, choice: i32) -> i32 {
+  let trace = Trace { digits: digits, count: count };
+  if (choice <= 5) { localCases(trace, choice); return choice; }
+  if (choice <= 10) { overwriteCases(trace, choice); return choice; }
+  if (choice <= 15) { loopCases(trace, choice); return choice; }
+  if (choice <= 19) { parameterCases(trace, choice); return choice; }
+  return 0;
+}

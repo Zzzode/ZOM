@@ -124,50 +124,15 @@ bool placeHasRawPointerDereference(const mir::MirPlace& place,
   return false;
 }
 
-bool operandHasRawPointerDereference(const mir::MirOperand& operand,
-                                     const type::SemanticTypeStore& semanticTypes) {
-  if (operand.kind() == mir::MirOperandKind::Constant) return false;
-  return placeHasRawPointerDereference(operand.place(), semanticTypes);
-}
-
 bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
                                     const type::SemanticTypeStore& semanticTypes) {
-  switch (rvalue.kind()) {
-    case mir::MirRvalueKind::Use:
-      return operandHasRawPointerDereference(rvalue.useValue().operand, semanticTypes);
-    case mir::MirRvalueKind::NominalAggregate:
-      for (const auto& element : rvalue.nominalAggregateValue().elements) {
-        if (operandHasRawPointerDereference(element.operand, semanticTypes)) return true;
-      }
-      return false;
-    case mir::MirRvalueKind::ArrayAggregate:
-    case mir::MirRvalueKind::TupleAggregate:
-    case mir::MirRvalueKind::ClosureEnvironment:
-      return !aggregate_detail::visitAggregateOperands(
-          rvalue, [&](const mir::MirOperand& element, uint32_t) {
-            return !operandHasRawPointerDereference(element, semanticTypes);
-          });
-    case mir::MirRvalueKind::Comparison:
-      return operandHasRawPointerDereference(rvalue.comparisonValue().left, semanticTypes) ||
-             operandHasRawPointerDereference(rvalue.comparisonValue().right, semanticTypes);
-    case mir::MirRvalueKind::Arithmetic:
-      return operandHasRawPointerDereference(rvalue.arithmeticValue().left, semanticTypes) ||
-             operandHasRawPointerDereference(rvalue.arithmeticValue().right, semanticTypes);
-    case mir::MirRvalueKind::Erase:
-      return operandHasRawPointerDereference(rvalue.eraseValue().source, semanticTypes);
-    case mir::MirRvalueKind::ErrorUnion:
-      return operandHasRawPointerDereference(rvalue.errorUnionValue().payload, semanticTypes);
-    case mir::MirRvalueKind::ExtractField:
-      return operandHasRawPointerDereference(rvalue.extractFieldValue().source, semanticTypes);
-    case mir::MirRvalueKind::Discriminant:
-      return placeHasRawPointerDereference(rvalue.discriminantValue().source, semanticTypes);
-    case mir::MirRvalueKind::FunctionAddress:
-      return false;
-    case mir::MirRvalueKind::TakeClosureEnvironment:
-      return placeHasRawPointerDereference(rvalue.takeClosureEnvironmentValue().source,
-                                           semanticTypes);
-  }
-  return false;
+  if (rvalue.kind() == mir::MirRvalueKind::Discriminant)
+    return placeHasRawPointerDereference(rvalue.discriminantValue().source, semanticTypes);
+  return !aggregate_detail::visitRvalueOperands(
+      rvalue, [&](const mir::MirOperand& operand, uint32_t) {
+        return operand.kind() == mir::MirOperandKind::Constant ||
+               !placeHasRawPointerDereference(operand.place(), semanticTypes);
+      });
 }
 
 bool statementHasRawPointerDereference(const mir::MirStatement& statement,
@@ -197,121 +162,49 @@ bool statementHasRawPointerDereference(const mir::MirStatement& statement,
   return false;
 }
 
-bool terminatorHasRawPointerDereference(const mir::MirTerminator& terminator,
-                                        const type::SemanticTypeStore& semanticTypes) {
-  switch (terminator.kind()) {
-    case mir::MirTerminatorKind::Return: {
-      bool found = false;
-      ZC_IF_SOME(value, terminator.returnValue().value) {
-        found = operandHasRawPointerDereference(value, semanticTypes);
-      }
-      return found;
-    }
-    case mir::MirTerminatorKind::Call: {
-      const auto& call = terminator.callValue();
-      if (placeHasRawPointerDereference(call.destination, semanticTypes)) return true;
-      for (const auto& argument : call.arguments) {
-        if (operandHasRawPointerDereference(argument, semanticTypes)) return true;
-      }
+// A direct move into fresh local storage before any effect has no separate
+// parameter cleanup point. Its destination plan retains the entry subject.
+bool forwardedAtEntry(const mir::MirFunction& function, const mir::MirLocalDeclaration& parameter) {
+  if (function.blocks.empty()) return false;
+  for (const auto& statement : function.blocks[0].statements) {
+    if (statement.kind() == mir::MirStatementKind::StorageLive) continue;
+    if (statement.kind() != mir::MirStatementKind::Assign) return false;
+    const auto& assignment = statement.assignmentValue();
+    if (assignment.initialization != mir::MirInitializationKind::Initialize ||
+        assignment.destination.projections().size() != 0 ||
+        assignment.destination.resultType() != parameter.type ||
+        assignment.value.kind() != mir::MirRvalueKind::Use)
       return false;
-    }
-    case mir::MirTerminatorKind::IndirectCall: {
-      const auto& call = terminator.indirectCallValue();
-      if (placeHasRawPointerDereference(call.destination, semanticTypes)) return true;
-      if (operandHasRawPointerDereference(call.receiver, semanticTypes)) return true;
-      for (const auto& argument : call.arguments) {
-        if (operandHasRawPointerDereference(argument, semanticTypes)) return true;
-      }
-      return false;
-    }
-    case mir::MirTerminatorKind::CodePointerCall: {
-      const auto& call = terminator.codePointerCallValue();
-      if (placeHasRawPointerDereference(call.destination, semanticTypes)) return true;
-      if (operandHasRawPointerDereference(call.function, semanticTypes)) return true;
-      for (const auto& argument : call.arguments) {
-        if (operandHasRawPointerDereference(argument, semanticTypes)) return true;
-      }
-      return false;
-    }
-    case mir::MirTerminatorKind::SwitchInt:
-      return operandHasRawPointerDereference(terminator.switchIntValue().discriminant,
-                                             semanticTypes);
-    case mir::MirTerminatorKind::TaskSpawn: {
-      const auto& spawn = terminator.taskSpawnValue();
-      return operandHasRawPointerDereference(spawn.argument, semanticTypes) ||
-             placeHasRawPointerDereference(spawn.destination, semanticTypes);
-    }
-    case mir::MirTerminatorKind::TaskJoin: {
-      const auto& join = terminator.taskJoinValue();
-      return operandHasRawPointerDereference(join.handle, semanticTypes) ||
-             placeHasRawPointerDereference(join.destination, semanticTypes);
-    }
-    case mir::MirTerminatorKind::Goto:
-    case mir::MirTerminatorKind::Unreachable:
-      return false;
+    const auto& source = assignment.value.useValue().operand;
+    return source.kind() == mir::MirOperandKind::Move && source.place().local() == parameter.id &&
+           source.place().projections().size() == 0;
   }
   return false;
 }
 
-/// \brief Appends the overlay Source/Commit slots, marker uses, and logical
-/// drop plan for one RFC 0060 task terminator. This mirrors the direct-call
-/// terminator projection minus receiver activation, which freestanding task
-/// calls never carry.
-bool appendTaskTerminatorOverlay(const mir::MirFunction& function, const mir::MirBasicBlock& block,
-                                 const EventOverlayInput& input,
-                                 checker::marker::MarkerProofEngine& proofs, identity::DefId copy,
-                                 identity::DefId linear, zc::Vector<MirEventSlot>& slots,
-                                 zc::Vector<MarkerUse>& markerUses,
-                                 zc::Vector<LogicalDropPlan>& logicalDropPlans,
-                                 uint32_t& terminatorOrdinal) {
-  const auto operandRoles = [](mir::MirOperandKind kind) -> zc::Vector<EventRole> {
-    zc::Vector<EventRole> roles;
-    switch (kind) {
-      case mir::MirOperandKind::Copy:
-        roles.add(EventRole::OperandRead);
-        roles.add(EventRole::OperandCopy);
-        return roles;
-      case mir::MirOperandKind::Move:
-        roles.add(EventRole::OperandRead);
-        roles.add(EventRole::OperandMove);
-        return roles;
-      case mir::MirOperandKind::Constant:
-        roles.add(EventRole::ConstantOperand);
-        return roles;
-    }
-    return roles;
-  };
-  const mir::MirOperand* operand;
-  const mir::MirPlace* destination;
-  mir::MirBlockId normalTarget;
-  if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn) {
-    const auto& spawn = block.terminator.taskSpawnValue();
-    operand = &spawn.argument;
-    destination = &spawn.destination;
-    normalTarget = spawn.normalTarget;
-  } else {
-    const auto& join = block.terminator.taskJoinValue();
-    operand = &join.handle;
-    destination = &join.destination;
-    normalTarget = join.normalTarget;
+bool appendOperand(zc::Vector<MirEventSlot>& slots, zc::Vector<MarkerUse>& markerUses,
+                   checker::marker::MarkerProofEngine& proofs, const EventOverlayInput& input,
+                   const MirEventKey& event, const mir::MirOperand& operand, identity::DefId copy,
+                   bool typeChangingCast = false) {
+  zc::Vector<EventRole> roles;
+  switch (operand.kind()) {
+    case mir::MirOperandKind::Copy:
+      roles.add(EventRole::OperandRead);
+      roles.add(EventRole::OperandCopy);
+      if (!appendMarkerUse(markerUses, proofs, input, event, copy, operand.place().resultType()))
+        return false;
+      break;
+    case mir::MirOperandKind::Move:
+      roles.add(EventRole::OperandRead);
+      roles.add(EventRole::OperandMove);
+      if (typeChangingCast) roles.add(EventRole::CastCarrierInitialize);
+      break;
+    case mir::MirOperandKind::Constant:
+      roles.add(EventRole::ConstantOperand);
+      break;
   }
-  const MirEventKey sourceEvent{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                terminatorOrdinal++};
-  slots.add(MirEventSlot{sourceEvent, EventStage::Source, operandRoles(operand->kind())});
-  if (operand->kind() == mir::MirOperandKind::Copy &&
-      !appendMarkerUse(markerUses, proofs, input, sourceEvent, copy,
-                       operand->place().resultType())) {
-    return false;
-  }
-  zc::Vector<EventRole> commitRoles;
-  commitRoles.add(EventRole::DestinationWrite);
-  slots.add(MirEventSlot{
-      MirEventKey{MirLocation{function.owner, MirPoint::edge(block.id, 0, normalTarget)}, 0},
-      EventStage::Commit, zc::mv(commitRoles)});
-  const MirEventKey initialization{
-      MirLocation{function.owner, MirPoint::edge(block.id, 0, normalTarget)}, 0};
-  return appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                               *destination, copy, linear);
+  slots.add(MirEventSlot{event, EventStage::Source, zc::mv(roles)});
+  return true;
 }
 
 /// \brief Appends one unsafe occurrence for a raw-pointer dereference at the
@@ -340,7 +233,6 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     const EventOverlayInput& input, const checker::CheckerIdentityAuthority& identities,
     checker::marker::MarkerProofEngine& proofs) {
   const auto& builtMir = input.built;
-  const bool scopedDropPlans = aggregate_detail::hasClosureEnvironment(builtMir.functions());
   const auto copy = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Copy);
   const auto linear = input.body.standardMarkers.definition(source::core::CoreSemanticRole::Linear);
   if (!copy.isValid() || !linear.isValid() || copy == linear) return zc::none;
@@ -378,23 +270,22 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
           isReferenceType(input.body.semanticTypes, parameter.type)) {
         continue;
       }
-      const auto hasLinear = proofs.hasLinearComponent(parameter.type);
-      if (hasLinear == zc::none) return zc::none;
-      if (!scopedDropPlans && !ZC_ASSERT_NONNULL(hasLinear)) continue;
-      const auto previousUses = markerUses.size();
+      const auto drop = proofs.hasDropComponent(parameter.type);
+      if (drop == zc::none) return zc::none;
+      if (!ZC_ASSERT_NONNULL(drop)) continue;
+      if (forwardedAtEntry(function, parameter)) {
+        const auto storage = proofs.ownedStructure(parameter.type);
+        if (storage == zc::none) return zc::none;
+        if (ZC_ASSERT_NONNULL(storage).deinitializer != zc::none) {
+          const auto marker = proofs.prove(linear, parameter.type);
+          if (marker.is<checker::marker::MarkerProofInvariantRejected>()) return zc::none;
+          if (!marker.is<checker::marker::MarkerProofPositive>()) continue;
+        }
+      }
       const auto root = mir::MirPlace(parameter.id, parameter.type, {}, parameter.type);
       if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, event, root, copy,
-                                 linear, true)) {
+                                 linear))
         return zc::none;
-      }
-      bool hasAction = false;
-      for (const auto& component : logicalDropPlans.back().components) {
-        if (component.dropAction != zc::none) hasAction = true;
-      }
-      if (!ZC_ASSERT_NONNULL(hasLinear) && !hasAction) {
-        logicalDropPlans.removeLast();
-        while (markerUses.size() > previousUses) markerUses.removeLast();
-      }
     }
     for (const auto& block : function.blocks) {
       zc::Vector<MirEventKey> unsafeEnterStack;
@@ -420,32 +311,11 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             uint32_t nextOrdinal = 0;
             const auto emitOperand = [&](const mir::MirOperand& operand, uint32_t ordinal) {
               if (ordinal != nextOrdinal) return false;
-              zc::Vector<EventRole> operandRoles;
-              switch (operand.kind()) {
-                case mir::MirOperandKind::Copy: {
-                  operandRoles.add(EventRole::OperandRead);
-                  operandRoles.add(EventRole::OperandCopy);
-                  const MirEventKey event{
-                      MirLocation{function.owner,
-                                  MirPoint::beforeStatement(block.id, statementOrdinal)},
-                      nextOrdinal};
-                  if (!appendMarkerUse(markerUses, proofs, input, event, copy,
-                                       operand.place().resultType())) {
-                    return false;
-                  }
-                  break;
-                }
-                case mir::MirOperandKind::Move:
-                  operandRoles.add(EventRole::OperandRead);
-                  operandRoles.add(EventRole::OperandMove);
-                  if (typeChangingCast) { operandRoles.add(EventRole::CastCarrierInitialize); }
-                  break;
-                case mir::MirOperandKind::Constant:
-                  operandRoles.add(EventRole::ConstantOperand);
-                  break;
-              }
-              emit(nextOrdinal++, EventStage::Source, zc::mv(operandRoles));
-              return true;
+              const MirEventKey event{MirLocation{function.owner, MirPoint::beforeStatement(
+                                                                      block.id, statementOrdinal)},
+                                      nextOrdinal++};
+              return appendOperand(slots, markerUses, proofs, input, event, operand, copy,
+                                   typeChangingCast);
             };
             if (!aggregate_detail::visitRvalueOperands(rvalue, emitOperand)) return zc::none;
             if (rvalue.kind() == mir::MirRvalueKind::Discriminant ||
@@ -484,10 +354,9 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
-              if (!appendLogicalDropPlan(
-                      logicalDropPlans, markerUses, proofs, input, initialization,
-                      statement.assignmentValue().destination, copy, linear,
-                      aggregate_detail::isClosureEnvironmentAssignment(rvalue))) {
+              if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input,
+                                         initialization, statement.assignmentValue().destination,
+                                         copy, linear)) {
                 return zc::none;
               }
             }
@@ -571,268 +440,75 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
         }
         ++statementOrdinal;
       }
+      const auto& end = block.terminator;
+      const auto before = MirLocation{function.owner, MirPoint::beforeTerminator(block.id)};
       uint32_t terminatorOrdinal = 0;
-      if (block.terminator.kind() == mir::MirTerminatorKind::Return) {
-        ZC_IF_SOME(value, block.terminator.returnValue().value) {
-          zc::Vector<EventRole> operandRoles;
-          switch (value.kind()) {
-            case mir::MirOperandKind::Copy:
-              operandRoles.add(EventRole::OperandRead);
-              operandRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              operandRoles.add(EventRole::OperandRead);
-              operandRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              operandRoles.add(EventRole::ConstantOperand);
-              break;
-          }
-          slots.add(MirEventSlot{
-              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                          terminatorOrdinal++},
-              EventStage::Source, zc::mv(operandRoles)});
-          if (value.kind() == mir::MirOperandKind::Copy) {
-            const MirEventKey event{
-                MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0};
-            if (!appendMarkerUse(markerUses, proofs, input, event, copy,
-                                 value.place().resultType())) {
-              return zc::none;
-            }
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::IndirectCall) {
-        const auto& call = block.terminator.indirectCallValue();
-        if (call.unwindTarget != zc::none) return zc::none;
-        if (call.effect.kind() != mir::MirCallEffectKind::NoActivation) return zc::none;
-        // Receiver operand at ordinal 0.
-        {
-          zc::Vector<EventRole> receiverRoles;
-          switch (call.receiver.kind()) {
-            case mir::MirOperandKind::Copy:
-              receiverRoles.add(EventRole::OperandRead);
-              receiverRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              receiverRoles.add(EventRole::OperandRead);
-              receiverRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              receiverRoles.add(EventRole::ConstantOperand);
-              break;
-          }
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  terminatorOrdinal++};
-          slots.add(MirEventSlot{event, EventStage::Source, zc::mv(receiverRoles)});
-          if (call.receiver.kind() == mir::MirOperandKind::Copy &&
-              !appendMarkerUse(markerUses, proofs, input, event, copy,
-                               call.receiver.place().resultType())) {
-            return zc::none;
-          }
-        }
-        // Arguments at ordinal 1+.
-        for (const auto& argument : call.arguments) {
-          zc::Vector<EventRole> argumentRoles;
-          switch (argument.kind()) {
-            case mir::MirOperandKind::Copy:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              argumentRoles.add(EventRole::ConstantOperand);
-              break;
-          }
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  terminatorOrdinal++};
-          slots.add(MirEventSlot{event, EventStage::Source, zc::mv(argumentRoles)});
-          if (argument.kind() == mir::MirOperandKind::Copy &&
-              !appendMarkerUse(markerUses, proofs, input, event, copy,
-                               argument.place().resultType())) {
-            return zc::none;
-          }
-        }
-        zc::Vector<EventRole> commitRoles;
-        commitRoles.add(EventRole::DestinationWrite);
-        slots.add(MirEventSlot{
-            MirEventKey{MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)},
-                        0},
-            EventStage::Commit, zc::mv(commitRoles)});
-        const MirEventKey initialization{
+      bool unsafe = false;
+      const auto operandEvent = [&](const mir::MirOperand& operand, uint32_t ordinal) {
+        if (ordinal != terminatorOrdinal) return false;
+        if (operand.kind() != mir::MirOperandKind::Constant)
+          unsafe |= placeHasRawPointerDereference(operand.place(), input.body.semanticTypes);
+        return appendOperand(slots, markerUses, proofs, input,
+                             MirEventKey{before, terminatorOrdinal++}, operand, copy);
+      };
+      if (!aggregate_detail::visitTerminatorOperands(end, operandEvent)) return zc::none;
+
+      // All returning calls and task operations commit the destination on
+      // their normal edge, after their source operands and effect event.
+      const auto commit = [&](const auto& call) {
+        unsafe |= placeHasRawPointerDereference(call.destination, input.body.semanticTypes);
+        const MirEventKey event{
             MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
-        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   call.destination, copy, linear)) {
-          return zc::none;
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
-        const auto& pointerCall = block.terminator.codePointerCallValue();
-        if (pointerCall.unwindTarget != zc::none) return zc::none;
-        if (pointerCall.effect.kind() != mir::MirCallEffectKind::NoActivation) return zc::none;
-        // Function pointer operand at ordinal 0.
-        {
-          zc::Vector<EventRole> pointerRoles;
-          switch (pointerCall.function.kind()) {
-            case mir::MirOperandKind::Copy:
-              pointerRoles.add(EventRole::OperandRead);
-              pointerRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              pointerRoles.add(EventRole::OperandRead);
-              pointerRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              pointerRoles.add(EventRole::ConstantOperand);
-              break;
+        zc::Vector<EventRole> roles;
+        roles.add(EventRole::DestinationWrite);
+        slots.add(MirEventSlot{event, EventStage::Commit, zc::mv(roles)});
+        return appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, event,
+                                     call.destination, copy, linear);
+      };
+      const auto indirect = [&](const auto& call) {
+        return call.unwindTarget == zc::none &&
+               call.effect.kind() == mir::MirCallEffectKind::NoActivation && commit(call);
+      };
+      switch (end.kind()) {
+        case mir::MirTerminatorKind::Call: {
+          const auto& call = end.callValue();
+          if (call.unwindTarget != zc::none) return zc::none;
+          if (call.effect.consumedClosureEnvironment() != zc::none) {
+            zc::Vector<EventRole> roles;
+            roles.add(EventRole::OperandRead);
+            roles.add(EventRole::OperandMove);
+            slots.add(MirEventSlot{MirEventKey{before, terminatorOrdinal++}, EventStage::Source,
+                                   zc::mv(roles)});
           }
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  terminatorOrdinal++};
-          slots.add(MirEventSlot{event, EventStage::Source, zc::mv(pointerRoles)});
-          if (pointerCall.function.kind() == mir::MirOperandKind::Copy &&
-              !appendMarkerUse(markerUses, proofs, input, event, copy,
-                               pointerCall.function.place().resultType())) {
-            return zc::none;
+          if (!commit(call)) return zc::none;
+          if (call.effect.kind() == mir::MirCallEffectKind::ActivateMutableReceiver) {
+            auto deferred = projectDeferredActivation(sourceCalls, function, block, call);
+            if (deferred == zc::none) return zc::none;
+            zc::Vector<EventRole> roles;
+            roles.add(EventRole::BorrowActivation);
+            slots.add(MirEventSlot{ZC_ASSERT_NONNULL(deferred).activation, EventStage::Commit,
+                                   zc::mv(roles)});
+            deferredActivations.add(zc::mv(ZC_ASSERT_NONNULL(deferred)));
           }
+          break;
         }
-        // Arguments at ordinal 1+.
-        for (const auto& argument : pointerCall.arguments) {
-          zc::Vector<EventRole> argumentRoles;
-          switch (argument.kind()) {
-            case mir::MirOperandKind::Copy:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              argumentRoles.add(EventRole::ConstantOperand);
-              break;
-          }
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  terminatorOrdinal++};
-          slots.add(MirEventSlot{event, EventStage::Source, zc::mv(argumentRoles)});
-          if (argument.kind() == mir::MirOperandKind::Copy &&
-              !appendMarkerUse(markerUses, proofs, input, event, copy,
-                               argument.place().resultType())) {
-            return zc::none;
-          }
-        }
-        zc::Vector<EventRole> commitRoles;
-        commitRoles.add(EventRole::DestinationWrite);
-        slots.add(MirEventSlot{
-            MirEventKey{
-                MirLocation{function.owner, MirPoint::edge(block.id, 0, pointerCall.normalTarget)},
-                0},
-            EventStage::Commit, zc::mv(commitRoles)});
-        const MirEventKey initialization{
-            MirLocation{function.owner, MirPoint::edge(block.id, 0, pointerCall.normalTarget)}, 0};
-        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   pointerCall.destination, copy, linear)) {
-          return zc::none;
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::Call) {
-        const auto& call = block.terminator.callValue();
-        if (call.unwindTarget != zc::none) return zc::none;
-        for (const auto& argument : call.arguments) {
-          zc::Vector<EventRole> argumentRoles;
-          switch (argument.kind()) {
-            case mir::MirOperandKind::Copy:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandCopy);
-              break;
-            case mir::MirOperandKind::Move:
-              argumentRoles.add(EventRole::OperandRead);
-              argumentRoles.add(EventRole::OperandMove);
-              break;
-            case mir::MirOperandKind::Constant:
-              argumentRoles.add(EventRole::ConstantOperand);
-              break;
-          }
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  terminatorOrdinal++};
-          slots.add(MirEventSlot{event, EventStage::Source, zc::mv(argumentRoles)});
-          if (argument.kind() == mir::MirOperandKind::Copy &&
-              !appendMarkerUse(markerUses, proofs, input, event, copy,
-                               argument.place().resultType())) {
-            return zc::none;
-          }
-        }
-        if (call.effect.consumedClosureEnvironment() != zc::none) {
-          zc::Vector<EventRole> transferRoles;
-          transferRoles.add(EventRole::OperandRead);
-          transferRoles.add(EventRole::OperandMove);
-          slots.add(MirEventSlot{
-              MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                          terminatorOrdinal++},
-              EventStage::Source, zc::mv(transferRoles)});
-        }
-        zc::Vector<EventRole> commitRoles;
-        commitRoles.add(EventRole::DestinationWrite);
-        slots.add(MirEventSlot{
-            MirEventKey{MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)},
-                        0},
-            EventStage::Commit, zc::mv(commitRoles)});
-        if (call.effect.kind() == mir::MirCallEffectKind::ActivateMutableReceiver) {
-          if (call.effect.activatedMutableReceiver() == zc::none) return zc::none;
-          zc::Vector<EventRole> activationRoles;
-          activationRoles.add(EventRole::BorrowActivation);
-          slots.add(MirEventSlot{
-              MirEventKey{
-                  MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 1},
-              EventStage::Commit, zc::mv(activationRoles)});
-          auto deferred = projectDeferredActivation(sourceCalls, function, block, call);
-          if (deferred == zc::none) return zc::none;
-          ZC_IF_SOME(value, deferred) { deferredActivations.add(zc::mv(value)); }
-        }
-        const MirEventKey initialization{
-            MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
-        if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input, initialization,
-                                   call.destination, copy, linear)) {
-          return zc::none;
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt) {
-        const auto& discriminant = block.terminator.switchIntValue().discriminant;
-        zc::Vector<EventRole> operandRoles;
-        switch (discriminant.kind()) {
-          case mir::MirOperandKind::Copy:
-            operandRoles.add(EventRole::OperandRead);
-            operandRoles.add(EventRole::OperandCopy);
-            break;
-          case mir::MirOperandKind::Move:
-            operandRoles.add(EventRole::OperandRead);
-            operandRoles.add(EventRole::OperandMove);
-            break;
-          case mir::MirOperandKind::Constant:
-            operandRoles.add(EventRole::ConstantOperand);
-            break;
-        }
-        slots.add(MirEventSlot{
-            MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                        terminatorOrdinal++},
-            EventStage::Source, zc::mv(operandRoles)});
-        if (discriminant.kind() == mir::MirOperandKind::Copy) {
-          const MirEventKey event{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
-                                  0};
-          if (!appendMarkerUse(markerUses, proofs, input, event, copy,
-                               discriminant.place().resultType())) {
-            return zc::none;
-          }
-        }
-      } else if (block.terminator.kind() == mir::MirTerminatorKind::TaskSpawn ||
-                 block.terminator.kind() == mir::MirTerminatorKind::TaskJoin) {
-        if (!appendTaskTerminatorOverlay(function, block, input, proofs, copy, linear, slots,
-                                         markerUses, logicalDropPlans, terminatorOrdinal)) {
-          return zc::none;
-        }
-      } else if (block.terminator.kind() != mir::MirTerminatorKind::Goto &&
-                 block.terminator.kind() != mir::MirTerminatorKind::Unreachable) {
-        // Goto and Unreachable carry no operands and emit only the Effect slot.
-        // Any other terminator kind is outside the overlay's closed algebra.
-        return zc::none;
+        case mir::MirTerminatorKind::CodePointerCall:
+          if (!indirect(end.codePointerCallValue())) return zc::none;
+          break;
+        case mir::MirTerminatorKind::IndirectCall:
+          if (!indirect(end.indirectCallValue())) return zc::none;
+          break;
+        case mir::MirTerminatorKind::TaskSpawn:
+          if (!commit(end.taskSpawnValue())) return zc::none;
+          break;
+        case mir::MirTerminatorKind::TaskJoin:
+          if (!commit(end.taskJoinValue())) return zc::none;
+          break;
+        case mir::MirTerminatorKind::Return:
+        case mir::MirTerminatorKind::SwitchInt:
+        case mir::MirTerminatorKind::Goto:
+        case mir::MirTerminatorKind::Unreachable:
+          break;
       }
       zc::Vector<EventRole> effectRoles;
       effectRoles.add(EventRole::Operation);
@@ -840,7 +516,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
           MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
                       terminatorOrdinal},
           EventStage::Effect, zc::mv(effectRoles)});
-      if (terminatorHasRawPointerDereference(block.terminator, input.body.semanticTypes)) {
+      if (unsafe) {
         appendUnsafeOccurrence(
             unsafeOccurrences,
             MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0},

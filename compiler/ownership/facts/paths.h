@@ -21,6 +21,11 @@
 
 namespace zomlang::compiler::ownership::facts {
 
+namespace detail {
+/// \brief Checks whether a typed move path starts with the given projection prefix.
+bool isPathWithin(const mir::MirPlace& root, const mir::MirPlace& candidate);
+}  // namespace detail
+
 /// \brief One canonical move-path key owned by a MIR function.
 struct MovePathKey final {
   identity::DefId owner;

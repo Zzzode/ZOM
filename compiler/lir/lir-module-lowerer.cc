@@ -225,6 +225,7 @@ bool ModuleLowerer::declareRecipe(SemanticTypeId id,
         for (uint32_t index = 0; index < branch.payload.size(); ++index) {
           const auto type = specialize(branch.payload[index]);
           if (type == zc::none) return false;
+          recipe.variantFields.add(Field{variantId, ZC_ASSERT_NONNULL(type), index});
           bool present = false;
           for (const auto& field : recipe.fields) {
             if (field.logicalIndex == index && field.type == type) { present = true; }
@@ -682,7 +683,7 @@ void ModuleLowerer::markReferenced(DefId id) {
 }
 
 void ModuleLowerer::markReferences() {
-  for (const auto& drop : metadata.closureDrops) markReferenced(drop.deinitializer);
+  for (const auto& drop : drops) markReferenced(drop.deinitializer);
   zc::HashMap<PrincipalKey, zc::Vector<PrincipalKey>> upcastInputs;
   for (const auto& callable : callables) {
     for (const auto& block : callable.body.blocks) {
@@ -1022,7 +1023,6 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
         Callable{instance.body, zc::mv(ZC_ASSERT_NONNULL(name)), true, instance.body.resultType});
   }
   if (callables.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
-  markReferences();
   for (const auto& callable : callables) {
     if (!discoverTypes(callable.body)) {
       return InvalidMir{zc::str("conflicting native layout facts at ", callable.symbol)};
@@ -1031,6 +1031,10 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   if (!discoverCallResults()) {
     return InvalidMir{zc::str("conflicting native call result types")};
   }
+  if (!resolveDrops()) {
+    return InvalidMir{zc::str("invalid native drop site or unresolved structural cleanup")};
+  }
+  markReferences();
   zc::Maybe<uint32_t> stringEntry;
   ZC_IF_SOME(entry, selectEntry()) {
     if (carrier(callables[entry].result) == ValueType::pointer(0)) {

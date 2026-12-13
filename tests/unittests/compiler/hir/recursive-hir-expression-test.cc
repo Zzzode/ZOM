@@ -511,6 +511,18 @@ fn probe(input: i32) -> i32 {
   ZC_EXPECT(module.arrayAggregates()[0].elements.size() == 2);
 }
 
+ZC_TEST("Recursive HIR projects an owned fixed slot from a parameter") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Parcel { value: i32, deinit() {} }
+fn take(values: [Parcel; 2]) -> Parcel { return values[1]; }
+)zom"_zc);
+  const auto& module = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.indexProjections().size() == 1);
+  const auto& slot = module.indexProjections()[0];
+  ZC_EXPECT(module.parameterReferences(slot.object) != zc::none);
+  ZC_EXPECT(checkedSmallInteger(ZC_REQUIRE_NONNULL(module.expressions(slot.index)).value) == 1);
+}
+
 ZC_TEST("Recursive HIR requires a supported carrier for parameter indexing") {
   expectRecursiveCapabilityDrain(R"zom(
 fn probe(values: [i32; 2], index: i32) -> i32 {
