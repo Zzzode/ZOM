@@ -31,10 +31,19 @@ bool Parser::Impl::followsFieldTypeColonWithoutSemicolon(size_t index) const {
 bool Parser::Impl::continuesDynType(size_t interfaceIndex) const {
   const size_t count = context.bufferedTokenLimit();
   size_t cursor = findTypePathEnd(interfaceIndex, count);
-  // Skip a balanced generic-argument / associated-binding list `<...>`.
+  // A generic principal can have a separate associated binding list.
   if (cursor < count && kindAt(cursor) == ast::SyntaxKind::LessThan) {
     TokenCursor angleCursor = tokenCursorAt(cursor);
-    if (consumeBalancedAngleList(angleCursor, count)) { cursor = angleCursor.position(); }
+    if (!consumeBalancedAngleList(angleCursor, count)) { return false; }
+    const bool bindings = isDynAssocBindingArgList(cursor, angleCursor.position() - 1);
+    cursor = angleCursor.position();
+    if (!bindings && cursor < count && kindAt(cursor) == ast::SyntaxKind::LessThan) {
+      if (!consumeBalancedAngleList(angleCursor, count) ||
+          !isDynAssocBindingArgList(cursor, angleCursor.position() - 1)) {
+        return false;
+      }
+      cursor = angleCursor.position();
+    }
   }
   // Skip the same qualified marker paths as the type parser.
   while (cursor < count && kindAt(cursor) == ast::SyntaxKind::Plus) {

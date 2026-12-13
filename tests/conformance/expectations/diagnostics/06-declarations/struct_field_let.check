@@ -1,0 +1,6 @@
+// RUN: ! %zomc compile --check "%S/Inputs/struct_field_let.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM2011]: Identifier expected, found 'let'
+// CHECK-NEXT-LITERAL:   --> conformance/struct_field_let.zom:1:12
+// CHECK: 1 error generated.

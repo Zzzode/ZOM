@@ -1,0 +1,12 @@
+fn statement(x: i32) {
+    match x { default => return; }
+}
+fn expression(x: i32) {
+    let n = match x { default => 1; };
+}
+fn unclosed_statement(x: i32) {
+    match (x { default => return; }
+}
+fn unclosed_expression(x: i32) {
+    let n = match (x { default => 1; };
+}

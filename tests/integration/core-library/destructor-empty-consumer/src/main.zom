@@ -1,5 +1,5 @@
 struct Resource {
-  let handle: i32,
+  handle: i32,
   deinit() { }
 }
 fn entry() -> i32 {

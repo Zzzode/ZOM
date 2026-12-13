@@ -343,6 +343,12 @@ ast::NodeId Parser::Impl::parseClassMemberList(ParserSyntaxFactory& builder, siz
       cursor = memberEnd > memberStart ? memberEnd : memberStart + 1;
       continue;
     }
+    if (parentKind == ast::SyntaxKind::StructDecl && head == ast::SyntaxKind::LetKeyword) {
+      diagnosticEngine.report<diagnostics::DiagID::ExceptedIdentifier>(
+          tokenAt(cursor).getLocation(), tokenLabel(tokenAt(cursor)));
+      cursor = memberEnd > memberStart ? memberEnd : memberStart + 1;
+      continue;
+    }
     if (head == ast::SyntaxKind::Semicolon) {
       diagnosticEngine.report<diagnostics::DiagID::UnexpectedTokenExpected>(
           tokenAt(cursor).getLocation());
@@ -652,9 +658,6 @@ ast::NodeId Parser::Impl::parseClassMemberList(ParserSyntaxFactory& builder, siz
       if (head == ast::SyntaxKind::ConstKeyword) {
         // The classMember and implMember grammar rules admit a `const` member
         // only through constDeclarationList, whose items carry an initializer.
-        // struct/error bodies do not yet define value-member grammar (their
-        // `let`/`const` members are a parser-only surface pending Ch.08
-        // grammar), so the requirement is not enforced there.
         if ((parentKind == ast::SyntaxKind::ClassDecl ||
              parentKind == ast::SyntaxKind::StandaloneImplDecl) &&
             equalsPos >= memberContentEnd) {

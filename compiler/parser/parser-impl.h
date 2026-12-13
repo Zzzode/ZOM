@@ -692,6 +692,8 @@ struct Parser::Impl {
 
   MatchStatementParts parseMatchStatementParts(size_t start, size_t limit) const;
 
+  bool requireMatchParentheses(size_t start, size_t limit, const MatchStatementParts& parts) const;
+
   size_t consumeMatchStatementEnd(size_t start, size_t limit) const;
 
   struct DoWhileStatementParts {

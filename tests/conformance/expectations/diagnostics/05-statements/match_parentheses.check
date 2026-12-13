@@ -1,0 +1,12 @@
+// RUN: ! %zomc compile --check "%S/Inputs/match_parentheses.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM2025]: Expected '('
+// CHECK-NEXT-LITERAL:   --> conformance/match_parentheses.zom:2:11
+// CHECK-LITERAL: Error [ZOM2025]: Expected '('
+// CHECK-NEXT-LITERAL:   --> conformance/match_parentheses.zom:5:19
+// CHECK-LITERAL: Error [ZOM2025]: Expected ')'
+// CHECK-NEXT-LITERAL:   --> conformance/match_parentheses.zom:8:14
+// CHECK-LITERAL: Error [ZOM2025]: Expected ')'
+// CHECK-NEXT-LITERAL:   --> conformance/match_parentheses.zom:11:22
+// CHECK: 4 errors generated.

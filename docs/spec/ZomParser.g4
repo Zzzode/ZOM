@@ -218,6 +218,11 @@ options {
         return token != null && token.getType() == ZomParser.IDENTIFIER
             && token.getText().equals("dyn");
     }
+    /** Only a binding list can start with `<Name =` after the principal path. */
+    static boolean startsDynAssocBindingArgs(ZomParser parser) {
+        return parser._input.LA(1) == LT && parser._input.LA(2) == IDENTIFIER
+            && parser._input.LA(3) == ASSIGN;
+    }
     static boolean checkIsUnsafePrefix(String text, Object parser) {
 
 
@@ -1967,9 +1972,11 @@ typeQuery
     ;
 
 dynType
-    : { la1IsDynKeyword(this) }? identifier
-      qualifiedPathOrIdent typeArguments?
-      dynAssocBindingArgs? ( PLUS markerPath )*
+    : { la1IsDynKeyword(this) }? identifier qualifiedPathOrIdent
+      ( { startsDynAssocBindingArgs(this) }? dynAssocBindingArgs
+      | { !startsDynAssocBindingArgs(this) }? typeArguments dynAssocBindingArgs?
+      )?
+      ( PLUS markerPath )*
     ;
 
 dynAssocBindingArgs

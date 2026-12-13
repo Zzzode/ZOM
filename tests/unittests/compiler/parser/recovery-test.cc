@@ -31,6 +31,7 @@
 #include "compiler/source/manager.h"
 #include "zc/core/common.h"
 #include "zc/core/string.h"
+#include "zc/core/vector.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang {
@@ -64,6 +65,7 @@ struct ParseOutcome {
   zc::Maybe<ast::Tree> result;
   bool hadErrors = false;
   size_t errorCount = 0;
+  zc::Vector<diagnostics::ParserRecoveryDiagnostic> parserErrors;
 };
 
 ParseOutcome parseSource(zc::StringPtr source) {
@@ -79,6 +81,7 @@ ParseOutcome parseSource(zc::StringPtr source) {
   outcome.result = parser.parse();
   outcome.hadErrors = diagnosticFacts.hasErrors();
   outcome.errorCount = diagnosticFacts.errorCount();
+  outcome.parserErrors = diagnosticFacts.copyParserRecoveryDiagnostics();
   return outcome;
 }
 
@@ -256,6 +259,109 @@ ZC_TEST("RecoveryTest.FailClosedMisplacedModule") {
   ZC_EXPECT(outcome.hadErrors, "Late module declaration should produce errors");
   ZC_EXPECT(outcome.result == zc::none,
             "Parser must fail closed for misplaced module declarations");
+}
+
+ZC_TEST("RecoveryTest.MatchRequiresBothParenthesesInStatementsAndExpressions") {
+  const auto expectMissing = [](zc::StringPtr source, zc::StringPtr token) {
+    const auto outcome = parseSource(source);
+    ZC_EXPECT(outcome.result == zc::none);
+    ZC_REQUIRE(outcome.parserErrors.size() == 1);
+    const auto& error = outcome.parserErrors[0];
+    ZC_EXPECT(error.code == diagnostics::DiagID::ExpectedToken);
+    ZC_REQUIRE(error.arguments.size() == 1);
+    ZC_EXPECT(error.arguments[0] == token);
+  };
+  expectMissing("fn f() { match x { default => return; } }", "(");
+  expectMissing("fn f() { let n = match x { default => 1; }; }", "(");
+  expectMissing("fn f() { match (g(x) { default => return; } }", ")");
+  expectMissing("fn f() { let n = match (g(x) { default => 1; }; }", ")");
+}
+
+ZC_TEST("RecoveryTest.MatchAcceptsNestedParentheses") {
+  const auto outcome = parseSource(
+      "fn f() { match (g(x)) { default => return; } "
+      "let n = match (g(x)) { default => 1; }; }");
+  ZC_EXPECT(outcome.result != zc::none);
+  ZC_EXPECT(outcome.errorCount == 0);
+}
+
+ZC_TEST("RecoveryTest.DynPrincipalArgumentsAndBindingsRemainDistinct") {
+  const auto outcome = parseSource(
+      "alias Bound = dyn Sub<Item = i32> + Mark; "
+      "let top: dyn Sub<Item = i32> + Mark; "
+      "fn f(x: dyn Sub<Item = i32> + Mark) -> dyn Sub<Item = i32> + Mark { "
+      "let local: dyn Sub<Item = i32> + Mark; "
+      "let copy: dyn Sub<Item = i32> + Mark = x; "
+      "let generic: dyn Generic<T> + Mark; "
+      "let bound: dyn Generic<T><Item = i32> + Mark = x; return copy; }");
+  const auto& tree = ZC_REQUIRE_NONNULL(outcome.result);
+  size_t heads = 0;
+  size_t markers = 0;
+  size_t bindings = 0;
+  for (const auto& node : tree.nodes()) {
+    if (node.kind == ast::SyntaxKind::DynTypeExpr) { ++heads; }
+    if (node.kind == ast::SyntaxKind::DynTypeMarkerList) { ++markers; }
+    if (node.kind == ast::SyntaxKind::DynTypeAssocBinding) { ++bindings; }
+  }
+  ZC_EXPECT(heads == 8);
+  ZC_EXPECT(markers == 8);
+  ZC_EXPECT(bindings == 7);
+}
+
+ZC_TEST("RecoveryTest.StructFieldRejectsLetAtTheKeyword") {
+  auto outcome = parseSource("struct S { let x: i32 }");
+  ZC_EXPECT(outcome.result == zc::none);
+  ZC_REQUIRE(outcome.parserErrors.size() == 1);
+  const auto& error = outcome.parserErrors[0];
+  ZC_EXPECT(error.code == diagnostics::DiagID::ExceptedIdentifier);
+  ZC_EXPECT(error.primaryByteOffset == "struct S { "_zc.size());
+  ZC_REQUIRE(error.arguments.size() == 1);
+  ZC_EXPECT(error.arguments[0] == "let"_zc);
+}
+
+ZC_TEST("RecoveryTest.StructSkipsInvalidFieldAndResumesAtNextMember") {
+  source::SourceManager sources;
+  basic::LangOptions options;
+  basic::StringPool strings;
+  const auto buffer =
+      sources.addMemBufferCopy("struct S { public let x: i32, y: i32 }"_zcb, "recovery-test.zom");
+  diagnostics::SourceDiagnosticDraftBuffer facts(sources, buffer);
+  Parser parser(sources, facts, options, strings, buffer);
+  auto syntax = parser.parseRecoverableSyntax();
+  const auto& tree = ZC_REQUIRE_NONNULL(syntax);
+  ZC_EXPECT(tree.parserErrorCount() == 1);
+  size_t fields = 0;
+  for (const auto& event : tree.parserEvents()) {
+    ZC_IF_SOME(node, event.tryGet<cst::ParserNodeEvent>()) {
+      if (node.kind == ast::SyntaxKind::FieldDecl) {
+        ++fields;
+        ZC_EXPECT(node.range.start == "struct S { public let x: i32, "_zc.size());
+      }
+    }
+  }
+  ZC_EXPECT(fields == 1);
+}
+
+ZC_TEST("RecoveryTest.StructPreservesFieldModifiersAndLocalBindings") {
+  auto outcome = parseSource(
+      "struct S { x: i32, mut y: i32, readonly z: i32, "
+      "fn f() { let a = 1; } init() { let b = 2; } deinit() { let c = 3; } }");
+  const auto& tree = ZC_REQUIRE_NONNULL(outcome.result);
+  size_t fields = 0;
+  size_t locals = 0;
+  for (const auto& node : tree.nodes()) {
+    if (node.kind == ast::SyntaxKind::FieldDecl) { ++fields; }
+    if (node.kind == ast::SyntaxKind::VariableDeclarator) { ++locals; }
+  }
+  ZC_EXPECT(fields == 3);
+  ZC_EXPECT(locals == 3);
+}
+
+ZC_TEST("RecoveryTest.OtherNamedTypesKeepTheirMembers") {
+  auto outcome =
+      parseSource("class C { let x: i32; } impl I for C { let y: i32; } error E { code: i32 }");
+  ZC_EXPECT(outcome.result != zc::none);
+  ZC_EXPECT(outcome.errorCount == 0);
 }
 
 ZC_TEST("RecoveryTest.FailClosedValidSourceReturnsTree") {

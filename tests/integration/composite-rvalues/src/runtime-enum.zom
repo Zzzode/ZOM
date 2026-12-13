@@ -11,7 +11,7 @@ fn packageReading(sample: i32, current: bool) -> Reading {
 }
 
 fn unpack(reading: Reading) -> i32 {
-  match reading {
+  match (reading) {
     when Reading::Current(value) => { return value; }
     when Reading::Previous(value) => { return value; }
   }
