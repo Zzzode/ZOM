@@ -193,6 +193,16 @@ public:
     return interned.get<type::SemanticTypeInterned>().id;
   }
 
+  identity::SemanticTypeId rawPointer(tpsem::Mutability mutability,
+                                      identity::SemanticTypeId pointee) {
+    auto canonical = semanticTypes->canonicalizeClosed(
+        tpsem::TypeData(tpsem::RawPointerTypeData{mutability, pointee}));
+    ZC_REQUIRE(canonical.is<tpsem::CanonicalTypeData>());
+    auto interned = semanticTypes->intern(zc::mv(canonical).get<tpsem::CanonicalTypeData>());
+    ZC_REQUIRE(interned.is<type::SemanticTypeInterned>());
+    return interned.get<type::SemanticTypeInterned>().id;
+  }
+
   void freezeStores(zc::Vector<FrozenSubstitutionStore::Record>&& substitutionRecords,
                     zc::Vector<FrozenWitnessStore::Record>&& witnessRecords) {
     auto substitutionBrand = ZC_ASSERT_NONNULL(brandIssuer).issue();
@@ -1059,6 +1069,72 @@ ZC_TEST("MonoTypeWalk rewrites rvalue and call carriers without altering the con
   ZC_EXPECT(instance.blocks[5].terminator.kind() == mir::MirTerminatorKind::Unreachable);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(instance.blocks[6].terminator.returnValue().value).place().local() ==
             localId(1));
+}
+
+ZC_TEST("MonoTypeWalk substitutes the operand and both types of a raw pointer cast") {
+  MonoCoreFixture fixture;
+  const auto owner = fixture.functionDefinition("freeze"_zc);
+  auto key = fixture.genericKey(owner, 0);
+  const auto parameter = fixture.typeParameter(key);
+  const auto source = fixture.rawPointer(tpsem::Mutability::Mutable, parameter);
+  const auto target = fixture.rawPointer(tpsem::Mutability::Const, parameter);
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto mutableI32 = fixture.rawPointer(tpsem::Mutability::Mutable, i32);
+  const auto constI32 = fixture.rawPointer(tpsem::Mutability::Const, i32);
+
+  // Model fn freeze<T>(p: *mut T) -> *const T { return p as *const T; }.
+  const auto castStatement = [&](identity::SemanticTypeId castTarget) {
+    auto cast = MirRvalue::pointerCast(MirOperand::copy(placeOf(localId(1), source)), source,
+                                       castTarget, checker::checked::CastKind::RawMutToConst);
+    return MirStatement::assign(placeOf(localId(2), target), zc::mv(cast),
+                                MirInitializationKind::Initialize, span());
+  };
+  zc::Vector<MirStatement> statements;
+  statements.add(castStatement(target));
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(MirBasicBlock{
+      blockId(1), scopeId(1), zc::mv(statements),
+      MirTerminator::returnValue(MirOperand::copy(placeOf(localId(2), target)), span())});
+  auto original = functionWithBlocks(owner, target, zc::mv(blocks));
+  original.locals[0] =
+      MirLocalDeclaration{localId(1), MirLocalKind::Parameter, source, scopeId(1), span()};
+  original.locals.add(
+      MirLocalDeclaration{localId(2), MirLocalKind::FunctionResult, target, scopeId(1), span()});
+
+  auto instance = cloneTemplateFunction(original);
+  const tpsem::TypeSubstitution substitution[] = {{zc::mv(key), i32}};
+  uint64_t rewritten = 0;
+  ZC_REQUIRE(substituteFunctionTypes(instance, zc::arrayPtr(substitution), fixture.store(),
+                                     rewritten) == zc::none);
+  // Result and locals (3), destination and source places (4), cast types (2), return place (2).
+  ZC_EXPECT(rewritten == 11);
+  ZC_EXPECT(countFunctionTypeCarriers(instance) == rewritten);
+  forEachFunctionTypeSlot(instance,
+                          [&](auto type) { ZC_EXPECT(type == mutableI32 || type == constI32); });
+  forEachFunctionTypeSlot(original,
+                          [&](auto type) { ZC_EXPECT(type == source || type == target); });
+  const auto& statement = instance.blocks[0].statements[0];
+  ZC_EXPECT(statement.sourceSpan() == span());
+  const auto& assignment = statement.assignmentValue();
+  ZC_EXPECT(assignment.destination.resultType() == constI32);
+  ZC_REQUIRE(assignment.value.kind() == mir::MirRvalueKind::PointerCast);
+  const auto& cast = assignment.value.pointerCastValue();
+  ZC_EXPECT(cast.kind == checker::checked::CastKind::RawMutToConst);
+  ZC_EXPECT(cast.sourceType == mutableI32);
+  ZC_EXPECT(cast.targetType == constI32);
+  ZC_REQUIRE(cast.source.kind() == mir::MirOperandKind::Copy);
+  ZC_EXPECT(cast.source.place().local() == localId(1));
+  ZC_EXPECT(cast.source.place().resultType() == cast.sourceType);
+
+  MonoCoreFixture foreign;
+  const auto foreignI32 = foreign.primitive(tpsem::PrimitiveKind::I32);
+  auto invalid = cloneTemplateFunction(original);
+  invalid.blocks[0].statements[0] =
+      castStatement(foreign.rawPointer(tpsem::Mutability::Const, foreignI32));
+  auto failure =
+      substituteFunctionTypes(invalid, zc::arrayPtr(substitution), fixture.store(), rewritten);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(failure).kind() == identity::IdentityInvariantKind::ForeignContext);
+  ZC_EXPECT(rewritten == 11);
 }
 
 ZC_TEST("MonoTypeWalk rejects a foreign carrier without charging the node budget") {

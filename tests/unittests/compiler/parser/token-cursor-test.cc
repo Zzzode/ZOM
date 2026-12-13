@@ -139,6 +139,32 @@ ZC_TEST("TokenStreamTest.ExternRegionsPreserveSpansAndCharacterLiterals") {
   ZC_EXPECT(diagnostics.diagnostics().size() == 0);
 }
 
+ZC_TEST("TokenStreamTest.OnlyUnquotedExternTypeRegionsChangeTokenization") {
+  source::SourceManager sources;
+  const auto text =
+      "fn local(p: &'a') {} extern { fn a(p: &'b', q: &'0') -> &'c'; "
+      "fn b(x: &'arg_2\ti32) -> &'ret\ni32; variable y: &'d'; } "
+      "fn tail(p: &'e') {}"_zc;
+  const auto buffer = sources.addMemBufferCopy(text.asBytes(), "contexts.zom"_zc);
+  CapturedSourceDiagnostics diagnostics;
+  basic::LangOptions options;
+  basic::StringPool pool;
+  TokenStream stream(sources, diagnostics, options, pool, buffer);
+  constexpr auto literal = ast::SyntaxKind::CharacterLiteral;
+  constexpr auto name = ast::SyntaxKind::Identifier;
+  constexpr ast::SyntaxKind expected[] = {literal, literal, literal, literal,
+                                          name,    name,    literal, literal};
+  size_t index = 0;
+  for (size_t i = 0; stream.kindAt(i) != ast::SyntaxKind::EndOfFile; ++i) {
+    if (stream.kindAt(i) != ast::SyntaxKind::Ampersand) continue;
+    ZC_REQUIRE(index < zc::arrayPtr(expected).size());
+    ZC_EXPECT(stream.kindAt(i + 1) == expected[index]);
+    ++index;
+  }
+  ZC_EXPECT(index == zc::arrayPtr(expected).size());
+  ZC_EXPECT(diagnostics.diagnostics().size() == 0);
+}
+
 ZC_TEST("TokenCursorTest.EatMarkAndRewind") {
   auto tokens = makeTokenStream();
   TokenStream stream;
