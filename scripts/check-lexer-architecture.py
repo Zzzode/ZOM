@@ -22,6 +22,18 @@ LEXICAL_SPEC = ROOT / "docs" / "spec" / "chapters" / "02-lexical-structure.md"
 ZOM_LEXER_G4 = ROOT / "docs" / "spec" / "ZomLexer.g4"
 KINDS_H = SYNTAX_DIR / "kinds.h"
 TOKEN_CC = LEXER_DIR / "token.cc"
+LEXER_FILES = {
+    LEXER_DIR / "CMakeLists.txt",
+    LEXER_DIR / "lexer.h",
+    LEXER_DIR / "lexer.cc",
+    LEXER_DIR / "token.h",
+    TOKEN_CC,
+    # Numeric conversion helper used by Lexer::Impl::lexBigIntSuffix.
+    LEXER_DIR / "bigint.h",
+}
+CURSOR_H = PARSER_DIR / "token-cursor.h"
+CURSOR_CC = PARSER_DIR / "token-cursor.cc"
+STREAM_FILES = LEXER_FILES | {CURSOR_H, CURSOR_CC}
 UTILS_CC = SYNTAX_DIR / "utils.cc"
 LEXER_INVENTORY_TEST = LEXER_TEST_DIR / "lexer-inventory-test.cc"
 UNICODE_H = SYNTAX_DIR / "unicode-data.h"
@@ -437,13 +449,107 @@ def token_layout_violations(token_header: str, token_source: str, cursor_source:
     return violations
 
 
-def read_token_layout_sources() -> tuple[str, str, str]:
-    paths = (LEXER_DIR / "token.h", TOKEN_CC, PARSER_DIR / "token-cursor.cc")
-    return tuple(path.read_text(encoding="utf-8") for path in paths)
+def read_stream_sources() -> dict[Path, str]:
+    paths = {path for path in LEXER_DIR.rglob("*") if path.is_file() or path.is_symlink()}
+    paths.update(path for path in (CURSOR_H, CURSOR_CC) if path.is_file())
+    # Unknown files fail the inventory even when they are not text.
+    return {
+        path: path.read_text(encoding="utf-8") if path in STREAM_FILES else ""
+        for path in sorted(paths)
+    }
 
 
-def run_self_test() -> int:
-    header, implementation, cursor = read_token_layout_sources()
+def cpp_code(text: str) -> str:
+    # Comments and literals cannot satisfy the direct stream contract.
+    return re.sub(
+        r'''//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"''',
+        " ", text, flags=re.S,
+    )
+
+
+def stream_violations(sources: dict[Path, str]) -> list[str]:
+    violations = [
+        f"Missing stream source: {rel(path)}" for path in sorted(STREAM_FILES - sources.keys())
+    ]
+    for path in sorted(sources.keys() - STREAM_FILES):
+        violations.append(f"Unregistered lexer file: {rel(path)}")
+    if violations:
+        return violations
+
+    code = {
+        path: text if path.name == "CMakeLists.txt" else cpp_code(text)
+        for path, text in sources.items()
+    }
+    for path, text in code.items():
+        if re.search(r"\bContextualLexer\b|contextual-lexer", text) or re.search(
+            r'^\s*#\s*include\s*["<][^">]*contextual-lexer', sources[path], re.M
+        ):
+            violations.append(f"{rel(path)} references ContextualLexer")
+        # The manager is borrowed, never owned, constructed or aliased.
+        borrowed = re.sub(r"\bclass\s+SourceManager\s*;", "", text)
+        if re.search(r"\bSourceManager\b(?!\s*(?:const\s*)?&(?!&))", borrowed):
+            violations.append(f"{rel(path)} must only borrow SourceManager")
+        if re.search(
+            r"\b(?:re[Ss]can|re[Ll]ex)\w*|\b(?:class|struct)\s+\w+(?:Lexer|Scanner)\b", text
+        ):
+            violations.append(f"{rel(path)} declares a secondary scanner")
+        if path not in LEXER_FILES:
+            continue
+        # Only the Lexer declaration, special members and qualified method
+        # definitions may name Lexer. A wrapper must not create another instance.
+        uses = re.sub(
+            r"\bclass\s+Lexer\s*\{|\bZC_DISALLOW_COPY_AND_MOVE\s*\(\s*Lexer\s*\)"
+            r"|~Lexer\s*\(\s*\)|\bLexer\s*\(\s*const\s+source::SourceManager\s*&"
+            r"|\bLexer\s*::", "", text,
+        )
+        if re.search(r"\bLexer\b", uses):
+            violations.append(f"{rel(path)} introduces a secondary Lexer")
+        # Exempt each sanctioned declaration or call once. A second call, even
+        # with the same spelling, would be a second pass over the source.
+        if path == LEXER_DIR / "lexer.h":
+            text = re.sub(r"\bvoid\s+lex\s*\(\s*Token\s*&", "", text, count=1)
+        if path == LEXER_DIR / "lexer.cc":
+            for pattern in (
+                r"\bsourceMgr\s*\.\s*getEntireTextForBuffer\s*\(\s*bufferId\s*\)",
+                r"\bvoid\s+lex\s*\(\s*\)\s*;",
+                r"\bvoid\s+Lexer::Impl::lex\s*\(\s*\)",
+                r"\bvoid\s+Lexer::lex\s*\(\s*Token\s*&",
+                r"\bimpl\s*->\s*lex\s*\(\s*\)",
+            ):
+                text = re.sub(pattern, "", text, count=1)
+        if re.search(r"\bgetEntireTextForBuffer\b", text):
+            violations.append(f"{rel(path)} reads a secondary source buffer")
+        if re.search(r"\blex\b", text):
+            violations.append(f"{rel(path)} must only dispatch lex through Lexer::Impl")
+
+    return violations + token_stream_violations(code[CURSOR_H], code[CURSOR_CC])
+
+
+def token_stream_violations(header: str, source: str) -> list[str]:
+    violations = []
+    if not re.search(
+        r"\bclass\s+TokenStream\s*\{[^}]*\bzc::Own\s*<\s*lexer::Lexer\s*>\s+lexer\s*;",
+        header,
+    ):
+        violations.append(f"{rel(CURSOR_H)} TokenStream must own zc::Own<lexer::Lexer>")
+    if not re.search(
+        r"\bTokenStream::TokenStream\s*\([^;{}]*\)\s*:\s*lexer\s*\(\s*"
+        r"zc::heap\s*<\s*lexer::Lexer\s*>\s*\(", source,
+    ):
+        violations.append(f"{rel(CURSOR_CC)} TokenStream must construct lexer::Lexer directly")
+    if not re.search(
+        r"\bTokenStream::lexNext\s*\(\s*\)\s*const\s*\{\s*(?:ZC_IREQUIRE\([^;]*;\s*)?"
+        r"lexer::Token\s+token\s*;\s*lexer\s*->\s*lex\s*\(\s*token\s*\)\s*;\s*"
+        r"reachedEof\s*=\s*token\.is\([^;]*;\s*tokens\.add\(zc::mv\(token\)\);\s*\}", source,
+    ) or len(re.findall(r"\blex\b", source)) != 1:
+        violations.append(f"{rel(CURSOR_CC)} TokenStream::lexNext must call lexer->lex(token) directly")
+    return violations
+
+
+def run_self_test(sources: dict[Path, str]) -> int:
+    header = sources[LEXER_DIR / "token.h"]
+    implementation = sources[TOKEN_CC]
+    cursor = sources[CURSOR_CC]
     fixtures = (
         (header.replace("static_assert(sizeof(Token) <= 40);", "", 1), implementation, cursor),
         (header, implementation + "\nstruct Token::Impl {};\n", cursor),
@@ -455,17 +561,45 @@ def run_self_test() -> int:
         print("Lexer token layout self-test failed.", file=sys.stderr)
         return 1
     print("Lexer token layout self-test passed (3 mutations).")
+    mutations = (
+        (LEXER_DIR / "contextual-lexer.h", "", "", "Unregistered lexer file"),
+        (LEXER_DIR / "lexer.h", "", "class ContextualLexer {};", "references ContextualLexer"),
+        (LEXER_DIR / "lexer.cc", "", "source::SourceManager scratch;", "only borrow SourceManager"),
+        (TOKEN_CC, "", "auto mgr = zc::heap<source::SourceManager>();", "only borrow SourceManager"),
+        (LEXER_DIR / "bigint.h", "", "struct Wrapper { Lexer nested; };", "secondary Lexer"),
+        (LEXER_DIR / "lexer.cc", "", "nested.lex(token);", "dispatch lex"),
+        (LEXER_DIR / "lexer.cc", "", "lex(token);", "dispatch lex"),
+        (LEXER_DIR / "lexer.cc", "", "sourceMgr.getEntireTextForBuffer(bufferId);", "secondary source"),
+        (CURSOR_H, "lexer::Lexer", "lexer::ContextualLexer", "must own"),
+        (CURSOR_CC, "lexer::Lexer", "lexer::Wrapper", "must construct"),
+        (CURSOR_CC, "lexer->lex(token);", "wrap(token); // lexer->lex(token);", "must call"),
+        (CURSOR_CC, "lexer->lex(token);", "if (!prefix) lexer->lex(token);", "must call"),
+    )
+    for path, old, new, expected in mutations:
+        text = sources.get(path, "")
+        changed = text.replace(old, new, 1) if old else text + "\n" + new
+        failures = stream_violations({**sources, path: changed})
+        if not any(expected in message for message in failures):
+            print(f"Missed stream mutation in {rel(path)}: {expected}", file=sys.stderr)
+            return 1
+    print(f"Single lexer and TokenStream self-test passed ({len(mutations)} mutations).")
     return 0
 
 
 def main() -> int:
-    if sys.argv[1:] == ["--self-test"]:
-        return run_self_test()
-    if sys.argv[1:] not in ([], ["--check"]):
+    if sys.argv[1:] not in ([], ["--check"], ["--self-test"]):
         print("usage: check-lexer-architecture.py [--check | --self-test]", file=sys.stderr)
         return 2
-    for violation in token_layout_violations(*read_token_layout_sources()):
-        fail(violation)
+    sources = read_stream_sources()
+    violations = stream_violations(sources)
+    if violations:
+        print("Lexer architecture check failed.", *violations, sep="\n  - ", file=sys.stderr)
+        return 1
+    if sys.argv[1:] == ["--self-test"]:
+        return run_self_test(sources)
+    errors.extend(token_layout_violations(
+        sources[LEXER_DIR / "token.h"], sources[TOKEN_CC], sources[CURSOR_CC]
+    ))
     check_token_inventory_alignment()
     check_lexical_conformance_metadata()
     check_unicode_data()

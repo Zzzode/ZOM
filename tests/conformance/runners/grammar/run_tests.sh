@@ -6,7 +6,7 @@
 # Responsibilities:
 #   - Incrementally build ANTLR grammars from docs/spec/.
 #   - Generate the Java lexer/parser and compile the local ParseTool helper.
-#   - Traverse every .zom fixture under conformance/corpus.
+#   - Collect grammar oracles and diagnostic, HIR and AST Inputs together.
 #   - Read the matching grammar expectation, run ParseTool, and compare
 #     ACCEPT/REJECT verdicts.
 #
@@ -19,6 +19,7 @@
 #   bash run_tests.sh 04-expressions
 #   bash run_tests.sh _neg_
 #   bash run_tests.sh reservedSyntax
+#   bash run_tests.sh --self-test
 
 set -u
 set -o pipefail
@@ -49,7 +50,8 @@ REPO_ROOT="$_repo_root"
 SPEC_DIR="$REPO_ROOT/docs/spec"
 CONFORMANCE_ROOT="$REPO_ROOT/tests/conformance"
 CORPUS_ROOT="$CONFORMANCE_ROOT/corpus"
-EXPECTATION_ROOT="$CONFORMANCE_ROOT/expectations/grammar"
+EXPECTATIONS="$CONFORMANCE_ROOT/expectations"
+EXPECTATION_ROOT="$EXPECTATIONS/grammar"
 # Build directory: CTest passes a build-tree path; direct shell use defaults to
 # the repository build area instead of writing generated files into the corpus.
 BUILD_DIR="${ZOM_CONFORMANCE_BUILD_DIR:-$REPO_ROOT/build/conformance-grammar}"
@@ -109,17 +111,8 @@ if [ -z "$ANTLRJAR" ] || [ ! -f "$ANTLRJAR" ]; then
   exit 1
 fi
 
-if ! "$JAVA_BIN" -version >/tmp/zom_java_err 2>&1; then
-  echo "[FATAL] Java runtime is not available: $JAVA_BIN" >&2
-  cat /tmp/zom_java_err >&2
-  exit 1
-fi
-
-if ! "$JAVAC_BIN" -version >/tmp/zom_javac_err 2>&1; then
-  echo "[FATAL] Java compiler is not available: $JAVAC_BIN" >&2
-  cat /tmp/zom_javac_err >&2
-  exit 1
-fi
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/zom-grammar.XXXXXXXX") || exit 2
+trap 'rm -rf "$scratch"' EXIT
 
 # ==================================================================
 # Incremental ANTLR generation and javac compilation.
@@ -136,22 +129,22 @@ else
 fi
 if [ "$need_rebuild" = "1" ]; then
   echo "(ANTLR) Rebuilding parser/lexer..."
-  rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR"
+  rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR" || exit 2
   "$JAVA_BIN" -jar "$ANTLRJAR" -Werror -o "$BUILD_DIR" \
     "$SPEC_DIR/ZomLexer.g4" "$SPEC_DIR/ZomParser.g4" \
-    >/dev/null 2>/tmp/zom_antlr_err
+    >/dev/null 2>"$scratch/antlr.err"
   rc=$?
   if [ $rc != 0 ] || [ ! -f "$BUILD_DIR/ZomParser.java" ]; then
     echo "[FATAL] antlr4 generation failed (exit $rc)" >&2
-    cat /tmp/zom_antlr_err >&2
+    cat "$scratch/antlr.err" >&2
     exit 1
   fi
   "$JAVAC_BIN" -cp "$ANTLRJAR" -d "$BUILD_DIR" "$BUILD_DIR"/*.java \
-    >/dev/null 2>/tmp/zom_javac_err
+    >/dev/null 2>"$scratch/javac.err"
   rc=$?
   if [ $rc != 0 ]; then
     echo "[FATAL] javac compilation failed (exit $rc)" >&2
-    cat /tmp/zom_javac_err >&2
+    cat "$scratch/javac.err" >&2
     exit 1
   fi
   nclass=$(/bin/ls -1 "$BUILD_DIR"/*.class 2>/dev/null | wc -l | tr -d ' ')
@@ -159,10 +152,10 @@ if [ "$need_rebuild" = "1" ]; then
 fi
 
 # ==================================================================
-# ParseTool helper source. Rewritten every run so the embedded source and the
-# compiled class never drift; javac runs only when the source is newer.
+# Reuse the compiled helper until its embedded source changes.
 # ==================================================================
-cat > "$BUILD_DIR/ParseTool.java" <<'JEOF'
+if [ ! -f "$BUILD_DIR/ParseTool.class" ] || [ "${BASH_SOURCE[0]}" -nt "$BUILD_DIR/ParseTool.class" ]; then
+  cat > "$BUILD_DIR/ParseTool.java" <<'JEOF'
 import org.antlr.v4.runtime.*;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -172,9 +165,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.List;
 public class ParseTool {
-  // Outcome of one independent parse attempt. rejected mirrors the predicate
-  // of the former per-file launcher: nonzero exit OR diagnostics mentioning
-  // error/Exception/a source line.
+  // Only grammar diagnostics and deliberate grammar cancellations mean rejection.
   static final class Outcome {
     boolean rejected;
     String detail = "";
@@ -206,7 +197,8 @@ public class ParseTool {
       if (!out.rejected && Boolean.getBoolean("zom.parse.tree"))
         System.out.println(((ParseTree)tree).toStringTree(p));
     } catch (ReflectiveOperationException roe) {
-      Throwable cause = roe.getCause() != null ? roe.getCause() : roe;
+      Throwable cause = roe.getCause();
+      if (!(cause instanceof ParseCancellationException)) throw new IllegalStateException(roe);
       out.rejected = true;
       if (errs[0] > 0) out.detail = errBuf.toString().trim() + " | ";
       out.detail += cause.getClass().getSimpleName() + ": " + cause.getMessage();
@@ -221,7 +213,7 @@ public class ParseTool {
 
   public static void main(String[] args) throws Exception {
     if (args.length >= 2 && "--batch".equals(args[0])) {
-      // One JVM for the whole corpus. The manifest lists one corpus source
+      // One JVM for the entire selection. The manifest lists one source
       // path per line in traversal order; output is one verdict per line:
       //   A\t<path>          accepted cleanly
       //   R\t<path>\t<why>   rejected
@@ -251,89 +243,152 @@ public class ParseTool {
   }
 }
 JEOF
-if [ ! -f "$BUILD_DIR/ParseTool.class" ] || [ "$BUILD_DIR/ParseTool.java" -nt "$BUILD_DIR/ParseTool.class" ]; then
   "$JAVAC_BIN" -cp "$ANTLRJAR:$BUILD_DIR" -d "$BUILD_DIR" "$BUILD_DIR/ParseTool.java" \
-    >/dev/null 2>/tmp/zom_parsetool_javac
+    >/dev/null 2>"$scratch/helper.err"
   rc=$?
   if [ $rc != 0 ]; then
     echo "[FATAL] ParseTool.java compilation failed (exit $rc):" >&2
-    cat /tmp/zom_parsetool_javac >&2
+    cat "$scratch/helper.err" >&2
     exit 1
   fi
   echo "(ParseTool) built."
 fi
 CP="$ANTLRJAR:$BUILD_DIR"
 
-yaml_value() {
-  local key="$1"
-  local file="$2"
-  sed -nE "s|^${key}:[[:space:]]*\"(.*)\"[[:space:]]*$|\\1|p" "$file" \
-    | head -n 1 \
-    | tr -d '\r'
-}
-
-expected_verdict() {
-  local value="$1"
-  case "$value" in
-    ACCEPT*) echo "ACCEPT" ;;
-    REJECT*) echo "REJECT" ;;
-    *) echo "$value" ;;
-  esac
-}
-
-# ==================================================================
-# Traverse fixtures. Pass 1 collects the selected corpus sources plus their
-# expectation metadata; pass 2 parses every source in ONE JVM and joins the
-# verdicts to the metadata. This replaces ~1100 cold JVM launches with one.
-# ==================================================================
+# Collect both fixture families before starting the single batch JVM.
 total=0 pass=0 fail=0
 declare -A dir_pass dir_fail dir_total
 fail_files=()
-batch_manifest="$BUILD_DIR/batch-manifest.txt"
-batch_results="$BUILD_DIR/batch-results.txt"
-batch_err="$BUILD_DIR/batch-stderr.txt"
+batch_manifest="$scratch/manifest"
+batch_results="$scratch/results"
+batch_err="$scratch/batch.err"
 batch_paths=()
 batch_rels=()
 batch_expects=()
 batch_rules=()
 batch_subdirs=()
 
-: > "$batch_manifest"
-while IFS= read -r -d '' expectation; do
-  rel="${expectation#$EXPECTATION_ROOT/}"
-  rel="${rel%.yml}.zom"
-  f="$CORPUS_ROOT/$rel"
-  if [ ! -f "$f" ]; then
-    echo "[FATAL] missing corpus source for grammar expectation $rel" >&2
-    exit 2
-  fi
-
-  # Optional path or rule-name filter.
-  if [ -n "$PATTERN" ]; then
-    expected_rule=""
-    if printf '%s' "$f" | grep -qF "$PATTERN"; then
-      :
-    else
-      expected_rule=$(yaml_value "covers_rule" "$expectation")
-      if [ -z "$expected_rule" ] || ! printf '%s' "$expected_rule" | grep -qF "$PATTERN"; then
-        continue
-      fi
-    fi
-  fi
+add_case() {
+  local path="$1" rel="$2" expect="$3" rule="$4" subdir="$5"
   total=$((total+1))
-  rule=$(yaml_value "covers_rule" "$expectation")
-  expect=$(expected_verdict "$(yaml_value "expected" "$expectation")")
-  [ -z "$rule" ] && rule="(unspecified)"
-  subdir="${rel%%/*}"
   dir_total[$subdir]=$(( ${dir_total[$subdir]:-0} + 1 ))
-
-  printf '%s\n' "$f" >> "$batch_manifest"
-  batch_paths+=("$f")
+  printf '%s\n' "$path" >> "$batch_manifest" || exit 2
+  batch_paths+=("$path")
   batch_rels+=("$rel")
   batch_expects+=("$expect")
   batch_rules+=("$rule")
   batch_subdirs+=("$subdir")
-done < <(find "$EXPECTATION_ROOT" -type f -name '*.yml' -print0 | sort -z)
+}
+
+collect_corpus() {
+  local expectation rel path line rule expect
+  local field='^(covers_rule|expected):[[:space:]]*"(.*)"[[:space:]]*$'
+  find "$EXPECTATION_ROOT" -type f -name '*.yml' -print0 | sort -z > "$scratch/oracles" || exit 2
+  while IFS= read -r -d '' expectation; do
+    rel="${expectation#$EXPECTATION_ROOT/}"
+    rel="${rel%.yml}.zom"
+    path="$CORPUS_ROOT/$rel"
+    if [ ! -f "$path" ]; then
+      echo "[FATAL] missing corpus source for grammar expectation $rel" >&2
+      exit 2
+    fi
+    rule="" expect=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ "$line" =~ $field ]]; then
+        case "${BASH_REMATCH[1]}" in
+          covers_rule) rule="${BASH_REMATCH[2]}" ;;
+          expected) expect="${BASH_REMATCH[2]}" ;;
+        esac
+      fi
+    done < "$expectation" || exit 2
+    [[ "$path" == *"$PATTERN"* || "$rule" == *"$PATTERN"* ]] || continue
+    case "$expect" in
+      ACCEPT*) expect=ACCEPT ;;
+      REJECT*) expect=REJECT ;;
+    esac
+    add_case "$path" "$rel" "$expect" "${rule:-(unspecified)}" "${rel%%/*}"
+  done < "$scratch/oracles"
+}
+
+# A custom FileCheck prefix can carry a syntax assertion, too. Only
+# positive directives are evidence, never comments or negative checks.
+asserts_syntax_error() {
+  local line prefixes=CHECK
+  local option="--check-prefix(=|[[:space:]]+)[\"']?([[:alnum:]_-]+)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^[[:space:]]*//[[:space:]]*RUN:.*%FileCheck && "$line" =~ $option ]]; then
+      prefixes+="|${BASH_REMATCH[2]}"
+    fi
+  done < "$1" || exit 2
+  grep -Eq "^[[:space:]]*// ($prefixes)(-(NEXT|SAME|LITERAL|NEXT-LITERAL))?:.*Error \\[ZOM[12][0-9]{3}\\]" "$1"
+}
+
+collect_inputs() {
+  local layer="$1" path rel check expect rc
+  find "$EXPECTATIONS/$layer" -type f -path '*/Inputs/*.zom' -print0 | sort -z > "$scratch/inputs" || exit 2
+  while IFS= read -r -d '' path; do
+    [[ "$path" == *"$PATTERN"* ]] || continue
+    rel="expectations/${path#$EXPECTATIONS/}"
+    check="${path%/Inputs/*}/${path##*/}"
+    check="${check%.zom}.check"
+    if [ "$layer" = diagnostics ] && [ ! -f "$check" ]; then
+      echo "[FATAL] missing paired check for $rel: $check" >&2
+      exit 2
+    fi
+    expect=ACCEPT
+    if [ "$layer" != hir ] && [ -f "$check" ]; then
+      if asserts_syntax_error "$check"; then
+        expect=REJECT
+      else
+        rc=$?
+        [ "$rc" = 1 ] || exit 2
+      fi
+    fi
+    add_case "$path" "$rel" "$expect" sourceFile "$layer"
+  done < "$scratch/inputs"
+}
+
+if [ "$PATTERN" = --self-test ]; then
+  # Exercise the normal discovery, classification and comparison on both copies.
+  fixture="$EXPECTATIONS/diagnostics/20-ffi"
+  grep -Fq 'Error [ZOM4084]' "$fixture/extern_references.check" || exit 2
+  for variant in clean mutated; do
+    dest="$scratch/diagnostics/$variant"
+    mkdir -p "$dest/Inputs" || exit 2
+    cp "$fixture/extern_references.check" "$dest/" || exit 2
+    cp "$fixture/Inputs/extern_references.zom" "$dest/Inputs/" || exit 2
+  done
+  mutated="$scratch/diagnostics/mutated/Inputs/extern_references.zom"
+  cat >> "$mutated" <<'EOF' || exit 2
+
+extern "C" { fn named(x: &'r i32); }
+EOF
+  EXPECTATIONS="$scratch"
+  EXPECTATION_ROOT="$scratch/grammar"
+  # Include controls for verdict branches with no current local fixtures.
+  mkdir -p "$EXPECTATION_ROOT" "$scratch/hir/Inputs" "$scratch/ast/Inputs" || exit 2
+  cp "$mutated" "$scratch/diagnostics/clean/Inputs/lexical.zom" || exit 2
+  echo '// CHECK-NEXT-LITERAL: Error [ZOM1001]' > "$scratch/diagnostics/clean/lexical.check" || exit 2
+  cp "$mutated" "$scratch/ast/Inputs/syntax.zom" || exit 2
+  cat > "$scratch/ast/syntax.check" <<'EOF' || exit 2
+// RUN: %FileCheck %s --check-prefix=AST
+// AST: Error [ZOM2025]
+EOF
+  clean="$scratch/diagnostics/clean/Inputs/extern_references.zom"
+  cp "$clean" "$scratch/ast/Inputs/valid.zom" || exit 2
+  cp "$clean" "$scratch/hir/Inputs/valid.zom" || exit 2
+  PATTERN=""
+fi
+
+collect_corpus
+for layer in diagnostics hir ast; do
+  collect_inputs "$layer"
+done
+
+if [ "$total" = 0 ] && [ -z "$PATTERN" ]; then
+  echo "[FATAL] no grammar fixtures discovered" >&2
+  exit 2
+fi
 
 if [ "$total" -gt 0 ]; then
   "$JAVA_BIN" -Djava.awt.headless=true -cp "$CP" ParseTool \
@@ -346,9 +401,14 @@ if [ "$total" -gt 0 ]; then
   fi
 
   index=0
-  while IFS=$'\t' read -r verdict _path detail; do
+  while IFS=$'\t' read -r verdict result_path detail; do
     if [ "$index" -ge "$total" ]; then
       echo "[FATAL] batch verdict row $index has no matching expectation" >&2
+      exit 2
+    fi
+    if [[ "$result_path" != "${batch_paths[$index]}" || ( "$verdict" != A && "$verdict" != R ) ||
+          ( "$verdict" = A && -n "$detail" ) || ( "$verdict" = R && -z "$detail" ) ]]; then
+      echo "[FATAL] invalid batch verdict row $index for ${batch_paths[$index]}: $verdict $result_path" >&2
       exit 2
     fi
     rel="${batch_rels[$index]}"
@@ -364,6 +424,7 @@ if [ "$total" -gt 0 ]; then
           pass=$((pass+1)); dir_pass[$subdir]=$(( ${dir_pass[$subdir]:-0} + 1 ))
         else
           status="FAIL (rejected)"
+          rejected_path="$result_path"
           fail=$((fail+1)); dir_fail[$subdir]=$(( ${dir_fail[$subdir]:-0} + 1 ))
           fail_files+=("$rel  [rejected: ${detail}]")
         fi
@@ -394,7 +455,15 @@ if [ "$total" -gt 0 ]; then
     exit 2
   fi
 fi
-rm -f "$batch_manifest" "$batch_results" "$batch_err"
+if [ "${1:-}" = --self-test ]; then
+  if [[ "$total" = 6 && "$pass" = 5 && "$fail" = 1 &&
+        "${rejected_path:-}" = "$mutated" ]]; then
+    echo "Grammar self-test passed: clean ZOM4084 accepted, mutated input failed as expected."
+    exit 0
+  fi
+  echo "[FATAL] expected only the mutated ZOM4084 input to fail by rejection" >&2
+  exit 1
+fi
 
 # ==================================================================
 # Summary. Directory pass/fail counters are visible because the loop ran in
@@ -410,7 +479,7 @@ while IFS= read -r d; do
   all_dirs+=("$d")
 done < <(cd "$EXPECTATION_ROOT" && /bin/ls -d */ 2>/dev/null | sed 's|/$||' | sort)
 
-for d in "${all_dirs[@]}"; do
+for d in "${all_dirs[@]}" diagnostics hir ast; do
   t=${dir_total[$d]:-0}
   p=${dir_pass[$d]:-0}
   f=${dir_fail[$d]:-0}
@@ -429,8 +498,8 @@ echo "=============================================================="
 # ==================================================================
 # Declared parser-rule coverage
 # ==================================================================
-all_rules_file="/tmp/zom_all_rules_$$.txt"
-covered_rules_file="/tmp/zom_covered_rules_$$.txt"
+all_rules_file="$scratch/all-rules"
+covered_rules_file="$scratch/covered-rules"
 
 awk '
   # Skip comment lines.
@@ -473,7 +542,6 @@ if [ "$covered" -lt "$total_rules" ] 2>/dev/null; then
     comm -23 "$all_rules_file" "$covered_rules_file" | awk '{printf "  [ ] %s\n", $0}'
   fi
 fi
-rm -f "$all_rules_file" "$covered_rules_file"
 
 # ==================================================================
 # Failure list and exit status.

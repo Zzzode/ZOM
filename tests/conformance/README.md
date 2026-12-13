@@ -1,7 +1,7 @@
 # ZomLang Conformance Tests
 
-`conformance/` is the language conformance source and runner area. It has one
-source corpus and separate runner-specific expectations.
+`conformance/` is the language conformance source and runner area. It has a shared
+source corpus, runner-specific expectations and local lit inputs.
 
 ## Layout
 
@@ -32,14 +32,26 @@ expectation file.
 
 | Layer | CTest label | Source | Oracle |
 |---|---|---|---|
-| Grammar | `conformance-grammar` | `corpus/**/*.zom` | `expectations/grammar/**/*.yml` |
-| AST | `conformance-ast` | `corpus/**/*.zom` | `expectations/ast/**/*.check` |
-| Diagnostics | `conformance-diagnostics` | Rejected `corpus/**/*.zom` | `expectations/diagnostics/**/*.check` |
-| HIR artifacts | `conformance-hir` | Accepted corpus fixtures and existing integration packages | `expectations/hir/**/*.check` |
+| Grammar | `conformance-grammar` | Corpus sources with grammar oracles and all diagnostics, HIR and AST `Inputs/*.zom` | Grammar YAML and the local input rules below |
+| AST | `conformance-ast` | Corpus and AST inputs | `expectations/ast/**/*.check` |
+| Diagnostics | `conformance-diagnostics` | Rejected corpus and diagnostic inputs | `expectations/diagnostics/**/*.check` |
+| HIR artifacts | `conformance-hir` | Accepted corpus fixtures, HIR inputs and existing integration packages | `expectations/hir/**/*.check` |
 | Parser coverage | `parser;coverage;specification` | `docs/spec/chapters/17-grammar-reference.md` | `compiler/parser/parser-coverage.yml` |
 
 Reuse existing source fixtures when adding a new layer. HIR artifact checks can
 also reuse an integration package when testing its frontend output.
+
+For local diagnostic and HIR fixtures, pair `Inputs/<stem>.zom` with
+`<stem>.check` in the directory containing `Inputs`. A `RUN:` command in that
+check must compile `%S/Inputs/<stem>.zom` with `%zomc compile`. The hygiene
+test checks both the pair and its source argument.
+
+The [grammar runner](runners/grammar/README.md) parses all local inputs in
+the same batch as the grammar corpus. HIR inputs must parse. A diagnostic
+or AST input must parse unless its paired check asserts a lexer or parser
+error (`Error [ZOM1xxx]` or `Error [ZOM2xxx]`), in which case ANTLR must
+reject it. AST inputs without a paired check must parse. Integration
+packages are outside this grammar gate.
 
 When a rejected fixture becomes valid, delete its `diagnostics/` expectation
 and add an oracle under `hir/` that runs the compiler and positively checks

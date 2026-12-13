@@ -23,9 +23,19 @@ add_test(
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-set_tests_properties(conformance-grammar PROPERTIES
+add_test(
+  NAME conformance-grammar-self-test
+  COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_tests.sh --self-test
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+set_tests_properties(conformance-grammar conformance-grammar-self-test PROPERTIES
   LABELS "conformance;conformance-grammar;grammar"
-  # One batched JVM parses the whole corpus; ~80s sanitizer wall.
-  TIMEOUT 1800
   ENVIRONMENT "ZOM_CONFORMANCE_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/antlr"
+)
+set_tests_properties(conformance-grammar PROPERTIES TIMEOUT 1800)
+# Serialize access to the same generated classes even under parallel CTest.
+set_tests_properties(conformance-grammar-self-test PROPERTIES
+  DEPENDS conformance-grammar
+  TIMEOUT 120
 )

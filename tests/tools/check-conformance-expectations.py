@@ -10,7 +10,7 @@ import tempfile
 
 
 EXPECTATIONS = Path(__file__).resolve().parents[1] / "conformance" / "expectations"
-RUN = re.compile(r"^\s*//\s*RUN:\s*(.+)$", re.MULTILINE)
+RUN = re.compile(r"^[ \t]*//[ \t]*RUN:[ \t]*(.+)$", re.MULTILINE)
 DIAGNOSTIC_NEGATION = re.compile(
     r"^[ \t]*(?://[ \t]*)?[A-Z0-9_-]+-NOT:[^\n]*(?:internal compiler error|error \[)",
     re.IGNORECASE | re.MULTILINE,
@@ -23,9 +23,8 @@ MACHINE_PATHS = ("/Users/", "/home/")
 def run_commands(content: str):
     """Read the simple shell commands in lit RUN directives."""
     for run in RUN.findall(content):
-        words = shlex.shlex(run, posix=True, punctuation_chars=";&|()")
+        words = shlex.shlex(run, posix=True, punctuation_chars=";&|()<>")
         words.whitespace_split = True
-        words.commenters = ""
         command = []
         for word in [*words, ";"]:
             if word not in {";", "&&", "||", "|", "&", "(", ")"}:
@@ -46,7 +45,21 @@ def check_prefix(command: list[str]) -> str:
     return prefix
 
 
-def violations(layer: str, content: str) -> list[str]:
+def compiles_input(command: list[str], expected: str) -> bool:
+    """Match the single source operand consumed by run-zomc-package.py."""
+    if command[0] == "!":
+        command = command[1:]
+    if command[:2] != ["%zomc", "compile"]:
+        return False
+    sources = [
+        word for previous, word in zip(command[1:], command[2:])
+        if word.endswith(".zom") and not word.startswith("-")
+        and previous not in {"--output", "-o"} and ">" not in previous and "<" not in previous
+    ]
+    return sources == [expected]
+
+
+def violations(layer: str, content: str, required_input: str) -> list[str]:
     problems = []
     commands = list(run_commands(content))
     compiler = [
@@ -55,6 +68,8 @@ def violations(layer: str, content: str) -> list[str]:
     ]
     if not compiler:
         problems.append("missing a %zomc RUN command")
+    elif required_input and not any(compiles_input(command, required_input) for command in compiler):
+        problems.append(f"no %zomc compile RUN command uses {required_input} as its source")
     prefixes = {check_prefix(command) for command in commands if command[0] == "%FileCheck"}
     if not prefixes:
         problems.append("missing a %FileCheck RUN command")
@@ -90,15 +105,23 @@ def check_expectations(root: Path) -> tuple[dict[str, int], list[str]]:
     problems = []
     for layer in ("diagnostics", "hir"):
         files = sorted((root / layer).rglob("*.check"))
+        inputs = {
+            source.parent.parent / source.with_suffix(".check").name: source
+            for source in (root / layer).rglob("Inputs/*.zom")
+        }
         counts[layer] = len(files)
         if not files:
             problems.append(f"{layer}: no .check files found")
         for path in files:
+            source = inputs.pop(path, None)
+            required_input = f"%S/Inputs/{source.name}" if source else ""
             try:
-                errors = violations(layer, path.read_text(encoding="utf-8"))
+                errors = violations(layer, path.read_text(encoding="utf-8"), required_input)
             except (ValueError, OSError) as error:
                 errors = [str(error)]
             problems.extend(f"{path.relative_to(root)}: {error}" for error in errors)
+        for path, source in sorted(inputs.items()):
+            problems.append(f"{source.relative_to(root)}: missing paired {path.relative_to(root)}")
     return counts, problems
 
 
@@ -155,6 +178,39 @@ def self_test() -> None:
             (artifact, artifact_run + f"// CHECK-LITERAL: {path}name/source.zom\n", "absolute machine path")
             for path in MACHINE_PATHS
         )
+        missing_pairs = 0
+        for layer, run, original_source in (
+            ("diagnostics", diagnostic_run, "bad.zom"),
+            ("hir", artifact_run, "%corpus/good.zom"),
+        ):
+            fixture = root / layer / "chapter" / "nested"
+            source = fixture / "Inputs" / "local.zom"
+            paired = fixture / "local.check"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            problems = check_expectations(root)[1]
+            if problems != [f"{source.relative_to(root)}: missing paired {paired.relative_to(root)}"]:
+                raise RuntimeError(f"expected a missing pair for {source}, found {problems}")
+            missing_pairs += 1
+
+            reference = "%S/Inputs/local.zom"
+            paired.write_text(run.replace(original_source, f'"{reference}"') + positive, encoding="ascii")
+            if problems := check_expectations(root)[1]:
+                raise RuntimeError(f"valid input pair was rejected: {problems}")
+            mutations.extend(
+                (paired, mutation + positive, f"uses {reference} as its source")
+                for mutation in (
+                    run.replace(original_source, "%S/Inputs/other.zom"),
+                    run.replace(original_source, "%corpus/local.zom"),
+                    run + f"// CHECK: {reference}\n",
+                    run + f"// RUN: echo {reference}\n",
+                    run + f"// RUN:\n%zomc compile --dump-hir {reference}\n",
+                    run.replace(original_source, f"other.zom # {reference}"),
+                    run.replace(original_source, f"other.zom {reference}"),
+                    run.replace(original_source, f"-o {reference}"),
+                    run.replace(original_source, f">& {reference}"),
+                )
+            )
         for path, mutation, expected in mutations:
             original = path.read_text(encoding="ascii")
             path.write_text(mutation, encoding="ascii")
@@ -162,7 +218,7 @@ def self_test() -> None:
             if not any(expected in problem for problem in problems):
                 raise RuntimeError(f"expected {expected!r} for {mutation!r}, found {problems}")
             path.write_text(original, encoding="ascii")
-    print(f"conformance expectations hygiene self-test: {len(mutations)} mutations rejected")
+    print(f"conformance expectations hygiene self-test: {len(mutations) + missing_pairs} mutations rejected")
 
 
 def main() -> int:
