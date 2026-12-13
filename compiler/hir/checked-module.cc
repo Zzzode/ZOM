@@ -363,6 +363,11 @@ zc::ArrayPtr<const ModuleInterfaceLineage> VerifiedCheckedModule::visibleImporte
   return impl->visibleImportedInterfaceValues.asPtr();
 }
 
+const checker::checked::UnsafeOperationFactMap& VerifiedCheckedModule::unsafeOperations()
+    const noexcept {
+  return checkedFacts().unsafeOperations();
+}
+
 const checker::checked::CheckedEvidenceLease& VerifiedCheckedModule::checkedEvidenceLease()
     const noexcept {
   return impl->checkedLeaseValue;

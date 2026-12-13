@@ -1035,6 +1035,27 @@ ZC_TEST("LIR structural verifier rejects an extern symbol outside the runtime do
             LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
 }
 
+ZC_TEST("C symbol narrow integer signedness must cover exactly the narrow carriers") {
+  const auto accepts = [](NarrowInteger result, NarrowInteger argument, bool extra) {
+    zc::Vector<ExternalSymbol> symbols;
+    zc::Vector<ValueType> parameters;
+    parameters.add(carrier(IntegerBitWidth::Bit16));
+    zc::Vector<NarrowInteger> integers;
+    integers.add(argument);
+    if (extra) integers.add(NarrowInteger::None);
+    symbols.add(ExternalSymbol(ExternalSymbolKind::C, zc::str("convert"),
+                               carrier(IntegerBitWidth::Bit8), zc::mv(parameters), result,
+                               zc::mv(integers)));
+    Module module({}, {}, {}, {}, zc::mv(symbols));
+    return LirStructuralVerifier::verify(module) == zc::none;
+  };
+  ZC_EXPECT(accepts(NarrowInteger::Signed, NarrowInteger::Unsigned, false));
+  ZC_EXPECT(accepts(NarrowInteger::Unsigned, NarrowInteger::Signed, false));
+  ZC_EXPECT(!accepts(NarrowInteger::None, NarrowInteger::Signed, false));
+  ZC_EXPECT(!accepts(NarrowInteger::Signed, NarrowInteger::None, false));
+  ZC_EXPECT(!accepts(NarrowInteger::Signed, NarrowInteger::Signed, true));
+}
+
 ZC_TEST("LIR structural verifier accepts a declared C symbol") {
   Module module =
       externCallModule(zc::str("foreign_value"), 1, 1, blockId(2), 1, ExternalSymbolKind::C);

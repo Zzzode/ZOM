@@ -550,6 +550,17 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
              })) {
     return invalid;
   }
+  ZC_IF_SOME(invalid, registerPool(table.pointerCasts(), PointerCast, [&](const auto& node) {
+               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
+               if (node.kind == checker::checked::CastKind::RawPointerReinterpret) {
+                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+               }
+               return node.sourceType != node.type &&
+                      checker::checked::pointerCastKind(types, node.sourceType, node.type) ==
+                          node.kind;
+             })) {
+    return invalid;
+  }
   ZC_IF_SOME(invalid, registerPool(table.dereferences(), Dereference, [&](const auto& node) {
                structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
                if (node.isRawPointer) {
@@ -568,6 +579,7 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                structure.edge(node.target, kExpression, HirEdgeType::Any, node.targetType);
                structure.edge(node.value, kExpression, HirEdgeType::Any, node.type);
                if (node.isRawPointer) {
+                 if (!sources.contains(node.targetSpan)) return false;
                  if (structure.isReference(node.type)) return false;
                  structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
                }
@@ -1151,6 +1163,24 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
   return callUses(table.receiverCalls());
 }
 
+static bool matchesExternalCall(const HirDirectCallExpression& call, ast::NodeId source,
+                                const checker::checked::VerifiedCheckedFacts& facts) {
+  const auto typed = facts.calls().entryFor(source);
+  if (typed == zc::none || call.substitution != zc::none || call.witnesses != zc::none)
+    return false;
+  const auto& invocation = ZC_ASSERT_NONNULL(typed).value.invocation;
+  const auto direct = invocation.selected.variant().tryGet<checker::checked::DirectCallable>();
+  if (direct == zc::none || ZC_ASSERT_NONNULL(direct).callee != call.callee ||
+      invocation.calleeType != call.calleeType || invocation.resultType != call.resultType ||
+      invocation.raises != zc::none || invocation.arguments.size() != call.arguments.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < call.arguments.size(); ++i) {
+    if (invocation.arguments[i].parameterType != call.arguments[i].type) return false;
+  }
+  return true;
+}
+
 ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&& candidate) {
   const auto module = candidate.impl->checkedModule.module();
   auto retainedBoundModule = candidate.impl->checkedModule.retainAdmittedBoundModule();
@@ -1176,6 +1206,19 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
     return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                         ir::IrFailureKind::InvalidFact, module, retainedIdentities,
                                         invalid);
+  }
+  for (const auto& call : candidate.impl->nodes.table.calls()) {
+    const auto source = candidate.impl->nodes.sourceNodes[call.node.ordinal() - 1];
+    const auto operation = checked.checkedFacts().unsafeOperations().entryFor(source);
+    const bool external = call.linkage == HirLinkage::ExternalCdecl;
+    if ((operation != zc::none) != external ||
+        (external && (ZC_ASSERT_NONNULL(operation).value.operation !=
+                          checker::checked::UnsafeOperation::ExternCall ||
+                      !matchesExternalCall(call, source, checked.checkedFacts())))) {
+      return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                          ir::IrFailureKind::InvalidFact, module,
+                                          retainedIdentities, call.node.ordinal());
+    }
   }
   ZC_IF_SOME(invalid,
              verifyHirCompositeSignatures(

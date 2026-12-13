@@ -45,6 +45,10 @@ zc::Maybe<zc::Array<zc::Vector<MirUnsafeScopeEntry>>> computeUnsafeScopeEntries(
         if (!boundary.scope.isValid() || boundary.scope.ordinal() > function.sourceScopes.size()) {
           return zc::none;
         }
+        const auto& scope = function.sourceScopes[boundary.scope.ordinal() - 1];
+        if (scope.id != boundary.scope || scope.sourceSpan != statement.sourceSpan()) {
+          return zc::none;
+        }
         if (boundary.kind == MirUnsafeScopeBoundaryKind::Enter) {
           for (const auto& entry : stack) {
             if (entry.scope == boundary.scope) return zc::none;

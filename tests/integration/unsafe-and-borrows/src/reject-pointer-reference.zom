@@ -1,0 +1,4 @@
+fn entry(p: *mut i32) -> i32 {
+  let result = p as &mut i32;
+  return *result;
+}

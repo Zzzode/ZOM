@@ -1,0 +1,9 @@
+// RUN: ! %zomc compile --check --manifest-path %repo/tests/integration/unsafe-and-borrows/Zom.toml --package unsafe_and_borrows --bin reject_pointer_reference > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+
+// CHECK-LITERAL: Error [ZOM4013]: Invalid cast from *mut i32 to &mut i32
+// CHECK-LITERAL:   --> unsafe_and_borrows/src/reject-pointer-reference.zom:2:16
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   let result = p as &mut i32;
+// CHECK-LITERAL:   |                ^~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

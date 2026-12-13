@@ -114,6 +114,9 @@ struct MirIndexProjection final {
 struct MirDereferenceProjection final {
   identity::SemanticTypeId inputType;
   identity::SemanticTypeId resultType;
+  // Source identity for an explicit raw access. It does not participate in
+  // storage identity: two reads at different sites can denote the same place.
+  zc::Maybe<ir::CompactSpan> rawAccess;
 };
 struct MirDowncastProjection final {
   identity::DefId variant;
@@ -148,8 +151,9 @@ public:
                                           identity::SemanticTypeId resultType) noexcept;
   ZC_NODISCARD static MirProjection index(MirLocalId index, identity::SemanticTypeId inputType,
                                           identity::SemanticTypeId resultType) noexcept;
-  ZC_NODISCARD static MirProjection dereference(identity::SemanticTypeId inputType,
-                                                identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirProjection dereference(
+      identity::SemanticTypeId inputType, identity::SemanticTypeId resultType,
+      zc::Maybe<ir::CompactSpan> rawAccess = zc::none) noexcept;
   ZC_NODISCARD static MirProjection downcast(identity::DefId variant,
                                              identity::SemanticTypeId inputType,
                                              identity::SemanticTypeId resultType) noexcept;
@@ -167,6 +171,7 @@ public:
   ZC_NODISCARD identity::SemanticTypeId resultType() const noexcept;
   ZC_NODISCARD const MirFieldProjection& fieldValue() const;
   ZC_NODISCARD const MirIndexProjection& indexValue() const;
+  ZC_NODISCARD const MirDereferenceProjection& dereferenceValue() const;
   ZC_NODISCARD const MirDowncastProjection& downcastValue() const;
   ZC_NODISCARD const MirSubsliceProjection& subsliceValue() const;
   ZC_NODISCARD const MirPositionalFieldProjection& positionalFieldValue() const;
@@ -259,6 +264,7 @@ enum class MirRvalueKind : uint8_t {
   ArrayAggregate = 0x0b,
   ClosureEnvironment = 0x0c,
   TakeClosureEnvironment = 0x0d,
+  PointerCast = 0x0e,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -353,6 +359,14 @@ struct MirArithmeticRvalue final {
   identity::SemanticTypeId resultType;
 };
 
+/// \brief A guaranteed pointer conversion with its checked safety classification.
+struct MirPointerCastRvalue final {
+  MirOperand source;
+  identity::SemanticTypeId sourceType;
+  identity::SemanticTypeId targetType;
+  checker::checked::CastKind kind;
+};
+
 /// \brief Concrete erasure or explicit existential upcast.
 ///
 /// The target is an existential (dyn) type. A concrete source is erased to that
@@ -441,6 +455,10 @@ public:
   ZC_NODISCARD static MirRvalue arithmetic(MirArithmeticOperator op, MirOperand&& left,
                                            MirOperand&& right,
                                            identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirRvalue pointerCast(MirOperand&& source,
+                                            identity::SemanticTypeId sourceType,
+                                            identity::SemanticTypeId targetType,
+                                            checker::checked::CastKind kind) noexcept;
   ZC_NODISCARD static MirRvalue erase(MirOperand&& source, identity::SemanticTypeId sourceType,
                                       identity::SemanticTypeId targetType) noexcept;
   ZC_NODISCARD static MirRvalue errorUnion(identity::SemanticTypeId unionType,
@@ -463,6 +481,7 @@ public:
   ZC_NODISCARD const MirTakeClosureEnvironment& takeClosureEnvironmentValue() const;
   ZC_NODISCARD const MirComparisonRvalue& comparisonValue() const;
   ZC_NODISCARD const MirArithmeticRvalue& arithmeticValue() const;
+  ZC_NODISCARD const MirPointerCastRvalue& pointerCastValue() const;
   ZC_NODISCARD const MirEraseRvalue& eraseValue() const;
   ZC_NODISCARD const MirErrorUnionRvalue& errorUnionValue() const;
   ZC_NODISCARD const MirExtractFieldRvalue& extractFieldValue() const;
@@ -478,6 +497,7 @@ private:
   explicit MirRvalue(MirTakeClosureEnvironment&& value) noexcept;
   explicit MirRvalue(MirComparisonRvalue&& value) noexcept;
   explicit MirRvalue(MirArithmeticRvalue&& value) noexcept;
+  explicit MirRvalue(MirPointerCastRvalue&& value) noexcept;
   explicit MirRvalue(MirEraseRvalue&& value) noexcept;
   explicit MirRvalue(MirErrorUnionRvalue&& value) noexcept;
   explicit MirRvalue(MirExtractFieldRvalue&& value) noexcept;
@@ -486,7 +506,7 @@ private:
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
             MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
             MirDiscriminantRvalue, MirTupleAggregateRvalue, MirArrayAggregateRvalue,
-            MirClosureEnvironment, MirTakeClosureEnvironment>
+            MirClosureEnvironment, MirTakeClosureEnvironment, MirPointerCastRvalue>
       value;
 };
 
@@ -616,6 +636,11 @@ struct MirConsumeClosureEnvironmentCallEffect final {
 enum class MirCallableIdentityKind : uint8_t {
   Source = 0x01,
   Instance = 0x02,
+  ExternalCdecl = 0x03,
+};
+
+struct MirExternalCallableIdentity final {
+  identity::DefId definition;
 };
 
 struct MirSourceCallableIdentity final {
@@ -638,6 +663,8 @@ public:
   MirCallableIdentity& operator=(MirCallableIdentity&&) noexcept = default;
   ZC_DISALLOW_COPY(MirCallableIdentity);
 
+  ZC_NODISCARD static MirCallableIdentity externalCdecl(identity::DefId definition) noexcept;
+  ZC_NODISCARD identity::DefId externalDefinition() const;
   ZC_NODISCARD static MirCallableIdentity source(identity::DefId definition) noexcept;
   ZC_NODISCARD static MirCallableIdentity instance(ir::InstanceId instance) noexcept;
   ZC_NODISCARD MirCallableIdentity clone() const noexcept;
@@ -656,7 +683,9 @@ public:
 private:
   explicit MirCallableIdentity(MirSourceCallableIdentity value) noexcept;
   explicit MirCallableIdentity(MirInstanceCallableIdentity value) noexcept;
-  zc::OneOf<MirSourceCallableIdentity, MirInstanceCallableIdentity> value;
+  explicit MirCallableIdentity(MirExternalCallableIdentity value) noexcept;
+  zc::OneOf<MirSourceCallableIdentity, MirInstanceCallableIdentity, MirExternalCallableIdentity>
+      value;
 };
 
 /// \brief Ownership-relevant effect committed only when a call reaches its normal edge.

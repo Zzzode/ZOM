@@ -3,6 +3,7 @@ set(OWNERSHIP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay-drop-plan.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay-internal.h
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay-project.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay-unsafe.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/ownership-checked-mir.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/overlay/drop-elaborated-mir.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/ownership-source-diagnostic-projector.cc

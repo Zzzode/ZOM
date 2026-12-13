@@ -1,0 +1,8 @@
+import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+unsafe impl Linear for Cell;
+fn leak() -> i32 {
+  unsafe { let cell = Cell { value: 1 }; };
+  return 0;
+}

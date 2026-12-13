@@ -1,0 +1,25 @@
+extern "C" {
+  fn inspect(value: *const i32) -> i32;
+  fn advance(value: *mut i32, delta: i32) -> *mut i32;
+}
+extern "Cdecl" {
+  fn record(value: *const i32);
+}
+extern {
+  fn echo(value: *const u32) -> *const u32;
+}
+
+fn entry(destination: &mut i32, source: &i32) -> i32 {
+  let writePtr = destination as *mut i32;
+  let readPtr = source as *const i32;
+  let view = writePtr as *const i32;
+  return unsafe {
+    let before = inspect(view);
+    let delta = inspect(readPtr);
+    let updated = advance(writePtr, delta);
+    let bits = echo(updated as *const u32);
+    let result = bits as *const i32;
+    record(result);
+    before + *result
+  };
+}

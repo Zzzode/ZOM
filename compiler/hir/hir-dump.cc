@@ -190,6 +190,9 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
         !resultType.is<type::SemanticTypeLookup>()) {
       return zc::none;
     }
+    if (call.linkage == HirLinkage::ExternalCdecl) {
+      append(output, zc::str("extern-cdecl ", ZC_ASSERT_NONNULL(callee).record().name(), " "));
+    }
     append(output, "call h"_zc);
     append(output, zc::str(call.node.ordinal()));
     append(output, " callee="_zc);
@@ -311,6 +314,30 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     append(output,
            borrow.mutability == type::semantic::Mutability::Mutable ? " mut"_zc : " shared"_zc);
     if (!appendType(" source="_zc, borrow.sourceType) || !appendType(" type="_zc, borrow.type))
+      return zc::none;
+    append(output, "\n"_zc);
+  }
+  for (const auto& cast : hir.pointerCasts()) {
+    using checker::checked::CastKind;
+    append(output,
+           zc::str("pointer-cast h", cast.node.ordinal(), " operand=h", cast.operand.ordinal()));
+    switch (cast.kind) {
+      case CastKind::ReferenceToRawConst:
+        append(output, " reference-to-raw-const"_zc);
+        break;
+      case CastKind::ReferenceToRawMutable:
+        append(output, " reference-to-raw-mutable"_zc);
+        break;
+      case CastKind::RawMutToConst:
+        append(output, " raw-mut-to-const"_zc);
+        break;
+      case CastKind::RawPointerReinterpret:
+        append(output, " raw-pointer-reinterpret"_zc);
+        break;
+      default:
+        return zc::none;
+    }
+    if (!appendType(" source="_zc, cast.sourceType) || !appendType(" type="_zc, cast.type))
       return zc::none;
     append(output, "\n"_zc);
   }

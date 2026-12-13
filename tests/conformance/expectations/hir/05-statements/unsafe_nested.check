@@ -1,0 +1,22 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/unsafe_nested.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/unsafe_nested.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/unsafe_nested.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: zom.hir
+// CHECK: return h{{[0-9]+}} value=[[SCOPE:h[0-9]+]]
+// CHECK-NEXT: unsafe-block [[SCOPE]] body=[[SUM:h[0-9]+]] type=
+// CHECK-NEXT: dereference [[A:h[0-9]+]] operand=h{{[0-9]+}} raw source=
+// CHECK-NEXT: dereference [[LEFT:h[0-9]+]] operand=[[A]] raw source=
+// CHECK-NEXT: dereference [[B:h[0-9]+]] operand=h{{[0-9]+}} raw source=
+// CHECK-NEXT: dereference [[RIGHT:h[0-9]+]] operand=[[B]] raw source=
+// CHECK-NEXT: equality [[SUM]] left=[[LEFT]] right=[[RIGHT]]
+
+// MIR: function read -> i32
+// MIR: parameter [[A:l[0-9]+]]: pointer-const
+// MIR-NEXT: parameter [[B:l[0-9]+]]: pointer-const
+// MIR: unsafe-enter [[SCOPE:s[0-9]+]]
+// MIR: initialize [[SUM:l[0-9]+]] = add copy [[A]].deref.deref, copy [[B]].deref.deref -> i32
+// MIR-NEXT: unsafe-exit [[SCOPE]]
+// MIR-NEXT: return copy [[SUM]]

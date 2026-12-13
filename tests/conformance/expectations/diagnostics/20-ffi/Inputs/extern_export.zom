@@ -1,0 +1,1 @@
+export extern "C" { fn abc(x: i32) -> i32; }

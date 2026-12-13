@@ -117,6 +117,7 @@ zc::Maybe<uint32_t> ModuleLowerer::callable(DefId id) const {
 
 zc::Maybe<uint32_t> ModuleLowerer::callable(const mir::MirCallableIdentity& id) const {
   if (id.kind() == mir::MirCallableIdentityKind::Source) { return callable(id.sourceValue()); }
+  if (id.kind() != mir::MirCallableIdentityKind::Instance) return zc::none;
   ZC_IF_SOME(found, instanceIndices.find(id.instanceValue())) { return found; }
   return zc::none;
 }
@@ -125,6 +126,56 @@ uint32_t ModuleLowerer::addGlobal(AggregateConstant&& constant) {
   const auto ordinal = static_cast<uint32_t>(globals.size() + 1);
   globals.add(GlobalData(ordinal, zc::mv(constant)));
   return ordinal;
+}
+
+zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
+  using checker::signature::CallableSignature;
+  const auto declaration = signature(definition);
+  if (metadata.identities == zc::none || declaration == zc::none) return zc::none;
+  const auto identity = ZC_ASSERT_NONNULL(metadata.identities).definition(definition);
+  const auto callable =
+      ZC_ASSERT_NONNULL(declaration).payload.variant().tryGet<CallableSignature>();
+  if (identity == zc::none || callable == zc::none) return zc::none;
+  const auto& contract = ZC_ASSERT_NONNULL(callable);
+  if (contract.abi != checker::signature::ExternAbi::Cdecl || contract.raises != zc::none ||
+      contract.receiver != zc::none || !contract.genericParameters.empty())
+    return zc::none;
+  const auto name = ZC_ASSERT_NONNULL(identity).record().name();
+  const auto result = carrier(contract.success);
+  if (result == zc::none) return zc::none;
+  const auto narrow = [&](SemanticTypeId type) {
+    ZC_IF_SOME(data, typeData(type)) {
+      ZC_IF_SOME(primitive, data.primitiveKind()) {
+        if (primitive == PrimitiveKind::I8 || primitive == PrimitiveKind::I16)
+          return NarrowInteger::Signed;
+        if (primitive == PrimitiveKind::U8 || primitive == PrimitiveKind::U16)
+          return NarrowInteger::Unsigned;
+      }
+    }
+    return NarrowInteger::None;
+  };
+  const auto resultInteger = narrow(contract.success);
+  zc::Vector<NarrowInteger> integers(contract.parameters.size());
+  zc::Vector<ValueType> parameters(contract.parameters.size());
+  for (const auto& parameter : contract.parameters) {
+    const auto type = carrier(parameter.type);
+    if (type == zc::none || ZC_ASSERT_NONNULL(type).kind() == ValueTypeKind::Unit) return zc::none;
+    parameters.add(ZC_ASSERT_NONNULL(type));
+    integers.add(narrow(parameter.type));
+  }
+  for (size_t index = 0; index < externalSymbols.size(); ++index) {
+    const auto& symbol = externalSymbols[index];
+    if (symbol.symbol() != name) continue;
+    if (symbol.kind() != ExternalSymbolKind::C || symbol.returnCarrier() != result ||
+        symbol.parameterCarriers() != parameters.asPtr() ||
+        symbol.returnInteger() != resultInteger || symbol.argumentIntegers() != integers.asPtr())
+      return zc::none;
+    return static_cast<uint32_t>(index + 1);
+  }
+  externalSymbols.add(ExternalSymbol(ExternalSymbolKind::C, zc::str(name),
+                                     ZC_ASSERT_NONNULL(result), zc::mv(parameters), resultInteger,
+                                     zc::mv(integers)));
+  return static_cast<uint32_t>(externalSymbols.size());
 }
 
 uint32_t ModuleLowerer::declareTaskRuntimeSymbol(bool spawn) {

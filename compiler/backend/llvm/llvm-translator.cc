@@ -187,7 +187,7 @@ struct CAbiValue final {
   ::llvm::Type* logical;
   ::llvm::Type* physical;
   CAbiPass pass = CAbiPass::Direct;
-  bool extendBool = false;
+  ::llvm::Attribute::AttrKind extension = ::llvm::Attribute::None;
 };
 
 struct ExternalFunction final {
@@ -231,23 +231,25 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
   auto* pointer = ::llvm::PointerType::getUnqual(context);
   auto* word = ::llvm::Type::getInt64Ty(context);
   unsigned gpRegisters = 6;
-  auto classify = [&](lir::ValueType carrier, bool result) -> zc::Maybe<CAbiValue> {
+  auto classify = [&](lir::ValueType carrier, lir::NarrowInteger narrow,
+                      bool result) -> zc::Maybe<CAbiValue> {
     const bool aggregate = carrier.kind() == lir::ValueTypeKind::Aggregate;
     if (aggregate && !isIntegerAggregate(types, carrier)) return zc::none;
     auto* logical = llvmType(context, types, carrier);
     if (!aggregate) {
-      // C ABI sign/zero extension for signed and unsigned narrow integers
-      // needs a signedness fact that the LIR carrier does not supply.
-      if (logical->isIntegerTy(8) || logical->isIntegerTy(16) ||
-          (logical->isPointerTy() && carrier.pointerAddressSpace() != 0)) {
-        return zc::none;
-      }
+      if (logical->isPointerTy() && carrier.pointerAddressSpace() != 0) { return zc::none; }
       if (sysv && !result && gpRegisters != 0 &&
           (logical->isIntegerTy() || logical->isPointerTy())) {
         --gpRegisters;
       }
-      const bool extendBool = logical->isIntegerTy(1) && (sysv || triple.isOSDarwin());
-      return CAbiValue{logical, logical, CAbiPass::Direct, extendBool};
+      // SysV and Darwin extend subword values at both the declaration and call.
+      auto extension = ::llvm::Attribute::None;
+      if (sysv || triple.isOSDarwin()) {
+        if (logical->isIntegerTy(1) || narrow == lir::NarrowInteger::Unsigned)
+          extension = ::llvm::Attribute::ZExt;
+        if (narrow == lir::NarrowInteger::Signed) extension = ::llvm::Attribute::SExt;
+      }
+      return CAbiValue{logical, logical, CAbiPass::Direct, extension};
     }
     const auto size = layout.getTypeAllocSize(logical).getFixedValue();
     const auto wordCount = (size + 7) / 8;
@@ -267,7 +269,7 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
                      result ? CAbiPass::Words : CAbiPass::SplitWords};
   };
 
-  auto classifiedResult = classify(symbol.returnCarrier(), true);
+  auto classifiedResult = classify(symbol.returnCarrier(), symbol.returnInteger(), true);
   if (classifiedResult == zc::none) return zc::none;
   const auto result = ZC_ASSERT_NONNULL(classifiedResult);
   const bool resultInMemory = result.pass == CAbiPass::CopyPointer;
@@ -275,7 +277,7 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
   zc::Vector<CAbiValue> parameters;
   if (resultInMemory) parameterTypes.add(pointer);
   for (auto carrier : symbol.parameterCarriers()) {
-    auto classified = classify(carrier, false);
+    auto classified = classify(carrier, symbol.argumentInteger(parameters.size()), false);
     if (classified == zc::none) return zc::none;
     const auto argument = ZC_ASSERT_NONNULL(classified);
     parameters.add(argument);
@@ -293,7 +295,7 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
   auto* declaration = ::llvm::Function::Create(signature, ::llvm::GlobalValue::ExternalLinkage,
                                                symbol.symbol().cStr(), &module);
   declaration->setCallingConv(::llvm::CallingConv::C);
-  if (result.extendBool) declaration->addRetAttr(::llvm::Attribute::ZExt);
+  if (result.extension != ::llvm::Attribute::None) declaration->addRetAttr(result.extension);
   unsigned physicalIndex = 0;
   if (resultInMemory) {
     declaration->addParamAttr(physicalIndex,
@@ -309,7 +311,8 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
       declaration->addParamAttr(physicalIndex,
                                 ::llvm::Attribute::getWithAlignment(context, ::llvm::Align(8)));
     }
-    if (argument.extendBool) declaration->addParamAttr(physicalIndex, ::llvm::Attribute::ZExt);
+    if (argument.extension != ::llvm::Attribute::None)
+      declaration->addParamAttr(physicalIndex, argument.extension);
     physicalIndex += argument.pass == CAbiPass::SplitWords ? 2 : 1;
   }
   return ExternalFunction{declaration, result, zc::mv(parameters)};

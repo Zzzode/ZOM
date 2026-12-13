@@ -447,6 +447,7 @@ struct HirDirectCallExpression final {
   zc::Maybe<checker::checked::CanonicalSubstitutionId> substitution;
   zc::Maybe<checker::checked::WitnessArgumentsId> witnesses;
   ir::CompactSpan sourceSpan;
+  HirLinkage linkage = HirLinkage::Internal;
 };
 
 /// \brief The address of a named function with a structural function type.
@@ -593,6 +594,16 @@ struct HirBorrowExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A checked address-preserving conversion to a raw pointer.
+struct HirPointerCastExpression final {
+  HirNodeId node;
+  HirNodeId operand;
+  identity::SemanticTypeId sourceType;
+  identity::SemanticTypeId type;
+  checker::checked::CastKind kind;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief The place reached through a reference or raw pointer.
 struct HirDereferenceExpression final {
   HirNodeId node;
@@ -614,6 +625,7 @@ struct HirDereferenceWriteStatement final {
   bool isRawPointer;
   ir::CompactSpan sourceSpan;
   ir::CompactSpan valueSpan;
+  ir::CompactSpan targetSpan{};
 };
 
 /// \brief A field selected from a recursively lowered place.

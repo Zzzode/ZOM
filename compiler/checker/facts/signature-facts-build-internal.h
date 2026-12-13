@@ -101,6 +101,7 @@ public:
                     zc::Maybe<zc::Vector<ast::NodeId>&> projectionStack = zc::none);
   ZC_DISALLOW_COPY_AND_MOVE(SourceTypeBuilder);
 
+  static zc::Maybe<PrimitiveKind> primitiveKindForWord(uint32_t kind);
   void seedAlias(identity::DefId definition);
   zc::Maybe<BuiltSourceType> build(ast::NodeId node);
   zc::Maybe<BuiltSourceType> buildAssociatedBinding(ast::NodeId node,
@@ -147,7 +148,6 @@ private:
   bool rejectTaskHandleInSignature(ast::NodeId node);
   bool namesTaskHandle(ast::NodeId node);
   zc::Maybe<BuiltSourceType> intern(type::semantic::TypeData&& data, TypeKeyPattern&& pattern);
-  static zc::Maybe<PrimitiveKind> primitiveKindForWord(uint32_t kind);
   zc::Maybe<BuiltSourceType> buildPrimitive(uint32_t kind);
   zc::Maybe<const binder::BindingTargetValue&> resolvedTarget(ast::NodeId node) const;
   zc::Maybe<identity::DefId> resolvedDefinition(ast::NodeId node) const;
@@ -338,7 +338,7 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
     identity::DefId owner);
 
 zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
-    const SignatureFactsBuildInput& input, identity::DefId owner, ast::NodeId parameterListNode,
+    const SignatureFactsBuildInput& input, identity::DefId owner, ast::NodeList parameterNodes,
     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
     zc::Maybe<identity::DefId> contextualInterface = zc::none);
 

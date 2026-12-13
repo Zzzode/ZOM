@@ -53,3 +53,4 @@ ZOM_HIR_NODE(ClosureEnvironment, HirClosureEnvironmentExpression, closureEnviron
 ZOM_HIR_NODE(ClosureCall, HirClosureCallExpression, closureCalls)
 ZOM_HIR_NODE(PlaceWrite, HirPlaceWriteStatement, placeWrites)
 ZOM_HIR_NODE(DiscardStatement, HirDiscardStatement, discards)
+ZOM_HIR_NODE(PointerCast, HirPointerCastExpression, pointerCasts)

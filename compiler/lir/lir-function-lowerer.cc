@@ -306,7 +306,9 @@ bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggre
 bool FunctionLowerer::constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
                                                 zc::ArrayPtr<const mir::MirOperand> elements) {
   const auto carrier = module.carrier(type);
-  if (carrier == zc::none || carrier != local(destination) ||
+  const auto target = local(destination);
+  if (carrier == zc::none || target == zc::none ||
+      ZC_ASSERT_NONNULL(carrier) != ZC_ASSERT_NONNULL(target) ||
       ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
       module.layouts.fields(ZC_ASSERT_NONNULL(carrier)).size() != elements.size()) {
     return false;
@@ -443,6 +445,13 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
   switch (value.kind()) {
     case mir::MirRvalueKind::Use:
       ZC_IF_SOME(lowered, operand(value.useValue().operand)) {
+        statements.add(Statement::assign(destination, zc::mv(lowered)));
+        return true;
+      }
+      return false;
+    case mir::MirRvalueKind::PointerCast:
+      // References and raw pointers share the target's opaque pointer carrier.
+      ZC_IF_SOME(lowered, operand(value.pointerCastValue().source)) {
         statements.add(Statement::assign(destination, zc::mv(lowered)));
         return true;
       }
@@ -695,6 +704,31 @@ zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& 
   if (value.unwindTarget != zc::none) {
     note("native call lowering does not support unwind edges");
     return zc::none;
+  }
+  if (value.callee.kind() == mir::MirCallableIdentityKind::ExternalCdecl) {
+    const auto definition = value.callee.externalDefinition();
+    const auto symbol = module.declareCFunction(definition);
+    if (symbol == zc::none || value.effect.kind() != mir::MirCallEffectKind::NoActivation) {
+      note("invalid C function declaration or call effect");
+      return zc::none;
+    }
+    const auto& signature = ZC_ASSERT_NONNULL(module.signature(definition))
+                                .payload.variant()
+                                .get<checker::signature::CallableSignature>();
+    if (signature.parameters.size() != value.arguments.size() ||
+        signature.success != value.destination.resultType())
+      return zc::none;
+    zc::Vector<Operand> arguments(value.arguments.size());
+    for (const auto& input : value.arguments) {
+      if (operandType(input) != signature.parameters[arguments.size()].type) return zc::none;
+      auto lowered = operand(input);
+      if (lowered == zc::none) return zc::none;
+      arguments.add(zc::mv(ZC_ASSERT_NONNULL(lowered)));
+    }
+    const auto result = ZC_ASSERT_NONNULL(module.carrier(signature.success));
+    return Terminator::externCall(ZC_ASSERT_NONNULL(symbol),
+                                  result.kind() == ValueTypeKind::Unit ? 0 : output.slot,
+                                  zc::mv(arguments), output.next);
   }
   const auto index = module.callable(value.callee);
   if (index == zc::none) {

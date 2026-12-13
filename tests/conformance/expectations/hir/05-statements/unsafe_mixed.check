@@ -1,0 +1,24 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/unsafe_mixed.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/unsafe_mixed.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/unsafe_mixed.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: zom.hir
+// CHECK: return h{{[0-9]+}} value=[[SCOPE:h[0-9]+]]
+// CHECK: extern-cdecl inspect call [[CALL:h[0-9]+]] callee={{.*}} nargs=2 arg0-type={{.*}} arg0-expr=[[CAST:h[0-9]+]] arg1-type={{.*}} arg1-expr=[[RIGHT:h[0-9]+]]
+// CHECK-NEXT: unsafe-block [[SCOPE]] body=[[CALL]] type=
+// CHECK-NEXT: pointer-cast [[CAST]] operand=[[LEFT:h[0-9]+]] raw-pointer-reinterpret source=
+// CHECK-NEXT: dereference [[LEFT]] operand=h{{[0-9]+}} raw source=
+// CHECK-NEXT: dereference [[INNER:h[0-9]+]] operand=h{{[0-9]+}} raw source=
+// CHECK-NEXT: dereference [[RIGHT]] operand=[[INNER]] raw source=
+
+// MIR: function probe -> i32
+// MIR: parameter [[A:l[0-9]+]]: pointer-const
+// MIR-NEXT: parameter [[B:l[0-9]+]]: pointer-const
+// MIR: unsafe-enter [[SCOPE:s[0-9]+]]
+// MIR: initialize [[CAST:l[0-9]+]] = raw-pointer-reinterpret copy [[A]].deref (pointer-const -> pointer-const)
+// MIR-NEXT: call extern-cdecl inspect (copy [[CAST]], copy [[B]].deref.deref) -> [[RESULT:l[0-9]+]] then [[NEXT:bb[0-9]+]] [ordinary]
+// MIR-NEXT: block [[NEXT]] statements=1
+// MIR-NEXT: unsafe-exit [[SCOPE]]
+// MIR-NEXT: return copy [[RESULT]]

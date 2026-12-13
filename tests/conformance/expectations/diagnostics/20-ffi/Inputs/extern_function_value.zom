@@ -1,0 +1,5 @@
+extern "C" { fn read() -> i32; }
+fn via_local() -> i32 {
+  let f = read;
+  return f();
+}

@@ -1,0 +1,7 @@
+extern "C" {
+  fn inspect(a: *const u32, b: i32) -> i32;
+}
+
+fn probe(a: *const *const i32, b: *const *const i32) -> i32 {
+  return unsafe { inspect((*a) as *const u32, * *b) };
+}

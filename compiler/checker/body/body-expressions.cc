@@ -258,6 +258,9 @@ CheckOutcome BodyCheckingContext::synthesize(const BodyProductionSite& site, Typ
       if (site.production == BodyProductionKind::DynUpcast) {
         return checkDynUpcast(site, producedType);
       }
+      if (site.production == BodyProductionKind::PointerCast) {
+        return checkPointerCast(site, producedType);
+      }
       return checkIntegerCast(site, producedType);
     case ast::SyntaxKind::ConditionalExpr:
       return checkConditionalExpression(site, producedType);
@@ -638,6 +641,74 @@ CheckOutcome BodyCheckingContext::checkPostfixIncrement(const BodyProductionSite
             site.key.sourceSpan.clone()},
         zc::Array<uint8_t>()});
   }
+  return {};
+}
+
+CheckOutcome BodyCheckingContext::checkPointerCast(const BodyProductionSite& site,
+                                                   TypeHint& producedType) {
+  const auto& cast = syntaxTree.node(site.node);
+  const ast::NodeId operand(cast.payload.words[ast::kCastExpressionExprWord]);
+  const ast::NodeId annotation(cast.payload.words[ast::kCastExpressionTyWord]);
+  const auto sourceType = typeOf(operand);
+  const auto targetType = probeSourceType(input.boundModule, input.identities, input.semanticTypes,
+                                          annotation, &input.importedSignatures);
+  if (sourceType == zc::none || targetType == zc::none) return rejectUnsupported(site);
+  const auto source = ZC_ASSERT_NONNULL(sourceType);
+  const auto target = ZC_ASSERT_NONNULL(targetType);
+  // A reference target is part of the raw cast matrix only for a raw source.
+  const auto from = lookupTypeData(input, source);
+  const auto to = lookupTypeData(input, target);
+  if (from == zc::none || to == zc::none ||
+      (ZC_ASSERT_NONNULL(to).is<type::semantic::ReferenceTypeData>() &&
+       !ZC_ASSERT_NONNULL(from).is<type::semantic::RawPointerTypeData>())) {
+    return rejectUnsupported(site);
+  }
+  const auto conversion = checked::pointerCastKind(input.semanticTypes, source, target);
+  if (cast.payload.words[ast::kCastExpressionModeWord] != 0 || conversion == zc::none) {
+    ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+      ZC_IF_SOME(ordinal, definitionPreorder(input.boundModule, owner)) {
+        return BodyCheckingResult(attachRecoveryLedger(
+            rejectInvalidCast(site, ordinal, source, target), input, factStoreBrands));
+      }
+    }
+    return rejectUnsupported(site);
+  }
+  const auto kind = ZC_ASSERT_NONNULL(conversion);
+  auto requirement = checked::UnsafeRequirement::None;
+  if (kind == checked::CastKind::RawPointerReinterpret) {
+    requirement = checked::UnsafeRequirement::RawPointerBoundary;
+    const auto enclosing = syntaxTree.enclosingUnsafeBlock(site.node);
+    unsafeOperations.add(checked::UnsafeOperationFactMap::Entry{
+        site.node,
+        checked::UnsafeScopeFact{site.node, checked::UnsafeOperation::RawCast,
+                                 enclosing ? zc::Maybe<ast::NodeId>(enclosing) : zc::none,
+                                 static_cast<bool>(enclosing)},
+        {}});
+  }
+  TypeHint intermediate;
+  if (kind == checked::CastKind::ReferenceToRawConst) {
+    const auto& reference = ZC_ASSERT_NONNULL(from).get<type::semantic::ReferenceTypeData>();
+    if (reference.mutability == type::semantic::Mutability::Mutable) {
+      intermediate =
+          internTypeData(input, type::semantic::TypeData(type::semantic::RawPointerTypeData{
+                                    reference.mutability, reference.referent}));
+      if (intermediate == zc::none) return rejectUnsupported(site);
+    }
+  }
+  producedType = target;
+  checked::CheckedCastFact fact{site.node,
+                                checked::CastMode::Guaranteed,
+                                kind,
+                                source,
+                                target,
+                                target,
+                                zc::none,
+                                zc::none,
+                                {},
+                                requirement,
+                                site.key.sourceSpan.clone(),
+                                intermediate};
+  casts.add(checked::CastFactMap::Entry{site.node, zc::mv(fact), {}});
   return {};
 }
 

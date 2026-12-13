@@ -111,6 +111,34 @@ ZC_TEST("TokenStreamTest.LexesOnDemand") {
   ZC_EXPECT(stream.hasBufferedEof());
 }
 
+ZC_TEST("TokenStreamTest.ExternRegionsPreserveSpansAndCharacterLiterals") {
+  source::SourceManager sources;
+  const auto text = "extern \"C\" { fn echo(p: &'arg i32) -> &'ret mut i32; } let c = &'r';"_zc;
+  const auto buffer = sources.addMemBufferCopy(text.asBytes(), "regions.zom"_zc);
+  CapturedSourceDiagnostics diagnostics;
+  basic::LangOptions options;
+  basic::StringPool pool;
+  TokenStream stream(sources, diagnostics, options, pool, buffer);
+  size_t names = 0;
+  size_t literals = 0;
+  for (size_t i = 0; stream.kindAt(i) != ast::SyntaxKind::EndOfFile; ++i) {
+    const auto& token = stream.tokenAt(i);
+    const auto spelling = sources.extractTextFastAsStringPtr(token.getRange(), buffer);
+    if (token.is(ast::SyntaxKind::CharacterLiteral)) {
+      ZC_EXPECT(spelling == "'r'"_zc);
+      ++literals;
+    } else if (spelling.startsWith("'"_zc)) {
+      ZC_EXPECT(token.is(ast::SyntaxKind::Identifier));
+      ZC_EXPECT(token.getValue() == spelling);
+      ZC_EXPECT(spelling == (names == 0 ? "'arg"_zc : "'ret"_zc));
+      ++names;
+    }
+  }
+  ZC_EXPECT(names == 2);
+  ZC_EXPECT(literals == 1);
+  ZC_EXPECT(diagnostics.diagnostics().size() == 0);
+}
+
 ZC_TEST("TokenCursorTest.EatMarkAndRewind") {
   auto tokens = makeTokenStream();
   TokenStream stream;

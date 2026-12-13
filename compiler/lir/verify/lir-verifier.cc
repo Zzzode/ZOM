@@ -14,6 +14,7 @@
 
 #include "compiler/lir/verify/lir-verifier.h"
 
+#include "compiler/basic/extern-contract.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
@@ -23,17 +24,12 @@ namespace {
 
 constexpr uint32_t kFunctionLevel = 0;
 
-constexpr zc::StringPtr kRuntimeReferenceDomain = "__zom_"_zc;
-
-bool isCIdentifier(zc::StringPtr symbol) noexcept {
-  const auto isLetter = [](char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-  };
-  if (symbol.size() == 0 || !isLetter(symbol[0])) return false;
-  for (char c : symbol) {
-    if (!isLetter(c) && (c < '0' || c > '9')) return false;
-  }
-  return true;
+bool matchesInteger(ValueType type, NarrowInteger integer) {
+  const bool narrow =
+      type.kind() == ValueTypeKind::Integer && (type.integerWidth() == IntegerBitWidth::Bit8 ||
+                                                type.integerWidth() == IntegerBitWidth::Bit16);
+  if (!narrow) return integer == NarrowInteger::None;
+  return integer == NarrowInteger::Signed || integer == NarrowInteger::Unsigned;
 }
 
 bool matchesTaskRuntimeSignature(const ExternalSymbol& declaration) noexcept {
@@ -110,11 +106,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
 
   for (const auto& declaration : externalSymbols) {
     const auto symbol = declaration.symbol();
-    if (!isCIdentifier(symbol) || symbol.startsWith(kRuntimeReferenceDomain) !=
-                                      (declaration.kind() == ExternalSymbolKind::Runtime)) {
+    if (!basic::isCIdentifier(symbol) || symbol.startsWith(basic::kRuntimeReferenceDomain) !=
+                                             (declaration.kind() == ExternalSymbolKind::Runtime)) {
       return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
     }
-    if (!matchesTaskRuntimeSignature(declaration)) {
+    if (!matchesTaskRuntimeSignature(declaration) ||
+        !matchesInteger(declaration.returnCarrier(), declaration.returnInteger()) ||
+        (declaration.argumentIntegers().size() != 0 &&
+         declaration.argumentIntegers().size() != declaration.parameterCarriers().size())) {
       return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
     }
     if (symbols.contains(symbol)) {
@@ -127,8 +126,10 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     if (declaration.parameterCarriers().size() > kMaxExternCallArguments) {
       return fault(LirVerificationFaultKind::TerminatorArity, kFunctionLevel);
     }
+    size_t index = 0;
     for (const auto carrier : declaration.parameterCarriers()) {
-      if (carrier.kind() == ValueTypeKind::Unit || !aggregateTypes.contains(carrier)) {
+      if (carrier.kind() == ValueTypeKind::Unit || !aggregateTypes.contains(carrier) ||
+          !matchesInteger(carrier, declaration.argumentInteger(index++))) {
         return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
       }
     }

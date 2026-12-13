@@ -109,9 +109,33 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
           conversion.target != type) {
         return {};
       }
-      if (conversion.kind == checker::checked::CastKind::IntegerWiden &&
+      using checker::checked::CastKind;
+      const auto input = child(source, ast::kCastExpressionExprWord);
+      if ((conversion.kind == CastKind::IntegerWiden ||
+           conversion.kind == CastKind::PointerIdentity) &&
           conversion.source == type) {
-        return expression(child(source, ast::kCastExpressionExprWord));
+        return expression(input);
+      }
+      if (conversion.kind == CastKind::RawMutToConst ||
+          conversion.kind == CastKind::ReferenceToRawConst ||
+          conversion.kind == CastKind::ReferenceToRawMutable ||
+          conversion.kind == CastKind::RawPointerReinterpret) {
+        const auto node = output.allocNode(source);
+        ZC_IF_SOME(middle, conversion.mutableRawIntermediate) {
+          const auto first = output.allocNode({});
+          const auto operand = expression(input);
+          if (!operand.isValid()) return {};
+          output.add(HirPointerCastExpression{first, operand, conversion.source, middle,
+                                              CastKind::ReferenceToRawMutable, span(source)});
+          output.add(HirPointerCastExpression{node, first, middle, type, CastKind::RawMutToConst,
+                                              span(source)});
+          return node;
+        }
+        const auto operand = expression(input);
+        if (!operand.isValid()) return {};
+        output.add(HirPointerCastExpression{node, operand, conversion.source, type, conversion.kind,
+                                            span(source)});
+        return node;
       }
       ZC_IF_SOME(value, context.lowerLiteralFloatCast(source, type)) {
         return constant(source, type, zc::mv(value), span(source));
@@ -377,16 +401,20 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
     const auto node = output.allocNode(source);
     zc::Vector<HirDirectCallArgument> arguments;
     if (!appendArguments(invocation, plan, arguments)) return {};
+    auto callLinkage = HirLinkage::Internal;
     ZC_IF_SOME(signature, context.lookupSignature(callee)) {
-      if (!signature.payload.variant().is<checker::signature::CallableSignature>() ||
-          signature.payload.variant().get<checker::signature::CallableSignature>().intrinsic !=
-              zc::none) {
-        return {};
+      const auto callable =
+          signature.payload.variant().tryGet<checker::signature::CallableSignature>();
+      if (callable == zc::none || ZC_ASSERT_NONNULL(callable).intrinsic != zc::none) return {};
+      ZC_IF_SOME(abi, ZC_ASSERT_NONNULL(callable).abi) {
+        if (abi != checker::signature::ExternAbi::Cdecl || invocation.substitutions != zc::none)
+          return {};
+        callLinkage = HirLinkage::ExternalCdecl;
       }
     }
     output.add(HirDirectCallExpression{node, callee, invocation.calleeType, type, zc::mv(arguments),
-                                       invocation.substitutions, invocation.witnesses,
-                                       span(source)});
+                                       invocation.substitutions, invocation.witnesses, span(source),
+                                       callLinkage});
     return node;
   }
 
@@ -469,12 +497,13 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::scopeExpression(ast::NodeId sou
       static_cast<ast::UnaryOperatorKind>(
           tree.node(tail).payload.words[ast::kUnaryExpressionOpWord]) ==
           ast::UnaryOperatorKind::Deref) {
-    // The single-tail raw parameter carrier keeps its original HIR identity.
+    // The single-tail raw parameter carrier represents the whole access,
+    // including the dereference operator in its diagnostic span.
     const auto operand = child(tail, ast::kUnaryExpressionOperandWord);
     ZC_IF_SOME(indirect, hirIndirection(context.checkedTypes, nodeType(operand))) {
       ZC_IF_SOME(reference, place(operand)) {
         if (indirect.isRawPointer && reference.parameter != zc::none && reference.field == zc::none)
-          value = readPlace(operand, reference);
+          value = readPlace(tail, reference);
       }
     }
   }

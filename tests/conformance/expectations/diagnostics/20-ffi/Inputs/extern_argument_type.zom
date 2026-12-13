@@ -1,0 +1,2 @@
+extern "C" { fn foreign(x: *mut i32) -> i32; }
+fn wrong(x: *const i32) -> i32 { return foreign(x); }

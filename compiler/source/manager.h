@@ -14,11 +14,11 @@
 
 #pragma once
 
+#include "compiler/source/location.h"
 #include "zc/core/common.h"
 #include "zc/core/memory.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
-#include "compiler/source/location.h"
 
 namespace zomlang {
 namespace compiler {
@@ -81,7 +81,7 @@ public:
   ZC_DISALLOW_COPY_AND_MOVE(SourceManager);
 
   /// Buffer management
-  BufferId addNewSourceBuffer(zc::Array<zc::byte> inputData, zc::StringPtr bufIdentifier);
+  BufferId addNewSourceBuffer(zc::Array<const zc::byte> inputData, zc::StringPtr bufIdentifier);
   BufferId addMemBufferCopy(zc::ArrayPtr<const zc::byte> inputData, zc::StringPtr bufIdentifier);
 
   /// Virtual file management

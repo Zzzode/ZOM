@@ -40,6 +40,9 @@ add_ztest_unit_test(
   overlay-ownership-lineage-mutation-test overlay/ownership-lineage-mutation-test.cc
   LIBRARIES driver)
 add_ztest_unit_test(
+  overlay-ownership-unsafe-test overlay/ownership-unsafe-test.cc
+  LIBRARIES driver)
+add_ztest_unit_test(
   overlay-ownership-private-constructors-test overlay/ownership-private-constructors-test.cc
   LIBRARIES ownership)
 

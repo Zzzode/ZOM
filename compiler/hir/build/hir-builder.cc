@@ -777,22 +777,12 @@ HirFactCollection HirBuildContext::collect() {
     const auto ordinal = static_cast<uint32_t>(definitionIndex);
     const auto& definition = definitions[ordinal];
     if (!hasExecutableBody(definition, bound.definitions())) { continue; }
-    // RFC 0066: a body-less task intrinsic has no lowered HIR/MIR function. It
-    // exists only as an extern symbol reached through the task terminators, so
-    // it never enters the function pools; skipping it here keeps it out of the
-    // generic shape classifier, which would otherwise drain its empty body as
-    // an unsupported construct. Role id, not the name, is the marker.
-    {
-      const auto intrinsicSignature = lookupSignature(definition.definition);
-      if (intrinsicSignature != zc::none &&
-          ZC_ASSERT_NONNULL(intrinsicSignature)
-              .payload.variant()
-              .is<checker::signature::CallableSignature>() &&
-          ZC_ASSERT_NONNULL(intrinsicSignature)
-                  .payload.variant()
-                  .get<checker::signature::CallableSignature>()
-                  .intrinsic != zc::none) {
-        continue;
+    // Intrinsics and external declarations are represented by their call
+    // sites. Neither declaration contributes a function body.
+    ZC_IF_SOME(signature, lookupSignature(definition.definition)) {
+      ZC_IF_SOME(callable,
+                 signature.payload.variant().tryGet<checker::signature::CallableSignature>()) {
+        if (callable.intrinsic != zc::none || callable.abi != zc::none) continue;
       }
     }
     if (definition.record.kind() != identity::DefinitionKind::Function &&

@@ -1,0 +1,4 @@
+extern "C" { fn touch(value: *mut i32) -> *mut i32; }
+fn unchecked(value: *mut i32) -> *mut i32 {
+    return touch(value);
+}

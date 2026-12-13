@@ -16,8 +16,25 @@
 
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/ownership/overlay/ownership-event-overlay.h"
+#include "zc/core/map.h"
 
 namespace zomlang::compiler::ownership::overlay_detail {
+
+struct CheckedUnsafeSite final {
+  checker::checked::UnsafeOperation operation;
+  zc::Maybe<ir::CompactSpan> enclosing;
+};
+
+using CheckedUnsafeSites = zc::HashMap<uint64_t, CheckedUnsafeSite>;
+
+// Compact spans share one source file within this module.
+inline uint64_t unsafeSourceKey(ir::CompactSpan span) {
+  return (static_cast<uint64_t>(span.byteStart) << 32) | span.byteEnd;
+}
+
+zc::Maybe<CheckedUnsafeSites> checkedUnsafeSites(const EventOverlayInput& input);
+bool verifyUnsafeSites(const FunctionEventOverlay& overlay, const mir::MirFunction& function,
+                       const CheckedUnsafeSites& sites);
 
 bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right);
 bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment);

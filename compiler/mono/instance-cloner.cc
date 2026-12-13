@@ -60,7 +60,8 @@ zc::Maybe<MirProjection> substituteProjection(const MirProjection& projection,
     case mir::MirProjectionKind::Index:
       return MirProjection::index(projection.indexValue().index, mappedInput, mappedResult);
     case mir::MirProjectionKind::Dereference:
-      return MirProjection::dereference(mappedInput, mappedResult);
+      return MirProjection::dereference(mappedInput, mappedResult,
+                                        projection.dereferenceValue().rawAccess);
     case mir::MirProjectionKind::Downcast:
       return MirProjection::downcast(projection.downcastValue().variant, mappedInput, mappedResult);
     case mir::MirProjectionKind::PositionalField:
@@ -175,6 +176,17 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       if (left == zc::none || right == zc::none || !walk.mapType(result)) { return zc::none; }
       return MirRvalue::arithmetic(arithmetic.op, zc::mv(ZC_ASSERT_NONNULL(left)),
                                    zc::mv(ZC_ASSERT_NONNULL(right)), result);
+    }
+    case mir::MirRvalueKind::PointerCast: {
+      const auto& cast = rvalue.pointerCastValue();
+      auto source = substituteOperand(cast.source, walk);
+      auto sourceType = cast.sourceType;
+      auto targetType = cast.targetType;
+      if (source == zc::none || !walk.mapType(sourceType) || !walk.mapType(targetType)) {
+        return zc::none;
+      }
+      return MirRvalue::pointerCast(zc::mv(ZC_ASSERT_NONNULL(source)), sourceType, targetType,
+                                    cast.kind);
     }
     case mir::MirRvalueKind::Erase: {
       const auto& erase = rvalue.eraseValue();
@@ -446,6 +458,13 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
       forEachOperandTypeSlot(arithmetic.left, callback);
       forEachOperandTypeSlot(arithmetic.right, callback);
       callback(arithmetic.resultType);
+      return;
+    }
+    case mir::MirRvalueKind::PointerCast: {
+      const auto& cast = rvalue.pointerCastValue();
+      forEachOperandTypeSlot(cast.source, callback);
+      callback(cast.sourceType);
+      callback(cast.targetType);
       return;
     }
     case mir::MirRvalueKind::Erase: {

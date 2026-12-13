@@ -1,0 +1,50 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/unsafe_cfg.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/unsafe_cfg.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/unsafe_cfg.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: zom.hir
+// CHECK: block [[THEN:h[0-9]+]] statement=[[FIRST:h[0-9]+]]
+// CHECK-NEXT: block [[ELSE:h[0-9]+]] statement=[[INNER:h[0-9]+]]
+// CHECK-NEXT: block [[EARLY:h[0-9]+]] statement=[[EXIT:h[0-9]+]]
+// CHECK-NEXT: block h{{[0-9]+}} statement=[[OUTER:h[0-9]+]] statement=[[END:h[0-9]+]]
+// CHECK: return [[EXIT]] value=[[READ:h[0-9]+]]
+// CHECK-NEXT: return [[END]] value=[[SIBLING:h[0-9]+]]
+// CHECK-NEXT: unsafe-block [[SIBLING]] body=h{{[0-9]+}} type=
+// CHECK-NEXT: unsafe-statement [[INNER]] statement=[[SECOND:h[0-9]+]]
+// CHECK-NEXT: unsafe-statement [[OUTER]] statement=[[BRANCH:h[0-9]+]] statement=[[TEST:h[0-9]+]] statement=[[UPDATE:h[0-9]+]]
+// CHECK: dereference [[READ]] operand=h{{[0-9]+}} raw
+// CHECK: dereference-write [[FIRST]] target=h{{[0-9]+}} value=h{{[0-9]+}} raw
+// CHECK-NEXT: dereference-write [[SECOND]] target=h{{[0-9]+}} value=h{{[0-9]+}} raw
+// CHECK-NEXT: dereference-write [[UPDATE]] target=h{{[0-9]+}} value=h{{[0-9]+}} raw
+// CHECK: if-statement [[BRANCH]] condition=h{{[0-9]+}} then=[[THEN]] else=[[ELSE]]
+// CHECK-NEXT: if-statement [[TEST]] condition=h{{[0-9]+}} then=[[EARLY]]
+
+// MIR: function choose -> i32
+// MIR: parameter [[A:l[0-9]+]]: pointer-const
+// MIR-NEXT: parameter [[B:l[0-9]+]]: pointer-const
+// MIR-NEXT: parameter [[DST:l[0-9]+]]: pointer-mutable
+// MIR: unsafe-enter [[OUTER:s[0-9]+]]
+// MIR-NEXT: switch copy l{{[0-9]+}} (true=[[THEN:bb[0-9]+]]) otherwise [[ELSE:bb[0-9]+]]
+// MIR-NEXT: block [[THEN]] statements=1
+// MIR-NEXT: overwrite [[DST]].deref = use copy [[A]].deref
+// MIR-NEXT: goto [[JOIN:bb[0-9]+]]
+// MIR-NEXT: block [[ELSE]] statements=3
+// MIR-NEXT: unsafe-enter [[INNER:s[0-9]+]]
+// MIR-NEXT: overwrite [[DST]].deref = use copy [[B]].deref
+// MIR-NEXT: unsafe-exit [[INNER]]
+// MIR-NEXT: goto [[JOIN]]
+// MIR-NEXT: block [[JOIN]] statements=0
+// MIR-NEXT: switch copy l{{[0-9]+}} (true=[[EARLY:bb[0-9]+]]) otherwise [[REST:bb[0-9]+]]
+// MIR-NEXT: block [[EARLY]] statements=3
+// MIR: initialize [[RESULT:l[0-9]+]] = use copy [[DST]].deref
+// MIR-NEXT: unsafe-exit [[OUTER]]
+// MIR-NEXT: return copy [[RESULT]]
+// MIR-NEXT: block [[REST]] statements=6
+// MIR-NEXT: overwrite [[DST]].deref = add copy [[DST]].deref, copy [[A]].deref -> i32
+// MIR-NEXT: unsafe-exit [[OUTER]]
+// MIR-NEXT: unsafe-enter [[NEXT:s[0-9]+]]
+// MIR: initialize [[READ:l[0-9]+]] = use copy [[DST]].deref
+// MIR-NEXT: unsafe-exit [[NEXT]]
+// MIR-NEXT: return copy [[READ]]

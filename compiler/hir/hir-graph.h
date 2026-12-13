@@ -77,6 +77,7 @@ enum HirPool : uint64_t {
   LoopJump = poolBit(HirNodeKind::LoopJumpStatement),
   UnsafeStatement = poolBit(HirNodeKind::UnsafeStatement),
   Borrow = poolBit(HirNodeKind::Borrow),
+  PointerCast = poolBit(HirNodeKind::PointerCast),
   Dereference = poolBit(HirNodeKind::Dereference),
   DereferenceWrite = poolBit(HirNodeKind::DereferenceWrite),
   FieldProjection = poolBit(HirNodeKind::FieldProjection),
@@ -99,9 +100,9 @@ enum HirPool : uint64_t {
 constexpr uint64_t kExpression =
     Literal | Aggregate | LocalReference | LocalField | ParameterField | ParameterReference | Call |
     ReceiverCall | TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression |
-    LocalIndex | DynUpcast | Borrow | Dereference | FieldProjection | IndexProjection |
-    TupleAggregate | TupleProjection | EnumConstruction | FunctionAddress | FunctionValueCall |
-    ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall;
+    LocalIndex | DynUpcast | Borrow | PointerCast | Dereference | FieldProjection |
+    IndexProjection | TupleAggregate | TupleProjection | EnumConstruction | FunctionAddress |
+    FunctionValueCall | ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection |
                             TupleProjection;

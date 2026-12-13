@@ -501,9 +501,11 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::write(ast::NodeId source) {
   }
 
   ZC_IF_SOME(destination, indirect) {
-    output.add(HirDereferenceWriteStatement{node, address, destination.field, addressType, type,
-                                            value, destination.isRawPointer, span(source),
-                                            valueSpan});
+    output.add(HirDereferenceWriteStatement{
+        node, address, destination.field, addressType, type, value, destination.isRawPointer,
+        span(source), valueSpan,
+        span(destination.field != zc::none ? child(write.target, ast::kMemberExpressionObjectWord)
+                                           : write.target)});
     return node;
   }
   if (generic) {

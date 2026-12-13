@@ -47,6 +47,57 @@ fn entry() -> i32 {
   ZC_EXPECT(referenceCalls == 2);
 }
 
+ZC_TEST("BodyBorrows.ExternCallsRetainDirectIdentityAndLexicalAcknowledgement") {
+  PrimitiveBinaryFixture fixture(R"zom(
+extern "Cdecl" { fn foreign(value: *mut i32) -> *mut i32; }
+fn local(value: *mut i32) -> *mut i32 { return value; }
+fn checked(value: *mut i32) -> *mut i32 { return unsafe { local(foreign(value)) }; }
+fn unchecked(value: *mut i32) -> *mut i32 { return foreign(value); }
+)zom"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.calls().size() == 3);
+  ZC_REQUIRE(facts.unsafeOperations().size() == 2);
+  zc::Maybe<identity::DefId> foreign;
+  zc::Maybe<identity::DefId> local;
+  size_t acknowledged = 0;
+  for (const auto& entry : facts.calls().entries()) {
+    const auto& call = entry.value.invocation;
+    ZC_REQUIRE(call.selected.variant().is<checked::DirectCallable>());
+    const auto definition = call.selected.variant().get<checked::DirectCallable>().callee;
+    ZC_REQUIRE(call.arguments.size() == 1);
+    const auto& argument = call.arguments[0];
+    ZC_EXPECT(argument.sourceType == argument.parameterType);
+    ZC_EXPECT(argument.adjustment == zc::none);
+    ZC_EXPECT(call.resultType == argument.parameterType);
+    const auto& tree = fixture.tree();
+    const ast::NodeId callee(tree.node(entry.key).payload.words[ast::kCallExpressionCalleeWord]);
+    const auto name =
+        tree.ident(ast::IdentId(tree.node(callee).payload.words[ast::kIdentExprNameWord]));
+    const auto operation = facts.unsafeOperations().entryFor(entry.key);
+    if (name == "local"_zc) {
+      local = definition;
+      ZC_EXPECT(operation == zc::none);
+      continue;
+    }
+    ZC_REQUIRE(name == "foreign"_zc);
+    ZC_IF_SOME(previous, foreign) { ZC_EXPECT(previous == definition); }
+    foreign = definition;
+    const auto& boundary = ZC_REQUIRE_NONNULL(operation).value;
+    ZC_EXPECT(boundary.operationNode == entry.key);
+    ZC_EXPECT(boundary.operation == checked::UnsafeOperation::ExternCall);
+    const auto enclosing = tree.enclosingUnsafeBlock(entry.key);
+    ZC_EXPECT(boundary.acknowledged == static_cast<bool>(enclosing));
+    if (boundary.acknowledged) {
+      ++acknowledged;
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(boundary.enclosingUnsafeNode) == enclosing);
+    } else {
+      ZC_EXPECT(boundary.enclosingUnsafeNode == zc::none);
+    }
+  }
+  ZC_EXPECT(acknowledged == 1);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(foreign) != ZC_REQUIRE_NONNULL(local));
+}
+
 ZC_TEST("BodyBorrows.ProjectedPlacesCarryMutabilityAndFieldIdentity") {
   PrimitiveBinaryFixture fixture(R"zom(
 struct Cell { mut value: i32, }

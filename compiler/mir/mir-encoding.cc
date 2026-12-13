@@ -132,6 +132,13 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
            encodeOperand(encoder, arithmetic.right, module, identities, semanticTypes) &&
            encodeType(encoder, arithmetic.resultType, semanticTypes);
   }
+  if (value.kind() == MirRvalueKind::PointerCast) {
+    const auto& cast = value.pointerCastValue();
+    encoder.encodeUint8(static_cast<uint8_t>(cast.kind));
+    return encodeOperand(encoder, cast.source, module, identities, semanticTypes) &&
+           encodeType(encoder, cast.sourceType, semanticTypes) &&
+           encodeType(encoder, cast.targetType, semanticTypes);
+  }
   if (value.kind() == MirRvalueKind::Erase) {
     const auto& erase = value.eraseValue();
     return encodeOperand(encoder, erase.source, module, identities, semanticTypes) &&
@@ -263,6 +270,16 @@ bool encodeCalleeIdentity(identity::CanonicalEncoder& encoder, const MirCallable
                           zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
   if (callee.kind() == MirCallableIdentityKind::Source) {
     return encodeDefinition(encoder, callee.sourceValue(), identities);
+  }
+  if (callee.kind() == MirCallableIdentityKind::ExternalCdecl) {
+    const auto declaration = identities.definition(callee.externalDefinition());
+    if (declaration == zc::none) return false;
+    identity::CanonicalEncoder external;
+    external.encodeUint8(0x43);
+    if (!encodeDefinition(external, callee.externalDefinition(), identities)) return false;
+    external.encodeByteString(ZC_ASSERT_NONNULL(declaration).record().name().asBytes());
+    encoder.encodeByteString(external.finish().asPtr());
+    return true;
   }
   const auto instance = callee.instanceValue();
   auto definition = identities.definition(instance.definition());

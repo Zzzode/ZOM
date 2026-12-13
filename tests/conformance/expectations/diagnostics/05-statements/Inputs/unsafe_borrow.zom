@@ -1,0 +1,9 @@
+fn conflict() -> i32 {
+  mut value: i32 = 0;
+  unsafe {
+    let loan = &mut value;
+    value = 2;
+    return *loan;
+  };
+  return 0;
+}

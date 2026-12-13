@@ -11,6 +11,10 @@ namespace zomlang::compiler::mir {
 zc::Maybe<MirCallableIdentity> callIdentityFor(
     const hir::HirDirectCallExpression& call,
     const checker::CheckerIdentityAuthority& identities) noexcept {
+  if (call.linkage == hir::HirLinkage::ExternalCdecl && call.substitution == zc::none) {
+    return MirCallableIdentity::externalCdecl(call.callee);
+  }
+  if (call.linkage != hir::HirLinkage::Internal) return zc::none;
   if (call.substitution == zc::none) { return MirCallableIdentity::source(call.callee); }
   if (call.witnesses == zc::none) { return zc::none; }
   auto instance =
