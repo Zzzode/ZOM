@@ -308,6 +308,24 @@ ZC_TEST("RecoveryTest.DynPrincipalArgumentsAndBindingsRemainDistinct") {
   ZC_EXPECT(bindings == 7);
 }
 
+ZC_TEST("RecoveryTest.DynRejectsMalformedPrincipalAndBindingLists") {
+  const auto expectMissing = [](zc::StringPtr source, zc::StringPtr token) {
+    const auto outcome = parseSource(source);
+    ZC_EXPECT(outcome.result == zc::none);
+    size_t matches = 0;
+    for (const auto& error : outcome.parserErrors) {
+      if (error.code == diagnostics::DiagID::ExpectedToken && error.arguments.size() == 1 &&
+          error.arguments[0] == token) {
+        ++matches;
+      }
+    }
+    ZC_EXPECT(matches == 1);
+  };
+  expectMissing("fn f() { let x: dyn Generic<T; }", ">");
+  expectMissing("fn f() { let x: dyn Generic<T><Item = i32; }", ">");
+  expectMissing("fn f() { let x: dyn Generic<T><U> + Mark; }", "=");
+}
+
 ZC_TEST("RecoveryTest.StructFieldRejectsLetAtTheKeyword") {
   auto outcome = parseSource("struct S { let x: i32 }");
   ZC_EXPECT(outcome.result == zc::none);
