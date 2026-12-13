@@ -1,0 +1,46 @@
+// RUN: ! %zomc compile --check "%S/Inputs/extern_references.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:2:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 |     fn input(x: &i32) -> i32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:3:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 3 |     fn change(y: &mut u8);
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:4:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 4 |     fn output() -> &i64;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:5:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |     fn update() -> &mut u32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:6:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |     fn named(x: &'r i32);
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:7:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 7 |     fn named_result() -> &'r mut u32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4084]: Extern borrow relation is not verified
+// CHECK-NEXT-LITERAL:   --> conformance/extern_references.zom:8:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |     fn both(x: &'a i32) -> &'b i32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 7 errors generated.

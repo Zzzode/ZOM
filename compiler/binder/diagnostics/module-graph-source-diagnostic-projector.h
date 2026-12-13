@@ -20,6 +20,10 @@ ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
 projectModuleDeclarationNameMismatch(const VerifiedParsedModule& parsed,
                                      const identity::ModuleKey& selectedModule);
 
+/// \brief Rejects an extern block used as an exportable declaration.
+ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectExternBlockExports(
+    const VerifiedParsedModule& parsed, const identity::ModuleKey& selectedModule);
+
 /// \brief Projects every retained site of one module-resolution failure.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
 projectModuleDependencyResolutionFailure(const VerifiedParsedModule& parsed,

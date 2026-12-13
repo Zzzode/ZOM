@@ -234,17 +234,23 @@ let mref: &mut i32 = &mut mvalue;  // Create mutable reference
 *mref = 200;                       // Write through mutable reference (always safe)
 
 // Raw pointers require unsafe to dereference
-let ptr: *const i32 = &value;      // Create raw pointer (safe)
-// let val = *ptr;                   // ❌ ZOM0901 RawPointerDerefOutsideUnsafe
-let val = unsafe { *ptr };          // Dereference raw pointer (requires unsafe)
+let ptr = ref as *const i32;
+let val = unsafe { *ptr };
 ```
 
 | Operation | Syntax | Requires `unsafe`? |
 |-----------|--------|-------------------|
-| Create reference | `&value` / `&mut value` | ❌ No |
-| Create raw pointer | `&value as *const T` | ❌ No |
-| Dereference `&T` / `&mut T` | `*ref` | ❌ No |
-| Dereference `*const T` / `*mut T` | `*raw_ptr` | ✅ Yes |
+| Create a reference | `&value` / `&mut value` | No |
+| Dereference a reference | `*ref` | No |
+| Convert a reference to a raw pointer | `&T` or `&mut T` to `*const T`, or `&mut T` to `*mut T` | No |
+| Preserve a raw pointer type or remove mutability | `ptr as *const T` for `ptr: *mut T` | No |
+| Reinterpret a pointer with a different pointee | `ptr as *const U`, or `ptr as *mut U` for `ptr: *mut T` | Yes |
+| Dereference a raw pointer | `*raw_ptr` | Yes |
+
+Pointer casts use guaranteed `as`. They have no runtime failure branch.
+A checked cast (`as?` or `as!`), adding mutability, converting a raw pointer
+to a safe reference, or changing the pointee during a reference-to-raw
+conversion produces `ZOM4013`, including inside an `unsafe` block.
 
 ### Type Operators
 

@@ -516,6 +516,15 @@ bool CompilerSession::parseSources() {
   }
   const auto identityAdmissionSnapshot = impl->queryDatabase.snapshot();
   for (const auto& binding : impl->workspace.moduleKeys) {
+    for (const auto& candidate : impl->frontend.parsedModules) {
+      if (candidate.buffer() != binding.buffer) continue;
+      if (!impl->collectSemanticDiagnostics(
+              binder::projectExternBlockExports(candidate.parsedModule(), binding.key),
+              diagnostics::DiagnosticIncidentProducer::Binder) ||
+          impl->diagnosticCollector.hasErrors())
+        return false;
+      break;
+    }
     auto moduleKey =
         workspace::incremental_binding_query::StableModuleQueryKey::fromVerified(binding.key);
     if (moduleKey == zc::none) {

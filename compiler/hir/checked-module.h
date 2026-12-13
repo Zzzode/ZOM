@@ -74,6 +74,8 @@ public:
   ZC_NODISCARD const ModuleInterfaceLineage& ownInterface() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const ModuleInterfaceLineage> visibleImportedInterfaces()
       const noexcept;
+  /// \brief Read-only source operations used to validate ownership boundary associations.
+  ZC_NODISCARD const checker::checked::UnsafeOperationFactMap& unsafeOperations() const noexcept;
   ZC_NODISCARD const checker::checked::CheckedEvidenceLease& checkedEvidenceLease() const noexcept;
   ZC_NODISCARD const interface::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
       const noexcept;

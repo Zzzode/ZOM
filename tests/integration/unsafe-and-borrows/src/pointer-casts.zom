@@ -1,0 +1,11 @@
+fn entry(first: &i32, second: &mut i32, third: &mut i32) -> *const i32 {
+  let fromShared = first as *const i32;
+  let readOnly = second as *const i32;
+  let writable = third as *mut i32;
+  let frozen = writable as *const i32;
+  let same = frozen as *const i32;
+  let writableAlias = writable as *mut i32;
+  let view = unsafe { same as *const u32 };
+  let converted = unsafe { writableAlias as *mut u32 };
+  return unsafe { converted as *const i32 };
+}

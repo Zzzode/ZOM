@@ -1,0 +1,12 @@
+fn choose(a: *const i32, b: *const i32, dst: *mut i32, flag: bool, early: bool) -> i32 {
+  unsafe {
+    if (flag) {
+      *dst = *a;
+    } else {
+      unsafe { *dst = *b; };
+    }
+    if (early) { return *dst; }
+    *dst += *a;
+  };
+  return unsafe { *dst };
+}

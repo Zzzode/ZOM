@@ -135,6 +135,7 @@ public:
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
   zc::Maybe<uint64_t> discriminant(DefId variant) const;
   uint32_t addGlobal(AggregateConstant&& constant);
+  zc::Maybe<uint32_t> declareCFunction(DefId definition);
   uint32_t declareTaskRuntimeSymbol(bool spawn);
   uint32_t fieldOffset(ValueType aggregate, uint32_t index) const;
   MachineLayout layout(ValueType carrier) const;

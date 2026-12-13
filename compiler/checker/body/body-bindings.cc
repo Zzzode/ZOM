@@ -348,6 +348,16 @@ zc::Maybe<identity::SemanticTypeId> callableRaises(const signature::VerifiedSign
   return result;
 }
 
+bool isExternCdecl(const signature::VerifiedSignatureFacts& facts, identity::DefId callable) {
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definition != callable) continue;
+    const auto& payload = signature.payload.variant();
+    return payload.is<signature::CallableSignature>() &&
+           payload.get<signature::CallableSignature>().abi == signature::ExternAbi::Cdecl;
+  }
+  return false;
+}
+
 /// \brief Returns the intrinsic role declared on a callable definition, or
 /// none when the definition is not an intrinsic or its signature is not
 /// uniquely resolvable. Role identity, not spelling, selects task facts.

@@ -320,7 +320,13 @@ enum class CastKind : uint8_t {
   UnionInject = 0x0c,
   RawPointerReinterpret = 0x0d,
   FloatToIntegerSaturating = 0x0e,
+  PointerIdentity = 0x0f,
 };
+
+/// \brief Classifies a guaranteed pointer conversion at the checker boundary.
+zc::Maybe<CastKind> pointerCastKind(const type::SemanticTypeStore& types,
+                                    identity::SemanticTypeId source,
+                                    identity::SemanticTypeId target);
 
 struct CheckedCastFact final {
   ast::NodeId node;
@@ -334,6 +340,8 @@ struct CheckedCastFact final {
   zc::Vector<identity::DefId> dynPath;
   UnsafeRequirement unsafeRequirement;
   identity::SourceSpan sourceSpan;
+  // The intermediate *mut T in &mut T -> *mut T -> *const T.
+  zc::Maybe<identity::SemanticTypeId> mutableRawIntermediate{};
 };
 
 struct DirectCallable final {

@@ -190,7 +190,7 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
       if (statement.kind() != mir::MirStatementKind::Assign) continue;
       const auto& rvalue = statement.assignmentValue().value;
       const auto rvalueKind = rvalue.kind();
-      if (rvalueKind != mir::MirRvalueKind::Use &&
+      if (rvalueKind != mir::MirRvalueKind::Use && rvalueKind != mir::MirRvalueKind::PointerCast &&
           !aggregate_detail::isClosureEnvironmentAssignment(rvalue) &&
           rvalueKind != mir::MirRvalueKind::NominalAggregate &&
           rvalueKind != mir::MirRvalueKind::TupleAggregate &&

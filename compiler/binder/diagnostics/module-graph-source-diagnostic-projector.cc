@@ -204,6 +204,36 @@ diagnostics::SemanticDiagnosticBatchProjectionResult projectModuleDeclarationNam
   return batch;
 }
 
+diagnostics::SemanticDiagnosticBatchProjectionResult projectExternBlockExports(
+    const VerifiedParsedModule& parsed, const identity::ModuleKey& selectedModule) {
+  if (!parsed.source().belongsTo(selectedModule.crate())) {
+    return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
+  }
+  diagnostics::SemanticDiagnosticFactBatch batch;
+  const auto& tree = parsed.tree();
+  uint32_t ordinal = 0;
+  bool valid = true;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId, const ast::Node& node) {
+    const auto index = ordinal++;
+    if (node.kind != ast::SyntaxKind::ExportDeclaration) return;
+    const ast::NodeId item(node.payload.words[ast::kExportDeclarationDeclarationWord]);
+    if (!tree.contains(item) || tree.node(item).kind != ast::SyntaxKind::ExternBlock) return;
+    auto span = parsed.spanFor(node.range);
+    auto owner = selectedModule.encode();
+    auto path = eventPath(index);
+    if (span == zc::none ||
+        !appendProjected(
+            batch,
+            diagnostics::projectSemanticDiagnosticFact(
+                selectedModule, diagnostics::SemanticDiagnosticDomain::ModuleGraph, owner.asPtr(),
+                path.asPtr(), diagnostics::DiagID::ExternDeclarationSemanticsUnavailable, {},
+                ZC_ASSERT_NONNULL(span), highlight(ZC_ASSERT_NONNULL(span)))))
+      valid = false;
+  });
+  if (!valid) return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  return batch;
+}
+
 diagnostics::SemanticDiagnosticBatchProjectionResult projectModuleDependencyResolutionFailure(
     const VerifiedParsedModule& parsed, const ModuleDependencyRequest& request, bool ambiguous) {
   const bool importDependency = isImportDependency(request.kind());

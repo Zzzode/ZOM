@@ -1,0 +1,9 @@
+// RUN: ! %zomc compile --check --manifest-path %repo/tests/integration/unsafe-and-borrows/Zom.toml --package unsafe_and_borrows --bin reject_checked_pointer_cast > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+
+// CHECK-LITERAL: Error [ZOM4013]: Invalid cast from *const i32 to *const u32
+// CHECK-LITERAL:   --> unsafe_and_borrows/src/reject-checked-pointer-cast.zom:2:19
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   return unsafe { p as! *const u32 };
+// CHECK-LITERAL:   |                   ^~~~~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

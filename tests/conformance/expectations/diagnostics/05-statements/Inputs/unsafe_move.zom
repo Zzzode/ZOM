@@ -1,0 +1,10 @@
+import core::marker::{Copy};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+fn consume(input: Cell) -> i32 {
+  unsafe {
+    let first = input;
+    return input.value;
+  };
+  return 0;
+}

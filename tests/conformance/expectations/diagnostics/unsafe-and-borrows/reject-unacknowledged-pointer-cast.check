@@ -1,0 +1,9 @@
+// RUN: ! %zomc compile --check --manifest-path %repo/tests/integration/unsafe-and-borrows/Zom.toml --package unsafe_and_borrows --bin reject_unacknowledged_pointer_cast > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+
+// CHECK-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-LITERAL:   --> unsafe_and_borrows/src/reject-unacknowledged-pointer-cast.zom:2:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   return p as *const u32;
+// CHECK-LITERAL:   |          ^~~~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

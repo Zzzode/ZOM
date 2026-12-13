@@ -35,6 +35,7 @@ enum class BodyProductionKind : uint8_t {
   ReceiverFieldWrite = 0x1a,
   PrimitiveUnaryOperation = 0x1b,
   IntegerCast = 0x1c,
+  PointerCast = 0x33,
   ConditionalExpression = 0x1d,
   PostfixIncrement = 0x1e,
   EnumVariantValue = 0x1f,
@@ -538,6 +539,9 @@ zc::Maybe<identity::SemanticTypeId> callableSuccess(const signature::VerifiedSig
 
 zc::Maybe<identity::SemanticTypeId> callableRaises(const signature::VerifiedSignatureFacts& facts,
                                                    identity::DefId callable);
+
+/// \brief True for a module-local function with a verified foreign C calling convention.
+bool isExternCdecl(const signature::VerifiedSignatureFacts& facts, identity::DefId callable);
 
 /// \brief Returns the intrinsic role declared on a callable definition, or
 /// none when the definition is not an intrinsic or its signature is not
@@ -1368,8 +1372,8 @@ zc::Maybe<BodyCheckingResult> rejectBoundedDiamondDefiniteAssignment(
     const BodyCheckingInput& input, const LocalWriteRegistry& registry,
     const identity::RegistryBrandIssuer& factStoreBrands);
 
-zc::Maybe<identity::SemanticTypeId> joinOnceLocalDeclaredTypeForInventory(
-    const BodyFactRequirementInventoryBuildInput& buildInput, binder::OwnerLocalBindingId binding);
+zc::Maybe<binder::OwnerLocalBindingId> inventoryTaskJoinReceiver(
+    const BodyFactRequirementInventoryBuildInput& buildInput, ast::NodeId callNode);
 
 /// \brief Enforces the RFC 0066 G2b join-once obligation before any body fact
 /// is produced. Each unprovable shape is one ZOM4095 failure with a
@@ -1510,6 +1514,7 @@ private:
   bool isMutableUpdateTarget(ast::NodeId node) const;
   CheckOutcome checkPrimitiveUnaryOperation(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkPostfixIncrement(const BodyProductionSite& site, TypeHint& producedType);
+  CheckOutcome checkPointerCast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkIntegerCast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkDynUpcast(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkConditionalExpression(const BodyProductionSite& site, TypeHint& producedType);

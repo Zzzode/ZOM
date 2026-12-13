@@ -632,6 +632,17 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     case HirNodeKind::EnumConstruction:
       return enumConstruction(ZC_ASSERT_NONNULL(module.enumConstructions(node)),
                               zc::mv(destination), initialization, span);
+    case HirNodeKind::PointerCast: {
+      const auto& cast = ZC_ASSERT_NONNULL(module.pointerCasts(node));
+      if (cast.type != type) return unsupported(cast.sourceSpan);
+      auto source = operand(cast.operand, cast.sourceType);
+      if (source == zc::none) return !fallsThrough;
+      assign(zc::mv(destination),
+             MirRvalue::pointerCast(zc::mv(ZC_ASSERT_NONNULL(source)), cast.sourceType, cast.type,
+                                    cast.kind),
+             initialization, cast.sourceSpan);
+      return true;
+    }
     case HirNodeKind::DynUpcastExpression: {
       const auto& upcast = ZC_ASSERT_NONNULL(module.dynUpcasts(node));
       if (upcast.type != type) return unsupported(span);

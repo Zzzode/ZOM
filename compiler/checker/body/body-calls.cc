@@ -28,6 +28,7 @@ bool isComposedArgument(const ast::Node& syntax) {
   switch (syntax.kind) {
     case ast::SyntaxKind::UnaryExpression:
     case ast::SyntaxKind::BinaryExpr:
+    case ast::SyntaxKind::CastExpression:
     case ast::SyntaxKind::ConditionalExpr:
     case ast::SyntaxKind::CallExpression:
     case ast::SyntaxKind::IndexExpression:
@@ -806,6 +807,15 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
                 zc::mv(noWitnesses), value.raises},
             site.key.sourceSpan.clone()},
         zc::Array<uint8_t>()});
+    if (isExternCdecl(input.signatureFacts, value.callee)) {
+      const auto enclosing = syntaxTree.enclosingUnsafeBlock(site.node);
+      unsafeOperations.add(checked::UnsafeOperationFactMap::Entry{
+          site.node,
+          checked::UnsafeScopeFact{site.node, checked::UnsafeOperation::ExternCall,
+                                   enclosing ? zc::Maybe<ast::NodeId>(enclosing) : zc::none,
+                                   static_cast<bool>(enclosing)},
+          zc::Array<uint8_t>()});
+    }
     // A raising call produces an ErrorUnionShapeFact so the error
     // operator checker can validate `?!` and `!!` against the call's
     // success and residual types.

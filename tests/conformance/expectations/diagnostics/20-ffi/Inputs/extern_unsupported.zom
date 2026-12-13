@@ -1,0 +1,14 @@
+struct Pair { first: i32, second: i32 }
+interface Action {}
+extern "C" {
+    fn bad_tuple(x: (i32, i32));
+    fn bad_nominal(x: Pair) -> i32;
+    fn bad_pointee(x: *const str);
+    fn bad_dyn(x: dyn Action);
+    fn bad_raises(x: i32) -> i32 raises i32;
+    fn bad_unit(x: unit);
+    fn bad_str() -> str;
+}
+extern "system" { fn bad_system(x: u64); }
+extern "zom-cdecl" { fn bad_native(p: *mut i16); }
+extern { fn __zom_task_spawn(x: i32) -> i32; }

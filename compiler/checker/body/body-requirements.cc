@@ -327,148 +327,6 @@ VerifiedBodyFactRequirementInventory::captureRequirements() const noexcept {
   return impl->captureRequirementValues.asPtr();
 }
 
-/// \brief Recognizes the method-form task join the inventory must publish a
-/// Join requirement for: `handle.join()` where `handle` is an owner local
-/// whose declared type is a nominal carrying a Move-self member. The
-/// join-once obligation and the move-self lowering shape apply the same
-/// contract; this mirrors them without depending on body-stage node-type
-/// facts. Returns the receiver's owner-local binding, or none for every other
-/// member call.
-bool inventoryNominalDeclaresMoveSelfMember(
-    const BodyFactRequirementInventoryBuildInput& buildInput, identity::DefId nominalDefinition,
-    zc::StringPtr memberName) {
-  const signature::NominalSignature* nominalFacts = nullptr;
-  for (const auto& semanticSignature : buildInput.signatureFacts->signatures()) {
-    if (semanticSignature.definition == nominalDefinition &&
-        semanticSignature.payload.variant().is<signature::NominalSignature>()) {
-      nominalFacts = &semanticSignature.payload.variant().get<signature::NominalSignature>();
-      break;
-    }
-  }
-  if (nominalFacts == nullptr) {
-    auto imported = buildInput.importedSignatures->lookupDefinition(nominalDefinition);
-    if (imported != zc::none &&
-        ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::NominalSignature>()) {
-      nominalFacts =
-          &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::NominalSignature>();
-    }
-  }
-  if (nominalFacts == nullptr) { return false; }
-
-  auto isNamedMethod = [&](identity::DefId candidate) -> bool {
-    for (const auto& definition : buildInput.boundModule.definitions().definitions()) {
-      if (definition.definition == candidate &&
-          definition.record.kind() == identity::DefinitionKind::Method &&
-          definition.record.name() == memberName) {
-        return true;
-      }
-    }
-    auto entry = buildInput.identities.definition(candidate);
-    return entry != zc::none &&
-           ZC_ASSERT_NONNULL(entry).record().kind() == identity::DefinitionKind::Method &&
-           ZC_ASSERT_NONNULL(entry).record().name() == memberName;
-  };
-  auto moveSelfCallable = [&](identity::DefId candidate) -> const signature::CallableSignature* {
-    for (const auto& semanticSignature : buildInput.signatureFacts->signatures()) {
-      if (semanticSignature.definition == candidate &&
-          semanticSignature.scope.variant().is<signature::MemberSignatureScope>() &&
-          semanticSignature.payload.variant().is<signature::CallableSignature>()) {
-        return &semanticSignature.payload.variant().get<signature::CallableSignature>();
-      }
-    }
-    auto imported = buildInput.importedSignatures->lookupDefinition(candidate);
-    if (imported != zc::none &&
-        ZC_ASSERT_NONNULL(imported).scope.variant().is<signature::MemberSignatureScope>() &&
-        ZC_ASSERT_NONNULL(imported).payload.variant().is<signature::CallableSignature>()) {
-      return &ZC_ASSERT_NONNULL(imported).payload.variant().get<signature::CallableSignature>();
-    }
-    return nullptr;
-  };
-
-  bool found = false;
-  for (const auto candidate : nominalFacts->members) {
-    if (!isNamedMethod(candidate)) { continue; }
-    const auto* callable = moveSelfCallable(candidate);
-    if (callable == nullptr || callable->receiver == zc::none) { continue; }
-    if (ZC_ASSERT_NONNULL(callable->receiver).mode != signature::ReceiverMode::Move) { continue; }
-    if (found) { return false; }
-    found = true;
-  }
-  return found;
-}
-
-zc::Maybe<binder::OwnerLocalBindingId> inventoryTaskJoinReceiver(
-    const BodyFactRequirementInventoryBuildInput& buildInput, ast::NodeId callNode) {
-  const auto& boundModule = buildInput.boundModule;
-  const auto& tree = boundModule.tree();
-  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
-    return zc::none;
-  }
-  const auto& call = tree.node(callNode);
-  const ast::NodeId callee(call.payload.words[ast::kCallExpressionCalleeWord]);
-  if (!tree.contains(callee) || tree.node(callee).kind != ast::SyntaxKind::MemberExpression) {
-    return zc::none;
-  }
-  const auto& member = tree.node(callee);
-  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
-      ast::MemberAccessKind::Dot) {
-    return zc::none;
-  }
-  const ast::NodeId receiver(member.payload.words[ast::kMemberExpressionObjectWord]);
-  if (!tree.contains(receiver) || tree.node(receiver).kind != ast::SyntaxKind::IdentExpr) {
-    return zc::none;
-  }
-  const auto binding = resolvedOwnerLocal(boundModule.bindings(), receiver);
-  if (binding == zc::none) { return zc::none; }
-  // The Move-self member walk needs signature facts (local or imported). A
-  // focused test that supplies neither still gets every ordinary requirement;
-  // only the task join requirement is skipped.
-  if (buildInput.signatureFacts == nullptr || buildInput.importedSignatures == nullptr) {
-    return zc::none;
-  }
-  const auto declaredType =
-      joinOnceLocalDeclaredTypeForInventory(buildInput, ZC_ASSERT_NONNULL(binding));
-  // An unannotated keyword spawn binding (`let h = spawn f(a);`) has no
-  // declared annotation; its handle type is the task_spawn intrinsic's ground
-  // success type recorded on the session role registry, mirroring the
-  // join-once handle-type fallback used by the body checker.
-  zc::Maybe<identity::SemanticTypeId> handleType = declaredType;
-  if (handleType == zc::none && buildInput.intrinsicRoleRegistry != nullptr) {
-    const auto& tree = buildInput.boundModule.tree();
-    for (const auto& local : buildInput.boundModule.definitions().ownerLocalBindings()) {
-      if (local.binding != ZC_ASSERT_NONNULL(binding) ||
-          !local.site.value().is<binder::PatternBindingSite>()) {
-        continue;
-      }
-      const auto& patternSite = local.site.value().get<binder::PatternBindingSite>();
-      if (!tree.contains(patternSite.introducer) ||
-          tree.node(patternSite.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
-        break;
-      }
-      const ast::NodeId initializer(
-          tree.node(patternSite.introducer).payload.words[ast::kVariableDeclaratorInitWord]);
-      if (tree.contains(initializer) &&
-          tree.node(initializer).kind == ast::SyntaxKind::SpawnExpression &&
-          callFormSpawnInnerCall(tree, initializer) != zc::none) {
-        handleType =
-            buildInput.intrinsicRoleRegistry->handleTypeOf(ast::CoreIntrinsicRole::TaskSpawn);
-      }
-      break;
-    }
-  }
-  if (handleType == zc::none) { return zc::none; }
-  auto lookup = buildInput.semanticTypes.get(ZC_ASSERT_NONNULL(handleType));
-  if (!lookup.is<type::SemanticTypeLookup>()) { return zc::none; }
-  const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
-  if (!typeData.is<type::semantic::NominalTypeData>()) { return zc::none; }
-  const auto memberName =
-      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
-  const bool moveself = inventoryNominalDeclaresMoveSelfMember(
-      buildInput, typeData.get<type::semantic::NominalTypeData>().definition, memberName);
-  if (!moveself) { return zc::none; }
-  return binding;
-}
-
 static bool isBorrowExpression(const ast::Tree& tree, ast::NodeId node) {
   if (!tree.contains(node)) return false;
   const auto& syntax = tree.node(node);
@@ -812,6 +670,7 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Aggregate, node, key);
       } else if (syntax.kind == ast::SyntaxKind::CastExpression) {
         addNodeRequirement(nodeRequirements, CheckedFactGroup::Cast, node, key);
+        addNodeRequirement(nodeRequirements, CheckedFactGroup::UnsafeOperation, node, key);
       } else if (syntax.kind == ast::SyntaxKind::CallExpression ||
                  syntax.kind == ast::SyntaxKind::ImportCallExpression) {
         bool isConstruction = false;
@@ -835,6 +694,9 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
             const ast::NodeId callCallee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
             const auto callee = resolvedDefinition(boundModule.bindings(), callCallee);
             if (callee != zc::none) {
+              if (isExternCdecl(*buildInput.signatureFacts, ZC_ASSERT_NONNULL(callee))) {
+                addNodeRequirement(nodeRequirements, CheckedFactGroup::UnsafeOperation, node, key);
+              }
               const auto role =
                   callableIntrinsicRole(*buildInput.signatureFacts, ZC_ASSERT_NONNULL(callee));
               if (role != zc::none) {
@@ -1120,6 +982,15 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
           ZC_IF_SOME(target,
                      probeSourceType(boundModule, buildInput.identities, buildInput.semanticTypes,
                                      castTy, buildInput.importedSignatures)) {
+            const auto lookup = buildInput.semanticTypes.get(target);
+            if (lookup.is<type::SemanticTypeLookup>()) {
+              const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+              if (data.is<type::semantic::RawPointerTypeData>() ||
+                  data.is<type::semantic::ReferenceTypeData>()) {
+                production = BodyProductionKind::PointerCast;
+                break;
+              }
+            }
             if ((isScalarLiteral(operand.kind) || isValueReference) &&
                 integerPrimitiveKind(buildInput.semanticTypes, target) != zc::none) {
               production = BodyProductionKind::IntegerCast;

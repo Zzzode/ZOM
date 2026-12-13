@@ -1,0 +1,10 @@
+// RUN: ! %zomc compile --check "%S/Inputs/extern_parenthesized.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/extern_parenthesized.zom:2:37
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 | fn test(value: i32) -> i32 { return (foreign)(value); }
+// CHECK-NEXT-LITERAL:   |                                     ^~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

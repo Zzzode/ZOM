@@ -1,0 +1,64 @@
+// RUN: ! %zomc compile --check "%S/Inputs/extern_unsupported.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:4:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 4 |     fn bad_tuple(x: (i32, i32));
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:5:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 5 |     fn bad_nominal(x: Pair) -> i32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:6:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |     fn bad_pointee(x: *const str);
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:7:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 7 |     fn bad_dyn(x: dyn Action);
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:8:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 8 |     fn bad_raises(x: i32) -> i32 raises i32;
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:9:5
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 9 |     fn bad_unit(x: unit);
+// CHECK-NEXT-LITERAL:   |     ^~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:10:5
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 10 |     fn bad_str() -> str;
+// CHECK-NEXT-LITERAL:    |     ^~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:12:19
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 12 | extern "system" { fn bad_system(x: u64); }
+// CHECK-NEXT-LITERAL:    |                   ^~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:13:22
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 13 | extern "zom-cdecl" { fn bad_native(p: *mut i16); }
+// CHECK-NEXT-LITERAL:    |                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4127]: extern/FFI declarations are not supported yet
+// CHECK-NEXT-LITERAL:   --> conformance/extern_unsupported.zom:14:10
+// CHECK-NEXT-LITERAL:    |
+// CHECK-NEXT-LITERAL: 14 | extern { fn __zom_task_spawn(x: i32) -> i32; }
+// CHECK-NEXT-LITERAL:    |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 10 errors generated.

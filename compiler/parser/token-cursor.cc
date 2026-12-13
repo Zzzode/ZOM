@@ -16,7 +16,7 @@
 
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/diagnostics/fact/source-diagnostic-sink.h"
-#include "compiler/lexer/lexer.h"
+#include "compiler/lexer/contextual-lexer.h"
 #include "zc/core/debug.h"
 
 namespace zomlang {
@@ -29,7 +29,8 @@ TokenStream::TokenStream(const source::SourceManager& sourceMgr,
                          diagnostics::SourceDiagnosticSink& diagnosticEngine,
                          const basic::LangOptions& langOpts, basic::StringPool& stringPool,
                          const source::BufferId& bufferId)
-    : lexer(zc::heap<lexer::Lexer>(sourceMgr, diagnosticEngine, langOpts, stringPool, bufferId)) {}
+    : state(zc::heap<lexer::ContextualLexer>(sourceMgr, diagnosticEngine, langOpts, stringPool,
+                                             bufferId)) {}
 
 TokenStream::~TokenStream() noexcept(false) = default;
 
@@ -39,7 +40,7 @@ ParsedTokenSnapshot::ParsedTokenSnapshot(const source::SourceManager& sources,
     : sourceManager(&sources), buffer(buffer), tokenValues(zc::mv(tokens)) {}
 
 void TokenStream::reset(zc::ArrayPtr<const lexer::Token> newTokens) {
-  lexer = nullptr;
+  state = nullptr;
   tokens.clear();
   tokens.addAll(newTokens);
   reachedEof = tokens.size() != 0 && tokens.back().is(ast::SyntaxKind::EndOfFile);
@@ -90,9 +91,9 @@ void TokenStream::ensure(size_t index) const {
 }
 
 void TokenStream::lexNext() const {
-  ZC_IREQUIRE(lexer.get() != nullptr, "token stream cannot extend a fixed token buffer");
+  ZC_IREQUIRE(state.get() != nullptr, "token stream cannot extend a fixed token buffer");
   lexer::Token token;
-  lexer->lex(token);
+  state->lex(token, tokens.asPtr());
   reachedEof = token.is(ast::SyntaxKind::EndOfFile);
   tokens.add(zc::mv(token));
 }

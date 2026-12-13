@@ -1,0 +1,3 @@
+fn entry(p: *const i32) -> *const u32 {
+  return unsafe { p as! *const u32 };
+}

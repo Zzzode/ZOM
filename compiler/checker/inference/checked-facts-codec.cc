@@ -943,7 +943,7 @@ private:
     ZC_IF_SOME(entry, candidate.casts.entryFor(node)) {
       const auto& fact = entry.value;
       if (!enumInRange(fact.mode, CastMode::Guaranteed, CastMode::ForcedChecked) ||
-          !enumInRange(fact.kind, CastKind::IntegerWiden, CastKind::FloatToIntegerSaturating) ||
+          !enumInRange(fact.kind, CastKind::IntegerWiden, CastKind::PointerIdentity) ||
           !enumInRange(fact.unsafeRequirement, UnsafeRequirement::None,
                        UnsafeRequirement::RawPointerBoundary)) {
         return false;
@@ -970,7 +970,10 @@ private:
       }
       encoder.encodeUint8(static_cast<uint8_t>(fact.unsafeRequirement));
       fact.sourceSpan.encode(encoder);
-      return true;
+      if (fact.kind == CastKind::ReferenceToRawConst) {
+        return encodeOptionalType(encoder, fact.mutableRawIntermediate);
+      }
+      return fact.mutableRawIntermediate == zc::none;
     }
     return false;
   }

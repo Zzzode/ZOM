@@ -1,0 +1,43 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/extern_scalar_calls.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/extern_scalar_calls.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/extern_scalar_calls.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[RESULT:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[RETURN]] value=[[UNSAFE:h[0-9]+]]{{$}}
+// CHECK-NEXT: extern-cdecl validate call [[VALID:h[0-9]+]] callee={{[0-9a-f]+}} callee-type={{[0-9a-f]+}} result=[[BOOL:[0-9a-f]+]] nargs=1 arg0-type=[[BOOL]]
+// CHECK-NEXT: extern-cdecl consume call [[CONSUME:h[0-9]+]] callee={{[0-9a-f]+}} callee-type={{[0-9a-f]+}} result=[[UNIT:[0-9a-f]+]] nargs=12 arg0-type=[[BOOL]] arg0-expr=[[VALID]]
+// CHECK-NEXT: extern-cdecl emit call [[EMIT:h[0-9]+]] callee={{[0-9a-f]+}} callee-type={{[0-9a-f]+}} result=[[UNIT]] nargs=1
+// CHECK-NEXT: extern-cdecl measure call [[MEASURE:h[0-9]+]] callee={{[0-9a-f]+}} callee-type={{[0-9a-f]+}} result=[[RESULT]] nargs=1
+// CHECK-NEXT: unsafe-block [[UNSAFE]] statement=[[CONSUME]] statement=[[EMIT]] body=[[MEASURE]] type=[[RESULT]]{{$}}
+
+// MIR: built-mir functions=1 instances=0
+// MIR-NEXT: function forward -> f64 bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[BOOL:l[0-9]+]]: bool
+// MIR-NEXT: parameter [[CHAR:l[0-9]+]]: char
+// MIR-NEXT: parameter [[I8:l[0-9]+]]: i8
+// MIR-NEXT: parameter [[I16:l[0-9]+]]: i16
+// MIR-NEXT: parameter [[I32:l[0-9]+]]: i32
+// MIR-NEXT: parameter [[I64:l[0-9]+]]: i64
+// MIR-NEXT: parameter [[U8:l[0-9]+]]: u8
+// MIR-NEXT: parameter [[U16:l[0-9]+]]: u16
+// MIR-NEXT: parameter [[U32:l[0-9]+]]: u32
+// MIR-NEXT: parameter [[U64:l[0-9]+]]: u64
+// MIR-NEXT: parameter [[F32:l[0-9]+]]: f32
+// MIR-NEXT: parameter [[F64:l[0-9]+]]: f64
+// MIR-NEXT: parameter [[PTR:l[0-9]+]]: pointer-const
+// MIR: unsafe-enter [[SCOPE:s[0-9]+]]
+// MIR: call extern-cdecl validate (copy [[BOOL]]) -> [[VALID:l[0-9]+]] then [[CONSUME:bb[0-9]+]]
+// MIR-NEXT: block [[CONSUME]] statements=0
+// MIR-NEXT: call extern-cdecl consume (copy [[VALID]], copy [[CHAR]], copy [[I8]], copy [[I16]], copy [[I32]], copy [[I64]], copy [[U8]], copy [[U16]], copy [[U32]], copy [[U64]], copy [[F32]], copy [[F64]]) -> l{{[0-9]+}} then [[EMIT:bb[0-9]+]]
+// MIR-NEXT: block [[EMIT]] statements=1
+// MIR-NEXT: storage-live [[UNIT:l[0-9]+]]
+// MIR-NEXT: call extern-cdecl emit (copy [[PTR]]) -> [[UNIT]] then [[MEASURE:bb[0-9]+]]
+// MIR-NEXT: block [[MEASURE]] statements=0
+// MIR-NEXT: call extern-cdecl measure (copy [[F32]]) -> [[MEASURED:l[0-9]+]] then [[RETURN:bb[0-9]+]]
+// MIR-NEXT: block [[RETURN]] statements=1
+// MIR-NEXT: unsafe-exit [[SCOPE]]
+// MIR-NEXT: return copy [[MEASURED]]

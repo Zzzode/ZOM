@@ -793,6 +793,13 @@ endif()
 # object-only, so run rejects it before linking. Gated on the backend so the
 # frontend-only lane never registers a native-run test.
 if(ZOM_ENABLE_LLVM_BACKEND)
+  foreach(case_name IN ITEMS roundtrip scalars)
+    add_test(
+      NAME extern-c-${case_name}-native
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/integration/extern-c/check-native.py"
+              "$<TARGET_FILE:zomc>" "${CMAKE_C_COMPILER}" "${case_name}")
+    set_tests_properties(extern-c-${case_name}-native PROPERTIES LABELS "llvm;cli" TIMEOUT 120)
+  endforeach()
   add_test(
     NAME unsafe-and-borrows-raw-pointer-native
     COMMAND ${Python3_EXECUTABLE} "${ZOM_UNSAFE_AND_BORROWS_DIR}/check-raw-pointer.py"

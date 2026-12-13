@@ -197,9 +197,15 @@ SemanticDiagnosticBatchProjectionResult projectCheckedUnsafeFailures(
   for (const auto& requirement : requirements) {
     if (requirement.group != checker::checked::CheckedFactGroup::UnsafeOperation) continue;
     ZC_IF_SOME(found, facts.unsafeOperations().entryFor(requirement.node)) {
-      if (found.value.acknowledged ||
-          found.value.operation != checker::checked::UnsafeOperation::RawDereference) {
-        continue;
+      if (found.value.acknowledged) continue;
+      switch (found.value.operation) {
+        case checker::checked::UnsafeOperation::RawDereference:
+        case checker::checked::UnsafeOperation::RawCast:
+        case checker::checked::UnsafeOperation::ExternCall:
+          break;
+        case checker::checked::UnsafeOperation::Transmute:
+        case checker::checked::UnsafeOperation::PackedFieldAccess:
+          continue;
       }
       const uint32_t path[] = {requirement.key.schemaPreorder};
       if (!appendProjection(

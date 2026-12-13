@@ -1,0 +1,34 @@
+// RUN: ! %zomc compile --check "%S/Inputs/unsafe_multi.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/unsafe_multi.zom:6:10
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return inspect((*a) as *const u32, * *b);
+// CHECK-NEXT-LITERAL:   |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/unsafe_multi.zom:6:18
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return inspect((*a) as *const u32, * *b);
+// CHECK-NEXT-LITERAL:   |                  ^~~~~~~~~~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/unsafe_multi.zom:6:19
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return inspect((*a) as *const u32, * *b);
+// CHECK-NEXT-LITERAL:   |                   ^~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/unsafe_multi.zom:6:38
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return inspect((*a) as *const u32, * *b);
+// CHECK-NEXT-LITERAL:   |                                      ^~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/unsafe_multi.zom:6:40
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 6 |   return inspect((*a) as *const u32, * *b);
+// CHECK-NEXT-LITERAL:   |                                        ^~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 5 errors generated.

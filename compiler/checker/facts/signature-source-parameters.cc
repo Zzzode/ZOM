@@ -326,18 +326,10 @@ zc::Maybe<SourceGenericParametersBuildResult> buildSourceGenericParameters(
 }
 
 zc::Maybe<SourceCallableParametersBuildResult> buildCallableParameters(
-    const SignatureFactsBuildInput& input, identity::DefId owner, ast::NodeId parameterListNode,
+    const SignatureFactsBuildInput& input, identity::DefId owner, ast::NodeList parameterNodes,
     zc::ArrayPtr<const identity::GenericParameterId> genericParameters,
     zc::Maybe<identity::DefId> contextualInterface) {
   const auto& tree = input.boundModule.tree();
-  if (!tree.contains(parameterListNode) ||
-      tree.node(parameterListNode).kind != ast::SyntaxKind::FunctionParameterList) {
-    return zc::none;
-  }
-  const auto& parameterListSyntax = tree.node(parameterListNode);
-  const ast::NodeList parameterNodes{
-      parameterListSyntax.payload.words[ast::kFunctionParameterListParamsFirstWord],
-      parameterListSyntax.payload.words[ast::kFunctionParameterListParamsSizeWord]};
   if (!tree.contains(parameterNodes) || parameterNodes.size > UINT32_MAX) return zc::none;
 
   zc::Maybe<const identity::DefinitionKey&> ownerKey;

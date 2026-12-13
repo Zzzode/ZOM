@@ -175,6 +175,123 @@ fn update(seed: i32) -> i32 {
   ZC_EXPECT(module.localIndexProjections(module.borrows()[3].place) != zc::none);
 }
 
+ZC_TEST("Pointer conversions preserve the checked operation and normalize identities") {
+  using checker::checked::CastKind;
+  using checker::checked::UnsafeOperation;
+  using checker::checked::UnsafeRequirement;
+  const mir::MirPipelineFixture fixture(R"zom(
+fn convert(first: &i32, second: &mut i32, third: &mut i32) -> *const i32 {
+  let fromShared = first as *const i32;
+  let readOnly = second as *const i32;
+  let writable = third as *mut i32;
+  let frozen = writable as *const i32;
+  let same = frozen as *const i32;
+  let writableAlias = writable as *mut i32;
+  let view = unsafe { same as *const u32 };
+  let converted = unsafe { writableAlias as *mut u32 };
+  return unsafe { converted as *const i32 };
+}
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  const auto& module = session.getVerifiedHirModules()[0];
+  const auto& repository = ZC_REQUIRE_NONNULL(session.getCheckedFactsRepository());
+  const auto& checked = ZC_REQUIRE_NONNULL(repository.lookup(module.checkedEvidenceLease()));
+  ZC_REQUIRE(checked.casts().size() == 9);
+  ZC_REQUIRE(checked.unsafeOperations().size() == 3);
+  size_t identities = 0;
+  size_t intermediates = 0;
+  for (const auto& entry : checked.casts().entries()) {
+    const auto& fact = entry.value;
+    ZC_EXPECT(fact.mode == checker::checked::CastMode::Guaranteed);
+    ZC_EXPECT(fact.target == fact.result);
+    const auto operation = checked.unsafeOperations().entryFor(entry.key);
+    if (fact.kind == CastKind::RawPointerReinterpret) {
+      ZC_EXPECT(fact.unsafeRequirement == UnsafeRequirement::RawPointerBoundary);
+      const auto& boundary = ZC_REQUIRE_NONNULL(operation).value;
+      ZC_EXPECT(boundary.operation == UnsafeOperation::RawCast);
+      ZC_EXPECT(boundary.acknowledged);
+      ZC_EXPECT(boundary.enclosingUnsafeNode != zc::none);
+    } else {
+      ZC_EXPECT(fact.unsafeRequirement == UnsafeRequirement::None);
+      ZC_EXPECT(operation == zc::none);
+    }
+    if (fact.kind == CastKind::PointerIdentity) {
+      ZC_EXPECT(fact.source == fact.target);
+      ++identities;
+    }
+    if (fact.mutableRawIntermediate != zc::none) ++intermediates;
+  }
+  ZC_EXPECT(identities == 2);
+  ZC_EXPECT(intermediates == 1);
+
+  const auto casts = module.pointerCasts();
+  ZC_REQUIRE(casts.size() == 8);
+  ZC_EXPECT(casts[0].kind == CastKind::ReferenceToRawConst);
+  ZC_EXPECT(casts[1].kind == CastKind::ReferenceToRawMutable);
+  ZC_EXPECT(casts[2].kind == CastKind::RawMutToConst);
+  ZC_EXPECT(casts[2].operand == casts[1].node);
+  ZC_EXPECT(casts[2].sourceType == casts[1].type);
+  ZC_EXPECT(casts[3].kind == CastKind::ReferenceToRawMutable);
+  ZC_EXPECT(casts[4].kind == CastKind::RawMutToConst);
+  size_t index = 0;
+  for (const auto& block : fixture.builtMir().functions()[0].blocks) {
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != mir::MirRvalueKind::PointerCast) continue;
+      const auto copy = assignment.value.clone();
+      const auto& cast = copy.pointerCastValue();
+      ZC_REQUIRE(index < casts.size());
+      ZC_EXPECT(cast.kind == casts[index].kind);
+      ZC_EXPECT(cast.sourceType == casts[index].sourceType);
+      ZC_EXPECT(cast.targetType == casts[index].type);
+      ZC_EXPECT(cast.targetType == assignment.destination.resultType());
+      ZC_EXPECT(statement.sourceSpan() == casts[index].sourceSpan);
+      ++index;
+    }
+  }
+  ZC_EXPECT(index == casts.size());
+}
+
+ZC_TEST("An invalid pointer cast reports only the cast error even without acknowledgement") {
+  for (const auto source : {
+           "fn f(p: *const i32) { let q = p as *mut i32; }"_zc,
+           "fn f(p: *const i32) { let q = p as *mut u32; }"_zc,
+           "fn f(p: *const i32) { let q = p as &i32; }"_zc,
+           "fn f(p: *const i32) { let q = p as &mut u32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as &u32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as &mut i32; }"_zc,
+           "fn f(p: &i32) { let q = p as *mut i32; }"_zc,
+           "fn f(p: &mut i32) { let q = p as *const u32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as? *const u32; }"_zc,
+           "fn f(p: *const i32) { let q = p as! *const u32; }"_zc,
+           "fn f(p: *const i32) { let q = p as? *const i32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as! *mut i32; }"_zc,
+       }) {
+    mir::MirPipelineProbe probe(source);
+    ZC_REQUIRE(probe.bound());
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::CheckerInvalidCast));
+    ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::CheckerInvalidCast) == 1);
+    ZC_EXPECT(probe.incidentCount() == 0);
+  }
+}
+
+ZC_TEST("Each unacknowledged raw reinterpretation has exactly one unsafe diagnostic") {
+  for (const auto source : {
+           "fn f(p: *const i32) { let q = p as *const u32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as *mut u32; }"_zc,
+           "fn f(p: *mut i32) { let q = p as *const u32; }"_zc,
+       }) {
+    mir::MirPipelineProbe probe(source);
+    ZC_REQUIRE(probe.bound());
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::RawPointerBoundaryRequiresUnsafe));
+    ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::RawPointerBoundaryRequiresUnsafe) == 1);
+    ZC_EXPECT(probe.incidentCount() == 0);
+  }
+}
+
 enum class RawMutation {
   None,
   Unscoped,

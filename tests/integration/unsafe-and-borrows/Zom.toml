@@ -26,3 +26,23 @@ path = "src/reference-returns.zom"
 [[bin]]
 name = "reject_unacknowledged_raw_dereference"
 path = "src/reject-unacknowledged-raw-dereference.zom"
+
+[[bin]]
+name = "pointer_casts"
+path = "src/pointer-casts.zom"
+
+[[bin]]
+name = "reject_unacknowledged_pointer_cast"
+path = "src/reject-unacknowledged-pointer-cast.zom"
+
+[[bin]]
+name = "reject_pointer_mutability"
+path = "src/reject-pointer-mutability.zom"
+
+[[bin]]
+name = "reject_pointer_reference"
+path = "src/reject-pointer-reference.zom"
+
+[[bin]]
+name = "reject_checked_pointer_cast"
+path = "src/reject-checked-pointer-cast.zom"

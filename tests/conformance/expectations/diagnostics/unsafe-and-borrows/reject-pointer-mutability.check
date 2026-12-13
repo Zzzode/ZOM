@@ -1,0 +1,9 @@
+// RUN: ! %zomc compile --check --manifest-path %repo/tests/integration/unsafe-and-borrows/Zom.toml --package unsafe_and_borrows --bin reject_pointer_mutability > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file="%t"
+
+// CHECK-LITERAL: Error [ZOM4013]: Invalid cast from *const i32 to *mut u32
+// CHECK-LITERAL:   --> unsafe_and_borrows/src/reject-pointer-mutability.zom:2:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 2 |   return p as *mut u32;
+// CHECK-LITERAL:   |          ^~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.

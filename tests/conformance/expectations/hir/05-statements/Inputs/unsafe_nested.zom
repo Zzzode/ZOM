@@ -1,0 +1,3 @@
+fn read(a: *const *const i32, b: *const *const i32) -> i32 {
+  return unsafe { * *a + * *b };
+}

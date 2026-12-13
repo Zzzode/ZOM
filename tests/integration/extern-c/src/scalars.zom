@@ -1,0 +1,22 @@
+extern "C" {
+  fn get_i8() -> i8;
+  fn get_i16() -> i16;
+  fn get_i64() -> i64;
+  fn get_u8() -> u8;
+  fn get_u16() -> u16;
+  fn get_u32() -> u32;
+  fn get_u64() -> u64;
+  fn get_flag() -> bool;
+  fn get_character() -> char;
+  fn get_single() -> f32;
+  fn get_double() -> f64;
+  fn verify(a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64,
+            flag: bool, character: char, single: f32, wide: f64) -> i32;
+}
+
+fn entry(seed: i32) -> i32 {
+  return unsafe {
+    verify(get_i8(), get_i16(), seed, get_i64(), get_u8(), get_u16(), get_u32(),
+           get_u64(), get_flag(), get_character(), get_single(), get_double())
+  };
+}

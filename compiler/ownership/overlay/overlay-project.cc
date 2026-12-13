@@ -109,59 +109,6 @@ bool isRawPointerType(const type::SemanticTypeStore& semanticTypes, identity::Se
   return lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::RawPointerTypeData>();
 }
 
-/// \brief Returns true when a place's projection chain dereferences a raw pointer.
-///
-/// A raw-pointer dereference is an unsafe operation: the MIR builder wraps it in
-/// Enter/Exit unsafe-scope boundary statements, and the overlay projects one
-/// MirUnsafeOccurrence per detected dereference so the init-fact source verifier
-/// can enforce that every raw-pointer boundary is acknowledged.
-bool placeHasRawPointerDereference(const mir::MirPlace& place,
-                                   const type::SemanticTypeStore& semanticTypes) {
-  for (const auto& projection : place.projections()) {
-    if (projection.kind() != mir::MirProjectionKind::Dereference) continue;
-    if (isRawPointerType(semanticTypes, projection.inputType())) return true;
-  }
-  return false;
-}
-
-bool rvalueHasRawPointerDereference(const mir::MirRvalue& rvalue,
-                                    const type::SemanticTypeStore& semanticTypes) {
-  if (rvalue.kind() == mir::MirRvalueKind::Discriminant)
-    return placeHasRawPointerDereference(rvalue.discriminantValue().source, semanticTypes);
-  return !aggregate_detail::visitRvalueOperands(
-      rvalue, [&](const mir::MirOperand& operand, uint32_t) {
-        return operand.kind() == mir::MirOperandKind::Constant ||
-               !placeHasRawPointerDereference(operand.place(), semanticTypes);
-      });
-}
-
-bool statementHasRawPointerDereference(const mir::MirStatement& statement,
-                                       const type::SemanticTypeStore& semanticTypes) {
-  switch (statement.kind()) {
-    case mir::MirStatementKind::Assign: {
-      const auto& assign = statement.assignmentValue();
-      return placeHasRawPointerDereference(assign.destination, semanticTypes) ||
-             rvalueHasRawPointerDereference(assign.value, semanticTypes);
-    }
-    case mir::MirStatementKind::BorrowCreation: {
-      const auto& borrow = statement.borrowCreationValue();
-      return placeHasRawPointerDereference(borrow.destination, semanticTypes) ||
-             placeHasRawPointerDereference(borrow.source, semanticTypes);
-    }
-    case mir::MirStatementKind::SetDiscriminant:
-      return placeHasRawPointerDereference(statement.setDiscriminantValue().destination,
-                                           semanticTypes);
-    case mir::MirStatementKind::Deinitialize:
-      return placeHasRawPointerDereference(statement.deinitializeValue().destination,
-                                           semanticTypes);
-    case mir::MirStatementKind::StorageLive:
-    case mir::MirStatementKind::StorageDead:
-    case mir::MirStatementKind::UnsafeScopeBoundary:
-      return false;
-  }
-  return false;
-}
-
 // A direct move into fresh local storage before any effect has no separate
 // parameter cleanup point. Its destination plan retains the entry subject.
 bool forwardedAtEntry(const mir::MirFunction& function, const mir::MirLocalDeclaration& parameter) {
@@ -207,20 +154,6 @@ bool appendOperand(zc::Vector<MirEventSlot>& slots, zc::Vector<MarkerUse>& marke
   return true;
 }
 
-/// \brief Appends one unsafe occurrence for a raw-pointer dereference at the
-/// given event, with acknowledgement set to the dominating unsafe-enter event
-/// (or none when the dereference is outside every unsafe scope).
-void appendUnsafeOccurrence(zc::Vector<MirUnsafeOccurrence>& occurrences, const MirEventKey& event,
-                            const zc::Vector<MirEventKey>& unsafeEnterStack,
-                            ir::CompactSpan sourceSpan) {
-  zc::Maybe<MirEventKey> acknowledgement = zc::none;
-  if (!unsafeEnterStack.empty()) { acknowledgement = unsafeEnterStack.back(); }
-  occurrences.add(MirUnsafeOccurrence{UnsafeBoundaryKey{event, 0},
-                                      checker::checked::UnsafeOperation::RawDereference,
-                                      checker::checked::UnsafeRequirement::RawPointerBoundary,
-                                      zc::mv(acknowledgement), sourceSpan});
-}
-
 bool isReferenceType(const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId id) {
   auto lookup = semanticTypes.get(id);
   if (!lookup.is<type::SemanticTypeLookup>()) return false;
@@ -258,6 +191,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     zc::Vector<VerifiedCastResourcePlanFact> castResourcePlans;
     zc::Vector<mir::MirPlace> castDestinations;
     zc::Vector<MirUnsafeOccurrence> unsafeOccurrences;
+    zc::HashSet<uint64_t> rawAccesses;
     const auto unsafeEntries = mir::computeUnsafeScopeEntries(function);
     if (unsafeEntries == zc::none) return zc::none;
     for (uint32_t ordinal = 0; ordinal < function.locals.size(); ++ordinal) {
@@ -295,14 +229,40 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                                     MirPoint::beforeStatement(entry.block, entry.statementOrdinal)},
                         0});
       }
+      // A projection chain and its enclosing cast share one carrier event.
+      // Different operand slots keep their own event and restart at zero.
+      const auto occurrence = [&](const MirEventKey& event,
+                                  checker::checked::UnsafeOperation operation,
+                                  ir::CompactSpan span) {
+        uint32_t ordinal = 0;
+        if (!unsafeOccurrences.empty() && unsafeOccurrences.back().key.event == event) {
+          ordinal = unsafeOccurrences.back().key.unsafeOrdinal + 1;
+        }
+        zc::Maybe<MirEventKey> acknowledgement;
+        if (!unsafeEnterStack.empty()) acknowledgement = unsafeEnterStack.back();
+        unsafeOccurrences.add(MirUnsafeOccurrence{
+            UnsafeBoundaryKey{event, ordinal}, operation,
+            checker::checked::UnsafeRequirement::RawPointerBoundary, acknowledgement, span});
+      };
+      const auto access = [&](const MirEventKey& event, const mir::MirPlace& place) {
+        for (const auto& step : place.projections()) {
+          if (step.kind() != mir::MirProjectionKind::Dereference) continue;
+          ZC_IF_SOME(span, step.dereferenceValue().rawAccess) {
+            // Compound updates clone a single checked place for the read and
+            // the write. Count that syntax once, even across a call or join.
+            const auto key = unsafeSourceKey(span);
+            if (rawAccesses.contains(key)) continue;
+            rawAccesses.insert(key);
+            occurrence(event, checker::checked::UnsafeOperation::RawDereference, span);
+          }
+        }
+      };
       uint32_t statementOrdinal = 0;
       for (const auto& statement : block.statements) {
+        const MirLocation location{function.owner,
+                                   MirPoint::beforeStatement(block.id, statementOrdinal)};
         auto emit = [&](uint32_t eventOrdinal, EventStage stage, zc::Vector<EventRole>&& roles) {
-          slots.add(MirEventSlot{
-              MirEventKey{MirLocation{function.owner,
-                                      MirPoint::beforeStatement(block.id, statementOrdinal)},
-                          eventOrdinal},
-              stage, zc::mv(roles)});
+          slots.add(MirEventSlot{MirEventKey{location, eventOrdinal}, stage, zc::mv(roles)});
         };
         switch (statement.kind()) {
           case mir::MirStatementKind::Assign: {
@@ -311,13 +271,21 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             uint32_t nextOrdinal = 0;
             const auto emitOperand = [&](const mir::MirOperand& operand, uint32_t ordinal) {
               if (ordinal != nextOrdinal) return false;
-              const MirEventKey event{MirLocation{function.owner, MirPoint::beforeStatement(
-                                                                      block.id, statementOrdinal)},
-                                      nextOrdinal++};
+              const MirEventKey event{location, nextOrdinal++};
+              if (operand.kind() != mir::MirOperandKind::Constant) access(event, operand.place());
               return appendOperand(slots, markerUses, proofs, input, event, operand, copy,
                                    typeChangingCast);
             };
             if (!aggregate_detail::visitRvalueOperands(rvalue, emitOperand)) return zc::none;
+            if (rvalue.kind() == mir::MirRvalueKind::PointerCast &&
+                rvalue.pointerCastValue().kind ==
+                    checker::checked::CastKind::RawPointerReinterpret) {
+              occurrence({location, 0}, checker::checked::UnsafeOperation::RawCast,
+                         statement.sourceSpan());
+            }
+            if (rvalue.kind() == mir::MirRvalueKind::Discriminant) {
+              access({location, 0}, rvalue.discriminantValue().source);
+            }
             if (rvalue.kind() == mir::MirRvalueKind::Discriminant ||
                 rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
               zc::Vector<EventRole> operandRoles;
@@ -343,10 +311,10 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
               ZC_IF_SOME(value, plan) { castResourcePlans.add(zc::mv(value)); }
               castDestinations.add(statement.assignmentValue().destination.clone());
             }
-            const MirEventKey initialization{
-                MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)},
-                nextOrdinal};
+            const MirEventKey initialization{location, nextOrdinal};
+            access(initialization, statement.assignmentValue().destination);
             if (rvalue.kind() == mir::MirRvalueKind::Use ||
+                rvalue.kind() == mir::MirRvalueKind::PointerCast ||
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::ArrayAggregate ||
@@ -377,6 +345,8 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             break;
           }
           case mir::MirStatementKind::BorrowCreation: {
+            access({location, 0}, statement.borrowCreationValue().source);
+            access({location, 2}, statement.borrowCreationValue().destination);
             zc::Vector<EventRole> sourceRoles;
             sourceRoles.add(EventRole::OperandRead);
             emit(0, EventStage::Source, zc::mv(sourceRoles));
@@ -390,6 +360,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             break;
           }
           case mir::MirStatementKind::SetDiscriminant: {
+            access({location, 1}, statement.setDiscriminantValue().destination);
             zc::Vector<EventRole> effectRoles;
             effectRoles.add(EventRole::Operation);
             emit(0, EventStage::Effect, zc::mv(effectRoles));
@@ -404,6 +375,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             effectRoles.add(EventRole::Operation);
             effectRoles.add(EventRole::Deinitialize);
             const auto& deinitPlace = statement.deinitializeValue().destination;
+            access({location, 0}, deinitPlace);
             for (const auto& castDestination : castDestinations) {
               if (sameMirPlace(deinitPlace, castDestination)) {
                 effectRoles.add(EventRole::CastCarrierDrop);
@@ -419,10 +391,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             effectRoles.add(EventRole::Operation);
             if (boundary.kind == mir::MirUnsafeScopeBoundaryKind::Enter) {
               effectRoles.add(EventRole::UnsafeAcknowledgement);
-              unsafeEnterStack.add(
-                  MirEventKey{MirLocation{function.owner,
-                                          MirPoint::beforeStatement(block.id, statementOrdinal)},
-                              0});
+              unsafeEnterStack.add(MirEventKey{location, 0});
             } else {
               unsafeEnterStack.removeLast();
             }
@@ -430,35 +399,25 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             break;
           }
         }
-        if (statementHasRawPointerDereference(statement, input.body.semanticTypes)) {
-          appendUnsafeOccurrence(
-              unsafeOccurrences,
-              MirEventKey{MirLocation{function.owner,
-                                      MirPoint::beforeStatement(block.id, statementOrdinal)},
-                          0},
-              unsafeEnterStack, statement.sourceSpan());
-        }
         ++statementOrdinal;
       }
       const auto& end = block.terminator;
       const auto before = MirLocation{function.owner, MirPoint::beforeTerminator(block.id)};
       uint32_t terminatorOrdinal = 0;
-      bool unsafe = false;
       const auto operandEvent = [&](const mir::MirOperand& operand, uint32_t ordinal) {
         if (ordinal != terminatorOrdinal) return false;
-        if (operand.kind() != mir::MirOperandKind::Constant)
-          unsafe |= placeHasRawPointerDereference(operand.place(), input.body.semanticTypes);
-        return appendOperand(slots, markerUses, proofs, input,
-                             MirEventKey{before, terminatorOrdinal++}, operand, copy);
+        const MirEventKey event{before, terminatorOrdinal++};
+        if (operand.kind() != mir::MirOperandKind::Constant) access(event, operand.place());
+        return appendOperand(slots, markerUses, proofs, input, event, operand, copy);
       };
       if (!aggregate_detail::visitTerminatorOperands(end, operandEvent)) return zc::none;
 
       // All returning calls and task operations commit the destination on
       // their normal edge, after their source operands and effect event.
       const auto commit = [&](const auto& call) {
-        unsafe |= placeHasRawPointerDereference(call.destination, input.body.semanticTypes);
         const MirEventKey event{
             MirLocation{function.owner, MirPoint::edge(block.id, 0, call.normalTarget)}, 0};
+        access(event, call.destination);
         zc::Vector<EventRole> roles;
         roles.add(EventRole::DestinationWrite);
         slots.add(MirEventSlot{event, EventStage::Commit, zc::mv(roles)});
@@ -479,6 +438,10 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
             roles.add(EventRole::OperandMove);
             slots.add(MirEventSlot{MirEventKey{before, terminatorOrdinal++}, EventStage::Source,
                                    zc::mv(roles)});
+          }
+          if (call.callee.kind() == mir::MirCallableIdentityKind::ExternalCdecl) {
+            occurrence({before, terminatorOrdinal}, checker::checked::UnsafeOperation::ExternCall,
+                       end.sourceSpan());
           }
           if (!commit(call)) return zc::none;
           if (call.effect.kind() == mir::MirCallEffectKind::ActivateMutableReceiver) {
@@ -516,12 +479,6 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
           MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)},
                       terminatorOrdinal},
           EventStage::Effect, zc::mv(effectRoles)});
-      if (unsafe) {
-        appendUnsafeOccurrence(
-            unsafeOccurrences,
-            MirEventKey{MirLocation{function.owner, MirPoint::beforeTerminator(block.id)}, 0},
-            unsafeEnterStack, block.terminator.sourceSpan());
-      }
     }
     sortSlots(slots);
     sortDeferredActivations(deferredActivations);

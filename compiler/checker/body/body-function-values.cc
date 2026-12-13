@@ -38,9 +38,18 @@ zc::Maybe<DirectCallableShape> directCallableShape(const BodyCheckingInput& inpu
       return false;
     }
     const auto& callable = semanticSignature.payload.variant().get<signature::CallableSignature>();
-    if (callable.genericParameters.size() != 0 || callable.receiver != zc::none ||
-        callable.abi != zc::none) {
-      return false;
+    if (callable.genericParameters.size() != 0 || callable.receiver != zc::none) return false;
+    if (callable.abi != zc::none) {
+      // A C function cannot escape as an ordinary function value. Its direct
+      // call site carries the unsafe obligation and the foreign definition.
+      const auto& tree = input.boundModule.tree();
+      const auto parent = tree.parentOf(calleeNode);
+      if (!isExternCdecl(input.signatureFacts, semanticSignature.definition) ||
+          !tree.contains(parent) || tree.node(parent).kind != ast::SyntaxKind::CallExpression ||
+          ast::NodeId(tree.node(parent).payload.words[ast::kCallExpressionCalleeWord]) !=
+              calleeNode) {
+        return false;
+      }
     }
     for (const auto& parameter : callable.parameters) {
       if (parameter.hasDefault) { return false; }

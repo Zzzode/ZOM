@@ -1,0 +1,11 @@
+// RUN: %zomc compile --dump-hir %corpus/20-ffi/extern_no_abi_string_pos_07.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/20-ffi/extern_no_abi_string_pos_07.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/20-ffi/extern_no_abi_string_pos_07.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}checked {{[0-9a-f]+}}{{$}}
+// CHECK: {{^}}interface user:{{[0-9a-f]+}}{{$}}
+
+// MIR: {{^}}built-mir functions=0 instances=0{{$}}

@@ -1,0 +1,2 @@
+extern "C" { fn foreign(value: i32) -> i32; }
+fn test(value: i32) -> i32 { return (foreign)(value); }

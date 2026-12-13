@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "compiler/basic/extern-contract.h"
 #include "compiler/identity/handle.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-store.h"
@@ -135,8 +136,7 @@ enum class FunctionLinkage : uint8_t {
 /// terminator cannot describe an unbounded struct; a wider bound is a later step.
 inline constexpr uint32_t kMaxAggregateReturnSlots = 64;
 
-/// \brief Upper bound on physical arguments in a native external declaration.
-inline constexpr uint32_t kMaxExternCallArguments = 64;
+using basic::kMaxExternCallArguments;
 
 /// \brief Closed relational comparison operator for a LIR compare statement.
 ///
@@ -858,16 +858,30 @@ private:
 
 enum class ExternalSymbolKind : uint8_t { Runtime, C };
 
+/// \brief Signedness of narrow C integer carriers, before target ABI classification.
+enum class NarrowInteger : uint8_t { None, Signed, Unsigned };
+
 /// \brief A fixed-arity C ABI declaration, indexed by its one-based module ordinal.
 class ExternalSymbol final {
 public:
   ExternalSymbol(ExternalSymbolKind kind, zc::String&& symbol, ValueType result,
-                 zc::Vector<ValueType>&& parameters) noexcept
+                 zc::Vector<ValueType>&& parameters,
+                 NarrowInteger resultInteger = NarrowInteger::None,
+                 zc::Vector<NarrowInteger>&& parameterIntegers = {}) noexcept
       : kindValue(kind),
         symbolValue(zc::mv(symbol)),
         resultValue(result),
-        parameterValues(parameters.releaseAsArray()) {}
+        parameterValues(parameters.releaseAsArray()),
+        resultInteger(resultInteger),
+        parameterIntegers(parameterIntegers.releaseAsArray()) {}
 
+  ZC_NODISCARD NarrowInteger returnInteger() const noexcept { return resultInteger; }
+  ZC_NODISCARD zc::ArrayPtr<const NarrowInteger> argumentIntegers() const noexcept {
+    return parameterIntegers.asPtr();
+  }
+  ZC_NODISCARD NarrowInteger argumentInteger(size_t index) const noexcept {
+    return parameterIntegers.size() == 0 ? NarrowInteger::None : parameterIntegers[index];
+  }
   ZC_NODISCARD ExternalSymbolKind kind() const noexcept { return kindValue; }
   ZC_NODISCARD zc::StringPtr symbol() const noexcept { return symbolValue; }
   ZC_NODISCARD ValueType returnCarrier() const noexcept { return resultValue; }
@@ -880,6 +894,8 @@ private:
   zc::String symbolValue;
   ValueType resultValue;
   zc::Array<ValueType> parameterValues;
+  NarrowInteger resultInteger;
+  zc::Array<NarrowInteger> parameterIntegers;
 };
 
 /// \brief Immutable functions, external declarations, vtables, constants, and aggregate types.

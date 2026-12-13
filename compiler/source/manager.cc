@@ -77,14 +77,14 @@ struct Buffer {
   const BufferId id;
   /// Path in file system
   zc::String identifier;
-  /// Content of buffer
-  zc::Array<zc::byte> data;
+  /// Immutable contents shared by source locations and lexer views.
+  zc::Array<const zc::byte> data;
   /// The original source location of this buffer.
   GeneratedSourceInfo generatedInfo;
   /// The offset in bytes of the first character in the buffer.
   mutable zc::Vector<unsigned> lineStartOffsets;
 
-  Buffer(const BufferId id, zc::String identifier, zc::Array<zc::byte> data)
+  Buffer(const BufferId id, zc::String identifier, zc::Array<const zc::byte> data)
       : id(id), identifier(zc::mv(identifier)), data(zc::mv(data)) {}
 
   const zc::byte* getBufferStart() const { return data.begin(); }
@@ -238,7 +238,7 @@ LineAndColumn SourceManager::getPresumedLineAndColumnForLoc(SourceLoc loc,
   ZC_UNREACHABLE;
 }
 
-BufferId SourceManager::addNewSourceBuffer(zc::Array<zc::byte> inputData,
+BufferId SourceManager::addNewSourceBuffer(zc::Array<const zc::byte> inputData,
                                            const zc::StringPtr bufIdentifier) {
   const BufferId bufferId(impl->buffers.size() + 1);
   zc::Own<Buffer> buffer = zc::heap<Buffer>(bufferId, zc::str(bufIdentifier), zc::mv(inputData));

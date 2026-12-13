@@ -7,6 +7,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-bindings.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-borrows.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-call-resolution.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-self-calls.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-calls.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-captures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-closures.cc

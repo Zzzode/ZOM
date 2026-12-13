@@ -1,0 +1,12 @@
+[package]
+name = "extern_c"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "roundtrip"
+path = "src/roundtrip.zom"
+
+[[bin]]
+name = "scalars"
+path = "src/scalars.zom"

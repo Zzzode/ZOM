@@ -13,6 +13,33 @@
 
 namespace zomlang::compiler::checker::checked {
 
+zc::Maybe<CastKind> pointerCastKind(const type::SemanticTypeStore& types,
+                                    identity::SemanticTypeId source,
+                                    identity::SemanticTypeId target) {
+  using namespace type::semantic;
+  const auto from = types.get(source);
+  const auto to = types.get(target);
+  if (!from.is<type::SemanticTypeLookup>() || !to.is<type::SemanticTypeLookup>()) return zc::none;
+  const auto& input = from.get<type::SemanticTypeLookup>().data();
+  const auto& output = to.get<type::SemanticTypeLookup>().data();
+  if (!output.is<RawPointerTypeData>()) return zc::none;
+  if (source == target) return CastKind::PointerIdentity;
+  const auto& pointer = output.get<RawPointerTypeData>();
+  const bool writable = pointer.mutability == Mutability::Mutable;
+  if (input.is<ReferenceTypeData>()) {
+    const auto& reference = input.get<ReferenceTypeData>();
+    if (reference.referent != pointer.pointee ||
+        (writable && reference.mutability != Mutability::Mutable)) {
+      return zc::none;
+    }
+    return writable ? CastKind::ReferenceToRawMutable : CastKind::ReferenceToRawConst;
+  }
+  if (!input.is<RawPointerTypeData>()) return zc::none;
+  const auto& raw = input.get<RawPointerTypeData>();
+  if (writable && raw.mutability != Mutability::Mutable) return zc::none;
+  return raw.pointee == pointer.pointee ? CastKind::RawMutToConst : CastKind::RawPointerReinterpret;
+}
+
 namespace detail {
 
 void encodeAscii(identity::CanonicalEncoder& encoder, zc::StringPtr value) {
@@ -615,11 +642,8 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
   nodeRequirements.reserve(input.nodeRequirements.size());
   for (size_t index = 0; index < input.nodeRequirements.size(); ++index) {
     const auto& requirement = input.nodeRequirements[index];
-    // A dereference registers an UnsafeOperation requirement from syntax alone,
-    // but only a raw-pointer dereference produces the fact: reading through a
-    // reference needs no unsafe acknowledgement. The requirement therefore
-    // stays optional here, matching the body checker's fact-count gate, which
-    // excludes this group for the same reason.
+    // Syntax identifies possible unsafe sites. Only the resolved operation
+    // determines whether a dereference, cast or call requires acknowledgement.
     const bool optionalGroup = requirement.group == CheckedFactGroup::UnsafeOperation;
     if (!requirement.node || requirement.key.schemaPreorder == UINT32_MAX ||
         (!optionalGroup && !hasNodeFact(candidate, requirement.group, requirement.node))) {

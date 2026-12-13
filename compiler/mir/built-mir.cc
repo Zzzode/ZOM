@@ -235,6 +235,8 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
       return rvalue.comparisonValue().resultType;
     case MirRvalueKind::Arithmetic:
       return rvalue.arithmeticValue().resultType;
+    case MirRvalueKind::PointerCast:
+      return rvalue.pointerCastValue().targetType;
     case MirRvalueKind::Erase:
       return rvalue.eraseValue().targetType;
     case MirRvalueKind::ErrorUnion:
@@ -402,11 +404,17 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
           const auto input = store.get(projection.inputType());
           if (!input.is<type::SemanticTypeLookup>()) return false;
           const auto& type = input.get<type::SemanticTypeLookup>().data();
+          const auto& access = projection.dereferenceValue().rawAccess;
           if (type.is<type::semantic::RawPointerTypeData>()) {
-            if (!allowRawDereference || activeUnsafeScopes == 0 ||
+            if (!allowRawDereference || activeUnsafeScopes == 0 || access == zc::none ||
+                ZC_ASSERT_NONNULL(access).file != function.sourceSpan.file ||
+                ZC_ASSERT_NONNULL(access).byteStart >= ZC_ASSERT_NONNULL(access).byteEnd ||
+                ZC_ASSERT_NONNULL(access).byteEnd > function.sourceSpan.byteEnd ||
                 type.get<type::semantic::RawPointerTypeData>().pointee != projection.resultType()) {
               return false;
             }
+          } else if (access != zc::none) {
+            return false;
           }
         }
       }
@@ -497,6 +505,18 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
       case MirRvalueKind::Arithmetic:
         return checkOperand(rvalue.arithmeticValue().left) &&
                checkOperand(rvalue.arithmeticValue().right);
+      case MirRvalueKind::PointerCast: {
+        const auto& cast = rvalue.pointerCastValue();
+        if (!checkOperand(cast.source) || cast.sourceType != operandResultType(cast.source) ||
+            cast.sourceType == cast.targetType || !validType(cast.sourceType)) {
+          return false;
+        }
+        ZC_IF_SOME(store, types) {
+          return checker::checked::pointerCastKind(store, cast.sourceType, cast.targetType) ==
+                 cast.kind;
+        }
+        return true;
+      }
       case MirRvalueKind::Erase:
         return validType(rvalue.eraseValue().sourceType) &&
                checkOperand(rvalue.eraseValue().source);
@@ -1029,13 +1049,40 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
   }
   zc::Maybe<const checker::checked::VerifiedCheckedFacts&> facts;
   ZC_IF_SOME(records, input.records) { facts = records.facts(); }
-  const auto validCallee = [&](const MirCallableIdentity& callee) {
+  zc::HashSet<identity::DefId> externalDefinitions;
+  for (const auto& source : hirModule.calls()) {
+    if (source.linkage == hir::HirLinkage::ExternalCdecl &&
+        !externalDefinitions.contains(source.callee))
+      externalDefinitions.insert(source.callee);
+  }
+  const auto validCallee = [&](const MirCallTerminator& call, ir::CompactSpan span) {
+    const auto& callee = call.callee;
+    if (callee.kind() == MirCallableIdentityKind::ExternalCdecl) {
+      const auto declaration = definitions.find(callee.externalDefinition());
+      if (call.effect.kind() != MirCallEffectKind::NoActivation || call.unwindTarget != zc::none ||
+          declaration == zc::none || ZC_ASSERT_NONNULL(declaration) != DefinitionKind::Function)
+        return false;
+      for (const auto& source : hirModule.calls()) {
+        if (source.linkage == hir::HirLinkage::ExternalCdecl && source.sourceSpan == span &&
+            source.callee == callee.externalDefinition() &&
+            source.resultType == call.destination.resultType() &&
+            source.arguments.size() == call.arguments.size()) {
+          for (size_t i = 0; i < call.arguments.size(); ++i) {
+            if (source.arguments[i].type != operandResultType(call.arguments[i])) return false;
+          }
+          return true;
+        }
+      }
+      return false;
+    }
     if (callee.kind() == MirCallableIdentityKind::Source) {
-      return definitions.find(callee.sourceValue()) != zc::none;
+      return !externalDefinitions.contains(callee.sourceValue()) &&
+             definitions.find(callee.sourceValue()) != zc::none;
     }
     const auto instance = callee.instanceValue();
     ZC_IF_SOME(checked, facts) {
-      return instance.isValid() && definitions.find(instance.definition()) != zc::none &&
+      return instance.isValid() && !externalDefinitions.contains(instance.definition()) &&
+             definitions.find(instance.definition()) != zc::none &&
              checked.substitutionStore().contains(instance.substitution()) &&
              checked.witnessStore().contains(instance.witnesses());
     }
@@ -1093,7 +1140,7 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
         }
       }
       if (terminator.kind() == MirTerminatorKind::Call &&
-          !validCallee(terminator.callValue().callee)) {
+          !validCallee(terminator.callValue(), terminator.sourceSpan())) {
         return rejectFunction(ir::IrFailureKind::InvalidFact);
       }
       if (terminator.kind() == MirTerminatorKind::TaskSpawn) {

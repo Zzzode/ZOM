@@ -400,6 +400,9 @@ private:
             });
         break;
       }
+      // A raw pointer carries no safe-reference origin, even when converted
+      // from a reference. Operand access is still checked at the cast site.
+      case mir::MirRvalueKind::PointerCast:
       case mir::MirRvalueKind::Discriminant:
       case mir::MirRvalueKind::Arithmetic:
       case mir::MirRvalueKind::Comparison:

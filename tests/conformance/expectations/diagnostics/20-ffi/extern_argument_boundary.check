@@ -1,0 +1,16 @@
+// RUN: ! %zomc compile --check "%S/Inputs/extern_argument_boundary.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/extern_argument_boundary.zom:2:40
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 | fn test(x: *const i32) -> i32 { return read(*x); }
+// CHECK-NEXT-LITERAL:   |                                        ^~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: Error [ZOM4069]: Raw pointer safe boundary requires unsafe acknowledgement
+// CHECK-NEXT-LITERAL:   --> conformance/extern_argument_boundary.zom:2:45
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 | fn test(x: *const i32) -> i32 { return read(*x); }
+// CHECK-NEXT-LITERAL:   |                                             ^~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 2 errors generated.

@@ -142,6 +142,11 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
   if (rvalue.kind() == mir::MirRvalueKind::Use) {
     return validOperand(function, rvalue.useValue().operand);
   }
+  if (rvalue.kind() == mir::MirRvalueKind::PointerCast) {
+    const auto& cast = rvalue.pointerCastValue();
+    return cast.sourceType.isValid() && cast.targetType.isValid() &&
+           validOperand(function, cast.source);
+  }
   if (rvalue.kind() == mir::MirRvalueKind::Comparison) {
     const auto& comparison = rvalue.comparisonValue();
     return validOperand(function, comparison.left) && validOperand(function, comparison.right);

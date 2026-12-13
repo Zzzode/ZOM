@@ -1,0 +1,39 @@
+// RUN: %zomc compile --dump-hir --manifest-path %repo/tests/integration/extern-c/Zom.toml --package extern_c --bin roundtrip > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir --manifest-path %repo/tests/integration/extern-c/Zom.toml --package extern_c --bin roundtrip > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %repo/tests/integration/extern-c/src/roundtrip.zom > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: zom.hir
+// CHECK: local h{{[0-9]+}} l{{[0-9]+}} type={{.*}} initializer=[[WRITE:h[0-9]+]]
+// CHECK-NEXT: local h{{[0-9]+}} l{{[0-9]+}} type={{.*}} initializer=[[READ:h[0-9]+]]
+// CHECK-NEXT: local h{{[0-9]+}} l{{[0-9]+}} type={{.*}} initializer=[[VIEW:h[0-9]+]]
+// CHECK: extern-cdecl inspect call h{{[0-9]+}} callee=[[INSPECT:[0-9a-f]+]]
+// CHECK-NEXT: extern-cdecl inspect call h{{[0-9]+}} callee=[[INSPECT]]
+// CHECK-NEXT: extern-cdecl advance call h{{[0-9]+}} callee={{.*}} nargs=2
+// CHECK-NEXT: extern-cdecl echo call h{{[0-9]+}} callee={{.*}} nargs=1 arg0-type={{.*}} arg0-expr=[[BITS:h[0-9]+]]
+// CHECK-NEXT: extern-cdecl record call [[RECORD:h[0-9]+]] callee={{.*}} nargs=1
+// CHECK-NEXT: unsafe-block h{{[0-9]+}} {{.*}}statement=[[RECORD]] body=
+// CHECK-NEXT: pointer-cast [[WRITE]] operand=h{{[0-9]+}} reference-to-raw-mutable
+// CHECK-NEXT: pointer-cast [[READ]] operand=h{{[0-9]+}} reference-to-raw-const
+// CHECK-NEXT: pointer-cast [[VIEW]] operand=h{{[0-9]+}} raw-mut-to-const
+// CHECK-NEXT: pointer-cast [[BITS]] operand=h{{[0-9]+}} raw-pointer-reinterpret
+// CHECK-NEXT: pointer-cast h{{[0-9]+}} operand=h{{[0-9]+}} raw-pointer-reinterpret
+// CHECK-NEXT: dereference h{{[0-9]+}} operand=h{{[0-9]+}} raw
+
+// MIR: built-mir functions=1 instances=0
+// MIR-NEXT: function entry -> i32 bytes={{[1-9][0-9]*}}
+// MIR: initialize [[WRITE:l[0-9]+]] = reference-to-raw-mutable move
+// MIR: initialize [[READ:l[0-9]+]] = reference-to-raw-const copy
+// MIR: initialize [[VIEW:l[0-9]+]] = raw-mut-to-const copy [[WRITE]]
+// MIR-NEXT: unsafe-enter [[SCOPE:s[0-9]+]]
+// MIR: call extern-cdecl inspect (copy [[VIEW]]) -> [[BEFORE:l[0-9]+]]
+// MIR: call extern-cdecl inspect (copy [[READ]]) -> [[DELTA:l[0-9]+]]
+// MIR: call extern-cdecl advance (copy [[WRITE]], copy [[DELTA]]) -> [[PTR:l[0-9]+]]
+// MIR: initialize [[BITS:l[0-9]+]] = raw-pointer-reinterpret copy [[PTR]]
+// MIR-NEXT: call extern-cdecl echo (copy [[BITS]]) -> [[ECHO:l[0-9]+]]
+// MIR: initialize [[VIEW2:l[0-9]+]] = raw-pointer-reinterpret copy [[ECHO]]
+// MIR: call extern-cdecl record (copy [[VIEW2]])
+// MIR: initialize [[SUM:l[0-9]+]] = add copy [[BEFORE]], copy [[VIEW2]].deref -> i32
+// MIR: unsafe-exit [[SCOPE]]
+// MIR-NEXT: return copy [[SUM]]

@@ -13,6 +13,7 @@
 // the License.
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/basic/extern-contract.h"
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
@@ -121,11 +122,86 @@ bool intrinsicRoleContractMatches(ast::CoreIntrinsicRole role,
   return false;
 }
 
+// Only direct references reach the borrow checker, which diagnoses their
+// missing extern contract before body checking. Raw pointers carry no region.
+bool admitsExternType(const ast::Tree& tree, ast::NodeId node, bool result) {
+  if (!tree.contains(node)) return result;
+  const auto& syntax = tree.node(node);
+  if (syntax.kind == ast::SyntaxKind::ReferenceTypeExpr) return true;
+  if (syntax.kind == ast::SyntaxKind::TupleTypeExpr) {
+    return result && syntax.payload.words[ast::kTupleTypeExprElemsSizeWord] == 0;
+  }
+  while (tree.contains(node) && tree.node(node).kind == ast::SyntaxKind::RawPointerTypeExpr) {
+    node = ast::NodeId(tree.node(node).payload.words[ast::kRawPointerTypeExprElemWord]);
+    result = false;
+  }
+  if (!tree.contains(node) || tree.node(node).kind != ast::SyntaxKind::PredefinedTypeExpr) {
+    return false;
+  }
+  auto kind = SourceTypeBuilder::primitiveKindForWord(
+      tree.node(node).payload.words[ast::kPredefinedTypeExprKindWord]);
+  ZC_IF_SOME(primitive, kind) {
+    switch (primitive) {
+      case PrimitiveKind::I8:
+      case PrimitiveKind::I16:
+      case PrimitiveKind::I32:
+      case PrimitiveKind::I64:
+      case PrimitiveKind::U8:
+      case PrimitiveKind::U16:
+      case PrimitiveKind::U32:
+      case PrimitiveKind::U64:
+      case PrimitiveKind::F32:
+      case PrimitiveKind::F64:
+      case PrimitiveKind::Bool:
+      case PrimitiveKind::Char:
+        return true;
+      case PrimitiveKind::Unit:
+        return result;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+bool admitsExternFunction(const ast::Tree& tree, const ast::Node& declaration,
+                          ast::NodeList parameters, ast::NodeId returnType,
+                          ast::NodeId raisesType) {
+  const auto symbol = tree.ident(ast::IdentId(declaration.payload.words[ast::kExternDeclNameWord]));
+  if (!basic::isCIdentifier(symbol) || symbol.startsWith(basic::kRuntimeReferenceDomain) ||
+      parameters.size > basic::kMaxExternCallArguments ||
+      static_cast<ast::Abi>(declaration.payload.words[ast::kExternDeclAbiWord]) !=
+          ast::Abi::Cdecl ||
+      tree.contains(raisesType) || !admitsExternType(tree, returnType, true)) {
+    return false;
+  }
+  for (const auto node : tree.list(parameters)) {
+    const auto& parameter = tree.node(node);
+    if (parameter.kind != ast::SyntaxKind::FunctionParameterDecl ||
+        tree.contains(
+            ast::NodeId(parameter.payload.words[ast::kFunctionParameterDeclDefaultWord])) ||
+        !admitsExternType(
+            tree, ast::NodeId(parameter.payload.words[ast::kFunctionParameterDeclTyWord]), false)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool isCallableDeclaration(const ast::Tree& tree, ast::NodeId declaration,
-                           identity::DefinitionKind definitionKind, ast::NodeId& parameters,
+                           identity::DefinitionKind definitionKind, ast::NodeList& parameterList,
                            ast::NodeId& returnType, ast::NodeId& raisesType) {
   if (!tree.contains(declaration)) { return false; }
   const auto& syntax = tree.node(declaration);
+  if (definitionKind == identity::DefinitionKind::Function &&
+      syntax.kind == ast::SyntaxKind::ExternDecl) {
+    parameterList = ast::NodeList{syntax.payload.words[ast::kExternDeclParamsFirstWord],
+                                  syntax.payload.words[ast::kExternDeclParamsSizeWord]};
+    returnType = ast::NodeId(syntax.payload.words[ast::kExternDeclRetTyWord]);
+    raisesType = ast::NodeId(syntax.payload.words[ast::kExternDeclRaisesTyWord]);
+    return tree.contains(parameterList);
+  }
+  ast::NodeId parameters;
   raisesType = ast::NodeId();
   if (definitionKind == identity::DefinitionKind::Function &&
       syntax.kind == ast::SyntaxKind::FunctionDecl) {
@@ -178,9 +254,9 @@ bool isCallableDeclaration(const ast::Tree& tree, ast::NodeId declaration,
   if (!tree.contains(parameters)) { return false; }
   const auto& parameterSyntax = tree.node(parameters);
   if (parameterSyntax.kind != ast::SyntaxKind::FunctionParameterList) { return false; }
-  const ast::NodeList parameterList{
-      parameterSyntax.payload.words[ast::kFunctionParameterListParamsFirstWord],
-      parameterSyntax.payload.words[ast::kFunctionParameterListParamsSizeWord]};
+  parameterList =
+      ast::NodeList{parameterSyntax.payload.words[ast::kFunctionParameterListParamsFirstWord],
+                    parameterSyntax.payload.words[ast::kFunctionParameterListParamsSizeWord]};
   return tree.contains(parameterList);
 }
 
@@ -190,15 +266,21 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
     const binder::MaterializedDefinitionInventoryEntry& definition,
     const binder::DefinitionFact& bound, SignatureScope&& scope) {
   const auto definitionKind = definition.record.kind();
-  ast::NodeId parameters;
+  ast::NodeList parameters{};
   ast::NodeId returnType;
   ast::NodeId raisesType;
-  if (tree.node(definition.node).kind == ast::SyntaxKind::ExternDecl) {
-    // An `extern "abi" { fn ... }` member is grammar the parser and binder
-    // accept, but the FFI call ABI (RFC 0006) is not implemented yet. The
-    // companion `variable` declaration binds as a Static and drains in the
-    // Constant/Static branch above. Drain the foreign function itself as
-    // ZOM4127 instead of a MissingRequiredFact invariant.
+  if ((definitionKind != identity::DefinitionKind::Function &&
+       definitionKind != identity::DefinitionKind::Method &&
+       definitionKind != identity::DefinitionKind::Constructor &&
+       definitionKind != identity::DefinitionKind::Destructor) ||
+      !isCallableDeclaration(tree, definition.node, definitionKind, parameters, returnType,
+                             raisesType)) {
+    return buildReject(
+        checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, definition.node.value));
+  }
+  const auto& declaration = tree.node(definition.node);
+  const bool external = declaration.kind == ast::SyntaxKind::ExternDecl;
+  if (external && !admitsExternFunction(tree, declaration, parameters, returnType, raisesType)) {
     auto failure =
         signatureSourceFailure(SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable,
                                input.boundModule, definition.node, definition.node);
@@ -208,15 +290,6 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
     }
     ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
     return zc::none;
-  }
-  if ((definitionKind != identity::DefinitionKind::Function &&
-       definitionKind != identity::DefinitionKind::Method &&
-       definitionKind != identity::DefinitionKind::Constructor &&
-       definitionKind != identity::DefinitionKind::Destructor) ||
-      !isCallableDeclaration(tree, definition.node, definitionKind, parameters, returnType,
-                             raisesType)) {
-    return buildReject(
-        checkerInvariant(CheckerInvariantKind::MissingRequiredFact, module, definition.node.value));
   }
   // A concrete method supplied by a standalone `impl` block ALWAYS publishes its
   // signature here, even when its body is outside the lowered surface. Coherence
@@ -355,7 +428,8 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
       }
       ZC_IF_SOME(value, builtRaises) { raisesSemanticType = value.type; }
     }
-    zc::Maybe<ExternAbi> noAbi;
+    zc::Maybe<ExternAbi> abi;
+    if (external) abi = ExternAbi::Cdecl;
     // RFC 0066: read the binder-normalized intrinsic role, enforce the
     // fail-closed core component gate, and project it into the
     // checker-side declaration. A rejection here is a source diagnostic,
@@ -415,7 +489,7 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildCall
             zc::Vector<NormalizedAttributeFact>(),
             SemanticSignaturePayload(CallableSignature{
                 zc::mv(genericParameterSignatures), zc::mv(receiver), zc::mv(parameterSignatures),
-                success, zc::mv(raisesSemanticType), zc::mv(noAbi), zc::mv(intrinsicDeclaration)}),
+                success, zc::mv(raisesSemanticType), zc::mv(abi), zc::mv(intrinsicDeclaration)}),
             bound.source.clone()},
         SignatureDefinitionRequirement{definition.definition, definitionKind, zc::Array<uint8_t>()},
         definition.key.encode()});

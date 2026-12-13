@@ -1232,6 +1232,38 @@ bool validateTypedFacts(const CheckedFactsCandidate& candidate,
     for (const auto interface : fact.dynPath) {
       if (!authorizedDefinition(interface, candidate, input)) return false;
     }
+    const auto pointer = pointerCastKind(input.semanticTypes, fact.source, fact.target);
+    if (pointer != zc::none || fact.kind == CastKind::RawPointerReinterpret ||
+        fact.kind == CastKind::ReferenceToRawConst ||
+        fact.kind == CastKind::ReferenceToRawMutable || fact.kind == CastKind::RawMutToConst ||
+        fact.kind == CastKind::PointerIdentity) {
+      const auto unsafe = candidate.unsafeOperations.entryFor(entry.key);
+      const bool reinterpret = fact.kind == CastKind::RawPointerReinterpret;
+      const auto requirement =
+          reinterpret ? UnsafeRequirement::RawPointerBoundary : UnsafeRequirement::None;
+      if (pointer != fact.kind || fact.mode != CastMode::Guaranteed || fact.result != fact.target ||
+          fact.unsafeRequirement != requirement || (unsafe != zc::none) != reinterpret ||
+          (reinterpret && ZC_ASSERT_NONNULL(unsafe).value.operation != UnsafeOperation::RawCast)) {
+        return false;
+      }
+    }
+    if (fact.kind == CastKind::ReferenceToRawConst) {
+      const auto from = input.semanticTypes.get(fact.source);
+      const auto& reference =
+          from.get<type::SemanticTypeLookup>().data().get<type::semantic::ReferenceTypeData>();
+      if ((reference.mutability == type::semantic::Mutability::Mutable) !=
+          (fact.mutableRawIntermediate != zc::none))
+        return false;
+      ZC_IF_SOME(middle, fact.mutableRawIntermediate) {
+        if (pointerCastKind(input.semanticTypes, fact.source, middle) !=
+                CastKind::ReferenceToRawMutable ||
+            pointerCastKind(input.semanticTypes, middle, fact.target) != CastKind::RawMutToConst) {
+          return false;
+        }
+      }
+    } else if (fact.mutableRawIntermediate != zc::none) {
+      return false;
+    }
     if (fact.kind == CastKind::DynUpcast && !validDynUpcast(fact, candidate, input)) return false;
   }
   for (const auto& entry : candidate.members.entries()) {

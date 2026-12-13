@@ -160,5 +160,103 @@ fn entry(target: *mut i32, source: *const i32, take: bool) -> i32 {
   ZC_EXPECT(hasOperation(body, StatementKind::StoreField));
 }
 
+ZC_TEST("Repeated C calls share one declaration with narrow integer signedness") {
+  const auto module = lowerSource(R"zom(
+extern "C" { fn adjust(delta: i8, mask: u16) -> i8; }
+fn entry(delta: i8, mask: u16) -> i8 {
+  return unsafe {
+    let first = adjust(delta, mask);
+    adjust(first, mask)
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.externalSymbols().size() == 1);
+  const auto& symbol = module.externalSymbols()[0];
+  ZC_EXPECT(symbol.kind() == ExternalSymbolKind::C);
+  ZC_EXPECT(symbol.symbol() == "adjust"_zc);
+  const auto byte = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit8));
+  const auto word = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit16));
+  ZC_EXPECT(symbol.returnCarrier() == byte);
+  ZC_EXPECT(symbol.returnInteger() == NarrowInteger::Signed);
+  ZC_REQUIRE(symbol.parameterCarriers().size() == 2);
+  ZC_EXPECT(symbol.parameterCarriers()[0] == byte);
+  ZC_EXPECT(symbol.argumentInteger(0) == NarrowInteger::Signed);
+  ZC_EXPECT(symbol.parameterCarriers()[1] == word);
+  ZC_EXPECT(symbol.argumentInteger(1) == NarrowInteger::Unsigned);
+  size_t calls = 0;
+  for (const auto& block : module.functions()[0].blocks()) {
+    const auto& call = block.terminator();
+    if (call.kind() != TerminatorKind::ExternCall) continue;
+    ZC_EXPECT(call.externSymbolOrdinal() == 1);
+    ZC_EXPECT(call.hasCallDestination());
+    ZC_EXPECT(call.callArguments().size() == 2);
+    ++calls;
+  }
+  ZC_EXPECT(calls == 2);
+}
+
+ZC_TEST("Pointer casts preserve opaque carriers across pointer and unit C calls") {
+  const auto module = lowerSource(R"zom(
+extern "Cdecl" { fn echo(value: *const u32) -> *const u32; }
+extern { fn record(value: *const i32); }
+fn entry(value: &mut i32) -> *const i32 {
+  let writable = value as *mut i32;
+  let view = writable as *const i32;
+  return unsafe {
+    let bits = echo(view as *const u32);
+    let result = bits as *const i32;
+    record(result);
+    result
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto& body = module.functions()[0];
+  const auto pointer = ValueType::pointer(0);
+  ZC_REQUIRE(body.parameters().size() == 1);
+  ZC_EXPECT(body.parameters()[0].carrier() == pointer);
+  ZC_EXPECT(body.returnCarrier() == pointer);
+  ZC_EXPECT(!hasOperation(body, StatementKind::TakeAddress));
+  ZC_EXPECT(!hasOperation(body, StatementKind::LoadField));
+  ZC_EXPECT(!hasOperation(body, StatementKind::StoreField));
+  const auto symbols = module.externalSymbols();
+  ZC_REQUIRE(symbols.size() == 2);
+  size_t copies = 0;
+  size_t echoes = 0;
+  size_t records = 0;
+  for (const auto& block : body.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::Assign) continue;
+      if (statement.value().isConstant()) continue;
+      const auto destination = statement.destinationOrdinal();
+      ZC_REQUIRE(destination > body.parameters().size());
+      if (body.locals()[destination - body.parameters().size() - 1].carrier() == pointer) ++copies;
+    }
+    const auto& call = block.terminator();
+    if (call.kind() != TerminatorKind::ExternCall) continue;
+    const auto& symbol = symbols[call.externSymbolOrdinal() - 1];
+    ZC_EXPECT(symbol.kind() == ExternalSymbolKind::C);
+    ZC_REQUIRE(symbol.parameterCarriers().size() == 1);
+    ZC_EXPECT(symbol.parameterCarriers()[0] == pointer);
+    ZC_EXPECT(symbol.argumentInteger(0) == NarrowInteger::None);
+    ZC_REQUIRE(call.callArguments().size() == 1);
+    ZC_EXPECT(!call.callArguments()[0].isConstant());
+    if (symbol.symbol() == "echo"_zc) {
+      ZC_EXPECT(symbol.returnCarrier() == pointer);
+      ZC_EXPECT(call.hasCallDestination());
+      ++echoes;
+    } else {
+      ZC_EXPECT(symbol.symbol() == "record"_zc);
+      ZC_EXPECT(symbol.returnCarrier() == ValueType::unit());
+      ZC_EXPECT(!call.hasCallDestination());
+      ++records;
+    }
+  }
+  ZC_EXPECT(copies >= 4);
+  ZC_EXPECT(echoes == 1);
+  ZC_EXPECT(records == 1);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

@@ -156,7 +156,14 @@ def callee(record: Record, names: dict[bytes, str]) -> str:
     if len(key) == 32:
         return names.get(key, "external")
     instance = Record(key)
-    if instance.number() != 0x4D:
+    domain = instance.number()
+    if domain == 0x43:
+        if len(instance.frame()) != 32:
+            raise ValueError("invalid C declaration key")
+        symbol = instance.frame().decode("ascii")
+        instance.done()
+        return f"extern-cdecl {symbol}"
+    if domain != 0x4D:
         raise ValueError("invalid instance identity domain")
     definition = instance.frame()
     instance.frame()  # Substitution.
@@ -209,6 +216,14 @@ def rvalue(record: Record, names: dict[bytes, str]) -> str:
             return f"closure-environment {target} {kind} ({', '.join(captures)})"
         case 13:
             return f"take-closure-environment {place(record)} -> {record.type()}"
+        case 14:
+            conversions = {5: "reference-to-raw-const", 6: "reference-to-raw-mutable",
+                           7: "raw-mut-to-const", 13: "raw-pointer-reinterpret"}
+            conversion = conversions.get(record.number())
+            if conversion is None:
+                raise ValueError("unknown pointer conversion")
+            source, source_type, target_type = operand(record), record.type(), record.type()
+            return f"{conversion} {source} ({source_type} -> {target_type})"
         case _:
             raise ValueError(f"unknown rvalue tag {tag}")
 

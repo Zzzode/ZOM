@@ -82,6 +82,8 @@ bool visitRvalueOperands(const mir::MirRvalue& value, Visitor&& visit) {
       return visit(value.arithmeticValue().left, 0) && visit(value.arithmeticValue().right, 1);
     case mir::MirRvalueKind::ExtractField:
       return visit(value.extractFieldValue().source, 0);
+    case mir::MirRvalueKind::PointerCast:
+      return visit(value.pointerCastValue().source, 0);
     case mir::MirRvalueKind::Erase:
       return visit(value.eraseValue().source, 0);
     case mir::MirRvalueKind::ErrorUnion:

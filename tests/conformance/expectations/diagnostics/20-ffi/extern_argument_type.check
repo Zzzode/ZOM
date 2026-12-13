@@ -1,0 +1,10 @@
+// RUN: ! %zomc compile --check "%S/Inputs/extern_argument_type.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4009]: Type mismatch: expected *mut i32, got *const i32
+// CHECK-NEXT-LITERAL:   --> conformance/extern_argument_type.zom:2:41
+// CHECK-NEXT-LITERAL:   |
+// CHECK-NEXT-LITERAL: 2 | fn wrong(x: *const i32) -> i32 { return foreign(x); }
+// CHECK-NEXT-LITERAL:   |                                         ^~~~~~~~~~
+// CHECK-NEXT: {{^$}}
+// CHECK-NEXT-LITERAL: 1 error generated.

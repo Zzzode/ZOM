@@ -701,9 +701,9 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
   }
   zc::HashMap<MirEventKey, uint32_t> unsafeOrdinals;
   for (const auto& occurrence : overlay.unsafeOccurrences) {
-    const auto sourceSpan = sourceForEvent(body, occurrence.key.event);
-    if (!hasEvent(occurrence.key.event) || sourceSpan == zc::none ||
-        occurrence.sourceSpan != ZC_ASSERT_NONNULL(sourceSpan)) {
+    if (!hasEvent(occurrence.key.event) ||
+        !input.built.sourceFiles().contains(occurrence.sourceSpan) ||
+        occurrence.requirement != checker::checked::UnsafeRequirement::RawPointerBoundary) {
       return false;
     }
     auto& ordinal = unsafeOrdinals.findOrCreate(occurrence.key.event, [&] {
@@ -756,12 +756,21 @@ ir::IrOperationResult<VerifiedOwnershipEventOverlay> EventOverlayVerifier::verif
         ir::IrFailurePhase::ProofValidation, ir::IrFailureKind::InputRevisionMismatch, module,
         firstFunctionDefinition(builtMir), identities, 0);
   }
+  const auto unsafeSites = overlay_detail::checkedUnsafeSites(input);
+  if (unsafeSites == zc::none) {
+    return rejectOwnership<VerifiedOwnershipEventOverlay>(
+        ir::IrFailurePhase::ProofValidation, ir::IrFailureKind::InvalidFact, module,
+        firstFunctionDefinition(builtMir), identities, 0);
+  }
   for (size_t index = 0; index < candidate.functions.size(); ++index) {
     const auto& function = candidate.functions[index];
     auto bodyIndex = bodies.find(function.owner);
     if (bodyIndex == zc::none ||
         !verifyOverlayStructure(function, builtMir.functions()[ZC_ASSERT_NONNULL(bodyIndex)],
-                                input)) {
+                                input) ||
+        !overlay_detail::verifyUnsafeSites(function,
+                                           builtMir.functions()[ZC_ASSERT_NONNULL(bodyIndex)],
+                                           ZC_ASSERT_NONNULL(unsafeSites))) {
       return rejectOwnership<VerifiedOwnershipEventOverlay>(
           ir::IrFailurePhase::ProofValidation, ir::IrFailureKind::InvalidFact, module,
           firstFunctionDefinition(builtMir), identities, static_cast<uint32_t>(index + 1));

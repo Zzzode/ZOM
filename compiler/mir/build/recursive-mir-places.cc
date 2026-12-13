@@ -73,6 +73,7 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(LocalFieldProjection, localFieldProjections, type)
     TYPE_CASE(ParameterReference, parameterReferences, type)
     TYPE_CASE(ParameterFieldProjection, parameterFieldProjections, type)
+    TYPE_CASE(PointerCast, pointerCasts, type)
     TYPE_CASE(Borrow, borrows, type)
     TYPE_CASE(Dereference, dereferences, type)
     TYPE_CASE(FieldProjection, fieldProjections, type)
@@ -164,7 +165,7 @@ zc::Maybe<MirPlace> FunctionBuilder::placeOrTemporary(HirNodeId node, SemanticTy
 }
 
 zc::Maybe<MirPlace> FunctionBuilder::dereferenced(HirNodeId node, SemanticTypeId type,
-                                                  bool isRawPointer) {
+                                                  bool isRawPointer, CompactSpan access) {
   const auto data = typeData(type);
   if (data == zc::none) return zc::none;
   const auto& pointer = ZC_ASSERT_NONNULL(data);
@@ -181,7 +182,9 @@ zc::Maybe<MirPlace> FunctionBuilder::dereferenced(HirNodeId node, SemanticTypeId
         source.local() == parameters[0].id && source.projections().size() == 0) {
       return ZC_ASSERT_NONNULL(ownedClosureEnvironment).clone();
     }
-    return project(source, MirProjection::dereference(type, referent));
+    const zc::Maybe<CompactSpan> rawAccess =
+        isRawPointer ? zc::Maybe<CompactSpan>(access) : zc::none;
+    return project(source, MirProjection::dereference(type, referent, rawAccess));
   }
   return zc::none;
 }
@@ -225,7 +228,7 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
     }
   }
   ZC_IF_SOME(value, module.dereferences(node)) {
-    return dereferenced(value.operand, value.sourceType, value.isRawPointer);
+    return dereferenced(value.operand, value.sourceType, value.isRawPointer, value.sourceSpan);
   }
   ZC_IF_SOME(value, module.fieldProjections(node)) {
     ZC_IF_SOME(base, placeOrTemporary(value.object, value.receiverType)) {
@@ -253,7 +256,7 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
 }
 
 bool FunctionBuilder::dereferenceWrite(const hir::HirDereferenceWriteStatement& write) {
-  auto target = dereferenced(write.target, write.targetType, write.isRawPointer);
+  auto target = dereferenced(write.target, write.targetType, write.isRawPointer, write.targetSpan);
   if (target == zc::none) return !fallsThrough;
   auto destination = zc::mv(ZC_ASSERT_NONNULL(target));
   ZC_IF_SOME(member, write.field) {
@@ -339,7 +342,8 @@ zc::Maybe<MirOperand> FunctionBuilder::operand(HirNodeId node, SemanticTypeId ex
       if (data.is<type::semantic::RawPointerTypeData>() &&
           data.get<type::semantic::RawPointerTypeData>().pointee == expected &&
           !unsafeRegions.empty()) {
-        return read(project(source, MirProjection::dereference(source.resultType(), expected)));
+        return read(
+            project(source, MirProjection::dereference(source.resultType(), expected, span(node))));
       }
     }
     return zc::none;
@@ -419,6 +423,10 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     }
     case HirNodeKind::Borrow:
       // Issuing a loan must precede uses embedded in subsequent operands.
+      effectful = true;
+      break;
+    case HirNodeKind::PointerCast:
+      // A cast materializes its operand, including all raw reads, before the next operand.
       effectful = true;
       break;
     case HirNodeKind::DynUpcastExpression:

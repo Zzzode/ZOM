@@ -35,8 +35,9 @@ MirProjection MirProjection::index(MirLocalId index, identity::SemanticTypeId in
 }
 
 MirProjection MirProjection::dereference(identity::SemanticTypeId inputType,
-                                         identity::SemanticTypeId resultType) noexcept {
-  return MirProjection(MirDereferenceProjection{inputType, resultType});
+                                         identity::SemanticTypeId resultType,
+                                         zc::Maybe<ir::CompactSpan> rawAccess) noexcept {
+  return MirProjection(MirDereferenceProjection{inputType, resultType, rawAccess});
 }
 
 MirProjection MirProjection::downcast(identity::DefId variant, identity::SemanticTypeId inputType,
@@ -64,7 +65,7 @@ MirProjection MirProjection::clone() const noexcept {
     case MirProjectionKind::Index:
       return index(indexValue().index, inputType(), resultType());
     case MirProjectionKind::Dereference:
-      return dereference(inputType(), resultType());
+      return MirProjection(dereferenceValue());
     case MirProjectionKind::Downcast:
       return downcast(downcastValue().variant, inputType(), resultType());
     case MirProjectionKind::PositionalField:
@@ -144,6 +145,10 @@ const MirFieldProjection& MirProjection::fieldValue() const {
 
 const MirIndexProjection& MirProjection::indexValue() const {
   return value.get<MirIndexProjection>();
+}
+
+const MirDereferenceProjection& MirProjection::dereferenceValue() const {
+  return value.get<MirDereferenceProjection>();
 }
 
 const MirDowncastProjection& MirProjection::downcastValue() const {
@@ -249,6 +254,7 @@ MirRvalue::MirRvalue(MirComparisonRvalue&& value) noexcept : value(zc::mv(value)
 
 MirRvalue::MirRvalue(MirArithmeticRvalue&& value) noexcept : value(zc::mv(value)) {}
 
+MirRvalue::MirRvalue(MirPointerCastRvalue&& value) noexcept : value(zc::mv(value)) {}
 MirRvalue::MirRvalue(MirEraseRvalue&& value) noexcept : value(zc::mv(value)) {}
 
 MirRvalue::MirRvalue(MirErrorUnionRvalue&& value) noexcept : value(zc::mv(value)) {}
@@ -299,6 +305,12 @@ MirRvalue MirRvalue::arithmetic(MirArithmeticOperator op, MirOperand&& left, Mir
   return MirRvalue(MirArithmeticRvalue{op, zc::mv(left), zc::mv(right), resultType});
 }
 
+MirRvalue MirRvalue::pointerCast(MirOperand&& source, identity::SemanticTypeId sourceType,
+                                 identity::SemanticTypeId targetType,
+                                 checker::checked::CastKind kind) noexcept {
+  return MirRvalue(MirPointerCastRvalue{zc::mv(source), sourceType, targetType, kind});
+}
+
 MirRvalue MirRvalue::erase(MirOperand&& source, identity::SemanticTypeId sourceType,
                            identity::SemanticTypeId targetType) noexcept {
   return MirRvalue(MirEraseRvalue{zc::mv(source), sourceType, targetType});
@@ -336,6 +348,10 @@ MirRvalue MirRvalue::clone() const {
     const auto& arithmetic = value.get<MirArithmeticRvalue>();
     return MirRvalue::arithmetic(arithmetic.op, arithmetic.left.clone(), arithmetic.right.clone(),
                                  arithmetic.resultType);
+  }
+  if (value.is<MirPointerCastRvalue>()) {
+    const auto& cast = pointerCastValue();
+    return pointerCast(cast.source.clone(), cast.sourceType, cast.targetType, cast.kind);
   }
   if (value.is<MirEraseRvalue>()) {
     const auto& erase = value.get<MirEraseRvalue>();
@@ -393,6 +409,7 @@ MirRvalueKind MirRvalue::kind() const noexcept {
   if (value.is<MirUseRvalue>()) return MirRvalueKind::Use;
   if (value.is<MirComparisonRvalue>()) return MirRvalueKind::Comparison;
   if (value.is<MirArithmeticRvalue>()) return MirRvalueKind::Arithmetic;
+  if (value.is<MirPointerCastRvalue>()) return MirRvalueKind::PointerCast;
   if (value.is<MirEraseRvalue>()) return MirRvalueKind::Erase;
   if (value.is<MirErrorUnionRvalue>()) return MirRvalueKind::ErrorUnion;
   if (value.is<MirExtractFieldRvalue>()) return MirRvalueKind::ExtractField;
@@ -435,6 +452,9 @@ const MirArithmeticRvalue& MirRvalue::arithmeticValue() const {
   return value.get<MirArithmeticRvalue>();
 }
 
+const MirPointerCastRvalue& MirRvalue::pointerCastValue() const {
+  return value.get<MirPointerCastRvalue>();
+}
 const MirEraseRvalue& MirRvalue::eraseValue() const { return value.get<MirEraseRvalue>(); }
 
 const MirErrorUnionRvalue& MirRvalue::errorUnionValue() const {
@@ -612,6 +632,17 @@ MirCallableIdentity::MirCallableIdentity(MirSourceCallableIdentity value) noexce
 MirCallableIdentity::MirCallableIdentity(MirInstanceCallableIdentity value) noexcept
     : value(value) {}
 
+MirCallableIdentity::MirCallableIdentity(MirExternalCallableIdentity value) noexcept
+    : value(value) {}
+
+MirCallableIdentity MirCallableIdentity::externalCdecl(identity::DefId definition) noexcept {
+  return MirCallableIdentity(MirExternalCallableIdentity{definition});
+}
+
+identity::DefId MirCallableIdentity::externalDefinition() const {
+  return value.get<MirExternalCallableIdentity>().definition;
+}
+
 MirCallableIdentity MirCallableIdentity::source(identity::DefId definition) noexcept {
   return MirCallableIdentity(MirSourceCallableIdentity{definition});
 }
@@ -622,10 +653,12 @@ MirCallableIdentity MirCallableIdentity::instance(ir::InstanceId instance) noexc
 
 MirCallableIdentity MirCallableIdentity::clone() const noexcept {
   if (kind() == MirCallableIdentityKind::Instance) { return instance(instanceValue()); }
+  if (kind() == MirCallableIdentityKind::ExternalCdecl) return externalCdecl(externalDefinition());
   return source(sourceValue());
 }
 
 MirCallableIdentityKind MirCallableIdentity::kind() const noexcept {
+  if (value.is<MirExternalCallableIdentity>()) return MirCallableIdentityKind::ExternalCdecl;
   return value.is<MirSourceCallableIdentity>() ? MirCallableIdentityKind::Source
                                                : MirCallableIdentityKind::Instance;
 }
@@ -645,6 +678,8 @@ bool MirCallableIdentity::isSourceFor(identity::DefId definition) const noexcept
 bool MirCallableIdentity::operator==(const MirCallableIdentity& other) const noexcept {
   if (kind() != other.kind()) return false;
   if (kind() == MirCallableIdentityKind::Source) return sourceValue() == other.sourceValue();
+  if (kind() == MirCallableIdentityKind::ExternalCdecl)
+    return externalDefinition() == other.externalDefinition();
   return instanceValue() == other.instanceValue();
 }
 
