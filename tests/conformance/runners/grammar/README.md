@@ -2,17 +2,17 @@
 
 ## Overview
 
-The ZOM Grammar Test Suite validates the ZomLexer.g4 / ZomParser.g4 ANTLR4 grammar against the ZOM language specification. Every fixture cross-references the exact spec section it exercises so that regressions in the parser can be traced back to the normative prose, and gaps in the spec can be detected from missing coverage.
+The ZOM Grammar Test Suite validates the ZomLexer.g4 / ZomParser.g4 ANTLR4 grammar against the ZOM language specification. Each corpus grammar oracle cross-references the exact spec section it exercises so that regressions in the parser can be traced back to the normative prose, and gaps in the spec can be detected from missing coverage.
 
 ## Purpose
 
 1. **Validate the g4 grammar** -- executable ACCEPT and REJECT expectations cover language forms, lexer modes, parser rules, and semantic predicates.
-2. **Cross-reference the spec** -- every grammar expectation records the spec chapter/section, the grammar rule under test, and the expected verdict.
+2. **Cross-reference the spec** -- each corpus grammar expectation records the spec chapter/section, the grammar rule under test, and the expected verdict.
 3. **Serve as a regression harness** -- any change to the grammar that breaks an ACCEPT case or silently accepts a REJECT case fails the suite.
 
 ## File Format
 
-Source fixtures are pure `.zom` files under `conformance/corpus/<chapter>/`.
+Shared fixtures are pure `.zom` files under `conformance/corpus/<chapter>/`.
 Grammar expectations live under `conformance/expectations/grammar/<chapter>/`
 with the same relative path and a `.yml` suffix:
 
@@ -27,35 +27,50 @@ notes: []
 - **REJECT** -- parser must report at least one error.
 - Files whose name contains `_pos_` are always ACCEPT; `_neg_` are always REJECT; `_edge_` are usually ACCEPT (boundary-valid constructs) but may be REJECT when named accordingly. The expectation file is authoritative; the filename is a mnemonic aid.
 
-The grammar runner is an ANTLR grammar oracle, not the compiler diagnostic
-contract. Do not assert public `ZOMxxxx` diagnostics in grammar expectations;
-those belong in compiler AST/FileCheck expectations under
-`conformance/expectations/ast/`.
+## Local lit inputs
 
-## Directory Inventory
+After collecting the corpus oracles, the runner discovers every `.zom` in
+`expectations/{diagnostics,hir,ast}/**/Inputs/`. One `ParseTool --batch` JVM
+parses the entire selection using `sourceFile`. The runner checks the returned
+paths and verdicts in manifest order. Unexpected parser exceptions fail the run.
+
+| Layer | Oracle for `Inputs/<stem>.zom` |
+|---|---|
+| Diagnostics | Require `<stem>.check` beside the `Inputs` directory. Expect REJECT for a positive assertion of `Error [ZOM1xxx]` or `Error [ZOM2xxx]`, otherwise ACCEPT. |
+| HIR | Always ACCEPT. |
+| AST | Apply the diagnostic verdict rule when paired. Otherwise ACCEPT. |
+
+A semantic error such as `ZOM4084` still requires valid syntax. Negative
+FileCheck assertions do not establish an expected syntax error. The
+`conformance-expectations-hygiene` test also checks that each diagnostic and
+HIR input is compiled by its paired lit check.
+
+## Corpus grammar oracles by directory
 
 | # | Directory | Purpose | Total |
 |---|-----------|---------|------:|
-| 1 | `02-lexical` | Lexer tokens, literals, identifiers, escapes, whitespace, and comments | 48 |
-| 2 | `03-types` | Type syntax, projections, dynamic types, references, and aliases | 115 |
-| 3 | `04-expressions` | Operators, calls, casts, literals, lambdas, and spawn expressions | 184 |
-| 4 | `05-statements` | Bindings, control flow, borrow syntax, and returns | 118 |
-| 5 | `06-declarations` | Functions, named types, aliases, modifiers, and declarations | 43 |
-| 6 | `07-patterns` | Binding, literal, structural, alternative, and guarded patterns | 31 |
-| 7 | `08-adt` | Structs, classes, enums, variants, constructors, and fields | 46 |
-| 8 | `09-interfaces` | Interfaces, impls, method signatures, and trait bounds | 47 |
-| 9 | `11-error` | Raises clauses and reserved error-handling syntax | 36 |
-| 10 | `12-generics` | Generic parameters, constraints, and instantiation | 36 |
-| 11 | `13-modules` | Module declarations, imports, exports, and paths | 54 |
-| 12 | `15-concurrency` | Spawn modifiers and suspend forms | 22 |
-| 13 | `16-attributes` | Outer attributes, inputs, paths, attachment targets, and unavailable paths | 34 |
+| 1 | `02-lexical` | Lexer tokens, literals, identifiers, escapes, whitespace, and comments | 49 |
+| 2 | `03-types` | Type syntax, projections, dynamic types, references, and aliases | 166 |
+| 3 | `04-expressions` | Operators, calls, casts, literals, lambdas, and spawn expressions | 213 |
+| 4 | `05-statements` | Bindings, control flow, borrow syntax, and returns | 180 |
+| 5 | `06-declarations` | Functions, named types, aliases, modifiers, and declarations | 129 |
+| 6 | `07-patterns` | Binding, literal, structural, alternative, and guarded patterns | 36 |
+| 7 | `08-adt` | Structs, classes, enums, variants, constructors, and fields | 81 |
+| 8 | `09-interfaces` | Interfaces, impls, method signatures, and trait bounds | 76 |
+| 9 | `11-error` | Raises clauses and reserved error-handling syntax | 35 |
+| 10 | `12-generics` | Generic parameters, constraints, and instantiation | 59 |
+| 11 | `13-modules` | Module declarations, imports, exports, and paths | 60 |
+| 12 | `15-concurrency` | Spawn modifiers and suspend forms | 38 |
+| 13 | `16-attributes` | Outer attributes, inputs, paths, attachment targets, and unavailable paths | 41 |
 | 14 | `20-ffi` | Extern declarations, ABI strings, and unsafe blocks | 16 |
-|   | **Total** | | **830** |
+|   | **Total** | | **1,179** |
 
 ## Usage
 
 Run the test harness from this directory or from the repository root. The
 runner resolves the corpus and expectations from the repository root.
+An optional literal substring selects source paths or corpus `covers_rule`
+metadata. A filter with no matches reports zero selected tests.
 
 Prerequisites:
 
@@ -65,17 +80,16 @@ Prerequisites:
   common Homebrew install paths and `$HOME/.cache/antlr`.
 
 ```bash
-# Run every grammar expectation in the suite
+# Run all corpus grammar oracles and local inputs
 bash tests/conformance/runners/grammar/run_tests.sh
 
-# Run only directories whose name matches a substring
+# Filter by source path or declared rule
 bash tests/conformance/runners/grammar/run_tests.sh 02-lexical
-bash tests/conformance/runners/grammar/run_tests.sh expressions
-bash tests/conformance/runners/grammar/run_tests.sh concurrent
+bash tests/conformance/runners/grammar/run_tests.sh reservedSyntax
+bash tests/conformance/runners/grammar/run_tests.sh Inputs/extern_references.zom
 
-# Run every REJECT test anywhere in the tree
-# (file path or content contains "neg" or the canonical "_neg_" segment)
-bash tests/conformance/runners/grammar/run_tests.sh negative
+# Check a clean ZOM4084 fixture and a temporary copy with invalid syntax
+bash tests/conformance/runners/grammar/run_tests.sh --self-test
 ```
 
 CTest registration:
@@ -87,9 +101,11 @@ cmake --build --preset sanitizer --target check-conformance-grammar
 
 Generated ANTLR output is written outside the source corpus. CTest sets
 `ZOM_CONFORMANCE_BUILD_DIR` to the build tree. Direct shell runs default to
-`build/conformance-grammar`.
+`build/conformance-grammar`. CTest orders `conformance-grammar-self-test`
+after `conformance-grammar` so both reuse the same generated classes.
 
-Exit codes: `0` = all tests passed, `1` = one or more verdicts mismatched, `2` = a fixture is missing its expectation metadata.
+The runner exits with `0` for success, `1` for a verdict mismatch or tool
+failure, and `2` for fixture discovery or batch protocol errors.
 
 The runner reports how many ANTLR parser-rule names appear in `covers_rule`
 metadata. This is an inventory aid, not the normative compiler-parser coverage
@@ -151,6 +167,8 @@ Each semantic predicate in the grammar has explicit trigger coverage in the suit
 | `rejectUnavailableConditionalAttribute` (rejects the exact unavailable `zom::cfg` path at a tail action) | `16-attributes/attr_zom_cfg_reject_neg_20.zom` |
 | `rejectInvalidIntrinsicAttribute` (RFC 0066 closed intrinsic role and single `role = identifier` argument check at a tail action) | `16-attributes/intrinsic_role_spawn_pos_21.zom`, `16-attributes/intrinsic_role_join_pos_22.zom`, `16-attributes/intrinsic_unknown_role_reject_neg_23.zom`, `16-attributes/intrinsic_positional_arg_reject_neg_24.zom`, `16-attributes/intrinsic_missing_args_reject_neg_25.zom`, `16-attributes/intrinsic_non_identifier_role_reject_neg_26.zom`, `16-attributes/intrinsic_outside_core_reject_neg_27.zom` |
 
-## Total
+## Batch inventory
 
-Recursive count of grammar expectation files: **827**
+The unfiltered suite has 1,179 corpus grammar oracles and 84 local inputs
+(53 diagnostics, 31 HIR and 0 AST), for 1,263 sources. Only corpus YAML
+contributes to `Declared parser-rule coverage`.
