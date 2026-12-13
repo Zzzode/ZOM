@@ -21,8 +21,11 @@ CASES = (
 )
 
 
-def main(zomc: str, manifest: str) -> None:
-    for target, code, line in CASES:
+def main(zomc: str, manifest: str, case_name: str | None = None) -> None:
+    cases = CASES if case_name is None else [case for case in CASES if case[0] == case_name]
+    if not cases:
+        raise SystemExit(f"unknown closure diagnostic case: {case_name}")
+    for target, code, line in cases:
         result = subprocess.run(
             [
                 zomc, "compile", "--dump-mir", "--manifest-path", manifest,

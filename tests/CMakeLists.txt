@@ -258,11 +258,17 @@ set(ZOM_MATCH_AND_ARRAYS_MANIFEST "${ZOM_MATCH_AND_ARRAYS_DIR}/Zom.toml")
 set(ZOM_CLOSURES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/closures-and-captures")
 set(ZOM_CLOSURES_MANIFEST "${ZOM_CLOSURES_DIR}/Zom.toml")
 
-add_test(
-  NAME closures-and-captures-diagnostics
-  COMMAND ${Python3_EXECUTABLE} "${ZOM_CLOSURES_DIR}/check-diagnostics.py"
-          "$<TARGET_FILE:zomc>" "${ZOM_CLOSURES_MANIFEST}")
-set_tests_properties(closures-and-captures-diagnostics PROPERTIES LABELS "cli" TIMEOUT 120)
+foreach(case_name IN ITEMS escaping_capture immutable_capture use_after_capture call_twice
+                           bad_arity bad_type generic_closure raising_closure unannotated_closure
+                           conflicting_capture)
+  add_test(
+    NAME closures-and-captures-diagnostics-${case_name}
+    COMMAND ${Python3_EXECUTABLE} "${ZOM_CLOSURES_DIR}/check-diagnostics.py"
+            "$<TARGET_FILE:zomc>" "${ZOM_CLOSURES_MANIFEST}" "${case_name}")
+  set_tests_properties(closures-and-captures-diagnostics-${case_name}
+                       PROPERTIES LABELS "cli" TIMEOUT 120)
+endforeach()
+
 foreach(case_name IN ITEMS enum_arms guarded_patterns binding_ownership runtime_array array_loops
                            combined)
   add_test(
