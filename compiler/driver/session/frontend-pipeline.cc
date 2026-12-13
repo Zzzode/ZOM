@@ -1044,7 +1044,7 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
           auto signatureResult = checker::signature::SignatureFactsBuilder::build(
               checker::signature::SignatureFactsBuildInput{
                   boundView, *impl->semanticTypeStore, shapes, policies, checkerAuthority,
-                  &intrinsicRoleRegistry, &importedViewForFacts});
+                  &intrinsicRoleRegistry, &importedViewForFacts, ZC_ASSERT_NONNULL(copyDefId)});
           if (signatureResult.is<checker::signature::SignatureFactsSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::projectSignatureSourceDiagnostics(

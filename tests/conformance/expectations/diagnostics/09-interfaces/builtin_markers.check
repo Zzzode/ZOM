@@ -1,0 +1,18 @@
+// RUN: ! %zomc compile --check "%S/Inputs/builtin_markers.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:2:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:3:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:4:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:5:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:6:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:7:1
+// CHECK-LITERAL: Error [ZOM4092]: Builtin marker evidence cannot be replaced by an explicit implementation
+// CHECK-NEXT-LITERAL:   --> conformance/builtin_markers.zom:8:1
+// CHECK-LITERAL: 7 errors generated.

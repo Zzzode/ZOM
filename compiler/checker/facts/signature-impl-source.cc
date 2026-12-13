@@ -23,6 +23,56 @@
 namespace zomlang::compiler::checker::signature {
 
 namespace detail {
+namespace {
+
+// Only policy-provided evidence excludes an explicit implementation. Nominal
+// types remain under the control of their owner even if every field is Copy.
+bool builtinMarker(const SignatureFactsBuildInput& input, identity::DefId marker,
+                   identity::SemanticTypeId subject) {
+  using namespace type::semantic;
+  const auto lookup = input.semanticTypes.get(subject);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  ZC_IF_SOME(policy, input.markerPolicies.policy(marker)) {
+    if (data.is<PrimitiveTypeData>()) {
+      return policy.builtinPrimitives.contains(data.get<PrimitiveTypeData>().kind);
+    }
+    if (data.is<RawPointerTypeData>()) {
+      return policy.rawPointerMutabilities.contains(data.get<RawPointerTypeData>().mutability);
+    }
+    if (data.is<ReferenceTypeData>()) {
+      const auto& reference = data.get<ReferenceTypeData>();
+      for (const auto& rule : policy.referenceRequirements) {
+        if (rule.mutability != reference.mutability) continue;
+        ZC_IF_SOME(required, rule.requiredMarker) {
+          return builtinMarker(input, required, reference.referent);
+        }
+        return true;
+      }
+    }
+    const auto& allowed = policy.structuralSubjects;
+    if (data.is<FunctionTypeData>()) return marker == input.copyMarker;
+    if (data.is<FixedArrayTypeData>()) {
+      return allowed.contains(MarkerStructuralSubject::FixedArray) &&
+             builtinMarker(input, marker, data.get<FixedArrayTypeData>().element);
+    }
+    if (data.is<TupleTypeData>() && allowed.contains(MarkerStructuralSubject::Tuple)) {
+      for (const auto element : data.get<TupleTypeData>().elements) {
+        if (!builtinMarker(input, marker, element)) return false;
+      }
+      return true;
+    }
+    if (data.is<ObjectTypeData>() && allowed.contains(MarkerStructuralSubject::Object)) {
+      for (const auto& field : data.get<ObjectTypeData>().fields) {
+        if (!builtinMarker(input, marker, field.type)) return false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
 
 zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     const SignatureFactsBuildInput& input, zc::ArrayPtr<const identity::DefId> failedInterfaces,
@@ -547,49 +597,23 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     }
     const bool negated = syntax.payload.words[ast::kMarkerImplIsNegatedWord] != 0;
     const bool unsafe = syntax.payload.words[ast::kMarkerImplIsUnsafeWord] != 0;
-    if (!negated && !unsafe) {
-      auto failure =
-          signatureSourceFailure(SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe,
-                                 input.boundModule, implementation.node, implementation.node);
-      if (failure == zc::none) {
-        return buildReject(
-            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
-      }
-      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
-      continue;
-    }
+    const auto subject = ZC_ASSERT_NONNULL(self).type;
+    zc::Maybe<SignatureSourceDiagnostic> diagnostic;
     if (negated && unsafe) {
-      return buildReject(
-          checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      diagnostic = SignatureSourceDiagnostic::NegativeMarkerImplCannotBeUnsafe;
+    } else if (!negated && !unsafe) {
+      diagnostic = SignatureSourceDiagnostic::PositiveMarkerImplRequiresUnsafe;
+    } else if (builtinMarker(input, marker, subject)) {
+      diagnostic = SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker;
     }
-    identity::SemanticTypeId subject;
-    ZC_IF_SOME(value, self) { subject = value.type; }
-    bool builtinConflict = false;
-    auto subjectLookup = input.semanticTypes.get(subject);
-    if (subjectLookup.is<identity::IdentityInvariant>()) {
-      return buildReject(zc::mv(subjectLookup.get<identity::IdentityInvariant>()));
-    }
-    ZC_IF_SOME(policy, input.markerPolicies.policy(marker)) {
-      const auto& subjectData = subjectLookup.get<type::SemanticTypeLookup>().data();
-      if (subjectData.is<type::semantic::PrimitiveTypeData>()) {
-        const auto primitive = subjectData.get<type::semantic::PrimitiveTypeData>().kind;
-        for (const auto authorized : policy.builtinPrimitives) {
-          if (authorized == primitive) {
-            builtinConflict = true;
-            break;
-          }
-        }
-      }
-    }
-    if (builtinConflict) {
+    ZC_IF_SOME(code, diagnostic) {
       auto failure =
-          signatureSourceFailure(SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker,
-                                 input.boundModule, implementation.node, implementation.node);
+          signatureSourceFailure(code, input.boundModule, implementation.node, implementation.node);
       if (failure == zc::none) {
         return buildReject(
             checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
       }
-      ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+      sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
       continue;
     }
     zc::Maybe<identity::SourceSpan> declarationSpan = implementation.source.clone();

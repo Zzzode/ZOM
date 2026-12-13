@@ -1,0 +1,15 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/local_copy.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/local_copy.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/local_copy.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[BODY]] statement=[[RETURN:h[0-9]+]]
+// CHECK-NEXT: return [[RETURN]] value=h{{[0-9]+}}
+
+// MIR: built-mir functions=1 instances=0
+// MIR-NEXT: function run -> pointer-const bytes={{[1-9][0-9]*}}
+// MIR-NEXT: parameter [[SOURCE:l[0-9]+]]: pointer-const
+// MIR: return copy [[SOURCE]]

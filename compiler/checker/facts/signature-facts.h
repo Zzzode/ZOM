@@ -1201,6 +1201,7 @@ struct SignatureFactsInvariantRejected final {
 };
 
 enum class SignatureSourceDiagnostic : uint16_t {
+  NegativeMarkerImplCannotBeUnsafe = 2103,
   DynGenericMethod = 4001,
   DynSelfReturn = 4002,
   DynMoveSelf = 4003,
@@ -1510,6 +1511,8 @@ struct SignatureFactsBuildInput final {
   /// standalone fixtures); the type resolver treats a null view as "no imported
   /// fallback", so the value is optional and does not change existing output.
   const cross_module::ImportedSignatureView* importedSignatures = nullptr;
+  /// \brief Standard Copy identity for code pointers, absent during core discovery.
+  identity::DefId copyMarker = {};
 };
 
 using SignatureFactsBuildResult = zc::OneOf<VerifiedSignatureFacts, SignatureFactsSourceRejected,

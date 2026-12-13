@@ -1,0 +1,4 @@
+interface Copy {}
+unsafe impl Copy for *const i32;
+impl !Copy for *mut i32;
+fn run(p: *const i32) -> *const i32 { return p; }

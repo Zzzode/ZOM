@@ -66,6 +66,10 @@ inline zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> standardMar
       {source::core::CoreSemanticRole::Sync, "Sync"_zc, zc::none, zc::none},
   };
   for (const auto& boundModule : identities.modules()) {
+    const auto crate = identities.crate(boundModule.crate());
+    if (crate == zc::none ||
+        ZC_ASSERT_NONNULL(crate).key().unit().kind() == identity::CompilationUnitKind::UserPackage)
+      continue;
     for (const auto& definition : boundModule.definitions().definitions()) {
       for (auto& slot : slots) {
         if (definition.record.name() != slot.name) continue;
