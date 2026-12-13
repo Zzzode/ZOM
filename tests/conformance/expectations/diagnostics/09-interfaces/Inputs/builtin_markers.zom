@@ -1,0 +1,8 @@
+import core::marker::{Copy, Send};
+unsafe impl Copy for *const i32;
+impl !Copy for *mut i32;
+impl !Copy for &i32;
+unsafe impl Copy for fn(i32) -> i32;
+impl !Copy for (i32, u8);
+unsafe impl Copy for [i32; 4];
+impl !Send for &i32;

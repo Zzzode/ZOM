@@ -916,13 +916,43 @@ ZC_TEST("SignatureFactsBuilder rejects an explicit marker impl for an authorized
   constexpr auto source = R"zom(class RecoveryOwner {}
 import core::marker::{Copy};
 unsafe impl Copy for i32;
+impl !Copy for *const i32;
+unsafe impl Copy for *mut i32;
+impl !Copy for &i32;
+unsafe impl Copy for fn(i32) -> bool;
+impl !Copy for (i32, *const i32);
+unsafe impl Copy for [(u8, i32); 3];
 )zom"_zc;
-  auto result = buildSignatures(source, PrimitiveKind::I32);
+  auto result = buildSignatures(source, true);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
   const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
-  ZC_REQUIRE(failures.size() == 1);
-  ZC_EXPECT(failures[0].diagnostic ==
-            SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker);
+  ZC_REQUIRE(failures.size() == 7);
+  for (const auto& failure : failures) {
+    ZC_EXPECT(failure.diagnostic ==
+              SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker);
+  }
+}
+
+ZC_TEST("Builtin evidence follows marker identity and reference mutability") {
+  auto local = buildSignatures(R"zom(class RecoveryOwner {}
+interface Copy {}
+unsafe impl Copy for *const i32;
+impl !Copy for &i32;
+)zom"_zc,
+                               true);
+  ZC_REQUIRE(local.is<VerifiedSignatureFacts>());
+  ZC_EXPECT(local.get<VerifiedSignatureFacts>().markerFacts().size() == 2);
+
+  auto explicitOnly = buildSignatures(R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct User { value: i32 }
+impl !Copy for &mut i32;
+impl !Copy for User;
+unsafe impl Copy for (User, i32);
+)zom"_zc,
+                                      true);
+  ZC_REQUIRE(explicitOnly.is<VerifiedSignatureFacts>());
+  ZC_EXPECT(explicitOnly.get<VerifiedSignatureFacts>().markerFacts().size() == 3);
 }
 
 ZC_TEST(

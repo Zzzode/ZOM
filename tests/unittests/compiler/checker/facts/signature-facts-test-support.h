@@ -17,7 +17,9 @@
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/type/core-distribution.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/encoding.h"
@@ -596,7 +598,7 @@ interface Child : Base {
 // the raw signature build result so source-level rejections can be asserted
 // structurally (diagnostic enum, site node, typed arguments).
 inline SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
-                                                 zc::Maybe<PrimitiveKind> builtinCopy = zc::none) {
+                                                 bool builtinMarkers = false) {
   tests::checker_fixture::CheckerAuthoritySession session(sourceText);
   const auto& identities = session.identityAuthority();
   zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
@@ -618,23 +620,21 @@ inline SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
   auto shapes = zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>();
   auto configuration = MarkerPolicyConfiguration::explicitOnly();
   zc::Vector<identity::ModuleId> authorizedPreludeModules;
-  ZC_IF_SOME(primitive, builtinCopy) {
+  identity::DefId copyMarker;
+  if (builtinMarkers) {
     auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
         identities, session.semanticContext(), identities.fingerprint().clone());
     ZC_REQUIRE(standardMarkers != zc::none);
-    const auto copyDefinition =
+    copyMarker =
         ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Copy);
-    auto copy = identities.definition(copyDefinition);
+    auto copy = identities.definition(copyMarker);
     ZC_REQUIRE(copy != zc::none);
     auto owner = identities.module(ZC_ASSERT_NONNULL(copy).record().module());
     ZC_REQUIRE(owner != zc::none);
     authorizedPreludeModules.add(ZC_ASSERT_NONNULL(owner).handle());
-    zc::Vector<PrimitiveKind> primitives;
-    primitives.add(primitive);
-    zc::Vector<MarkerPolicyConfigurationEntry> entries;
-    entries.add(MarkerPolicyConfigurationEntry{
-        ZC_ASSERT_NONNULL(copy).key().clone(), {}, zc::mv(primitives), {}, {}});
-    auto builtin = MarkerPolicyConfiguration::from(zc::mv(entries));
+    auto builtin = core::buildMarkerPolicyConfiguration(
+        ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()),
+        ZC_REQUIRE_NONNULL(standardMarkers));
     ZC_REQUIRE(builtin != zc::none);
     configuration = zc::mv(ZC_ASSERT_NONNULL(builtin));
   }
@@ -643,8 +643,9 @@ inline SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
   ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
   auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
   ZC_IF_SOME(value, userIndex) {
-    return SignatureFactsBuilder::build(SignatureFactsBuildInput{
-        admitted[value], session.semanticTypes(), zc::mv(shapes), zc::mv(policies), identities});
+    return SignatureFactsBuilder::build(
+        SignatureFactsBuildInput{admitted[value], session.semanticTypes(), zc::mv(shapes),
+                                 zc::mv(policies), identities, nullptr, nullptr, copyMarker});
   }
   ZC_UNREACHABLE
 }
