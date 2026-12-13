@@ -1,0 +1,17 @@
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn wide() -> i64 {
+    let n: i64 = 42;
+    return identity(n);
+}
+
+fn narrow() -> i32 {
+    return identity(7);
+}
+
+fn explicitWide() -> i64 {
+    let n: i64 = 9;
+    return identity<i64>(n);
+}

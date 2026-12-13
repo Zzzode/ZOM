@@ -42,9 +42,9 @@ value argument and the bare type-parameter type of the corresponding value
 parameter. Solving is a whole-variable-to-ground binding: no expected type is
 propagated into a generic position and no structural position is unified. A
 parameter observed at several value arguments must bind to equal ground
-types. When type arguments are omitted they are inferred from the value
-arguments; when they are written, each argument name resolves as a
-predefined scalar type name. See
+types. Omitted type arguments are inferred from the value arguments.
+An explicit list supplies one type per declared parameter in declaration
+order, including parameters that cannot be inferred from a value. See
 [Ch.03 Type Inference](03-types.md#type-inference) for the
 equality-constraint vocabulary.
 
@@ -60,17 +60,25 @@ Resolution failures are reported at the call expression:
 The value-argument count is checked by the ordinary call rule, so a mismatch
 is `ZOM4036` exactly as for a non-generic callee.
 
-**Acceptance boundary.** A resolved generic call in a function-body value
-position is accepted through instantiation when every resolved type argument is
-an admitted scalar carrier (`i32` or `bool`): the compiler produces one
-verified instance per canonical substitution, deduplicates instances that share
-a substitution, and orders them canonically before independent verification.
-A generic call still rejected in this revision is: a call whose resolved
-argument is a closed type outside the admitted carrier set, a call in a bare
-expression statement (`ZOM4098`), or a call in a module initializer
-(`ZOM4104`); such a value-position call is rejected with `ZOM4099`. Object and
-binary emission of instantiated functions is not yet available; only
-`compile --check` acceptance is observable in this revision.
+**Acceptance boundary.** Every resolved type argument must be an admitted
+scalar carrier (`i32`, `i64`, or `bool`), including arguments for parameters
+that do not occur in the value parameters or result. The same rule applies to
+explicit and inferred arguments. A typed local supplies its declared type.
+For example, given `let n: i64 = 42;`, both `identity(n)` and
+`identity<i64>(n)` select the same instance. The result may also be Unit.
+The substituted body must support its operations at the selected types.
+For instance, integer arithmetic requires an integer carrier.
+
+The compiler checks value arguments before reporting an unsupported carrier
+(`ZOM4099`). An out-of-range literal produces `ZOM4077`. A value argument
+that disagrees with its explicitly substituted parameter type produces
+`ZOM4009`. Conflicting inferred bindings produce `ZOM4010`. Calls in module
+initializers produce `ZOM4104`.
+
+Within a module, calls to the same function with the same complete substitution
+share one verified instance. Distinct substitutions select distinct instances
+even when their value signatures coincide. Source order does not affect this
+mapping. The compiler supports native emission of admitted scalar instances.
 
 ### Generic Classes
 

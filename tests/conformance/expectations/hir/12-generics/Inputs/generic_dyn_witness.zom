@@ -1,0 +1,15 @@
+interface Tagged { fn tag(this) -> i32; }
+struct Cell { value: i32, }
+impl Tagged for Cell { fn tag(this) -> i32 { return this.value; } }
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn erase(cell: Cell) -> dyn Tagged {
+    return cell;
+}
+
+fn generic() -> i32 {
+    return identity(42);
+}

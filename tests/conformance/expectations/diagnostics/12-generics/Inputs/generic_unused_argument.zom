@@ -1,0 +1,7 @@
+fn keep<T, U>(value: T) -> T {
+    return value;
+}
+
+fn entry() -> i32 {
+    return keep<i32, u8>(42);
+}

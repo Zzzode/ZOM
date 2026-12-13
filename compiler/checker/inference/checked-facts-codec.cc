@@ -20,6 +20,43 @@ using detail::sameBytes;
 
 namespace {
 
+bool encodeSemanticType(identity::CanonicalEncoder& encoder,
+                        const type::SemanticTypeStore& semanticTypes,
+                        identity::SemanticTypeId semanticType) {
+  auto lookup = semanticTypes.get(semanticType);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  const auto bytes = lookup.get<type::SemanticTypeLookup>().key().bytes();
+  constexpr zc::StringPtr domain = "zom.semantic-type-key\0"_zcc;
+  if (bytes.size() <= domain.size()) return false;
+  for (size_t index = 0; index < domain.size(); ++index) {
+    if (bytes[index] != static_cast<uint8_t>(domain[index])) return false;
+  }
+  encodeRaw(encoder, bytes.slice(domain.size(), bytes.size()));
+  return true;
+}
+
+bool encodeSubstitutionData(identity::CanonicalEncoder& encoder, const SubstitutionData& value,
+                            const CheckerIdentityAuthority& identities,
+                            const type::SemanticTypeStore& semanticTypes) {
+  if (value.parameters.size() != value.arguments.size()) return false;
+  for (size_t index = 0; index < value.parameters.size(); ++index) {
+    for (size_t previous = 0; previous < index; ++previous) {
+      if (value.parameters[previous] == value.parameters[index]) return false;
+    }
+  }
+  encoder.encodeSequenceSize(value.parameters.size());
+  for (const auto& parameter : value.parameters) {
+    auto entry = identities.genericParameter(parameter);
+    if (entry == zc::none) return false;
+    ZC_ASSERT_NONNULL(entry).key().encode(encoder);
+  }
+  encoder.encodeSequenceSize(value.arguments.size());
+  for (const auto argument : value.arguments) {
+    if (!encodeSemanticType(encoder, semanticTypes, argument)) return false;
+  }
+  return true;
+}
+
 class CheckedFactEncoder final {
 public:
   CheckedFactEncoder(const CheckedFactsCandidate& candidate,
@@ -42,12 +79,9 @@ public:
 
   zc::Maybe<zc::Array<uint8_t>> substitution(uint32_t recordIndex) {
     if (recordIndex >= candidate.substitutionStore.records().size()) return zc::none;
-    identity::CanonicalEncoder encoder;
-    if (!encodeSubstitutionData(encoder,
-                                candidate.substitutionStore.records()[recordIndex].value)) {
-      return zc::none;
-    }
-    return encoder.finish();
+    return CheckedFactsCanonicalCodec::encodeSubstitution(
+        candidate.substitutionStore.records()[recordIndex].value, input.identities,
+        input.semanticTypes);
   }
 
   zc::Maybe<zc::Array<uint8_t>> witness(uint32_t recordIndex) {
@@ -240,15 +274,6 @@ private:
     return false;
   }
 
-  bool encodeGenericParameter(identity::CanonicalEncoder& encoder,
-                              const identity::GenericParameterKey& parameter) const {
-    ZC_IF_SOME(entry, input.identities.genericParameter(parameter)) {
-      entry.key().encode(encoder);
-      return true;
-    }
-    return false;
-  }
-
   bool encodeDefinition(identity::CanonicalEncoder& encoder, identity::DefId definition) const {
     ZC_IF_SOME(entry, input.identities.definition(definition)) {
       entry.key().encode(encoder);
@@ -319,16 +344,7 @@ private:
 
   bool encodeType(identity::CanonicalEncoder& encoder,
                   identity::SemanticTypeId semanticType) const {
-    auto lookup = input.semanticTypes.get(semanticType);
-    if (!lookup.is<type::SemanticTypeLookup>()) return false;
-    const auto bytes = lookup.get<type::SemanticTypeLookup>().key().bytes();
-    constexpr zc::StringPtr domain = "zom.semantic-type-key\0"_zcc;
-    if (bytes.size() <= domain.size()) return false;
-    for (size_t index = 0; index < domain.size(); ++index) {
-      if (bytes[index] != static_cast<uint8_t>(domain[index])) return false;
-    }
-    encodeRaw(encoder, bytes.slice(domain.size(), bytes.size()));
-    return true;
+    return encodeSemanticType(encoder, input.semanticTypes, semanticType);
   }
 
   bool encodeOptionalType(identity::CanonicalEncoder& encoder,
@@ -363,34 +379,6 @@ private:
     return false;
   }
 
-  bool encodeSubstitutionData(identity::CanonicalEncoder& encoder,
-                              const SubstitutionData& value) const {
-    if (value.parameters.size() != value.arguments.size()) return false;
-    for (size_t index = 0; index < value.parameters.size(); ++index) {
-      for (size_t previous = 0; previous < index; ++previous) {
-        if (value.parameters[previous] == value.parameters[index]) return false;
-      }
-    }
-    encoder.encodeSequenceSize(value.parameters.size());
-    for (const auto& parameter : value.parameters) {
-      if (!encodeGenericParameter(encoder, parameter)) return false;
-    }
-    encoder.encodeSequenceSize(value.arguments.size());
-    for (const auto argument : value.arguments) {
-      if (!encodeType(encoder, argument)) return false;
-    }
-    return true;
-  }
-
-  zc::Maybe<uint32_t> substitutionIndex(CanonicalSubstitutionId id) const {
-    for (uint32_t index = 0; index < candidate.substitutionStore.records().size(); ++index) {
-      ZC_IF_SOME(candidateId, candidate.substitutionStore.idAt(index)) {
-        if (candidateId == id) return index;
-      }
-    }
-    return zc::none;
-  }
-
   zc::Maybe<uint32_t> witnessIndex(WitnessArgumentsId id) const {
     for (uint32_t index = 0; index < candidate.witnessStore.records().size(); ++index) {
       ZC_IF_SOME(candidateId, candidate.witnessStore.idAt(index)) {
@@ -402,9 +390,8 @@ private:
 
   bool encodeSubstitutionRecord(identity::CanonicalEncoder& encoder,
                                 CanonicalSubstitutionId id) const {
-    auto index = substitutionIndex(id);
-    ZC_IF_SOME(value, index) {
-      return encodeSubstitutionData(encoder, candidate.substitutionStore.records()[value].value);
+    ZC_IF_SOME(record, candidate.substitutionStore.lookup(id)) {
+      return encodeSubstitutionData(encoder, record.value, input.identities, input.semanticTypes);
     }
     return false;
   }
@@ -1208,6 +1195,14 @@ private:
 };
 
 }  // namespace
+
+zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeSubstitution(
+    const SubstitutionData& value, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes) {
+  identity::CanonicalEncoder encoder;
+  if (!encodeSubstitutionData(encoder, value, identities, semanticTypes)) return zc::none;
+  return encoder.finish();
+}
 
 zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeSubstitution(
     uint32_t recordIndex, const CheckedFactsCandidate& candidate,

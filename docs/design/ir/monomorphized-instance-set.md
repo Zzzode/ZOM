@@ -1,6 +1,6 @@
 # Monomorphized Instance Set
 
-Updated: 2026-12-05
+Updated: 2026-12-14
 
 ## Authority And Status
 
@@ -42,13 +42,22 @@ ownership-triviality predicate independently enforces.
 
 ## Builder, Fixpoint, And Ordering
 
+Before assigning substitution handles, the body checker encodes each call's
+ordered parameter keys and resolved types with `CheckedFactsCanonicalCodec`.
+It retains each call index while sorting the records by their encoded bytes.
+Equal records share one slot in the frozen store. Unused parameters still
+participate in the key. When the module also contains concrete-to-dyn
+erasure, the empty generic witness sorts before the nonempty erasure record.
+Scalar calls share the empty witness handle. Erasure steps refer to the
+concrete evidence.
+
 `MonoInstanceSetBuilder` collects instances from the non-generic Source roots
 (the same "every bodied definition" set the backend lowers). Worklist order is
 deterministic function/block/terminator order; newly appended instances are
 rescanned FIFO. A previously seen instance is shared, so two calls with the
 same substitution produce one specialization and same-substitution recursion
 stays ordinary recursion. Final artifact order is a byte sort over the
-expanded identity frames; roots keep source order.
+expanded identity frames. Roots follow the verified MIR function order.
 
 The evidence provider interface (`MonoEvidenceProvider`) isolates the fixpoint
 core from session storage: production supplies repository-backed substitution
@@ -58,17 +67,19 @@ without forging a sealed session artifact.
 
 ## Independent Verifier Predicates
 
-`MonoInstanceSetBuilder` runs a single bounded fixpoint. The verifier checks
+`MonoInstanceSetBuilder` runs a single bounded fixpoint. `MonoInstanceSetVerifier` checks
 the originating MIR, unique in-context instance identities, and closure of
 root and instance call targets using a transient membership table. Checks
 over the reachable bodies enforce these properties:
 
 1. no residual carrier references any of the callee's generic parameter keys;
-2. every carrier type is an admitted scalar (`i32`, `i64`, `bool`),
-   independently re-checking the checker's carrier gate;
-3. ownership triviality: no Reference or RawPointer carrier, zero
-   BorrowCreation / UnsafeScopeBoundary / Deinitialize statements, and every
-   call edge carries `MirCallEffect::noActivation()`;
+2. every substitution argument and every value parameter independently
+   resolves to `i32`, `i64`, or `bool`. Results and temporary storage can
+   also carry Unit. Each scalar instance must have an empty witness set.
+3. The body excludes Reference and RawPointer carriers, BorrowCreation,
+   and UnsafeScopeBoundary statements. Each call edge carries
+   `MirCallEffect::noActivation()`. Deinitialization is limited to an entire
+   temporary.
 4. template lineage: each body owner names its source template in the
    originating checked MIR;
 5. edge keys and arity: each Instance edge's substitution parameter keys and
@@ -82,20 +93,18 @@ over the reachable bodies enforce these properties:
    result type must be `i32` or `i64`; arithmetic instantiated at `bool` or
    any other carrier rejects with `UnsupportedSourceConstruct` (ZOM4099).
 
-## Representable-But-Not-Source-Emitted Guards
+## Recursion And Resource Limits
 
-Two capability kinds are encoded and component-tested but have no source-level
-producer in the stage-3 slice:
+`IrFailureKind::RecursiveInstantiation` (ZOM6010) identifies a chain in
+which the same definition demands a different substitution. Component tests
+exercise this guard with a hand-built provider. The checker rejects generic
+calls inside generic bodies with ZOM4099.
 
-- `IrFailureKind::RecursiveInstantiation` (ZOM6010): a chain whose head
-  definition repeats with a strictly growing nested substitution. Generic
-  bodies cannot call generic callees yet (the checker keeps that ZOM4099
-  drain), so only a hand-built fixpoint provider reaches the guard.
-- `IrFailureKind::InstantiationBudgetExceeded` (ZOM6011): the fixed instance
-  count (`kMonomorphizationInstanceBudget`) or substituted-node count
-  (`kMonomorphizationSubstitutionNodeBudget`) is exceeded. With two admitted
-  scalar carriers and no generic-to-generic edges the limits are unreachable
-  from source; the guard bounds compilation resource use for later slices.
+The builder charges each distinct instance once. A module has a budget of
+256 instances and 1,048,576 substituted type slots. Independent type
+parameters multiply the possible substitutions even when the body does
+not use all of them. A demand that exceeds either limit produces
+`IrFailureKind::InstantiationBudgetExceeded` (ZOM6011) at its call site.
 
 A non-scalar, non-trivial, or edge-malformed instance is a capability rejection
 (`UnsupportedSourceConstruct` projected to ZOM4099) owned by the instance; an
@@ -127,10 +136,11 @@ integer parameters. Source admission controls other positions and types.
 
 The instance callee is emitted under a derived, content-addressed symbol from
 `ir::deriveMonoInstanceSymbol`: `zom.mono.<definition-key hex>.<digest>`. The
-digest is SHA-256 over the length-framed substitution record followed, from
-the first non-empty witness record onward, by the length-framed witness
-record. Ordinary function symbols and the reserved `zom.module_init` entry use separate names. Same-owner co-instances
-have distinct digests. The native lowerer resolves each call to the proper
+digest is SHA-256 over the length-framed substitution record followed by
+the length-framed witness record. An empty witness set contributes its
+encoded entry count. Ordinary functions and the reserved `zom.module_init`
+entry use separate names. Distinct substitutions of one function have
+distinct digests. The native lowerer resolves each call to the proper
 instance using its explicit identity. The LIR verifier checks the referenced
 function index and its carriers. Independent object-emission runs exercise
 symbol determinism.
@@ -158,25 +168,29 @@ same instance identity lookup.
 
 `tests/integration/core-library/generic-i64-consumer/` is the i64 carrier
 fixture (`identity<i64>(42)` in direct-return position), registered as a run
-case (exit 42) and an object-emission case. i64 joins the admitted scalar set
-{i32, i64, bool}; the LIR and LLVM rails already derive 64-bit width from the
-semantic carrier. The runtime entry shim still passes only the low 32 bits as
-the process exit code, so the fixture returns 42. The inferred literal form
-(`identity(42)` under an i64 entry) and an owner-local i64 argument remain
-outside this slice because source admission constrains type inference and argument forms.
+case (exit 42) and an object-emission case. LIR and LLVM derive the 64-bit
+width from the semantic carrier. The runtime entry shim passes the low 32
+bits to the process exit convention. A typed i64 local supplies its own
+carrier for inferred and explicit calls. An unsuffixed integer literal in a
+generic position cannot infer i64 from the caller's return type.
 
-`tests/integration/core-library/generic-multi-instance-consumer/` is the
-joined multi-root fixture: two parameter-free roots each call an identity
-instance at a distinct scalar type (`identity(42)` and `identity<i64>(42)`).
-It is registered as a run case (exit 42), an object-emission case, and a
-deterministic-object case; the object carries `zom.module_init`,
-another source symbol, and two distinct `zom.mono` symbols, one per instance.
-Both roots return 42 so the run case is independent of which root the
-deterministic MIR ordering folds to the entry. The unit test
-`MonoSession.twoDistinctInstancesJoinOneModuleWithPositionalEdges` additionally
-asserts each call edge targets its instance's positional index, and
-`MonoSession.twoRootsShareOneEmittedInstanceBody` asserts two roots sharing one
-`InstanceId` emit the instance body once and both edges target that one index.
+The [multi-instance fixture](../../../tests/integration/core-library/generic-multi-instance-consumer/src/main.zom)
+has three parameter-free roots. The first and last pass i64 locals to
+`identity`, once with inference and once with an explicit argument. The
+middle root calls `identity(42)` at i32. The native run checks exit 42.
+The object test checks two independent emissions for byte equality.
+The [scalar instance check](../../../tests/conformance/expectations/hir/12-generics/generic_scalar_instances.check)
+follows the local reads, call destinations, and returns through HIR and MIR.
+The [mixed witness check](../../../tests/conformance/expectations/hir/12-generics/generic_dyn_witness.check)
+pairs a concrete erasure with a scalar instance call in the same module.
+
+`MonoSession.genericAndErasureWitnessesResolveToTheirOwnRecords` checks the
+typed witness handles and their contents.
+`MonoSession.reversedScalarRootsCallTheirOwnResultTypes` follows the MIR
+substitution at each call through to the verified LIR symbol.
+`MonoSession.repeatedSubstitutionSharesItsTargetAcrossAnUnusedArgumentChange`
+checks that two calls share one target across an intervening change to an
+unused argument.
 
 ### Generic integer binary instances
 

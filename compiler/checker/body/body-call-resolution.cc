@@ -234,27 +234,23 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
   }
 
   zc::Vector<type::semantic::TypeSubstitution> substitutions;
-  zc::Vector<identity::GenericParameterKey> parameterKeys;
-  zc::Vector<identity::SemanticTypeId> resolvedArguments;
+  zc::Vector<identity::GenericParameterKey> parameterKeys(binding.size());
+  // An explicit argument can contribute to instance identity without appearing
+  // in a value parameter or result. Validate the full substitution here and
+  // let ordinary argument diagnostics take precedence in the call checker.
+  bool carrierAdmitted = true;
   for (size_t index = 0; index < binding.size(); ++index) {
+    const auto argument = lookupTypeData(input, binding[index]);
+    if (argument == zc::none) { return zc::none; }
+    if (!isMonoSliceCarrier(ZC_ASSERT_NONNULL(argument))) { carrierAdmitted = false; }
     parameterKeys.add(callable.genericParameters[index].parameter.clone());
-    resolvedArguments.add(binding[index]);
     substitutions.add(type::semantic::TypeSubstitution{
         callable.genericParameters[index].parameter.clone(), binding[index]});
   }
 
-  zc::Vector<identity::SemanticTypeId> substitutedParameters;
-  bool carrierAdmitted = true;
-  for (size_t index = 0; index < callable.parameters.size(); ++index) {
-    auto result = type::semantic::substituteType(
-        input.semanticTypes, callable.parameters[index].type, substitutions.asPtr());
-    if (!result.template is<identity::SemanticTypeId>()) { return zc::none; }
-    const auto substituted = result.template get<identity::SemanticTypeId>();
-    const auto substitutedData = lookupTypeData(input, substituted);
-    if (substitutedData == zc::none) { return zc::none; }
-    if (!isMonoSliceCarrier(ZC_ASSERT_NONNULL(substitutedData))) { carrierAdmitted = false; }
-    substitutedParameters.add(substituted);
-  }
+  zc::Vector<identity::SemanticTypeId> substitutedParameters(parameterGenericIndex.size());
+  // Each value parameter was proven to be a bare callee parameter above.
+  for (const auto index : parameterGenericIndex) { substitutedParameters.add(binding[index]); }
   auto substitutedSuccess =
       type::semantic::substituteType(input.semanticTypes, callable.success, substitutions.asPtr());
   if (!substitutedSuccess.template is<identity::SemanticTypeId>()) { return zc::none; }
@@ -279,10 +275,14 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
                                 zc::mv(calleeParameterTypes), callable.success, callable.raises}));
   if (calleeType == zc::none) { return zc::none; }
 
-  return zc::OneOf<GenericCallAdmission, checked::CheckedFactsSourceRejected>(GenericCallAdmission{
-      ZC_ASSERT_NONNULL(callee), zc::mv(parameterKeys), zc::mv(resolvedArguments),
-      ZC_ASSERT_NONNULL(calleeType), zc::mv(substitutedParameters), successId,
-      zc::mv(substitutedRaises), carrierAdmitted});
+  return zc::OneOf<GenericCallAdmission, checked::CheckedFactsSourceRejected>(
+      GenericCallAdmission{ZC_ASSERT_NONNULL(callee),
+                           {zc::mv(parameterKeys), zc::mv(binding)},
+                           ZC_ASSERT_NONNULL(calleeType),
+                           zc::mv(substitutedParameters),
+                           successId,
+                           zc::mv(substitutedRaises),
+                           carrierAdmitted});
 }
 
 bool isMethodCallCallee(const ast::Tree& tree, ast::NodeId member) {
