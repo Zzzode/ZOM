@@ -79,6 +79,9 @@ struct OwnedStructure final {
   struct Field final {
     identity::DefId definition;
     identity::SemanticTypeId type;
+    // Named fields use zero. Enum payloads name the variant and count from
+    // one, immediately after the discriminant in a positional projection.
+    uint32_t payloadIndex = 0;
   };
 
   zc::Maybe<identity::DefId> deinitializer;
@@ -98,8 +101,8 @@ public:
   /// \brief Resolve the owned fields of a nominal value with its exact type substitutions.
   ZC_NODISCARD zc::Maybe<OwnedStructure> ownedStructure(identity::SemanticTypeId subject);
 
-  /// \brief Check for a positive core Linear marker on a value or an owned component.
-  ZC_NODISCARD zc::Maybe<bool> hasLinearComponent(identity::SemanticTypeId subject);
+  /// \brief Check for a deinitializer or a core Linear obligation in owned storage.
+  ZC_NODISCARD zc::Maybe<bool> hasDropComponent(identity::SemanticTypeId subject);
 
   /// \brief Collect explicit and inherited existential markers in canonical definition order.
   /// \param existential Canonical existential payload in this proof authority's context.

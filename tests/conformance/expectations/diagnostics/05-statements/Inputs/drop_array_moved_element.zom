@@ -1,0 +1,6 @@
+struct Parcel { digit: i32, deinit() {} }
+fn take(value: Parcel) {}
+fn entry(items: [Parcel; 2]) -> Parcel {
+  take(items[1]);
+  return items[1];
+}

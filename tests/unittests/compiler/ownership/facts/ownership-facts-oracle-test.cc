@@ -368,6 +368,28 @@ ZC_TEST("Facts oracle matches production for an aggregate local return") {
   expectOracleMatchesInventory(fixture);
 }
 
+ZC_TEST("Resource oracle distinguishes declared actions across owned aggregate projections") {
+  OwnershipPipelineFixture fixture(
+      "struct Parcel { digit: i32, deinit() {} }\n"
+      "struct Group { pair: (Parcel, Parcel), array: [Parcel; 3] }\n"
+      "fn entry(group: Group) {}"_zc);
+  auto oracle = checkResourceGraph(fixture);
+  ZC_REQUIRE(oracle.size() == 1);
+  auto& plans = oracle[0].dropPlans;
+  ZC_REQUIRE(plans.size() == 5);
+  for (const auto& plan : plans) {
+    ZC_EXPECT(plan.mode == facts::DropPlanMode::Open);
+    ZC_REQUIRE(plan.components.size() == 1);
+    ZC_EXPECT(plan.components[0].action != zc::none);
+  }
+  const auto& actual = ownershipInputs(fixture.compilerSession()).resources();
+  plans[0].mode = facts::DropPlanMode::Closed;
+  ZC_EXPECT(!test_oracle::matchesResources(oracle.asPtr(), actual.functions()));
+  plans[0].mode = facts::DropPlanMode::Open;
+  plans[1].components[0].action = zc::none;
+  ZC_EXPECT(!test_oracle::matchesResources(oracle.asPtr(), actual.functions()));
+}
+
 ZC_TEST("Facts oracle matches production for a parameter reborrow return") {
   OwnershipPipelineFixture fixture("fn entry(p: &i32) -> &i32 { return &*p; }"_zc);
   expectOracleMatchesInventory(fixture);

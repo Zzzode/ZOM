@@ -1,0 +1,28 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/overwrite_drop.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir "%S/Inputs/overwrite_drop.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/overwrite_drop.zom" > "%t.mir.txt"
+// RUN: %FileCheck "%s" --check-prefix=MIR --input-file "%t.mir.txt"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: block [[TAKEN:h[0-9]+]] statement=[[CALL:h[0-9]+]]{{$}}
+// CHECK-NEXT: block h{{[0-9]+}} statement=[[LOCAL:h[0-9]+]] statement=[[IF:h[0-9]+]] statement=[[WRITE:h[0-9]+]]{{$}}
+// CHECK: aggregate [[OLD:h[0-9]+]] field=
+// CHECK-NEXT: aggregate [[NEW:h[0-9]+]] field=
+// CHECK: local [[LOCAL]] [[ITEM:l[0-9]+]] type={{[0-9a-f]+}} initializer=[[OLD]]
+// CHECK-NEXT: local-ref [[ARG:h[0-9]+]] [[ITEM]] type=
+// CHECK-NEXT: local-write [[WRITE]] [[ITEM]] value=[[NEW]] kind=overwrite
+// CHECK-NEXT: call [[CALL]] callee={{.*}} nargs=1 arg0-type={{[0-9a-f]+}} arg0-expr=[[ARG]]
+// CHECK-NEXT: if-statement [[IF]] condition=h{{[0-9]+}} then=[[TAKEN]]
+
+// MIR: function replace -> unit
+// MIR-NEXT: parameter [[MOVE:l[0-9]+]]: bool
+// MIR: initialize [[ITEM:l[0-9]+]] = aggregate nominal (i32:1)
+// MIR-NEXT: switch copy [[MOVE]] (true=[[TAKE:bb[0-9]+]]) otherwise [[WRITE:bb[0-9]+]]
+// MIR-NEXT: block [[TAKE]] statements=1
+// MIR: call take (move [[ITEM]]) -> l{{[0-9]+}} then [[NEXT:bb[0-9]+]]
+// MIR-NEXT: block [[NEXT]] statements=0
+// MIR-NEXT: goto [[WRITE]]
+// MIR-NEXT: block [[WRITE]] statements=1
+// MIR-NEXT: overwrite [[ITEM]] = aggregate nominal (i32:2)
+// MIR-NEXT: return unit

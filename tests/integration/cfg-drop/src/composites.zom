@@ -1,0 +1,187 @@
+import core::marker::{Copy};
+
+struct Trace { digits: *mut i32, count: *mut i32 }
+
+struct Parcel {
+  trace: Trace,
+  digit: i32,
+
+  deinit() {
+    unsafe {
+      let trace = this.trace;
+      let digits = trace.digits;
+      let count = trace.count;
+      *digits = *digits * 10 + this.digit;
+      *count = *count + 1;
+    };
+  }
+}
+impl !Copy for Parcel;
+
+struct Pair { mut first: Parcel, mut second: Parcel }
+struct Boxed { pair: Pair, last: Parcel }
+enum Shipment { Empty, Single(Parcel), Double(Parcel, Parcel) }
+enum Cargo { Weight(i32), Packed(Pair), Tagged(bool, Parcel) }
+
+fn mark(trace: Trace, digit: i32) {
+  unsafe {
+    let digits = trace.digits;
+    *digits = *digits * 10 + digit;
+  };
+}
+
+fn make(trace: Trace, digit: i32) -> Parcel {
+  return Parcel { trace: trace, digit: digit };
+}
+
+fn take(value: Parcel) {}
+
+fn partial(trace: Trace, moved: bool, refill: bool) {
+  mut pair = Pair { first: make(trace, 1), second: make(trace, 2) };
+  if (moved) { take(pair.first); }
+  if (refill) { pair.first = make(trace, 4); }
+  mark(trace, 9);
+}
+
+fn unpack(trace: Trace, value: Shipment) {
+  match (value) {
+    when Shipment::Empty => mark(trace, 6);
+    when Shipment::Single(item) => {
+      take(item);
+      mark(trace, 7);
+    }
+    when Shipment::Double(item, _) => {
+      take(item);
+      mark(trace, 8);
+    }
+  }
+}
+
+fn compositeCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 1 => {
+      let outer = Boxed {
+        pair: Pair { first: make(trace, 1), second: make(trace, 2) },
+        last: make(trace, 3)
+      };
+    }
+    when 2 => {
+      mut pair: Pair;
+      pair.first = make(trace, 1);
+      pair.second = make(trace, 2);
+      mark(trace, 9);
+    }
+    when 3 => {
+      mut pair: Pair;
+      pair.first = make(trace, 1);
+      mark(trace, 9);
+    }
+    when 4 => partial(trace, true, false);
+    when 5 => partial(trace, true, true);
+    when 6 => partial(trace, false, true);
+    when 7 => {
+      let pair = (make(trace, 1), make(trace, 2));
+    }
+    when 8 => {
+      let items: [Parcel; 3] = [make(trace, 1), make(trace, 2), make(trace, 3)];
+    }
+    default => {}
+  }
+}
+
+fn variantCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 9 => {
+      let empty = Shipment::Empty;
+      mark(trace, 9);
+    }
+    when 10 => {
+      let single = Shipment::Single(make(trace, 1));
+      mark(trace, 9);
+    }
+    when 11 => {
+      let both = Shipment::Double(make(trace, 1), make(trace, 2));
+      mark(trace, 9);
+    }
+    when 12 => unpack(trace, Shipment::Single(make(trace, 1)));
+    when 13 => unpack(trace, Shipment::Double(make(trace, 1), make(trace, 2)));
+    when 14 => unpack(trace, Shipment::Empty);
+    default => {}
+  }
+}
+
+fn exitOrder(first: Parcel, second: Parcel) {
+  let third = make(first.trace, 3);
+  let fourth = make(second.trace, 4);
+  mark(first.trace, 9);
+}
+
+fn aggregateOverwrites(trace: Trace, choice: i32) {
+  match (choice) {
+    when 16 => {
+      mut shipment = Shipment::Double(make(trace, 1), make(trace, 2));
+      shipment = Shipment::Single(make(trace, 3));
+      mark(trace, 9);
+    }
+    when 17 => {
+      mut pair = Pair { first: make(trace, 1), second: make(trace, 2) };
+      pair = Pair { first: pair.first, second: make(trace, 4) };
+      mark(trace, 9);
+    }
+    when 18 => {
+      mut pair = (make(trace, 1), make(trace, 2));
+      pair = (make(trace, 3), make(trace, 4));
+      mark(trace, 9);
+    }
+    when 19 => {
+      mut items: [Parcel; 2] = [make(trace, 1), make(trace, 2)];
+      items = [make(trace, 3), make(trace, 4)];
+      mark(trace, 9);
+    }
+    default => {}
+  }
+}
+
+fn projectionCases(trace: Trace, choice: i32) {
+  match (choice) {
+    when 20 => {
+      let pair = (make(trace, 1), make(trace, 2));
+      take(pair.0);
+      mark(trace, 9);
+    }
+    when 21 => {
+      let items: [Parcel; 3] = [make(trace, 1), make(trace, 2), make(trace, 3)];
+      take(items[1]);
+      mark(trace, 9);
+    }
+    when 22 => {
+      mut items: [Parcel; 3] = [make(trace, 1), make(trace, 2), make(trace, 3)];
+      take(items[1]);
+      items[1] = make(trace, 4);
+      mark(trace, 9);
+    }
+    when 23 => {
+      let weight = Cargo::Weight(4);
+      mark(trace, 9);
+    }
+    when 24 => {
+      let packed = Cargo::Packed(Pair { first: make(trace, 1), second: make(trace, 2) });
+      mark(trace, 9);
+    }
+    when 25 => {
+      let tagged = Cargo::Tagged(true, make(trace, 3));
+      mark(trace, 9);
+    }
+    default => {}
+  }
+}
+
+fn entry(digits: *mut i32, count: *mut i32, choice: i32) -> i32 {
+  let trace = Trace { digits: digits, count: count };
+  if (choice <= 8) { compositeCases(trace, choice); return choice; }
+  if (choice <= 14) { variantCases(trace, choice); return choice; }
+  if (choice == 15) { exitOrder(make(trace, 1), make(trace, 2)); return choice; }
+  if (choice <= 19) { aggregateOverwrites(trace, choice); return choice; }
+  if (choice <= 25) { projectionCases(trace, choice); return choice; }
+  return 0;
+}

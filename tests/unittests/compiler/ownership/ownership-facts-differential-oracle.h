@@ -2237,6 +2237,16 @@ private:
                 expectedRequirement, component.dropAction, component.declarationOrdinal});
           }
           ZC_IF_SOME(ordinal, factOrdinal) {
+            if (component.dropAction != zc::none || component.place.projections().size() != 0) {
+              zc::Vector<facts::DropPlanComponent> steps;
+              steps.add(facts::DropPlanComponent{ordinal, component.dropAction});
+              dropPlans.add(facts::DropPlan{{plan.initialization,
+                                             {function.owner, component.place.clone()},
+                                             component.valueType},
+                                            facts::DropPlanMode::Open,
+                                            zc::mv(steps)});
+              continue;
+            }
             if (rootSubject == zc::none && samePlace(component.place, plan.root)) {
               rootSubject = resourceFacts[ordinal].subject.clone();
             }

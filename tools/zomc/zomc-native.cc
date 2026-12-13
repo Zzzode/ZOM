@@ -56,33 +56,45 @@ zc::MainBuilder::Validity CompilerMain::emitBinary() {
 #if ZOM_ENABLE_LLVM_BACKEND
 namespace {
 
-zc::Vector<lir::ClosureDropAction> nativeClosureDrops(
+zc::Maybe<zc::Vector<lir::NativeDropAction>> nativeDropActions(
     zc::ArrayPtr<const ownership::VerifiedExecutableMir> modules) {
   using ownership::DropDischargeKind;
+  using ownership::LogicalDropBuiltinAction;
   using ownership::LogicalDropDeclaredAction;
   using ownership::MirPointKind;
-  zc::Vector<lir::ClosureDropAction> drops;
+  zc::Vector<lir::NativeDropAction> drops;
   for (const auto& module : modules) {
     for (const auto& drop : module.discharges()) {
-      if (!drop.nativeClosureDrop || drop.kind != DropDischargeKind::LogicalDrop) continue;
+      if (!drop.nativeDrop) continue;
+      const bool overwrite = drop.kind == DropDischargeKind::OverwriteDrop;
+      if (!overwrite && drop.kind != DropDischargeKind::LogicalDrop) return zc::none;
+      const auto kind = overwrite ? lir::NativeDropKind::Overwrite : lir::NativeDropKind::Logical;
       const auto& point = drop.event.location.point;
       auto block = mir::MirBlockId{};
       zc::Maybe<uint32_t> statement;
       if (point.kind() == MirPointKind::BeforeStatement) {
         block = point.beforeStatementValue().block;
         statement = point.beforeStatementValue().ordinal;
-      } else if (point.kind() == MirPointKind::Exit) {
+      } else if (overwrite && point.kind() == MirPointKind::BeforeTerminator) {
+        block = point.beforeTerminatorValue().block;
+      } else if (!overwrite && point.kind() == MirPointKind::Exit) {
         block = point.exitValue().block;
       } else {
-        ZC_UNREACHABLE;
+        return zc::none;
       }
       for (const auto& component : drop.components) {
         ZC_IF_SOME(action, component.action) {
-          if (!action.is<LogicalDropDeclaredAction>()) continue;
-          drops.add(lir::ClosureDropAction{drop.event.location.owner, block, statement,
-                                           component.place.place,
-                                           action.get<LogicalDropDeclaredAction>().deinitializer,
-                                           drop.mode == ownership::facts::DropPlanMode::Open});
+          lir::NativeDropTarget target;
+          if (action.is<LogicalDropDeclaredAction>()) {
+            target = lir::NativeDeclaredDrop{action.get<LogicalDropDeclaredAction>().deinitializer};
+          } else if (action.is<LogicalDropBuiltinAction>()) {
+            target = lir::NativeBuiltinDrop{action.get<LogicalDropBuiltinAction>().ownerType};
+          } else {
+            return zc::none;
+          }
+          drops.add(lir::NativeDropAction{kind, drop.event.location.owner, block, statement,
+                                          component.place.place, zc::mv(target),
+                                          drop.mode == ownership::facts::DropPlanMode::Open});
         }
       }
     }
@@ -114,13 +126,16 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto identities = session->materializeCheckerIdentityAuthority();
   zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
   ZC_IF_SOME(authority, identities) { identityView = authority; }
-  const auto closureDrops = nativeClosureDrops(session->getVerifiedExecutableMirModules());
+  const auto drops = nativeDropActions(session->getVerifiedExecutableMirModules());
+  if (drops == zc::none) {
+    return NativeObjectResult(zc::str("A verified drop has no executable native action."));
+  }
   auto lowered = lir::MirToLirLowering::lowerModule(
       mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
       ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
       lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
                             session->getFrozenCoherenceView(), session->getImportedSignatureViews(),
-                            closureDrops.asPtr()});
+                            ZC_ASSERT_NONNULL(drops).asPtr()});
   if (lowered.is<lir::UnsupportedFeature>()) {
     return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
                                       lowered.get<lir::UnsupportedFeature>().reason, "."));

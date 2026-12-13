@@ -307,7 +307,7 @@ bool FunctionBuilder::binding(const hir::HirLocalBinding& binding) {
     prepareRepeatedDestination(target, binding.sourceSpan);
   }
   if (!fallsThrough) return true;
-  const Local local{target.local(), binding.type, false, binding.moveCaptured};
+  const Local local{target.local(), binding.type};
   locals.upsert(binding.local.ordinal(), local);
   if (!lexicalLocals.empty()) lexicalLocals.back().add(local);
   return true;
@@ -342,12 +342,12 @@ bool FunctionBuilder::scopedContents(zc::ArrayPtr<const HirNodeId> statements, C
          !into(value, zc::mv(ZC_ASSERT_NONNULL(destination)), initialization, span(value))))
       return false;
   }
-  if (fallsThrough && !cleanupLocals(lexicalLocals.size() - 1, source)) return false;
+  if (fallsThrough) cleanupLocals(lexicalLocals.size() - 1, source);
   lexicalLocals.removeLast();
   return true;
 }
 
-bool FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
+void FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
   for (size_t scopeDepth = lexicalLocals.size(); scopeDepth > depth; --scopeDepth) {
     const auto& declared = lexicalLocals[scopeDepth - 1];
     for (size_t index = declared.size(); index != 0; --index) {
@@ -356,22 +356,10 @@ bool FunctionBuilder::cleanupLocals(size_t depth, CompactSpan source) {
         ctx.appendStatement(MirStatement::storageDead(local.id, source));
         continue;
       }
-      const auto data = typeData(local.type);
-      const bool reference =
-          data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::ReferenceTypeData>();
-      if (!local.patternBinding && !reference && !local.moveCaptured &&
-          !proofs.prove(copyMarker, local.type).is<checker::marker::MarkerProofPositive>()) {
-        // A linear carrier must reach its lexical StorageDead. Ownership checks
-        // the outstanding generation there, including break and continue edges.
-        const auto linear = proofs.hasLinearComponent(local.type);
-        if (linear == zc::none) return false;
-        if (!ZC_ASSERT_NONNULL(linear)) return unsupported(source);
-      }
       ctx.appendStatement(MirStatement::deinitialize(localPlace(local.id, local.type), source));
       ctx.appendStatement(MirStatement::storageDead(local.id, source));
     }
   }
-  return true;
 }
 
 bool FunctionBuilder::isLexicalLocal(MirLocalId id) const {
@@ -385,7 +373,7 @@ bool FunctionBuilder::isLexicalLocal(MirLocalId id) const {
 
 bool FunctionBuilder::ret(const hir::HirReturnStatement& value) {
   if (!value.value.isValid()) {
-    if (!cleanupLocals(0, value.sourceSpan)) return false;
+    cleanupLocals(0, value.sourceSpan);
     appendUnsafeExits(0);
     ctx.terminateBlock(MirTerminator::returnVoid(value.sourceSpan));
     fallsThrough = false;
@@ -420,7 +408,7 @@ bool FunctionBuilder::ret(const hir::HirReturnStatement& value) {
     result = read(zc::mv(resultSlot));
     if (result == zc::none) return false;
   }
-  if (!cleanupLocals(0, value.sourceSpan)) return false;
+  cleanupLocals(0, value.sourceSpan);
   appendUnsafeExits(0);
   ctx.terminateBlock(
       MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(result)), value.sourceSpan));
@@ -538,7 +526,7 @@ bool FunctionBuilder::loop(const hir::HirLoopStatement& loop) {
 bool FunctionBuilder::loopJump(hir::HirLoopJumpKind kind, size_t depth, CompactSpan source) {
   const bool isBreak = kind == hir::HirLoopJumpKind::Break;
   auto& target = ctx.loopTarget(depth, !isBreak);
-  if (!cleanupLocals(target.lexicalDepth, source)) return false;
+  cleanupLocals(target.lexicalDepth, source);
   appendUnsafeExits(target.unsafeDepth);
   if (isBreak) {
     target.hasBreak = true;
@@ -572,10 +560,8 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     }
     case HirNodeKind::ParameterFieldProjection: {
       const auto& value = ZC_ASSERT_NONNULL(module.parameterFieldProjections(node));
-      if (value.fieldIndex == 0) {
-        auto source = place(node);
-        if (source == zc::none) return false;
-        auto readValue = read(zc::mv(ZC_ASSERT_NONNULL(source)));
+      ZC_IF_SOME(source, place(node)) {
+        auto readValue = read(zc::mv(source));
         if (readValue == zc::none) return false;
         assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(readValue))),
                initialization, span);

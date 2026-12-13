@@ -304,6 +304,145 @@ void expectMissingDefinition(const auto& result) {
 
 }  // namespace
 
+ZC_TEST("Owned parameter cleanup reverses declared fields and positional storage") {
+  OwnershipPipelineFixture fixture(
+      "struct Parcel { value: i32, deinit() {} }\n"
+      "struct Batch { first: Parcel, pair: (Parcel, Parcel), rows: [Parcel; 3] }\n"
+      "fn entry(batch: Batch) {}"_zc);
+  auto result = buildOverlay(fixture);
+  ZC_REQUIRE(result.isVerified());
+  auto candidate = zc::mv(result).takeVerified();
+  ZC_REQUIRE(candidate.functions.size() == 1);
+  auto& plans = candidate.functions[0].logicalDropPlans;
+  ZC_REQUIRE(plans.size() == 1);
+  auto& plan = plans[0];
+  ZC_EXPECT(plan.initialization.location.point.kind() == MirPointKind::Entry);
+  ZC_REQUIRE(plan.components.size() == 6);
+  const auto input = fixture.overlayInput();
+  const auto batch = input.body.semanticTypes.get(plan.root.resultType());
+  ZC_REQUIRE(batch.is<type::SemanticTypeLookup>());
+  const auto& data = batch.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(data.is<type::semantic::NominalTypeData>());
+  const auto owner = data.get<type::semantic::NominalTypeData>().definition;
+  zc::Vector<identity::DefId> fields;
+  for (const auto& signature : input.body.signatureFacts.signatures()) {
+    if (signature.definition != owner) continue;
+    const auto& nominal = signature.payload.variant().get<checker::signature::NominalSignature>();
+    fields.addAll(nominal.declaredFields.asPtr());
+  }
+  ZC_REQUIRE(fields.size() == 3);
+  for (uint32_t index = 0; index < plan.components.size(); ++index) {
+    const auto& component = plan.components[index];
+    ZC_EXPECT(component.declarationOrdinal == 5 - index);
+    ZC_REQUIRE(component.dropAction != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(component.dropAction).is<LogicalDropDeclaredAction>());
+    const auto path = component.place.projections();
+    ZC_REQUIRE(path.size() == (index < 5 ? 2 : 1));
+    ZC_REQUIRE(path[0].kind() == mir::MirProjectionKind::Field);
+    ZC_EXPECT(path[0].fieldValue().field == fields[index < 3 ? 2 : index < 5 ? 1 : 0]);
+    if (index == 5) continue;
+    ZC_REQUIRE(path[1].kind() == mir::MirProjectionKind::PositionalField);
+    const auto& field = path[1].positionalFieldValue();
+    ZC_EXPECT(!field.variant.isValid());
+    ZC_EXPECT(field.index == (index < 3 ? 2 - index : 4 - index));
+  }
+  const auto& facts = ownershipInputs(fixture.compilerSession()).resources();
+  ZC_REQUIRE(facts.functions().size() == 1);
+  ZC_EXPECT(facts.functions()[0].facts.size() == 6);
+  // The index is outside the array even though every type handle is valid.
+  auto& first = plan.components[0];
+  const auto path = first.place.projections();
+  zc::Vector<mir::MirProjection> invalid;
+  invalid.add(path[0].clone());
+  invalid.add(mir::MirProjection::positionalField(3, path[1].inputType(), first.valueType));
+  first.place =
+      mir::MirPlace(plan.root.local(), plan.root.rootType(), zc::mv(invalid), first.valueType);
+  expectPublishedRejection(verifyOverlay(zc::mv(candidate), fixture),
+                           ir::IrFailureKind::InvalidFact);
+}
+
+ZC_TEST("Enum cleanup binds substituted payloads to exact variant fields after the tag") {
+  OwnershipPipelineFixture fixture(
+      "struct Parcel { value: i32, deinit() {} }\n"
+      "enum Choice<T> { Both(T, T), Single(T), Empty }\n"
+      "fn entry(choice: Choice<Parcel>) {}"_zc);
+  auto result = buildOverlay(fixture);
+  ZC_REQUIRE(result.isVerified());
+  auto candidate = zc::mv(result).takeVerified();
+  ZC_REQUIRE(candidate.functions.size() == 1);
+  auto& plans = candidate.functions[0].logicalDropPlans;
+  ZC_REQUIRE(plans.size() == 1);
+  auto& plan = plans[0];
+  ZC_REQUIRE(plan.components.size() == 3);
+  size_t second = plan.components.size();
+  for (size_t index = 0; index < plan.components.size(); ++index) {
+    const auto& component = plan.components[index];
+    ZC_REQUIRE(component.dropAction != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(component.dropAction).is<LogicalDropDeclaredAction>());
+    ZC_EXPECT(component.valueType == plan.components[0].valueType);
+    const auto path = component.place.projections();
+    ZC_REQUIRE(path.size() == 1);
+    ZC_REQUIRE(path[0].kind() == mir::MirProjectionKind::PositionalField);
+    const auto& field = path[0].positionalFieldValue();
+    ZC_EXPECT(field.variant.isValid());
+    ZC_EXPECT(field.index == 1 || field.index == 2);
+    if (field.index == 2) second = index;
+  }
+  ZC_REQUIRE(second < 2);
+  const auto payload = [&](size_t index) {
+    return plan.components[index].place.projections()[0].positionalFieldValue();
+  };
+  const auto both = payload(second);
+  const auto single = payload(second == 0 ? 2 : 0);
+  ZC_EXPECT(payload(second + 1).variant == both.variant);
+  ZC_EXPECT(payload(second + 1).index == 1);
+  ZC_EXPECT(single.variant != both.variant);
+  ZC_EXPECT(single.index == 1);
+  // Substituting a different valid variant must not authorize a second field.
+  zc::Vector<mir::MirProjection> invalid;
+  invalid.add(
+      mir::MirProjection::positionalField(2, both.inputType, both.resultType, single.variant));
+  plan.components[second].place =
+      mir::MirPlace(plan.root.local(), plan.root.rootType(), zc::mv(invalid), both.resultType);
+  expectPublishedRejection(verifyOverlay(zc::mv(candidate), fixture),
+                           ir::IrFailureKind::InvalidFact);
+}
+
+ZC_TEST("Copy tuples and arrays keep only root marker queries and no cleanup components") {
+  OwnershipPipelineFixture fixture(
+      "fn entry(pair: (i32, bool), rows: [i32; 2]) { let p = pair; let r = rows; }"_zc);
+  const auto& checked = fixture.compilerSession().getOwnershipCheckedMirModules()[0];
+  const auto& function = checked.eventOverlay().functions()[0];
+  ZC_REQUIRE(function.logicalDropPlans.size() == 2);
+  for (const auto& plan : function.logicalDropPlans) {
+    ZC_EXPECT(plan.components.empty());
+    size_t queries = 0;
+    for (const auto& use : function.markerUses) {
+      if (use.key.event != plan.initialization) continue;
+      ZC_EXPECT(use.key.subject == plan.root.resultType());
+      ++queries;
+    }
+    ZC_EXPECT(queries == 2);
+  }
+  ZC_EXPECT(checked.facts().resources().functions()[0].facts.empty());
+}
+
+ZC_TEST("An owned class with a declared deinitializer has one entry action") {
+  OwnershipPipelineFixture fixture(
+      "class Parcel { value: i32, deinit() {} }\n"
+      "fn entry(parcel: Parcel) {}"_zc);
+  const auto& checked = fixture.compilerSession().getOwnershipCheckedMirModules()[0];
+  const auto& function = checked.eventOverlay().functions()[0];
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  const auto& plan = function.logicalDropPlans[0];
+  ZC_EXPECT(plan.initialization.location.point.kind() == MirPointKind::Entry);
+  ZC_REQUIRE(plan.components.size() == 1);
+  const auto& component = plan.components[0];
+  ZC_EXPECT(component.place.projections().size() == 0);
+  ZC_REQUIRE(component.dropAction != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(component.dropAction).is<LogicalDropDeclaredAction>());
+}
+
 ZC_TEST("Ownership lineage mutation rejects a tampered presentation source span") {
   OwnershipPipelineFixture fixture(
       "fn helper() -> i32 { return 0; }\n"

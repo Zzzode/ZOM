@@ -16,27 +16,39 @@ namespace {
 
 ValueType integer(IntegerBitWidth width) { return ZC_REQUIRE_NONNULL(ValueType::integer(width)); }
 
-zc::Vector<ClosureDropAction> closureDropActions(const driver::CompilerSession& session) {
+zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& session) {
   using ownership::DropDischargeKind;
+  using ownership::LogicalDropBuiltinAction;
   using ownership::LogicalDropDeclaredAction;
   using ownership::MirPointKind;
-  zc::Vector<ClosureDropAction> actions;
+  zc::Vector<NativeDropAction> actions;
   for (const auto& module : session.getVerifiedExecutableMirModules()) {
     for (const auto& drop : module.discharges()) {
-      if (!drop.nativeClosureDrop || drop.kind != DropDischargeKind::LogicalDrop) continue;
+      if (!drop.nativeDrop) continue;
+      const bool overwrite = drop.kind == DropDischargeKind::OverwriteDrop;
+      ZC_REQUIRE(overwrite || drop.kind == DropDischargeKind::LogicalDrop);
+      const auto kind = overwrite ? NativeDropKind::Overwrite : NativeDropKind::Logical;
       const auto& point = drop.event.location.point;
       const bool statement = point.kind() == MirPointKind::BeforeStatement;
-      ZC_REQUIRE(statement || point.kind() == MirPointKind::Exit);
-      const auto block = statement ? point.beforeStatementValue().block : point.exitValue().block;
+      ZC_REQUIRE(statement ||
+                 point.kind() == (overwrite ? MirPointKind::BeforeTerminator : MirPointKind::Exit));
+      const auto block =
+          statement ? point.beforeStatementValue().block
+                    : (overwrite ? point.beforeTerminatorValue().block : point.exitValue().block);
       zc::Maybe<uint32_t> beforeStatement;
       if (statement) beforeStatement = point.beforeStatementValue().ordinal;
       for (const auto& component : drop.components) {
         ZC_IF_SOME(action, component.action) {
-          if (!action.is<LogicalDropDeclaredAction>()) continue;
-          actions.add(ClosureDropAction{drop.event.location.owner, block, beforeStatement,
-                                        component.place.place,
-                                        action.get<LogicalDropDeclaredAction>().deinitializer,
-                                        drop.mode == ownership::facts::DropPlanMode::Open});
+          NativeDropTarget target;
+          if (action.is<LogicalDropDeclaredAction>()) {
+            target = NativeDeclaredDrop{action.get<LogicalDropDeclaredAction>().deinitializer};
+          } else {
+            ZC_REQUIRE(action.is<LogicalDropBuiltinAction>());
+            target = NativeBuiltinDrop{action.get<LogicalDropBuiltinAction>().ownerType};
+          }
+          actions.add(NativeDropAction{kind, drop.event.location.owner, block, beforeStatement,
+                                       component.place.place, zc::mv(target),
+                                       drop.mode == ownership::facts::DropPlanMode::Open});
         }
       }
     }
@@ -44,7 +56,9 @@ zc::Vector<ClosureDropAction> closureDropActions(const driver::CompilerSession& 
   return actions;
 }
 
-LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true) {
+LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
+                              zc::ArrayPtr<const NativeDropAction> drops,
+                              bool includeIdentity = true) {
   const auto& session = fixture.sessionRef();
   const auto types = session.getSemanticTypeStore();
   ZC_REQUIRE(types != zc::none);
@@ -62,13 +76,17 @@ LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeI
       "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
       target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
   ZC_REQUIRE(target != zc::none);
-  const auto drops = closureDropActions(session);
   return MirToLirLowering::lowerModule(
       fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target),
       instances.asPtr(),
       LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
                        session.getFrozenCoherenceView(), session.getImportedSignatureViews(),
-                       drops.asPtr()});
+                       drops});
+}
+
+LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true) {
+  const auto drops = nativeDropActions(fixture.sessionRef());
+  return lowerWithDrops(fixture, drops.asPtr(), includeIdentity);
 }
 
 Module requireModule(LoweringResult&& result) {
@@ -159,8 +177,10 @@ fn discard(value: i32) {
   const auto& make = sourceFunction(fixture, module, "make"_zc);
   const auto destructor = definitionOfKind(fixture, identity::DefinitionKind::Destructor);
   size_t ownershipDrops = 0;
-  for (const auto& action : closureDropActions(fixture.sessionRef())) {
-    if (action.owner != discard.owner() || action.deinitializer != destructor) continue;
+  for (const auto& action : nativeDropActions(fixture.sessionRef())) {
+    if (action.owner != discard.owner()) continue;
+    ZC_REQUIRE(action.target.is<NativeDeclaredDrop>());
+    ZC_EXPECT(action.target.get<NativeDeclaredDrop>().deinitializer == destructor);
     ZC_EXPECT(action.beforeStatement != zc::none);
     ZC_EXPECT(!action.conditional);
     ++ownershipDrops;
@@ -304,10 +324,12 @@ fn deliver(early: bool) -> i32 {
       functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
   const auto& caller = sourceFunction(fixture, module, "deliver"_zc);
   size_t lexicalDrops = 0;
-  for (const auto& action : closureDropActions(fixture.sessionRef())) {
+  for (const auto& action : nativeDropActions(fixture.sessionRef())) {
     if (action.owner == caller.owner() && action.beforeStatement != zc::none) {
       ZC_EXPECT(!action.conditional);
-      ZC_EXPECT(action.deinitializer == module.functions()[destructorIndex].owner());
+      ZC_REQUIRE(action.target.is<NativeDeclaredDrop>());
+      ZC_EXPECT(action.target.get<NativeDeclaredDrop>().deinitializer ==
+                module.functions()[destructorIndex].owner());
       ++lexicalDrops;
     }
   }
@@ -323,6 +345,324 @@ fn deliver(early: bool) -> i32 {
               TerminatorKind::ReturnLocal);
   }
   ZC_EXPECT(calls == 1);
+}
+
+ZC_TEST("An open overwrite stages its RHS before testing the old value and commits after drop") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn take(parcel: Parcel) -> i32 { return parcel.value; }
+fn replace(input: Parcel, deliver: bool) {
+  mut item = input;
+  if (deliver) { take(item); }
+  item = Parcel { value: 2 };
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& replace = sourceFunction(fixture, module, "replace"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t overwrites = 0;
+  size_t exits = 0;
+  for (const auto& drop : nativeDropActions(fixture.sessionRef())) {
+    if (drop.owner != replace.owner()) continue;
+    if (drop.kind == NativeDropKind::Logical) {
+      ZC_EXPECT(!drop.conditional);
+      ++exits;
+      continue;
+    }
+    ++overwrites;
+    ZC_REQUIRE(drop.beforeStatement != zc::none);
+    ZC_REQUIRE(drop.conditional);
+    const auto destination = drop.place.local().ordinal();
+    const auto& test = replace.blocks()[drop.block.ordinal() - 1];
+    const auto& branch = test.terminator();
+    ZC_REQUIRE(branch.kind() == TerminatorKind::CondBranch);
+    const auto& destroy = replace.blocks()[branch.condTrueTarget().ordinal() - 1];
+    ZC_REQUIRE(destroy.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(destroy.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(destroy.terminator().callNormalTarget() == branch.condFalseTarget());
+    ZC_EXPECT(writesFlag(destroy, branch.conditionOrdinal(), 0));
+    const auto& commit = replace.blocks()[branch.condFalseTarget().ordinal() - 1];
+    ZC_EXPECT(writesFlag(commit, branch.conditionOrdinal(), 1));
+    uint32_t staged = 0;
+    for (const auto& statement : commit.statements()) {
+      if (statement.kind() != StatementKind::Assign ||
+          statement.destinationOrdinal() != destination)
+        continue;
+      ZC_REQUIRE(!statement.value().isConstant());
+      staged = statement.sourceOrdinal();
+    }
+    ZC_REQUIRE(staged != 0 && staged != destination);
+    bool prepared = false;
+    for (const auto& statement : test.statements()) {
+      ZC_EXPECT(statement.destinationOrdinal() != destination);
+      if (statement.destinationOrdinal() == staged) prepared = true;
+    }
+    ZC_EXPECT(prepared);
+  }
+  ZC_EXPECT(overwrites == 1);
+  ZC_EXPECT(exits == 1);
+}
+
+uint64_t dropOffset(const BasicBlock& action, uint32_t root) {
+  const auto& call = action.terminator();
+  ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  uint32_t address = 0;
+  uint64_t offset = 0;
+  for (const auto& statement : action.statements()) {
+    if (statement.kind() == StatementKind::TakeAddress) {
+      ZC_EXPECT(statement.sourceOrdinal() == root);
+      address = statement.destinationOrdinal();
+    }
+    if (statement.kind() == StatementKind::OffsetAddress) {
+      ZC_EXPECT(statement.basePointerOrdinal() == address);
+      ZC_REQUIRE(statement.right().isConstant());
+      offset = statement.right().constantValue().bits() * statement.fieldOffsetBytes();
+      address = statement.destinationOrdinal();
+    }
+  }
+  ZC_EXPECT(address != 0 && call.callArguments()[0].localOrdinal() == address);
+  return offset;
+}
+
+ZC_TEST("Owned tuple and fixed array parameters drop in reverse declaration and element order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(pair: (Parcel, Parcel), row: [Parcel; 3]) {}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& release = sourceFunction(fixture, module, "release"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  ZC_REQUIRE(release.parameters().size() == 2);
+  ZC_REQUIRE(release.blocks().size() == 6);
+  const uint32_t roots[] = {2, 2, 2, 1, 1};
+  const uint32_t offsets[] = {8, 4, 0, 4, 0};
+  uint32_t block = 1;
+  for (size_t i = 0; i < 5; ++i) {
+    const auto& action = release.blocks()[block - 1];
+    const auto& call = action.terminator();
+    ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+    ZC_EXPECT(call.calleeIndex() == destructor);
+    ZC_REQUIRE(call.callArguments().size() == 1);
+    ZC_EXPECT(dropOffset(action, roots[i]) == offsets[i]);
+    block = call.callNormalTarget().ordinal();
+  }
+  ZC_EXPECT(release.blocks()[block - 1].terminator().kind() == TerminatorKind::ReturnVoid);
+}
+
+ZC_TEST("Drops of tagged variants sharing a payload slot select only the active arm") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+enum Bundle { Empty, Single(Parcel), Pair(Parcel, Parcel) }
+fn release(item: Bundle) {}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& release = sourceFunction(fixture, module, "release"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t one = 0;
+  size_t two = 0;
+  for (const auto& block : release.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    const auto& action = release.blocks()[arm.target.ordinal() - 1].terminator();
+    ZC_REQUIRE(action.kind() == TerminatorKind::Call);
+    ZC_EXPECT(action.calleeIndex() == destructor);
+    ZC_EXPECT(action.callNormalTarget() == term.switchDefaultTarget());
+    if (arm.bits == 1) ++one;
+    if (arm.bits == 2) ++two;
+  }
+  ZC_EXPECT(one == 1);
+  ZC_EXPECT(two == 2);
+}
+
+ZC_TEST("Builtin cleanup matches projected fields and stops at a maximal deinitializer") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+struct Owner { part: Parcel, mut count: i32, deinit() { this.count = 0; } }
+impl !Copy for Owner;
+struct Store { base: Parcel, values: (Parcel, [Parcel; 2]), last: Owner, ignored: i32 }
+fn release(item: Store) {}
+)zom"_zc);
+  const auto projected = nativeDropActions(fixture.sessionRef());
+  ZC_REQUIRE(projected.size() == 5);
+  const auto& first = projected[0];
+  const auto type = first.place.rootType();
+  const mir::MirPlace root(first.place.local(), type, {}, type);
+  NativeDropAction builtin[] = {{NativeDropKind::Logical, first.owner, first.block,
+                                 first.beforeStatement, root, NativeBuiltinDrop{type}, false}};
+  const auto direct = requireModule(lowerWithDrops(fixture, projected.asPtr()));
+  const auto structural = requireModule(lowerWithDrops(fixture, builtin));
+  const auto expected = sourceFunction(fixture, direct, "release"_zc).blocks();
+  const auto actual = sourceFunction(fixture, structural, "release"_zc).blocks();
+  const uint32_t offsets[] = {16, 12, 8, 4, 0};
+  ZC_REQUIRE(actual.size() == 6 && actual.size() == expected.size());
+  for (size_t index = 0; index < 5; ++index) {
+    ZC_EXPECT(dropOffset(actual[index], root.local().ordinal()) == offsets[index]);
+    ZC_EXPECT(dropOffset(expected[index], root.local().ordinal()) == offsets[index]);
+    ZC_EXPECT(actual[index].terminator().calleeIndex() ==
+              expected[index].terminator().calleeIndex());
+  }
+  ZC_EXPECT(actual[0].terminator().calleeIndex() != actual[1].terminator().calleeIndex());
+  ZC_EXPECT(actual[5].terminator().kind() == TerminatorKind::ReturnVoid);
+
+  builtin[0].target = NativeBuiltinDrop{first.place.resultType()};
+  ZC_EXPECT(lowerWithDrops(fixture, builtin).is<InvalidMir>());
+  builtin[0].target = NativeBuiltinDrop{type};
+  builtin[0].beforeStatement = uint32_t{9999};
+  ZC_EXPECT(lowerWithDrops(fixture, builtin).is<InvalidMir>());
+}
+
+ZC_TEST("Builtin overwrites guard each shared enum payload with its own move flag and tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+enum Bundle { Empty, Single(Parcel), Pair(Parcel, Parcel) }
+fn take(item: Bundle) {}
+fn replace(input: Bundle, next: Bundle, deliver: bool) -> Bundle {
+  mut item = input;
+  if (deliver) { take(item); }
+  item = next;
+  return item;
+}
+)zom"_zc);
+  const auto projected = nativeDropActions(fixture.sessionRef());
+  zc::Vector<NativeDropAction> actions;
+  zc::Maybe<mir::MirPlace> root;
+  size_t replaced = 0;
+  for (const auto& action : projected) {
+    if (action.kind != NativeDropKind::Overwrite) {
+      actions.add(action);
+      continue;
+    }
+    ++replaced;
+    ZC_REQUIRE(action.conditional);
+    if (root != zc::none) continue;
+    const auto type = action.place.rootType();
+    root = mir::MirPlace(action.place.local(), type, {}, type);
+    actions.add(NativeDropAction{action.kind, action.owner, action.block, action.beforeStatement,
+                                 ZC_REQUIRE_NONNULL(root), NativeBuiltinDrop{type}, true});
+  }
+  ZC_REQUIRE(replaced == 3);
+  const auto module = requireModule(lowerWithDrops(fixture, actions.asPtr()));
+  const auto blocks = sourceFunction(fixture, module, "replace"_zc).blocks();
+  const auto local = ZC_REQUIRE_NONNULL(root).local().ordinal();
+  size_t single = 0;
+  size_t pair = 0;
+  for (const auto& block : blocks) {
+    const auto& flag = block.terminator();
+    if (flag.kind() != TerminatorKind::CondBranch) continue;
+    const auto& tag = blocks[flag.condTrueTarget().ordinal() - 1].terminator();
+    if (tag.kind() != TerminatorKind::SwitchInt) continue;
+    ZC_REQUIRE(tag.switchArms().size() == 1);
+    const auto& arm = tag.switchArms()[0];
+    const auto& call = blocks[arm.target.ordinal() - 1];
+    ZC_EXPECT(writesFlag(call, flag.conditionOrdinal(), 0));
+    const auto offset = dropOffset(call, local);
+    ZC_EXPECT(tag.switchDefaultTarget() == flag.condFalseTarget());
+    ZC_EXPECT(call.terminator().callNormalTarget() == flag.condFalseTarget());
+    if (arm.bits == 1) {
+      ++single;
+      ZC_EXPECT(offset == 4);
+    } else {
+      ZC_EXPECT(arm.bits == 2);
+      ZC_EXPECT(offset == (pair == 0 ? 8 : 4));
+      ++pair;
+    }
+  }
+  ZC_EXPECT(single == 1 && pair == 2);
+}
+
+ZC_TEST("A maximal conditional deinitializer needs every moved field to be live again") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+struct Owner { mut part: Parcel, mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Owner;
+fn take(item: Parcel) {}
+fn send(item: Owner) {}
+fn repair(input: Owner, deliver: bool) {
+  mut item = input;
+  take(item.part);
+  item.part = Parcel { value: 2 };
+  if (deliver) { send(item); }
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& repair = sourceFunction(fixture, module, "repair"_zc);
+  const auto& condition = operation(repair, StatementKind::Arithmetic);
+  ZC_REQUIRE(condition.arithmeticOp() == ArithmeticOp::BitAnd);
+  const auto first = condition.left().localOrdinal();
+  const auto second = condition.right().localOrdinal();
+  ZC_REQUIRE(first != second);
+  const auto& take = sourceFunction(fixture, module, "take"_zc);
+  bool repaired = false;
+  bool guarded = false;
+  for (const auto& block : repair.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() == TerminatorKind::CondBranch &&
+        term.conditionOrdinal() == condition.destinationOrdinal()) {
+      const auto& action = repair.blocks()[term.condTrueTarget().ordinal() - 1];
+      ZC_EXPECT(action.terminator().kind() == TerminatorKind::Call);
+      ZC_EXPECT(writesFlag(action, first, 0) && writesFlag(action, second, 0));
+      guarded = true;
+    }
+    if (term.kind() != TerminatorKind::Call ||
+        term.calleeIndex() != functionIndex(module, take.owner()))
+      continue;
+    const auto& next = repair.blocks()[term.callNormalTarget().ordinal() - 1];
+    const bool firstSet = writesFlag(next, first, 1);
+    ZC_REQUIRE(firstSet != writesFlag(next, second, 1));
+    ZC_EXPECT(writesFlag(block, firstSet ? first : second, 0));
+    repaired = true;
+  }
+  ZC_EXPECT(repaired && guarded);
+}
+
+ZC_TEST("Swapping owned fields stages an aggregate even when the RHS moves every old field") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+struct Pair { first: Parcel, second: Parcel }
+fn exchange(input: Pair) -> Pair {
+  mut pair = input;
+  pair = Pair { first: pair.second, second: pair.first };
+  return pair;
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& exchange = sourceFunction(fixture, module, "exchange"_zc);
+  const auto staged = operation(exchange, StatementKind::ZeroInitialize).destinationOrdinal();
+  const auto source = operation(exchange, StatementKind::TakeAddress).sourceOrdinal();
+  ZC_EXPECT(staged != source);
+  size_t loaded = 0;
+  bool replaced = false;
+  for (const auto& block : exchange.blocks()) {
+    for (const auto& op : block.statements()) {
+      if (op.kind() == StatementKind::LoadField) ++loaded;
+      if (op.kind() == StatementKind::Assign && op.destinationOrdinal() == source &&
+          !op.value().isConstant() && op.sourceOrdinal() == staged) {
+        ZC_EXPECT(loaded == 2);
+        replaced = true;
+      }
+    }
+  }
+  ZC_EXPECT(replaced);
 }
 
 ZC_TEST("Tuple fields retain their order and carriers across a function boundary") {

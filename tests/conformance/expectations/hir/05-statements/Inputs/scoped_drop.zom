@@ -1,0 +1,10 @@
+struct Parcel { digit: i32, deinit() {} }
+
+fn cleanup(stop: bool) {
+  while (true) {
+    let first = Parcel { digit: 1 };
+    let second = Parcel { digit: 2 };
+    if (stop) { return; }
+    break;
+  }
+}

@@ -1,0 +1,14 @@
+// RUN: ! %zomc compile --check "%S/Inputs/drop_array_moved_element.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK: Error [ZOM4056]: Use of moved value
+// CHECK-NEXT:   --> conformance/drop_array_moved_element.zom:5:3
+// CHECK-NEXT:   |
+// CHECK-NEXT: 5 |   return items[1];
+// CHECK-NEXT:   |   ^~~~~~~~~~~~~~~~
+// CHECK-NEXT: Note [ZOM4057]: Value moved here
+// CHECK-NEXT:   --> conformance/drop_array_moved_element.zom:4:3
+// CHECK-NEXT:   |
+// CHECK-NEXT: 4 |   take(items[1]);
+// CHECK-NEXT:   |   ^
+// CHECK: 1 error generated.

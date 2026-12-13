@@ -54,8 +54,18 @@ struct Field final {
 
 struct LayoutRecipe final {
   zc::Vector<Field> fields;
+  // Each variant retains its own logical paths, including shared storage.
+  zc::Vector<Field> variantFields;
   bool tagged = false;
   bool errorUnion = false;
+};
+
+// Native metadata borrows verified MIR. Expansion owns the projected paths
+// until every function has finished lowering its drop flags and actions.
+struct ResolvedDrop final {
+  const NativeDropAction& site;
+  mir::MirPlace place;
+  DefId deinitializer;
 };
 
 struct Callable final {
@@ -136,6 +146,7 @@ public:
   const uint32_t pointerBytes;
   AggregateTypeTable layouts;
   zc::Vector<Callable> callables;
+  zc::Vector<ResolvedDrop> drops;
 
 private:
   zc::Vector<ExternalSymbol> externalSymbols;
@@ -149,6 +160,8 @@ private:
   bool discoverTypes(const mir::MirFunction& body);
   bool discoverCallResults();
   bool recordAggregate(const mir::MirNominalAggregateRvalue& aggregate);
+  bool resolveDrops();
+  bool expandBuiltin(const NativeDropAction& drop);
   void markReferenced(DefId id);
   void markReferences();
   zc::Maybe<uint32_t> selectEntry();

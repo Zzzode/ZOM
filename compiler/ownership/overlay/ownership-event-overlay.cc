@@ -16,6 +16,7 @@
 
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/core/marker-authority.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/ownership/overlay/overlay-internal.h"
 #include "zc/core/hash.h"
@@ -245,10 +246,9 @@ bool validEdge(const mir::MirFunction& function, const MirEdgePoint& edge) {
 
 namespace overlay_detail {
 
-bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
+static bool isPlacePrefix(const mir::MirPlace& left, const mir::MirPlace& right) {
   if (left.local() != right.local() || left.rootType() != right.rootType() ||
-      left.resultType() != right.resultType() ||
-      left.projections().size() != right.projections().size()) {
+      left.projections().size() > right.projections().size()) {
     return false;
   }
   for (size_t index = 0; index < left.projections().size(); ++index) {
@@ -282,6 +282,11 @@ bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
     }
   }
   return true;
+}
+
+bool sameMirPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
+  return left.projections().size() == right.projections().size() &&
+         left.resultType() == right.resultType() && isPlacePrefix(left, right);
 }
 
 /// \brief Returns true when a move assignment reinterprets a value to a different type.
@@ -485,6 +490,54 @@ bool validDropAction(const LogicalDropAction& action, identity::SemanticTypeId c
          ZC_ASSERT_NONNULL(nominal).key() == ZC_ASSERT_NONNULL(owner);
 }
 
+// Drop discovery can introduce projections absent from the MIR operands.
+// Check each positional step against its storage type before publishing it.
+bool validDropField(const mir::MirPositionalFieldProjection& field,
+                    const checker::body::BodyCheckingInput& input) {
+  const auto lookup = input.semanticTypes.get(field.inputType);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  if (data.is<type::semantic::TupleTypeData>()) {
+    const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
+    return !field.variant.isValid() && field.index < elements.size() &&
+           elements[field.index] == field.resultType;
+  }
+  if (data.is<type::semantic::FixedArrayTypeData>()) {
+    const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+    return !field.variant.isValid() && field.index < array.length &&
+           array.element == field.resultType;
+  }
+  if (!data.is<type::semantic::NominalTypeData>() || !field.variant.isValid() || field.index == 0)
+    return false;
+  using checker::signature::EnumVariantSignature;
+  using checker::signature::NominalSignature;
+  const auto signature =
+      [&](identity::DefId id) -> zc::Maybe<const checker::signature::SemanticSignature&> {
+    for (const auto& entry : input.signatureFacts.signatures()) {
+      if (entry.definition == id) return entry;
+    }
+    ZC_IF_SOME(entry, input.importedSignatures.lookupDefinition(id)) { return entry; }
+    return input.importedSignatures.supportDefinition(id);
+  };
+  const auto& nominal = data.get<type::semantic::NominalTypeData>();
+  const auto owner = signature(nominal.definition);
+  const auto selected = signature(field.variant);
+  if (owner == zc::none || selected == zc::none ||
+      ZC_ASSERT_NONNULL(owner).definitionKind != identity::DefinitionKind::Enum ||
+      !ZC_ASSERT_NONNULL(owner).payload.variant().is<NominalSignature>() ||
+      !ZC_ASSERT_NONNULL(selected).payload.variant().is<EnumVariantSignature>())
+    return false;
+  const auto& declaration = ZC_ASSERT_NONNULL(owner).payload.variant().get<NominalSignature>();
+  const auto& payload =
+      ZC_ASSERT_NONNULL(selected).payload.variant().get<EnumVariantSignature>().payload;
+  if (!declaration.variants.contains(field.variant) || field.index > payload.size()) return false;
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  return checker::signature::nominalTypeSubstitutions(input.identities, nominal.definition,
+                                                      declaration, nominal, substitutions) &&
+         type::semantic::findSubstitutedType(input.semanticTypes, payload[field.index - 1],
+                                             substitutions.asPtr()) == field.resultType;
+}
+
 bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirFunction& body,
                             const EventOverlayInput& input) {
   if (overlay.slots.size() != overlay.sourceMap.size()) return false;
@@ -609,7 +662,7 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
       const auto copyUse = markers.find(markerKey(component.copyDecision));
       const auto linearUse = markers.find(markerKey(component.linearDecision));
       if (component.declarationOrdinal != plan.components.size() - 1 - index ||
-          component.place.local() != plan.root.local() ||
+          !overlay_detail::isPlacePrefix(plan.root, component.place) ||
           component.place.resultType() != component.valueType ||
           !isOwnershipPlaceInFunction(component.place, body, types) ||
           component.copyDecision.event != plan.initialization ||
@@ -621,7 +674,14 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
           linearUse == zc::none) {
         return false;
       }
+      for (const auto& step : component.place.projections()) {
+        if (step.kind() == mir::MirProjectionKind::PositionalField &&
+            !validDropField(step.positionalFieldValue(), input.body))
+          return false;
+      }
       ZC_IF_SOME(action, component.dropAction) {
+        if (overlay.markerUses[ZC_ASSERT_NONNULL(copyUse)].decision.is<MarkerDecisionPositive>())
+          return false;
         if (!validDropAction(action, component.valueType, input)) return false;
       }
       if (component.dropAction == zc::none &&

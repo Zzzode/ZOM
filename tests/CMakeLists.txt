@@ -191,8 +191,9 @@ if(ZOM_ENABLE_LLVM_BACKEND)
                        PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 300)
   add_test(
     NAME phase-b-closeout-native-drop
-    COMMAND ${Python3_EXECUTABLE} "${ZOM_PHASE_B_CLOSEOUT_DIR}/check-discarded-drop.py"
-            "$<TARGET_FILE:zomc>" "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}" "${CMAKE_C_COMPILER}")
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-drop.py"
+            "$<TARGET_FILE:zomc>" "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}" "${CMAKE_C_COMPILER}"
+            --package phase_b_closeout --bin discarded_drop --functions 3)
   set_tests_properties(phase-b-closeout-native-drop
                        PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 120)
   if(ZOM_ENABLE_COVERAGE)
@@ -200,6 +201,33 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     add_coverage_to_test(phase-b-closeout-native-drop)
   endif()
 endif()
+
+set(ZOM_CFG_DROP_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/integration/cfg-drop/Zom.toml")
+foreach(case_entry IN ITEMS locals:16 composites:12 owners:12)
+  string(REPLACE ":" ";" case_fields "${case_entry}")
+  list(GET case_fields 0 case_name)
+  list(GET case_fields 1 function_count)
+  add_test(
+    NAME cfg-drop-${case_name}-mir
+    COMMAND "$<TARGET_FILE:zomc>" compile --dump-mir --manifest-path "${ZOM_CFG_DROP_MANIFEST}"
+            --package cfg_drop --bin "${case_name}")
+  set_tests_properties(cfg-drop-${case_name}-mir PROPERTIES LABELS "unittest;cli;mir" TIMEOUT 120)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(cfg-drop-${case_name}-mir)
+  endif()
+  if(ZOM_ENABLE_LLVM_BACKEND)
+    add_test(
+      NAME cfg-drop-${case_name}-native
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-drop.py"
+              "$<TARGET_FILE:zomc>" "${ZOM_CFG_DROP_MANIFEST}" "${CMAKE_C_COMPILER}"
+              --package cfg_drop --bin "${case_name}" --functions "${function_count}" --count-drops)
+    set_tests_properties(cfg-drop-${case_name}-native
+                         PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 120)
+    if(ZOM_ENABLE_COVERAGE)
+      add_coverage_to_test(cfg-drop-${case_name}-native)
+    endif()
+  endif()
+endforeach()
 
 set(ZOM_COMPOSITE_RVALUES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/integration/composite-rvalues")
 set(ZOM_COMPOSITE_RVALUES_MANIFEST "${ZOM_COMPOSITE_RVALUES_DIR}/Zom.toml")

@@ -528,6 +528,58 @@ ZC_TEST("ArrayIndex.ChecksBranchWriteAndFollowingReadAsPlaces") {
   ZC_EXPECT(reads == 1);
 }
 
+ZC_TEST("ArrayIndex.DistinguishesOwnedSlotsFromRuntimeCopies") {
+  PrimitiveBinaryFixture fixture(R"zom(
+struct Parcel { value: i32, deinit() {} }
+fn replace(items: [Parcel; 2], value: Parcel) -> Parcel {
+  mut row = items;
+  let old = row[1];
+  row[1] = value;
+  return old;
+}
+fn select(values: [i32; 2], index: i32) -> i32 { return values[index]; }
+)zom"_zc,
+                                 true);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  ZC_REQUIRE(facts.indexes().size() == 3);
+  ZC_REQUIRE(facts.markerObligations().size() == 1);
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  for (const auto& entry : facts.indexes().entries()) {
+    const auto& index = entry.value;
+    const auto& place = ZC_REQUIRE_NONNULL(facts.places().entryFor(index.node)).value;
+    const auto proof = facts.markerObligations().entryFor(index.node);
+    if (index.elementType == i32) {
+      ZC_EXPECT(!place.movable);
+      ZC_EXPECT(ZC_REQUIRE_NONNULL(proof).value.polarity == checked::Polarity::Positive);
+    } else {
+      ZC_EXPECT(place.movable);
+      ZC_EXPECT(proof == zc::none);
+      ZC_EXPECT(place.mutablePlace == (index.accessMode == checked::IndexAccessMode::MutablePlace));
+    }
+  }
+}
+
+ZC_TEST("ArrayIndex.RejectsUntrackedMovesBorrowsAndOverwrites") {
+  for (const auto source : {"struct P { value: i32, deinit() {} } "
+                            "fn f(a: [P; 1], i: i32) -> P { return a[i]; }"_zc,
+                            "struct P { value: i32, deinit() {} } "
+                            "fn f(a: [P; 1]) -> P { return a[1]; }"_zc,
+                            "struct P { value: i32, deinit() {} } "
+                            "fn f(a: [P; 1], i: i32) { let x = a; let v = &x[i]; }"_zc,
+                            "struct P { value: i32, deinit() {} } "
+                            "fn f(a: [P; 1], i: i32, v: P) { mut x = a; x[i] = v; }"_zc,
+                            "struct P { value: i32, deinit() {} } "
+                            "fn f(a: [P; 1], v: P) { mut x = a; x[1] = v; }"_zc}) {
+    PrimitiveBinaryFixture fixture(source, true);
+    auto result = fixture.runBodyChecker();
+    ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>(), source);
+    const auto& failures = result.get<checked::CheckedFactsSourceRejected>().failures;
+    ZC_REQUIRE(failures.size() == 1, source);
+    ZC_EXPECT(failures[0].diagnostic == checked::CheckerErrorId::FunctionBodySemanticsUnavailable(),
+              source);
+  }
+}
+
 ZC_TEST("ArrayLiteral.ReportsAnElementTypeErrorBeforeCheckingLoweringSupport") {
   PrimitiveBinaryFixture fixture(
       "fn f(value: bool) -> i32 { let values: [i32; 2] = [1, value]; return 0; }\n"_zc);

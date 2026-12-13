@@ -103,7 +103,7 @@ bool FunctionBuilder::bindPattern(const PatternBinding& binding) {
   if (operand == zc::none) return false;
   const auto type = binding.source.resultType();
   auto destination = storage(MirLocalKind::UserLocal, type, binding.span);
-  const Local local{destination.local(), type, true};
+  const Local local{destination.local(), type};
   assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(operand))),
          MirInitializationKind::Initialize, binding.span);
   locals.upsert(binding.local.ordinal(), local);
@@ -155,7 +155,7 @@ bool FunctionBuilder::matchArm(const hir::HirMatchArm& arm, const MirPlace& scru
     if (guardCanFail) {
       if (cleanFailure) {
         ctx.selectBlock(failure);
-        if (!cleanupLocals(lexicalLocals.size() - 1, source)) return false;
+        cleanupLocals(lexicalLocals.size() - 1, source);
         ctx.terminateBlock(MirTerminator::gotoTarget(miss, source));
       }
       ctx.selectBlock(success);
@@ -173,7 +173,7 @@ bool FunctionBuilder::matchArm(const hir::HirMatchArm& arm, const MirPlace& scru
       return false;
     }
   }
-  if (fallsThrough && !cleanupLocals(lexicalLocals.size() - 1, source)) return false;
+  if (fallsThrough) cleanupLocals(lexicalLocals.size() - 1, source);
   lexicalLocals.removeLast();
   scope = parent;
   return true;

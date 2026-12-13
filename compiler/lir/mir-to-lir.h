@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "compiler/identity/semantic/type-id.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-module.h"
 
@@ -51,13 +52,29 @@ struct InstanceBody final {
   zc::ArrayPtr<const uint8_t> identityFrame;
 };
 
-/// \brief A verified destructor action at a scope exit or function return.
-struct ClosureDropAction final {
+/// \brief Execution order of a native drop relative to its MIR operation.
+enum class NativeDropKind : uint8_t { Logical, Overwrite };
+
+/// \brief The declared destructor of a maximal owned component.
+struct NativeDeclaredDrop final {
+  identity::DefId deinitializer;
+};
+
+/// \brief Structural cleanup of one concrete owned type.
+struct NativeBuiltinDrop final {
+  identity::SemanticTypeId ownerType;
+};
+
+using NativeDropTarget = zc::OneOf<NativeDeclaredDrop, NativeBuiltinDrop>;
+
+/// \brief A verified destructor action at a lifetime boundary or destination write.
+struct NativeDropAction final {
+  NativeDropKind kind;
   identity::DefId owner;
   mir::MirBlockId block;
   zc::Maybe<uint32_t> beforeStatement;
   const mir::MirPlace& place;
-  identity::DefId deinitializer;
+  NativeDropTarget target;
   bool conditional;
 };
 
@@ -67,7 +84,7 @@ struct LoweringMetadata final {
   zc::Maybe<const checker::CheckerIdentityAuthority&> identities;
   zc::Maybe<const checker::coherence::FrozenCoherenceView&> coherence;
   zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> imports = {};
-  zc::ArrayPtr<const ClosureDropAction> closureDrops = {};
+  zc::ArrayPtr<const NativeDropAction> nativeDrops = {};
 };
 
 struct UnsupportedFeature final {

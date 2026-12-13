@@ -357,7 +357,7 @@ ZC_TEST("Ownership drops the unmoved component of a partial closure environment"
   zc::Vector<uint32_t> droppedSlots;
   for (const auto& discharge : fixture.discharges()) {
     if (discharge.event.location.owner != captures[0].definition) continue;
-    ZC_EXPECT(discharge.nativeClosureDrop);
+    ZC_EXPECT(discharge.nativeDrop);
     ZC_REQUIRE(discharge.components.size() == 1);
     const auto& component = discharge.components[0];
     ZC_REQUIRE(component.action != zc::none);
@@ -393,7 +393,7 @@ ZC_TEST("Conditional capture consumption retains an open drop at the join") {
   size_t closureDrops = 0;
   size_t parameterDrops = 0;
   for (const auto& discharge : fixture.discharges()) {
-    if (!discharge.nativeClosureDrop) continue;
+    if (!discharge.nativeDrop) continue;
     if (discharge.event.location.owner == captures[0].definition) {
       ZC_EXPECT(discharge.mode == facts::DropPlanMode::Open);
       ++closureDrops;

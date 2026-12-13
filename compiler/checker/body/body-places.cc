@@ -86,7 +86,24 @@ struct ReadIndexShape final {
   ast::NodeId indexNode;
   identity::SemanticTypeId indexType;
   identity::SemanticTypeId elementType;
+  uint64_t fixedLength;
 };
+
+bool inBoundsPosition(const ReadIndexShape& shape,
+                      zc::ArrayPtr<const checked::LiteralFactMap::Entry> literals) {
+  ZC_IF_SOME(entry, factEntry(literals, shape.indexNode)) {
+    ZC_IF_SOME(integer, entry.value.literal.integerValue()) {
+      if (integer.sign == signature::IntegerSign::Negative ||
+          integer.magnitude.size() > sizeof(uint32_t)) {
+        return false;
+      }
+      uint32_t position = 0;
+      for (const auto byte : integer.magnitude) { position = (position << 8) | byte; }
+      return position < shape.fixedLength;
+    }
+  }
+  return false;
+}
 
 zc::Maybe<ReadIndexShape> readIndexShape(const BodyCheckingInput& input, ast::NodeId node,
                                          zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
@@ -113,8 +130,11 @@ zc::Maybe<ReadIndexShape> readIndexShape(const BodyCheckingInput& input, ast::No
   if (lookup == zc::none) return zc::none;
   const auto& data = ZC_ASSERT_NONNULL(lookup);
   zc::Maybe<identity::SemanticTypeId> element;
+  uint64_t fixedLength = 0;
   if (data.is<type::semantic::FixedArrayTypeData>()) {
-    element = data.get<type::semantic::FixedArrayTypeData>().element;
+    const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+    element = array.element;
+    fixedLength = array.length;
   } else if (!writing && !isBorrowOperand(tree, node)) {
     if (data.is<type::semantic::DynamicArrayTypeData>()) {
       element = data.get<type::semantic::DynamicArrayTypeData>().element;
@@ -123,8 +143,14 @@ zc::Maybe<ReadIndexShape> readIndexShape(const BodyCheckingInput& input, ast::No
     }
   }
   ZC_IF_SOME(value, element) {
-    return ReadIndexShape{
-        zc::mv(ZC_ASSERT_NONNULL(basePlace)), writing, base, collection, index, subscript, value};
+    return ReadIndexShape{zc::mv(ZC_ASSERT_NONNULL(basePlace)),
+                          writing,
+                          base,
+                          collection,
+                          index,
+                          subscript,
+                          value,
+                          fixedLength};
   }
   return zc::none;
 }
@@ -159,8 +185,12 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
   const bool borrowed = isBorrowOperand(syntaxTree, site.node);
   const bool projected = isProjectionBase(syntaxTree, site.node);
   const bool readsElement = !value.writing && !borrowed && !projected;
-  auto evidence = readsElement ? copyEvidence(input, value.elementType) : zc::none;
-  if (readsElement && evidence == zc::none) return rejectUnsupported(site);
+  const bool literal = syntaxTree.node(value.indexNode).kind == SyntaxKind::IntLiteral;
+  const bool movable =
+      literal && value.basePlace.movable && inBoundsPosition(value, literals.asPtr());
+  // An unknown index can alias a moved slot, including through a borrow.
+  auto evidence = copyEvidence(input, value.elementType);
+  if (!movable && evidence == zc::none) return rejectUnsupported(site);
   auto receiverType = value.collectionType;
   auto accessResult = value.elementType;
   if (value.writing) {
@@ -216,7 +246,7 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
   places.add(checked::PlaceFactMap::Entry{
       site.node,
       checked::CheckedPlaceFact{site.node, zc::mv(value.basePlace.root), zc::mv(projections),
-                                value.elementType, writable, false},
+                                value.elementType, writable, movable && evidence == zc::none},
       {}});
   indexes.add(checked::IndexFactMap::Entry{
       site.node,
@@ -225,6 +255,7 @@ CheckOutcome BodyCheckingContext::checkReadIndex(const BodyProductionSite& site,
           value.writing ? checked::IndexAccessMode::MutablePlace : checked::IndexAccessMode::Read,
           accessResult},
       zc::Array<uint8_t>()});
+  if (!readsElement || literal) return {};
   ZC_IF_SOME(copy, evidence) {
     markerObligations.add(checked::MarkerObligationFactMap::Entry{
         site.node,

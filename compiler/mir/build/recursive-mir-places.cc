@@ -127,7 +127,11 @@ zc::Maybe<MirPlace> FunctionBuilder::indexed(const MirPlace& base, HirNodeId ind
                                              SemanticTypeId type) {
   const auto indexType = expressionType(index);
   if (!indexType.isValid()) return zc::none;
-  // Literal slots in a fixed array of linear values share their typed path
+  const auto drop = proofs.hasDropComponent(type);
+  if (drop == zc::none) return zc::none;
+  const bool owned = ZC_ASSERT_NONNULL(drop) ||
+                     !proofs.prove(copyMarker, type).is<checker::marker::MarkerProofPositive>();
+  // Literal slots in a fixed array of owned values share their typed path
   // with array construction and owned iteration.
   ZC_IF_SOME(literal, module.expressions(index)) {
     ZC_IF_SOME(integer, literal.value.integerValue()) {
@@ -138,12 +142,8 @@ zc::Maybe<MirPlace> FunctionBuilder::indexed(const MirPlace& base, HirNodeId ind
         const auto& array = ZC_ASSERT_NONNULL(data).get<type::semantic::FixedArrayTypeData>();
         uint32_t position = 0;
         for (const auto byte : integer.magnitude) position = (position << 8) | byte;
-        if (position < array.length && array.element == type) {
-          const auto linear = proofs.hasLinearComponent(type);
-          if (linear == zc::none) return zc::none;
-          if (ZC_ASSERT_NONNULL(linear))
-            return project(base, MirProjection::positionalField(position, base.resultType(), type));
-        }
+        if (owned && position < array.length && array.element == type)
+          return project(base, MirProjection::positionalField(position, base.resultType(), type));
       }
     }
   }
@@ -216,8 +216,11 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
     ZC_IF_SOME(local, localReference(value.local)) { return field(local, value.field, value.type); }
   }
   ZC_IF_SOME(value, module.parameterFieldProjections(node)) {
-    if (value.fieldIndex != 0) return zc::none;
     ZC_IF_SOME(local, parameter(value.parameter)) {
+      if (value.fieldIndex != 0) {
+        const auto drop = proofs.hasDropComponent(local.type);
+        if (drop == zc::none || !ZC_ASSERT_NONNULL(drop)) return zc::none;
+      }
       return field(localPlace(local.id, local.type), value.field, value.type);
     }
   }
@@ -235,11 +238,11 @@ zc::Maybe<MirPlace> FunctionBuilder::place(HirNodeId node) {
     }
   }
   ZC_IF_SOME(value, module.tupleProjections(node)) {
-    const auto linear = proofs.hasLinearComponent(value.tupleType);
-    if (linear == zc::none) return zc::none;
-    if (ZC_ASSERT_NONNULL(linear) || guardAliases.size() != 0 || closureBody) {
-      auto tuple = ZC_ASSERT_NONNULL(linear) ? placeOrTemporary(value.object, value.tupleType)
-                                             : place(value.object);
+    const auto needsDrop = proofs.hasDropComponent(value.tupleType);
+    if (needsDrop == zc::none) return zc::none;
+    if (ZC_ASSERT_NONNULL(needsDrop) || guardAliases.size() != 0 || closureBody) {
+      auto tuple = ZC_ASSERT_NONNULL(needsDrop) ? placeOrTemporary(value.object, value.tupleType)
+                                                : place(value.object);
       ZC_IF_SOME(base, tuple) {
         return project(base,
                        MirProjection::positionalField(value.index, value.tupleType, value.type));

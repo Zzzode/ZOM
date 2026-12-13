@@ -63,7 +63,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
     ZC_IF_SOME(parameterId, resolvedCallableParameter(bindingsMetadata, object)) {
       if (parameter(parameterId) != zc::none &&
           context.bound.definitions().closureDefinition(function.definition) == zc::none) {
-        return {};
+        const auto element = checked.places().entryFor(source);
+        if (element == zc::none || !ZC_ASSERT_NONNULL(element).value.movable) return {};
       }
     }
     return projectedPlace(source, type);

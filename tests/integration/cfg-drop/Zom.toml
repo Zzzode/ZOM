@@ -1,0 +1,16 @@
+[package]
+name = "cfg_drop"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "locals"
+path = "src/locals.zom"
+
+[[bin]]
+name = "composites"
+path = "src/composites.zom"
+
+[[bin]]
+name = "owners"
+path = "src/owners.zom"

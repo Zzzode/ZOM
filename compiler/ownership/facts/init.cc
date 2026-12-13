@@ -53,11 +53,11 @@ bool canStartStorage(const MovePathFunction& paths, const MovePathKey& root,
 }
 
 bool canEndStorage(const MovePathFunction& paths, const MovePathKey& root,
-                   const zc::Vector<InitializationPathState>& states, bool dropsAtExit) {
+                   const zc::Vector<InitializationPathState>& states) {
   for (size_t index = 0; index < paths.facts.size(); ++index) {
     if (!isPathWithin(root.place, paths.facts[index].key.place)) continue;
-    if (dropsAtExit ? !states[index].state.storageLive
-                    : states[index].state != InitializationState::uninitialized()) {
+    if (states[index].state != InitializationState::uninitialized() &&
+        !(states[index].state.storageLive && states[index].state.mayBeInitialized)) {
       return false;
     }
   }
@@ -293,7 +293,7 @@ bool transferBlock(const mir::MirFunction& function, const MovePathFunction& pat
            appendFacts(ZC_ASSERT_NONNULL(facts), point, function, paths, states.asPtr());
   };
   const auto commit = [&](const auto& call) {
-    return initialize(function, paths, call.destination, states, false) &&
+    return initialize(function, paths, call.destination, states, true) &&
            emit(MirPoint::edge(block.id, 0, call.normalTarget));
   };
   switch (end.kind()) {
