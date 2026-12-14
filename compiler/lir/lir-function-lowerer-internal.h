@@ -34,8 +34,10 @@ public:
   FunctionLowerer(ModuleLowerer& module, const mir::MirFunction& source)
       : module(module), source(source) {}
 
-  zc::OneOf<Function, UnsupportedFeature, InvalidMir> lower(zc::String&& symbol, bool internal,
-                                                            SemanticTypeId resultType);
+  zc::OneOf<Function, UnsupportedFeature, InvalidMir> lower(
+      zc::String&& symbol, bool internal, SemanticTypeId resultType,
+      zc::Maybe<ir::InstanceId> instance = zc::none,
+      zc::ArrayPtr<const uint8_t> identityFrame = {});
 
 private:
   struct DropFlag final {

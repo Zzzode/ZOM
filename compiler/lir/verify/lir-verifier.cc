@@ -15,6 +15,7 @@
 #include "compiler/lir/verify/lir-verifier.h"
 
 #include "compiler/basic/extern-contract.h"
+#include "compiler/ir/instance-identity.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
@@ -135,24 +136,56 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     }
   }
 
+  // A function-, block-, or statement-level finding carries the owning
+  // function's instance identity and canonical frame. Module-level findings
+  // never reach this lambda and keep both fields empty.
+  zc::HashSet<ir::InstanceId> instanceIdentities;
   for (uint32_t functionIndex = 0; functionIndex < functions.size(); ++functionIndex) {
     const Function& function = functions[functionIndex];
+    const auto functionFault =
+        [&](LirVerificationFaultKind kind, uint32_t, uint32_t blockOrdinal = kFunctionLevel,
+            uint32_t statementIndex = kFunctionLevel) noexcept -> LirVerificationFinding {
+      return LirVerificationFinding{
+          kind,           functionIndex,       blockOrdinal,
+          statementIndex, function.instance(), function.instanceIdentityFrame()};
+    };
+    const auto instance = function.instance();
+    if (instance != zc::none) {
+      const auto identity = ZC_ASSERT_NONNULL(instance);
+      if (!identity.isValid()) {
+        return functionFault(LirVerificationFaultKind::InvalidInstanceId, functionIndex);
+      }
+      if (instanceIdentities.contains(identity)) {
+        return functionFault(LirVerificationFaultKind::DuplicateInstanceId, functionIndex);
+      }
+      instanceIdentities.insert(identity);
+      if (!ir::isMonoInstanceSymbol(function.symbolName())) {
+        return functionFault(LirVerificationFaultKind::MonoInstanceSymbolMismatch, functionIndex);
+      }
+      if (identity.definition() != function.owner()) {
+        return functionFault(LirVerificationFaultKind::InstanceOwnerMismatch, functionIndex);
+      }
+    } else if (ir::isMonoInstanceSymbol(function.symbolName())) {
+      return functionFault(LirVerificationFaultKind::MonoInstanceSymbolMismatch, functionIndex);
+    }
     if (!aggregateTypes.contains(function.returnCarrier())) {
-      return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex);
+      return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex);
     }
     const auto blocks = function.blocks();
 
     // Block ordinals exist, start at one, and are dense and unique.
     if (blocks.size() == 0 || blocks[0].id().ordinal() != 1) {
-      return fault(LirVerificationFaultKind::MissingEntryBlock, functionIndex);
+      return functionFault(LirVerificationFaultKind::MissingEntryBlock, functionIndex);
     }
     for (uint32_t i = 1; i < blocks.size(); ++i) {
       const uint32_t expected = i + 1;
       if (blocks[i].id().ordinal() == blocks[i - 1].id().ordinal()) {
-        return fault(LirVerificationFaultKind::DuplicateBlockOrdinal, functionIndex, expected);
+        return functionFault(LirVerificationFaultKind::DuplicateBlockOrdinal, functionIndex,
+                             expected);
       }
       if (blocks[i].id().ordinal() != expected) {
-        return fault(LirVerificationFaultKind::NonDenseBlockOrdinals, functionIndex, expected);
+        return functionFault(LirVerificationFaultKind::NonDenseBlockOrdinals, functionIndex,
+                             expected);
       }
     }
 
@@ -165,45 +198,45 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       switch (terminator.kind()) {
         case TerminatorKind::Goto:
           if (!targetDeclared(terminator.gotoTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           break;
         case TerminatorKind::CondBranch:
           if (!targetDeclared(terminator.condTrueTarget()) ||
               !targetDeclared(terminator.condFalseTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           break;
         case TerminatorKind::SwitchInt:
           if (!targetDeclared(terminator.switchDefaultTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           for (const auto& arm : terminator.switchArms()) {
             if (!targetDeclared(arm.target)) {
-              return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                           block.id().ordinal());
+              return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                   block.id().ordinal());
             }
           }
           break;
         case TerminatorKind::Call:
           if (!targetDeclared(terminator.callNormalTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           break;
         case TerminatorKind::IndirectCall:
           if (!targetDeclared(terminator.callNormalTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           break;
         case TerminatorKind::ExternCall:
           if (!targetDeclared(terminator.callNormalTarget())) {
-            return fault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
-                         block.id().ordinal());
+            return functionFault(LirVerificationFaultKind::DanglingBlockTarget, functionIndex,
+                                 block.id().ordinal());
           }
           break;
         case TerminatorKind::ReturnInteger:
@@ -263,8 +296,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     }
     for (uint32_t i = 0; i < blocks.size(); ++i) {
       if (!reached[i]) {
-        return fault(LirVerificationFaultKind::UnreachableBlock, functionIndex,
-                     blocks[i].id().ordinal());
+        return functionFault(LirVerificationFaultKind::UnreachableBlock, functionIndex,
+                             blocks[i].id().ordinal());
       }
     }
 
@@ -274,26 +307,26 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     const auto locals = function.locals();
     for (uint32_t i = 0; i < parameters.size(); ++i) {
       if (parameters[i].ordinal() != i + 1) {
-        return fault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
+        return functionFault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
       }
       if (!aggregateTypes.contains(parameters[i].carrier())) {
-        return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
       }
     }
     for (uint32_t i = 0; i < locals.size(); ++i) {
       if (locals[i].ordinal() != static_cast<uint32_t>(parameters.size()) + i + 1) {
-        return fault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
+        return functionFault(LirVerificationFaultKind::NonDenseLocalSlots, functionIndex);
       }
       if (!aggregateTypes.contains(locals[i].carrier())) {
-        return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
       }
     }
 
     auto requireSlot = [&](uint32_t ordinal, uint32_t blockOrdinal,
                            uint32_t statementIndex) noexcept -> zc::Maybe<LirVerificationFinding> {
       if (declaredSlotCarrier(function, ordinal) == nullptr) {
-        return fault(LirVerificationFaultKind::UndeclaredLocalSlot, functionIndex, blockOrdinal,
-                     statementIndex);
+        return functionFault(LirVerificationFaultKind::UndeclaredLocalSlot, functionIndex,
+                             blockOrdinal, statementIndex);
       }
       return zc::none;
     };
@@ -301,8 +334,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         [&](const ValueType& actual, const ValueType& expected, uint32_t blockOrdinal,
             uint32_t statementIndex) noexcept -> zc::Maybe<LirVerificationFinding> {
       if (actual != expected) {
-        return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                     statementIndex);
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
+                             statementIndex);
       }
       return zc::none;
     };
@@ -315,8 +348,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         const uint32_t statementIndex = s + 1;
         if (!containsOperandCarrier(statement.left()) ||
             !containsOperandCarrier(statement.right())) {
-          return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                       statementIndex);
+          return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                               blockOrdinal, statementIndex);
         }
         if (statement.kind() == StatementKind::StoreField) {
           // A field write names a base pointer slot and a stored value but no
@@ -324,15 +357,15 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           // destination-oriented statements.
           const Operand& base = statement.source();
           if (base.isConstant()) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                         statementIndex);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
           }
           auto baseSlotFinding = requireSlot(base.localOrdinal(), blockOrdinal, statementIndex);
           if (baseSlotFinding != zc::none) return baseSlotFinding;
           const ValueType* baseCarrier = declaredSlotCarrier(function, base.localOrdinal());
           if (baseCarrier == nullptr || baseCarrier->kind() != ValueTypeKind::Pointer) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                         statementIndex);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
           }
           const Operand& stored = statement.storedValue();
           if (!stored.isConstant()) {
@@ -344,8 +377,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                                           ? &stored.constantCarrier()
                                           : declaredSlotCarrier(function, stored.localOrdinal());
           if (storedCarrier == nullptr || storedCarrier->kind() == ValueTypeKind::Unit) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                         statementIndex);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
           }
           continue;
         }
@@ -376,8 +409,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             // The destination holds the one-bit comparison result.
             if (destinationCarrier.kind() != ValueTypeKind::Integer ||
                 destinationCarrier.integerWidth() != IntegerBitWidth::Bit1) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& left = statement.left();
             const Operand& right = statement.right();
@@ -405,8 +438,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                 (requiresUnsignedInteger &&
                  (leftCarrier->kind() != ValueTypeKind::Integer ||
                   leftCarrier->integerWidth() == IntegerBitWidth::Bit1))) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
@@ -429,14 +462,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                                      statement.arithmeticOp() == ArithmeticOp::Rem;
             if (destinationCarrier.kind() == ValueTypeKind::Float) {
               if (!admitsFloat) {
-                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                             statementIndex);
+                return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                     blockOrdinal, statementIndex);
               }
             } else if (destinationCarrier.kind() != ValueTypeKind::Integer ||
                        (destinationCarrier.integerWidth() == IntegerBitWidth::Bit1 &&
                         !admitsBit1)) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& left = statement.left();
             const Operand& right = statement.right();
@@ -457,8 +490,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               rightCarrier = operandSlotCarrier(function, right);
             }
             if (*leftCarrier != destinationCarrier || *rightCarrier != destinationCarrier) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
@@ -467,13 +500,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             // whole declared slot; the source cannot be a constant (its address
             // is unrepresentable) and its carrier intentionally differs.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& source = statement.source();
             if (source.isConstant()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             auto slotFinding = requireSlot(source.localOrdinal(), blockOrdinal, statementIndex);
             if (slotFinding != zc::none) return slotFinding;
@@ -481,8 +514,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           }
           case StatementKind::ZeroInitialize:
             if (destinationCarrier.kind() == ValueTypeKind::Unit) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           case StatementKind::OffsetAddress: {
@@ -502,27 +535,27 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                 *baseCarrier != destinationCarrier || indexCarrier == nullptr ||
                 indexCarrier->kind() != ValueTypeKind::Integer ||
                 (statement.fieldOffsetBytes() == 0 && statement.addressIndexUpperBound() == 0)) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
           case StatementKind::LoadField: {
             if (destinationCarrier.kind() == ValueTypeKind::Unit) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& base = statement.source();
             if (base.isConstant()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             auto baseSlotFinding = requireSlot(base.localOrdinal(), blockOrdinal, statementIndex);
             if (baseSlotFinding != zc::none) return baseSlotFinding;
             const ValueType* baseCarrier = declaredSlotCarrier(function, base.localOrdinal());
             if (baseCarrier == nullptr || baseCarrier->kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
@@ -532,25 +565,25 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             // in range.
             const Operand& source = statement.source();
             if (source.isConstant()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             auto sourceSlotFinding =
                 requireSlot(source.localOrdinal(), blockOrdinal, statementIndex);
             if (sourceSlotFinding != zc::none) return sourceSlotFinding;
             const ValueType* sourceCarrier = declaredSlotCarrier(function, source.localOrdinal());
             if (sourceCarrier == nullptr || sourceCarrier->kind() != ValueTypeKind::Aggregate) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const auto fields = aggregateTypes.fields(*sourceCarrier);
             if (statement.fieldIndex() >= fields.size()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             if (destinationCarrier != fields[statement.fieldIndex()].type) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
@@ -560,8 +593,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             // named field's type.
             const Operand& aggregate = statement.source();
             if (aggregate.isConstant()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             auto aggregateSlotFinding =
                 requireSlot(aggregate.localOrdinal(), blockOrdinal, statementIndex);
@@ -570,13 +603,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                 declaredSlotCarrier(function, aggregate.localOrdinal());
             if (aggregateCarrier == nullptr || *aggregateCarrier != destinationCarrier ||
                 destinationCarrier.kind() != ValueTypeKind::Aggregate) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const auto fields = aggregateTypes.fields(destinationCarrier);
             if (statement.fieldIndex() >= fields.size()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& value = statement.storedValue();
             const ValueType* valueCarrier = nullptr;
@@ -589,75 +622,75 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               valueCarrier = operandSlotCarrier(function, value);
             }
             if (valueCarrier == nullptr || *valueCarrier != fields[statement.fieldIndex()].type) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
           case StatementKind::StoreField:
             // Validated before the destination-oriented switch; unreachable here.
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                         statementIndex);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
           case StatementKind::VtableAddr: {
             // The destination holds an opaque pointer to the vtable global.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             // Vtable ordinals are one-based dense into the module's vtable vector.
             if (statement.vtableOrdinal() == 0 ||
                 statement.vtableOrdinal() > static_cast<uint32_t>(vtables.size())) {
-              return fault(LirVerificationFaultKind::VtableOrdinalOutOfRange, functionIndex,
-                           blockOrdinal, statementIndex);
+              return functionFault(LirVerificationFaultKind::VtableOrdinalOutOfRange, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
           case StatementKind::VtableSlotLoad: {
             // Both the loaded entry and the vtable base are opaque pointers.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             const Operand& base = statement.source();
             if (base.isConstant()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             auto baseSlotFinding = requireSlot(base.localOrdinal(), blockOrdinal, statementIndex);
             if (baseSlotFinding != zc::none) return baseSlotFinding;
             const ValueType* baseCarrier = declaredSlotCarrier(function, base.localOrdinal());
             if (baseCarrier == nullptr || baseCarrier->kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
           case StatementKind::GlobalAddr: {
             // The destination holds an opaque pointer to the global data.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             // Global ordinals are one-based dense into the module's global vector.
             if (statement.globalOrdinal() == 0 ||
                 statement.globalOrdinal() > static_cast<uint32_t>(globals.size())) {
-              return fault(LirVerificationFaultKind::GlobalOrdinalOutOfRange, functionIndex,
-                           blockOrdinal, statementIndex);
+              return functionFault(LirVerificationFaultKind::GlobalOrdinalOutOfRange, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             break;
           }
           case StatementKind::FunctionSymbolAddr: {
             // The destination holds an opaque pointer to a module function.
             if (destinationCarrier.kind() != ValueTypeKind::Pointer) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
-                           statementIndex);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
             }
             // Function ordinals are one-based dense into the module's function
             // vector.
             if (statement.functionSymbolOrdinal() == 0 ||
                 statement.functionSymbolOrdinal() > static_cast<uint32_t>(functions.size())) {
-              return fault(LirVerificationFaultKind::FunctionSymbolOrdinalOutOfRange, functionIndex,
-                           blockOrdinal, statementIndex);
+              return functionFault(LirVerificationFaultKind::FunctionSymbolOrdinalOutOfRange,
+                                   functionIndex, blockOrdinal, statementIndex);
             }
             break;
           }
@@ -668,20 +701,20 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       switch (terminator.kind()) {
         case TerminatorKind::ReturnInteger:
           if (terminator.returnIntegerValue().carrier() != function.returnCarrier()) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           break;
         case TerminatorKind::ReturnFloat:
           if (terminator.returnFloatValue().carrier() != function.returnCarrier()) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           break;
         case TerminatorKind::ReturnString:
           if (terminator.returnStringValue().carrier() != function.returnCarrier()) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           break;
         case TerminatorKind::ReturnLocal: {
@@ -689,8 +722,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           auto returnSlotFinding = requireSlot(ordinal, blockOrdinal, kFunctionLevel);
           if (returnSlotFinding != zc::none) return returnSlotFinding;
           if (*declaredSlotCarrier(function, ordinal) != function.returnCarrier()) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           break;
         }
@@ -698,12 +731,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           const auto slots = terminator.returnAggregateSlots();
           const auto fields = aggregateTypes.fields(function.returnCarrier());
           if (slots.size() == 0 || slots.size() != fields.size()) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           for (size_t i = 0; i < slots.size(); ++i) {
             if (slots[i].carrier() != fields[i].type) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           break;
@@ -715,7 +749,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           const ValueType& carrier = *declaredSlotCarrier(function, ordinal);
           if (carrier.kind() != ValueTypeKind::Integer ||
               carrier.integerWidth() != IntegerBitWidth::Bit1) {
-            return fault(LirVerificationFaultKind::ConditionNotBit1, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ConditionNotBit1, functionIndex,
+                                 blockOrdinal);
           }
           break;
         }
@@ -725,13 +760,15 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           if (slot != zc::none) { return slot; }
           const auto& carrier = *declaredSlotCarrier(function, ordinal);
           if (carrier.kind() != ValueTypeKind::Integer) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           const auto width = static_cast<unsigned>(carrier.integerWidth());
           zc::HashSet<uint64_t> values;
           for (const auto& arm : terminator.switchArms()) {
             if ((width < 64 && (arm.bits >> width) != 0) || values.contains(arm.bits)) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
             values.insert(arm.bits);
           }
@@ -740,8 +777,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         case TerminatorKind::Call: {
           const uint32_t calleeIndex = terminator.calleeIndex();
           if (calleeIndex >= functions.size()) {
-            return fault(LirVerificationFaultKind::CalleeIndexOutOfRange, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::CalleeIndexOutOfRange, functionIndex,
+                                 blockOrdinal);
           }
           const Function& callee = functions[calleeIndex];
           // A void call stores no result and its callee must return unit; a
@@ -749,7 +786,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           // carrier.
           if (!terminator.hasCallDestination()) {
             if (callee.returnCarrier().kind() != ValueTypeKind::Unit) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           } else {
             const uint32_t destinationOrdinal = terminator.callDestinationOrdinal();
@@ -757,7 +795,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
                 requireSlot(destinationOrdinal, blockOrdinal, kFunctionLevel);
             if (destinationSlotFinding != zc::none) return destinationSlotFinding;
             if (*declaredSlotCarrier(function, destinationOrdinal) != callee.returnCarrier()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           // The ordered argument vector matches the callee parameters in count
@@ -766,7 +805,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           // the callee parameter.
           const auto arguments = terminator.callArguments();
           if (arguments.size() != callee.parameters().size()) {
-            return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::TerminatorArity, functionIndex,
+                                 blockOrdinal);
           }
           for (uint32_t a = 0; a < arguments.size(); ++a) {
             const Operand& argument = arguments[a];
@@ -775,21 +815,22 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
               if (slotFinding != zc::none) return slotFinding;
               if (*declaredSlotCarrier(function, argument.localOrdinal()) != expectedCarrier) {
-                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
-                             blockOrdinal);
+                return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                     blockOrdinal);
               }
               continue;
             }
             if (argument.constantCarrier() != expectedCarrier) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           break;
         }
         case TerminatorKind::ReturnVoid:
           if (function.returnCarrier().kind() != ValueTypeKind::Unit) {
-            return fault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           break;
         case TerminatorKind::IndirectCall: {
@@ -799,8 +840,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           if (fnPtrSlotFinding != zc::none) return fnPtrSlotFinding;
           const ValueType* fnPtrCarrier = declaredSlotCarrier(function, fnPtrOrdinal);
           if (fnPtrCarrier == nullptr || fnPtrCarrier->kind() != ValueTypeKind::Pointer) {
-            return fault(LirVerificationFaultKind::IndirectCallTargetNotPointer, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::IndirectCallTargetNotPointer,
+                                 functionIndex, blockOrdinal);
           }
           // The destination carrier must match the indirect return carrier.
           if (terminator.hasCallDestination()) {
@@ -809,23 +850,27 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             if (destSlotFinding != zc::none) return destSlotFinding;
             if (*declaredSlotCarrier(function, destinationOrdinal) !=
                 terminator.indirectReturnCarrier()) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           if ((!terminator.hasCallDestination()) !=
               (terminator.indirectReturnCarrier().kind() == ValueTypeKind::Unit)) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           // Argument carriers must match the indirect parameter carriers.
           const auto arguments = terminator.callArguments();
           const auto paramCarriers = terminator.indirectParameterCarriers();
           for (const auto carrier : paramCarriers) {
             if (!aggregateTypes.contains(carrier)) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           if (arguments.size() != paramCarriers.size()) {
-            return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::TerminatorArity, functionIndex,
+                                 blockOrdinal);
           }
           for (uint32_t a = 0; a < arguments.size(); ++a) {
             const Operand& argument = arguments[a];
@@ -833,13 +878,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
               if (slotFinding != zc::none) return slotFinding;
               if (*declaredSlotCarrier(function, argument.localOrdinal()) != paramCarriers[a]) {
-                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
-                             blockOrdinal);
+                return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                     blockOrdinal);
               }
               continue;
             }
             if (argument.constantCarrier() != paramCarriers[a]) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           break;
@@ -847,26 +893,29 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         case TerminatorKind::ExternCall: {
           const auto ordinal = terminator.externSymbolOrdinal();
           if (ordinal == 0 || ordinal > externalSymbols.size()) {
-            return fault(LirVerificationFaultKind::ExternSymbolOrdinalOutOfRange, functionIndex,
-                         blockOrdinal);
+            return functionFault(LirVerificationFaultKind::ExternSymbolOrdinalOutOfRange,
+                                 functionIndex, blockOrdinal);
           }
           const auto& declaration = externalSymbols[ordinal - 1];
           const auto returnCarrier = declaration.returnCarrier();
           if (terminator.hasCallDestination() == (returnCarrier.kind() == ValueTypeKind::Unit)) {
-            return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal);
           }
           if (terminator.hasCallDestination()) {
             const auto destinationOrdinal = terminator.callDestinationOrdinal();
             auto destFinding = requireSlot(destinationOrdinal, blockOrdinal, kFunctionLevel);
             if (destFinding != zc::none) return destFinding;
             if (*declaredSlotCarrier(function, destinationOrdinal) != returnCarrier) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           const auto arguments = terminator.callArguments();
           const auto paramCarriers = declaration.parameterCarriers();
           if (arguments.size() != paramCarriers.size()) {
-            return fault(LirVerificationFaultKind::TerminatorArity, functionIndex, blockOrdinal);
+            return functionFault(LirVerificationFaultKind::TerminatorArity, functionIndex,
+                                 blockOrdinal);
           }
           for (uint32_t a = 0; a < arguments.size(); ++a) {
             const Operand& argument = arguments[a];
@@ -874,13 +923,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
               if (slotFinding != zc::none) { return slotFinding; }
               if (*declaredSlotCarrier(function, argument.localOrdinal()) != paramCarriers[a]) {
-                return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
-                             blockOrdinal);
+                return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                     blockOrdinal);
               }
               continue;
             }
             if (argument.constantCarrier() != paramCarriers[a]) {
-              return fault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal);
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
             }
           }
           break;

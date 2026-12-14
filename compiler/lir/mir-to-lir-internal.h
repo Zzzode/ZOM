@@ -71,11 +71,14 @@ struct ResolvedDrop final {
 struct Callable final {
   const mir::MirFunction& body;
   zc::String symbol;
-  bool instance;
+  /// \brief The monomorphized instance identity, or none for a source function.
+  zc::Maybe<ir::InstanceId> instance = zc::none;
   SemanticTypeId result;
   bool referenced = false;
   bool taskEntry = false;
   zc::Maybe<uint32_t> taskThunkIndex = zc::none;
+  /// \brief Canonical instance identity frame borrowed from the published set.
+  zc::ArrayPtr<const uint8_t> identityFrame = {};
 };
 
 struct PrincipalKey final {
@@ -188,10 +191,9 @@ private:
   zc::Vector<GlobalData> globals;
 };
 
-zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(ModuleLowerer& module,
-                                                                  const mir::MirFunction& source,
-                                                                  zc::String&& symbol,
-                                                                  bool internal,
-                                                                  SemanticTypeId resultType);
+zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(
+    ModuleLowerer& module, const mir::MirFunction& source, zc::String&& symbol, bool internal,
+    SemanticTypeId resultType, zc::Maybe<ir::InstanceId> instance = zc::none,
+    zc::ArrayPtr<const uint8_t> identityFrame = {});
 
 }  // namespace zomlang::compiler::lir::detail

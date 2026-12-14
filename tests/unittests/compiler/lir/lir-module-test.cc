@@ -22,6 +22,7 @@
 #include "compiler/lir/lir-module.h"
 
 #include "compiler/hir/hir-module.h"
+#include "compiler/ir/instance-identity.h"
 #include "compiler/lir/lir-store.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verifier.h"
@@ -1165,6 +1166,39 @@ ZC_TEST("Integer exponentiation and unrepresentable literals fail at the native 
   ZC_REQUIRE(constantResult.is<UnsupportedFeature>());
   ZC_EXPECT(constantResult.get<UnsupportedFeature>().reason ==
             "zom.module_init: block 1: return value has no native representation"_zc);
+}
+
+ZC_TEST("LIR function instance identity and linkage compose without field loss") {
+  const auto i32 = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+  const auto makeBlocks = [&]() {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(ZC_REQUIRE_NONNULL(LirBlockId::fromOrdinal(1)),
+                          Terminator::returnInteger(i32Constant(0))));
+    return blocks;
+  };
+  // Field propagation only: this fixture does not need an issued identity.
+  const ir::InstanceId identity{};
+  uint8_t frameBytes[] = {ir::kInstanceIdentityDomainTag, 0x00};
+  const auto frame = [&]() { return zc::heapArray<uint8_t>(zc::arrayPtr(frameBytes, 2)); };
+  const auto expectCarried = [&](const Function& function) {
+    ZC_EXPECT(function.linkage() == FunctionLinkage::Internal);
+    ZC_REQUIRE(function.instance() != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(function.instance()) == identity);
+    ZC_EXPECT(function.instanceIdentityFrame().size() == 2);
+    ZC_EXPECT(function.instanceIdentityFrame()[0] == ir::kInstanceIdentityDomainTag);
+  };
+
+  auto instanceThenLinkage =
+      Function(tests::testDefinition(0), zc::heapString("zom.mono.a"), i32, makeBlocks())
+          .withInstance(identity, frame())
+          .withLinkage(FunctionLinkage::Internal);
+  expectCarried(instanceThenLinkage);
+
+  auto linkageThenInstance =
+      Function(tests::testDefinition(0), zc::heapString("zom.mono.b"), i32, makeBlocks())
+          .withLinkage(FunctionLinkage::Internal)
+          .withInstance(identity, frame());
+  expectCarried(linkageThenInstance);
 }
 
 }  // namespace

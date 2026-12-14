@@ -748,6 +748,12 @@ private:
 /// parameter locals (each a one-based ordinal and carrier) and body locals;
 /// the diamond needs a boolean parameter and a result local. A parameterless
 /// single-block function omits both lists.
+///
+/// A function lowered from a monomorphized instance additionally carries that
+/// instance's canonical identity and its encoded identity frame. Source
+/// functions and synthesized `zom.task.entry.*` / `zom.module_init` functions
+/// carry neither. The frame is the canonical expansion `IrFailureFactory`
+/// requires to admit an instance-owned LIR verification failure fact.
 class Function final {
 public:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
@@ -774,6 +780,19 @@ public:
   ZC_NODISCARD const ValueType& returnCarrier() const noexcept { return returnCarrierValue; }
   /// \brief Whether this function is emitted as an external or internal symbol.
   ZC_NODISCARD FunctionLinkage linkage() const noexcept { return linkageValue; }
+  /// \brief The monomorphized instance this function was lowered from, if any.
+  ZC_NODISCARD zc::Maybe<ir::InstanceId> instance() const noexcept {
+    ZC_IF_SOME(value, instanceValue) { return value; }
+    return zc::none;
+  }
+  /// \brief The canonical instance identity frame, empty for a source function.
+  ///
+  /// The bytes are the same length-framed expansion `InstanceBody` publishes
+  /// and `deriveMonoInstanceSymbol` consumes, so they can be re-admitted as the
+  /// canonical identity of an instance-owned failure fact.
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> instanceIdentityFrame() const noexcept {
+    return instanceFrameValue.asPtr();
+  }
   ZC_NODISCARD zc::ArrayPtr<const Local> parameters() const noexcept {
     return parametersValue.asPtr();
   }
@@ -783,23 +802,36 @@ public:
   }
 
   /// \brief Consumes this function and returns one with the linkage replaced.
-  /// All other fields move unchanged.
+  /// All other fields, including the instance identity, move unchanged.
   ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
-                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage);
+                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage,
+                    zc::mv(instanceValue), zc::mv(instanceFrameValue));
+  }
+
+  /// \brief Consumes this function and returns one carrying an instance identity.
+  /// The linkage and every other field move unchanged.
+  ZC_NODISCARD Function withInstance(ir::InstanceId instance,
+                                     zc::Array<uint8_t>&& identityFrame) && noexcept {
+    return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
+                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkageValue,
+                    zc::Maybe<ir::InstanceId>(instance), zc::mv(identityFrame));
   }
 
 private:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
-           zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage) noexcept
+           zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage,
+           zc::Maybe<ir::InstanceId> instance, zc::Array<uint8_t>&& identityFrame) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
         returnCarrierValue(returnCarrier),
         parametersValue(zc::mv(parameters)),
         localsValue(zc::mv(locals)),
         blocksValue(zc::mv(blocks)),
-        linkageValue(linkage) {}
+        linkageValue(linkage),
+        instanceValue(zc::mv(instance)),
+        instanceFrameValue(zc::mv(identityFrame)) {}
 
   identity::DefId ownerValue;
   zc::String symbolNameValue;
@@ -808,6 +840,8 @@ private:
   zc::Vector<Local> localsValue;
   zc::Vector<BasicBlock> blocksValue;
   FunctionLinkage linkageValue = FunctionLinkage::External;
+  zc::Maybe<ir::InstanceId> instanceValue = zc::none;
+  zc::Array<uint8_t> instanceFrameValue;
 };
 
 /// \brief An immutable vtable for a concrete type and interface instantiation.

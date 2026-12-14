@@ -32,6 +32,14 @@ public:
   /// \brief Projects a structural LIR failure at the phase boundary.
   ZC_NODISCARD static basic::CompilerIncidentDescriptor projectLirVerificationFailure() noexcept;
 
+  /// \brief Projects one admitted IR failure fact to one incident occurrence.
+  ///
+  /// The producer is derived from the fact's own site: an LIR site yields
+  /// `IrIncidentProducer::Lir`, and a fact without a site stays at the phase
+  /// boundary. This is the producer used by post-lowering per-instance facts.
+  ZC_NODISCARD static basic::CompilerIncidentDescriptor projectFailureFact(
+      const IrFailureFact& failure) noexcept;
+
 private:
   ZC_NODISCARD static basic::CompilerIncidentDescriptor project(
       const IrFailureFact& failure) noexcept;

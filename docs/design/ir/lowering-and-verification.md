@@ -133,8 +133,12 @@ Those coordinates define the closed vocabulary used by the partial successor
 stages now on disk; they are not, by themselves, evidence that any phase is
 complete. In particular LIR has no session-published capability, but the
 binary-emission path runs `LirStructuralVerifier` and projects its findings
-at the `LirVerification` phase (`0x0d`) as compiler incidents. LLVM then
-checks its own module. See [lir.md](lir.md) and RFC 0053.
+at the `LirVerification` phase (`0x0d`) as compiler incidents. A finding whose
+function was lowered from a monomorphized instance is admitted through
+`IrFailureFactory` as an instance-owned fact with an optional LIR site and
+projects with the `Lir` producer; a finding without an instance stays
+session-owned at the phase boundary. LLVM then checks its own module. See
+[lir.md](lir.md) and RFC 0053.
 
 ## Atomic Session Adoption
 

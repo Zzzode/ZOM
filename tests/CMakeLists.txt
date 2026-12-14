@@ -772,6 +772,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-dynamic-array-consumer/Zom.toml::reject_dynamic_array_consumer::reject_dynamic_array_consumer"
       --incident-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/installed-consumer/Zom.toml::installed_consumer::installed_consumer"
+      --instance-incident-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/generic-identity-consumer/Zom.toml::generic_identity_consumer::generic_identity_consumer"
       --string-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/string-return-consumer/Zom.toml::string_return_consumer::string_return_consumer::hello"
       --string-case

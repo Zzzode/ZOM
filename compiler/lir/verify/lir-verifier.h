@@ -77,6 +77,14 @@ enum class LirVerificationFaultKind : uint8_t {
   SelfReferentialSuperVtable = 0x15,
   /// A vtable's ordinal differs from its one-based module position.
   NonDenseVtableOrdinals = 0x16,
+  /// A function carries an instance identity whose components are invalid.
+  InvalidInstanceId = 0x17,
+  /// Two module functions carry the same instance identity.
+  DuplicateInstanceId = 0x18,
+  /// A `zom.mono.` symbol and an instance identity disagree on presence.
+  MonoInstanceSymbolMismatch = 0x19,
+  /// An instance identity names a definition other than its function owner.
+  InstanceOwnerMismatch = 0x1a,
 };
 
 /// \brief One immutable structural verification finding.
@@ -86,11 +94,19 @@ enum class LirVerificationFaultKind : uint8_t {
 /// (zero for a function-level finding), and `statementIndex` the one-based
 /// statement position within the block (zero for a terminator- or
 /// function-level finding).
+///
+/// Every function-, block-, and statement-level finding copies the finding's
+/// owning function's instance identity and canonical identity frame into
+/// `instance` and `instanceFrame`; module-level findings leave both empty. The
+/// frame is a non-owning view into the verified module, which must outlive the
+/// finding.
 struct LirVerificationFinding final {
   LirVerificationFaultKind fault;
   uint32_t functionIndex = 0;
   uint32_t blockOrdinal = 0;
   uint32_t statementIndex = 0;
+  zc::Maybe<ir::InstanceId> instance = zc::none;
+  zc::ArrayPtr<const uint8_t> instanceFrame = {};
 };
 
 /// \brief Structural verifier for the closed LIR module algebra (RFC 0053).
