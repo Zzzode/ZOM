@@ -789,7 +789,20 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                ZC_IF_SOME(interface, node.interface) {
                  if (!structure.definition(interface)) return false;
                }
-               return structure.definition(node.callee) && structure.typeExists(node.calleeType) &&
+               ZC_IF_SOME(substitution, node.substitution) {
+                 if (!substitution.belongsTo(types.context())) return false;
+               }
+               ZC_IF_SOME(witnesses, node.witnesses) {
+                 if (!witnesses.belongsTo(types.context())) return false;
+               }
+               // Generic evidence is emitted only for static direct/impl
+               // calls; a dyn dispatch keeps both handles absent.
+               const bool evidencePaired =
+                   (node.substitution == zc::none) == (node.witnesses == zc::none);
+               const bool dynHasNoEvidence =
+                   node.interface == zc::none || node.substitution == zc::none;
+               return evidencePaired && dynHasNoEvidence && structure.definition(node.callee) &&
+                      structure.typeExists(node.calleeType) &&
                       structure.typeExists(node.receiverSourceType) &&
                       structure.typeExists(node.receiverType) && verifyArgs(node);
              })) {

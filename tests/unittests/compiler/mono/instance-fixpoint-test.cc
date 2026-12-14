@@ -163,6 +163,22 @@ public:
     return admitted.get<DefId>();
   }
 
+  DefId structDefinition(zc::StringPtr name) {
+    auto declared = identity::DeclaredDefinitionName::fromCanonical(name);
+    ZC_REQUIRE(declared != zc::none);
+    zc::Vector<identity::EnclosingStableOwnerKey> owners;
+    zc::Maybe<identity::OverloadHeaderDigest> noOverload;
+    auto record = identity::DefinitionIdentityRecord::from(
+        tests::test_identity_detail::module(), zc::mv(owners), identity::DefinitionKind::Struct,
+        identity::DefinitionNamespace::Type, zc::mv(ZC_ASSERT_NONNULL(declared)),
+        zc::mv(noOverload));
+    ZC_REQUIRE(record != zc::none);
+    auto key = identity::DefinitionKey::compute(ZC_ASSERT_NONNULL(record));
+    auto admitted = interners->internDefinition(context, key, ZC_ASSERT_NONNULL(record));
+    ZC_REQUIRE(admitted.is<DefId>());
+    return admitted.get<DefId>();
+  }
+
   GenericParameterKey genericKey(DefId owner, uint32_t ordinal) {
     auto entry = interners->definition(owner);
     ZC_REQUIRE(entry != zc::none);
@@ -654,6 +670,84 @@ ZC_TEST("MonoInstanceBody.rejectsReferenceCarrierType") {
   zc::Vector<GenericParameterKey> noKeys;
 
   auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ReferenceCarrier);
+}
+
+namespace {
+
+/// \brief Interns a closed nominal type whose definition is \p definition.
+identity::SemanticTypeId closedNominal(MonoCoreFixture& fixture, DefId definition) {
+  auto canonical = fixture.store().canonicalizeClosed(
+      tpsem::TypeData(tpsem::NominalTypeData{definition, zc::Vector<identity::SemanticTypeId>{}}));
+  ZC_REQUIRE(canonical.is<tpsem::CanonicalTypeData>());
+  auto interned = fixture.store().intern(zc::mv(canonical).get<tpsem::CanonicalTypeData>());
+  ZC_REQUIRE(interned.is<type::SemanticTypeInterned>());
+  return interned.get<type::SemanticTypeInterned>().id;
+}
+
+identity::SemanticTypeId referenceTo(MonoCoreFixture& fixture, tpsem::Mutability mutability,
+                                     identity::SemanticTypeId referent) {
+  auto canonical = fixture.store().canonicalizeClosed(
+      tpsem::TypeData(tpsem::ReferenceTypeData{mutability, referent}));
+  ZC_REQUIRE(canonical.is<tpsem::CanonicalTypeData>());
+  auto interned = fixture.store().intern(zc::mv(canonical).get<tpsem::CanonicalTypeData>());
+  ZC_REQUIRE(interned.is<type::SemanticTypeInterned>());
+  return interned.get<type::SemanticTypeInterned>().id;
+}
+
+/// \brief Builds a scalar-result function whose first parameter is a receiver
+/// local of \p receiverType.
+MirFunction receiverFunction(DefId owner, identity::SemanticTypeId resultType,
+                             identity::SemanticTypeId receiverType) {
+  zc::Vector<MirSourceScope> scopes;
+  scopes.add(MirSourceScope{scopeId(1), zc::none, span()});
+  zc::Vector<MirLocalDeclaration> locals;
+  locals.add(
+      MirLocalDeclaration{localId(1), MirLocalKind::Parameter, receiverType, scopeId(1), span()});
+  locals.add(MirLocalDeclaration{localId(2), MirLocalKind::FunctionResult, resultType, scopeId(1),
+                                 span()});
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::Vector<MirStatement>(),
+                           MirTerminator::returnVoid(span())});
+  return MirFunction{owner,
+                     MirFunctionKind::Function,
+                     identity::DefinitionKind::Method,
+                     resultType,
+                     span(),
+                     zc::mv(scopes),
+                     zc::mv(locals),
+                     zc::mv(blocks)};
+}
+
+}  // namespace
+
+ZC_TEST("MonoInstanceBody.admitsClosedConcreteNominalReceiverReference") {
+  MonoCoreFixture fixture;
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto dog = closedNominal(fixture, fixture.structDefinition("Dog"_zc));
+  const auto sharedReceiver = referenceTo(fixture, tpsem::Mutability::Const, dog);
+  const auto mutableReceiver = referenceTo(fixture, tpsem::Mutability::Mutable, dog);
+  const auto method = fixture.functionDefinition("dog_echo"_zc);
+  zc::Vector<GenericParameterKey> noKeys;
+
+  auto sharedBody = receiverFunction(method, i32, sharedReceiver);
+  ZC_EXPECT(validateInstanceBody(sharedBody, noKeys.asPtr(), {}, fixture.store()) == zc::none);
+
+  auto mutableBody = receiverFunction(method, i32, mutableReceiver);
+  ZC_EXPECT(validateInstanceBody(mutableBody, noKeys.asPtr(), {}, fixture.store()) == zc::none);
+}
+
+ZC_TEST("MonoInstanceBody.rejectsGenericTypeParameterReceiverReference") {
+  MonoCoreFixture fixture;
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto method = fixture.functionDefinition("generic_method"_zc);
+  const GenericParameterKey keys[] = {fixture.genericKey(method, 0)};
+  const auto typeParameter = fixture.typeParameter(keys[0]);
+  const auto genericReceiver = referenceTo(fixture, tpsem::Mutability::Const, typeParameter);
+  auto body = receiverFunction(method, i32, genericReceiver);
+
+  auto rejection = validateInstanceBody(body, zc::arrayPtr(keys), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ReferenceCarrier);
 }

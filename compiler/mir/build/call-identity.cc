@@ -24,4 +24,16 @@ zc::Maybe<MirCallableIdentity> callIdentityFor(
   return MirCallableIdentity::instance(ZC_ASSERT_NONNULL(instance));
 }
 
+zc::Maybe<MirCallableIdentity> receiverCallIdentityFor(
+    const hir::HirReceiverCallExpression& call,
+    const checker::CheckerIdentityAuthority& identities) noexcept {
+  if (call.substitution == zc::none) { return MirCallableIdentity::source(call.callee); }
+  if (call.witnesses == zc::none) { return zc::none; }
+  auto instance =
+      ir::InstanceId::from(identities.semanticContext(), call.callee,
+                           ZC_ASSERT_NONNULL(call.substitution), ZC_ASSERT_NONNULL(call.witnesses));
+  if (instance == zc::none) { return zc::none; }
+  return MirCallableIdentity::instance(ZC_ASSERT_NONNULL(instance));
+}
+
 }  // namespace zomlang::compiler::mir

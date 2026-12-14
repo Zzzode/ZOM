@@ -963,6 +963,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/generic-multi-instance-consumer/Zom.toml::generic_multi_instance_consumer::generic_multi_instance_consumer::42"
       --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/generic-method-consumer/Zom.toml::generic_method_consumer::generic_method_consumer::42"
+      --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/generic-binary-consumer/Zom.toml::generic_binary_consumer::generic_binary_consumer::42"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/call2arg-consumer/Zom.toml::call2arg_consumer::call2arg_consumer::3"

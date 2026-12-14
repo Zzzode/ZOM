@@ -243,8 +243,9 @@ namespace {
 class BodyPredicateWalker final {
 public:
   BodyPredicateWalker(zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys,
-                      const SemanticTypeStore& semanticTypes)
-      : calleeKeys(calleeKeys), semanticTypes(semanticTypes) {}
+                      const SemanticTypeStore& semanticTypes,
+                      identity::SemanticTypeId receiverReferent = identity::SemanticTypeId{})
+      : calleeKeys(calleeKeys), semanticTypes(semanticTypes), receiverReferent(receiverReferent) {}
 
   bool inspectType(identity::SemanticTypeId id, bool allowUnit, MonoBodyRejectionKind& failure) {
     auto lookup = semanticTypes.get(id);
@@ -254,8 +255,25 @@ public:
     }
     const auto& data = lookup.get<SemanticTypeLookup>().data();
     if (data.tag() == TypeDataTag::Reference) {
-      failure = MonoBodyRejectionKind::ReferenceCarrier;
-      return false;
+      // Phase E4 admits the closed concrete nominal receiver reference
+      // (&S / &mut S) and its receiver-derived projection slots. The referent
+      // must be exactly the method's closed receiver nominal; a generic &T or
+      // any other reference stays a ReferenceCarrier rejection.
+      const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+      if (!receiverReferent.isValid() || reference.referent != receiverReferent) {
+        failure = MonoBodyRejectionKind::ReferenceCarrier;
+        return false;
+      }
+      // The closed receiver reference is an admitted carrier; its referent is
+      // the concrete nominal accessed through receiver projections.
+      return true;
+    }
+    // Receiver field access projects through the closed receiver nominal, so
+    // the receiver aggregate itself is an admitted slot in that projection
+    // chain. Any other nominal stays a NonScalarCarrier.
+    if (data.tag() == TypeDataTag::Nominal && receiverReferent.isValid() &&
+        id == receiverReferent) {
+      return true;
     }
     if (data.tag() == TypeDataTag::RawPointer) {
       failure = MonoBodyRejectionKind::ReferenceCarrier;
@@ -282,6 +300,7 @@ public:
 private:
   zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys;
   const SemanticTypeStore& semanticTypes;
+  identity::SemanticTypeId receiverReferent;
 };
 
 }  // namespace
@@ -290,7 +309,29 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
     const MirFunction& body, zc::ArrayPtr<const identity::GenericParameterKey> calleeKeys,
     zc::ArrayPtr<const identity::SemanticTypeId> typeArguments,
     const SemanticTypeStore& semanticTypes) noexcept {
-  BodyPredicateWalker walker(calleeKeys, semanticTypes);
+  // The first parameter local is the method receiver. When it is a borrowed
+  // reference to a closed concrete nominal, record its referent so the
+  // walker admits exactly the receiver reference and its projections; every
+  // other reference keeps the strict carrier rejection.
+  identity::SemanticTypeId receiverReferent;
+  for (const auto& local : body.locals) {
+    if (local.kind != mir::MirLocalKind::Parameter) continue;
+    auto receiverLookup = semanticTypes.get(local.type);
+    if (receiverLookup.is<SemanticTypeLookup>()) {
+      const auto& receiverData = receiverLookup.get<SemanticTypeLookup>().data();
+      if (receiverData.is<type::semantic::ReferenceTypeData>()) {
+        const auto referent = receiverData.get<type::semantic::ReferenceTypeData>().referent;
+        auto referentLookup = semanticTypes.get(referent);
+        if (referentLookup.is<SemanticTypeLookup>() &&
+            referentLookup.get<SemanticTypeLookup>().data().is<type::semantic::NominalTypeData>() &&
+            !type::semantic::containsOpenType(semanticTypes, referent)) {
+          receiverReferent = referent;
+        }
+      }
+    }
+    break;
+  }
+  BodyPredicateWalker walker(calleeKeys, semanticTypes, receiverReferent);
   MonoBodyRejectionKind failure{};
   // An unused type parameter still contributes to the instance identity,
   // even when its argument appears in no MIR slot.

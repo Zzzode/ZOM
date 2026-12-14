@@ -114,7 +114,13 @@ zc::Maybe<ConcreteMethodCallShape> selfCall(const BodyCheckingInput& input, ast:
                                      signature::ReceiverMode::Shared,
                                      {},
                                      zc::none,
-                                     zc::none};
+                                     zc::none,
+                                     zc::none,
+                                     checked::WitnessArgumentsData{},
+                                     true,
+                                     GenericBoundsDisposition::Unbounded,
+                                     identity::DefId{},
+                                     identity::SemanticTypeId{}};
     }
   }
   return zc::none;

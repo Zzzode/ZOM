@@ -385,7 +385,13 @@ zc::Maybe<ConcreteMethodCallShape> resolveExtendedDynMethodCallShape(
                                  mode,
                                  zc::mv(parameters),
                                  zc::none,
-                                 selected.interface};
+                                 selected.interface,
+                                 zc::none,
+                                 checked::WitnessArgumentsData{},
+                                 true,
+                                 GenericBoundsDisposition::Unbounded,
+                                 identity::DefId{},
+                                 identity::SemanticTypeId{}};
 }
 
 zc::Maybe<zc::Vector<identity::DefId>> resolveDynUpcastPath(
