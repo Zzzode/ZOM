@@ -11,4 +11,6 @@ set(LIR_SRC
 )
 
 add_library(lir STATIC ${LIR_SRC})
-target_link_libraries(lir PUBLIC mir PRIVATE artifact)
+# Per-instance LIR verification failures are admitted as canonical IR failure
+# facts, so the verification boundary links the IR failure algebra directly.
+target_link_libraries(lir PUBLIC mir ir PRIVATE artifact)

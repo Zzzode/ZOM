@@ -162,6 +162,23 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
           lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0};
     }
   }
+  // Per-instance rail probe: only fires for a module that actually contains a
+  // monomorphized instance function, and never masks a real structural fault.
+  if (const char* forcedInstance = getenv("ZOM_FORCE_LIR_VERIFICATION_INSTANCE_FAULT")) {
+    if (forcedInstance[0] != '\0' && structural == zc::none) {
+      for (uint32_t index = 0; index < lirModule.functions().size(); ++index) {
+        const auto& function = lirModule.functions()[index];
+        if (function.instance() == zc::none) { continue; }
+        structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::CarrierMismatch,
+                                                 index,
+                                                 1,
+                                                 0,
+                                                 function.instance(),
+                                                 function.instanceIdentityFrame()};
+        break;
+      }
+    }
+  }
   if (structural != zc::none) {
     // Project the finding through the internal incident rail and abort
     // before the emitter writes any object bytes.

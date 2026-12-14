@@ -38,6 +38,16 @@ entry for native object emission, validates the result with
 `LirStructuralVerifier`, and projects findings through the `LirVerification`
 compiler incident phase.
 
+A function lowered from a monomorphized instance carries that instance's
+`InstanceId` and canonical identity frame. Its function-, block-, and
+statement-level findings copy both, are admitted through `IrFailureFactory`
+as instance-owned `LirVerification` facts, and project with the `Lir` incident
+producer when they carry an LIR site. Findings without an instance remain
+session-owned phase-boundary incidents. The verifier rejects an invalid or
+duplicate instance identity and a `zom.mono.` symbol that disagrees with the
+function's identity or owner. Module-level findings never read a function's
+instance.
+
 ## Representation
 
 - `lir-module.h` defines `Module`, `Function` (carrying the MIR

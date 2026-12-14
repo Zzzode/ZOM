@@ -997,7 +997,8 @@ zc::Maybe<Terminator> FunctionLowerer::taskJoin(const mir::MirTaskJoinTerminator
 }
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
-    zc::String&& symbol, bool internal, SemanticTypeId resultType) {
+    zc::String&& symbol, bool internal, SemanticTypeId resultType,
+    zc::Maybe<ir::InstanceId> instance, zc::ArrayPtr<const uint8_t> identityFrame) {
   if (module.typeData(resultType) == zc::none) {
     return InvalidMir{zc::str("result type does not belong to the semantic type store")};
   }
@@ -1052,16 +1053,20 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
   for (auto& block : cleanupBlocks) blocks.add(zc::mv(block));
   auto function = Function(source.owner, zc::mv(symbol), returnCarrier, zc::mv(parameters),
                            zc::mv(locals), zc::mv(blocks));
+  if (instance != zc::none) {
+    function =
+        zc::mv(function).withInstance(ZC_ASSERT_NONNULL(instance), zc::heapArray(identityFrame));
+  }
   if (internal) { return zc::mv(function).withLinkage(FunctionLinkage::Internal); }
   return function;
 }
 
-zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(ModuleLowerer& module,
-                                                                  const mir::MirFunction& source,
-                                                                  zc::String&& symbol,
-                                                                  bool internal,
-                                                                  SemanticTypeId resultType) {
-  return FunctionLowerer(module, source).lower(zc::mv(symbol), internal, resultType);
+zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(
+    ModuleLowerer& module, const mir::MirFunction& source, zc::String&& symbol, bool internal,
+    SemanticTypeId resultType, zc::Maybe<ir::InstanceId> instance,
+    zc::ArrayPtr<const uint8_t> identityFrame) {
+  return FunctionLowerer(module, source)
+      .lower(zc::mv(symbol), internal, resultType, zc::mv(instance), identityFrame);
 }
 
 }  // namespace zomlang::compiler::lir::detail

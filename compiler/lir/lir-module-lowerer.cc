@@ -816,7 +816,7 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> staticMethodEntry;
   for (uint32_t i = 0; i < callables.size(); ++i) {
     const auto& candidate = callables[i];
-    if (candidate.instance) { continue; }
+    if (candidate.instance != zc::none) { continue; }
     const auto result = carrier(candidate.result);
     const auto semantic = typeData(candidate.result);
     const bool stringResult =
@@ -1059,7 +1059,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     }
     const auto index = static_cast<uint32_t>(callables.size());
     sourceIndices.insert(function.owner, index);
-    callables.add(Callable{function, zc::str("zom.function.", index), false, function.resultType});
+    callables.add(
+        Callable{function, zc::str("zom.function.", index), zc::none, function.resultType});
   }
   for (const auto& instance : instances) {
     if (instance.identity.definition() != instance.body.owner ||
@@ -1070,8 +1071,9 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     if (name == zc::none) { return InvalidMir{zc::str("invalid monomorphic symbol identity")}; }
     const auto index = static_cast<uint32_t>(callables.size());
     instanceIndices.insert(instance.identity, index);
-    callables.add(
-        Callable{instance.body, zc::mv(ZC_ASSERT_NONNULL(name)), true, instance.body.resultType});
+    callables.add(Callable{instance.body, zc::mv(ZC_ASSERT_NONNULL(name)), instance.identity,
+                           instance.body.resultType, false, false, zc::none,
+                           instance.identityFrame});
   }
   if (callables.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
   for (const auto& callable : callables) {
@@ -1119,7 +1121,7 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
-                                callable.result);
+                                callable.result, callable.instance, callable.identityFrame);
     if (result.is<UnsupportedFeature>()) {
       return UnsupportedFeature{zc::str(symbol, ": ", result.get<UnsupportedFeature>().reason)};
     }

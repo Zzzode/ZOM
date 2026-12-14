@@ -134,4 +134,9 @@ basic::CompilerIncidentDescriptor IrDiagnosticProjector::projectLirVerificationF
                  IrIncidentProducer::PhaseBoundary);
 }
 
+basic::CompilerIncidentDescriptor IrDiagnosticProjector::projectFailureFact(
+    const IrFailureFact& failure) noexcept {
+  return project(failure);
+}
+
 }  // namespace zomlang::compiler::ir

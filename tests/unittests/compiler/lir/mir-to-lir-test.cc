@@ -4,6 +4,7 @@
 
 #include "compiler/lir/mir-to-lir.h"
 
+#include "compiler/ir/instance-identity.h"
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
@@ -1038,6 +1039,19 @@ fn entry() -> i64 { return identity<i64>(42); }
   ZC_EXPECT(wide.symbolName() != narrow.symbolName());
   ZC_EXPECT(wide.returnCarrier() == integer(IntegerBitWidth::Bit64));
   ZC_EXPECT(narrow.returnCarrier() == integer(IntegerBitWidth::Bit32));
+  // Lowered instances carry their published identity and canonical frame; the
+  // source helper and the synthesized module initializer carry neither.
+  ZC_REQUIRE(wide.instance() != zc::none);
+  ZC_REQUIRE(narrow.instance() != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(wide.instance()).definition() == wide.owner());
+  ZC_EXPECT(ZC_ASSERT_NONNULL(narrow.instance()).definition() == narrow.owner());
+  ZC_EXPECT(ZC_ASSERT_NONNULL(wide.instance()) != ZC_ASSERT_NONNULL(narrow.instance()));
+  ZC_EXPECT(wide.instanceIdentityFrame().size() != 0);
+  auto derived = ZC_REQUIRE_NONNULL(ir::deriveMonoInstanceSymbol(wide.instanceIdentityFrame()));
+  ZC_EXPECT(derived.asPtr() == wide.symbolName());
+  ZC_EXPECT(helper.instance() == zc::none);
+  ZC_EXPECT(entry.instance() == zc::none);
+  ZC_EXPECT(entry.instanceIdentityFrame().size() == 0);
   ZC_REQUIRE(wide.parameters().size() == 1);
   ZC_EXPECT(wide.parameters()[0].carrier() == wide.returnCarrier());
   ZC_EXPECT(ending(wide, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==

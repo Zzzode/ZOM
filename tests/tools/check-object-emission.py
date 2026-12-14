@@ -22,6 +22,13 @@ end to end: the compiler must copy the canonical bytes into a global constant,
 not merely produce a page-aligned pointer whose low bits happen to match an exit
 code.
 
+`--incident-case` and `--instance-incident-case` triples set
+`ZOM_FORCE_LIR_VERIFICATION_FAULT` and
+`ZOM_FORCE_LIR_VERIFICATION_INSTANCE_FAULT` respectively. Both must exit
+non-zero with the internal compiler-incident report and leave no object on
+disk; the instance case additionally requires the package to contain a
+monomorphized instance so the per-instance identity rail is exercised.
+
 Cases run concurrently in a thread pool (`--jobs` workers, defaulting to
 `min(8, cpu count)`): every case owns a temporary directory and a copied
 environment. All case failures are collected and raised together
@@ -278,6 +285,55 @@ def incident_case(zomc: str, manifest: str, package: str, binary: str) -> None:
             )
 
 
+def instance_incident_case(zomc: str, manifest: str, package: str, binary: str) -> None:
+    # RFC 0056: a finding injected against a real monomorphized instance must
+    # take the same internal LirVerification incident rail as the structural
+    # phase-boundary finding: non-zero exit, no output object, and no ordinary
+    # operational error string.
+    resolved_manifest = str(Path(manifest).resolve(strict=True))
+    with tempfile.TemporaryDirectory(prefix="zom-object-emission-instance-") as temporary:
+        work_directory = Path(temporary)
+        output = work_directory / "out.o"
+        env = dict(os.environ)
+        env["ZOM_FORCE_LIR_VERIFICATION_INSTANCE_FAULT"] = "1"
+        result = subprocess.run(
+            [
+                zomc,
+                "compile",
+                "--manifest-path",
+                resolved_manifest,
+                "--package",
+                package,
+                "--bin",
+                binary,
+                "--emit",
+                "binary",
+                "-o",
+                str(output),
+            ],
+            cwd=work_directory,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            raise RuntimeError(
+                f"forced per-instance LIR verification fault did not fail emission for {package}\n"
+                f"{result.stdout}"
+            )
+        if output.exists():
+            raise RuntimeError(
+                f"per-instance LIR verification failure for {package} left an output artifact on disk"
+            )
+        if "internal compiler error" not in result.stdout or "phase: ir" not in result.stdout:
+            raise RuntimeError(
+                f"per-instance LIR verification failure was not routed to the internal incident rail\n"
+                f"{result.stdout}"
+            )
+
+
 def _run_parallel(jobs: int, tasks: list[tuple[str, Callable[[], None]]]) -> None:
     """Run case callables in a thread pool, raising one error for all failures.
 
@@ -314,6 +370,10 @@ def main() -> int:
     # fault-injection hook set it must surface an internal incident with no
     # output object.
     parser.add_argument("--incident-case", action="append", default=[])
+    # Each instance-incident-case is "manifest::package::bin" and must contain a
+    # monomorphized instance; the per-instance fault-injection hook must route
+    # through the same internal LIR verification rail and write no object.
+    parser.add_argument("--instance-incident-case", action="append", default=[])
     # Each string-case is "manifest::package::bin::expected"; the emitted
     # object's read-only data must contain the expected UTF-8 bytes + NUL.
     parser.add_argument("--string-case", action="append", default=[])
@@ -353,6 +413,20 @@ def main() -> int:
         manifest, package, binary = parts
         tasks.append(
             (f"incident {package}", partial(incident_case, zomc, manifest, package, binary))
+        )
+
+    for case in arguments.instance_incident_case:
+        parts = case.split("::")
+        if len(parts) != 3:
+            raise RuntimeError(
+                f"malformed --instance-incident-case (want manifest::package::bin): {case}"
+            )
+        manifest, package, binary = parts
+        tasks.append(
+            (
+                f"instance incident {package}",
+                partial(instance_incident_case, zomc, manifest, package, binary),
+            )
         )
 
     for case in arguments.string_case:
