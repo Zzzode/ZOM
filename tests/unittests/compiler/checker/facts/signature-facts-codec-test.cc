@@ -14,7 +14,9 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/basic/crypto/sha256.h"
+#include "compiler/basic/sort.h"
 #include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/facts/signature-facts-internal.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/checker/facts/signature-facts-test-support.h"
@@ -813,6 +815,46 @@ ZC_TEST("SignatureFactsCanonicalCodec.IntrinsicRoleFieldIsDeterministicAndDistin
   ZC_EXPECT(spawnBytes[divergence + 1] == static_cast<uint8_t>(ast::CoreIntrinsicRole::TaskSpawn));
   ZC_EXPECT(joinBytes[divergence] == 0x01);
   ZC_EXPECT(joinBytes[divergence + 1] == static_cast<uint8_t>(ast::CoreIntrinsicRole::TaskJoin));
+}
+
+ZC_TEST("SignatureFactsCanonicalCodec.ObjectSafetyCausesOrderByCanonicalBytes") {
+  SignatureFixture fixture;
+  // The fixture registers distinct definitions of these kinds; the cause
+  // encoder only consumes the DefId key, so either kind stands in for methods.
+  const auto first = fixture.definition(identity::DefinitionKind::Function);
+  const auto second = fixture.definition(identity::DefinitionKind::Class);
+  ZC_REQUIRE(first.isValid() && second.isValid() && first != second);
+  const auto module = fixture.session.boundModule().module();
+  const auto& identities = fixture.session.identityAuthority();
+  const auto& types = fixture.session.semanticTypes();
+
+  auto encodeCause = [&](identity::DefId def) {
+    ObjectSafetyCause cause(GenericMethodCause{def});
+    auto bytes =
+        SignatureFactsCanonicalCodec::encodeObjectSafetyCause(cause, module, identities, types);
+    ZC_REQUIRE(bytes != zc::none);
+    return zc::mv(ZC_ASSERT_NONNULL(bytes));
+  };
+  auto firstBytes = encodeCause(first);
+  auto secondBytes = encodeCause(second);
+  ZC_EXPECT(firstBytes.asPtr() != secondBytes.asPtr());
+
+  auto order = [](zc::Array<uint8_t> a, zc::Array<uint8_t> b) {
+    zc::Vector<zc::Array<uint8_t>> values;
+    values.add(zc::mv(a));
+    values.add(zc::mv(b));
+    basic::stableSort(values.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.asPtr(), right.asPtr());
+    });
+    ZC_EXPECT(lessBytes(values[0].asPtr(), values[1].asPtr()));
+    return values;
+  };
+  auto forward = order(zc::mv(firstBytes), zc::mv(secondBytes));
+  auto reversed = order(encodeCause(second), encodeCause(first));
+  // Sorting is order-independent: reversing analyzer declaration order yields
+  // the same strict canonical order the encoder requires.
+  ZC_EXPECT(forward[0].asPtr() == reversed[0].asPtr());
+  ZC_EXPECT(forward[1].asPtr() == reversed[1].asPtr());
 }
 
 }  // namespace

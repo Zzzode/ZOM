@@ -239,6 +239,18 @@ bool instancesAreFrameSorted(zc::ArrayPtr<const MonoRawInstance> instances) noex
 
 namespace {
 
+/// \brief Which receiver-derived carrier a type slot may name.
+enum class ReceiverSlotPolicy : uint8_t {
+  /// \brief No receiver carrier is admitted; only scalar carriers.
+  Strict = 0x00,
+  /// \brief The receiver parameter slot: only the borrowed reference
+  /// (&S / &mut S) to the closed receiver nominal.
+  ReceiverParameter = 0x01,
+  /// \brief A statement/terminator projection slot: the receiver reference or
+  /// its closed nominal referent reached through field/deref projections.
+  ReceiverProjection = 0x02,
+};
+
 /// \brief Accumulates the first carrier or triviality failure in slot order.
 class BodyPredicateWalker final {
 public:
@@ -247,7 +259,8 @@ public:
                       identity::SemanticTypeId receiverReferent = identity::SemanticTypeId{})
       : calleeKeys(calleeKeys), semanticTypes(semanticTypes), receiverReferent(receiverReferent) {}
 
-  bool inspectType(identity::SemanticTypeId id, bool allowUnit, MonoBodyRejectionKind& failure) {
+  bool inspectType(identity::SemanticTypeId id, bool allowUnit, MonoBodyRejectionKind& failure,
+                   ReceiverSlotPolicy policy = ReceiverSlotPolicy::Strict) {
     auto lookup = semanticTypes.get(id);
     if (!lookup.is<SemanticTypeLookup>()) {
       failure = MonoBodyRejectionKind::NonScalarCarrier;
@@ -255,24 +268,24 @@ public:
     }
     const auto& data = lookup.get<SemanticTypeLookup>().data();
     if (data.tag() == TypeDataTag::Reference) {
-      // Phase E4 admits the closed concrete nominal receiver reference
-      // (&S / &mut S) and its receiver-derived projection slots. The referent
-      // must be exactly the method's closed receiver nominal; a generic &T or
-      // any other reference stays a ReferenceCarrier rejection.
+      // Only the receiver parameter and its projection slots may name the
+      // closed concrete receiver reference (&S / &mut S). The referent must
+      // match exactly; a generic &T or any other reference is rejected.
       const auto& reference = data.get<type::semantic::ReferenceTypeData>();
-      if (!receiverReferent.isValid() || reference.referent != receiverReferent) {
+      const bool receiverAllowed = policy != ReceiverSlotPolicy::Strict &&
+                                   receiverReferent.isValid() &&
+                                   reference.referent == receiverReferent;
+      if (!receiverAllowed) {
         failure = MonoBodyRejectionKind::ReferenceCarrier;
         return false;
       }
-      // The closed receiver reference is an admitted carrier; its referent is
-      // the concrete nominal accessed through receiver projections.
       return true;
     }
-    // Receiver field access projects through the closed receiver nominal, so
-    // the receiver aggregate itself is an admitted slot in that projection
-    // chain. Any other nominal stays a NonScalarCarrier.
-    if (data.tag() == TypeDataTag::Nominal && receiverReferent.isValid() &&
-        id == receiverReferent) {
+    // The bare receiver nominal is admitted only in projection slots (field
+    // access through the borrowed receiver). It is never admitted in type
+    // arguments, the result, or non-receiver locals.
+    if (data.tag() == TypeDataTag::Nominal && policy == ReceiverSlotPolicy::ReceiverProjection &&
+        receiverReferent.isValid() && id == receiverReferent) {
       return true;
     }
     if (data.tag() == TypeDataTag::RawPointer) {
@@ -310,12 +323,15 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
     zc::ArrayPtr<const identity::SemanticTypeId> typeArguments,
     const SemanticTypeStore& semanticTypes) noexcept {
   // The first parameter local is the method receiver. When it is a borrowed
-  // reference to a closed concrete nominal, record its referent so the
-  // walker admits exactly the receiver reference and its projections; every
-  // other reference keeps the strict carrier rejection.
+  // reference to a closed concrete nominal, record both its local index and
+  // referent so only that parameter slot and receiver projection slots may
+  // name &S/S; type arguments, the result, and every other local stay strict.
+  zc::Maybe<size_t> receiverLocalIndex;
   identity::SemanticTypeId receiverReferent;
-  for (const auto& local : body.locals) {
-    if (local.kind != mir::MirLocalKind::Parameter) continue;
+  for (size_t index = 0; index < body.locals.size(); ++index) {
+    const auto& local = body.locals[index];
+    if (local.kind != mir::MirLocalKind::Parameter) { continue; }
+    receiverLocalIndex = index;
     auto receiverLookup = semanticTypes.get(local.type);
     if (receiverLookup.is<SemanticTypeLookup>()) {
       const auto& receiverData = receiverLookup.get<SemanticTypeLookup>().data();
@@ -334,9 +350,10 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
   BodyPredicateWalker walker(calleeKeys, semanticTypes, receiverReferent);
   MonoBodyRejectionKind failure{};
   // An unused type parameter still contributes to the instance identity,
-  // even when its argument appears in no MIR slot.
+  // even when its argument appears in no MIR slot. Type arguments are
+  // independent of the receiver and must remain scalar carriers.
   for (const auto argument : typeArguments) {
-    if (!walker.inspectType(argument, /*allowUnit=*/false, failure)) {
+    if (!walker.inspectType(argument, /*allowUnit=*/false, failure, ReceiverSlotPolicy::Strict)) {
       return MonoBodyRejection{failure, 0, 0};
     }
   }
@@ -344,10 +361,20 @@ zc::Maybe<MonoBodyRejection> validateInstanceBody(
   size_t slot = 0;
   forEachFunctionTypeSlot(body, [&](identity::SemanticTypeId id) {
     if (rejected) { return; }
-    const bool parameter = slot != 0 && slot <= body.locals.size() &&
-                           body.locals[slot - 1].kind == mir::MirLocalKind::Parameter;
+    // Callback order is resultType (slot 0), then locals[0..n-1]
+    // (slot 1..n), then statement/terminator slots (slot > n).
+    const bool resultSlot = slot == 0;
+    const bool isLocalSlot = !resultSlot && slot <= body.locals.size();
+    const bool parameter =
+        isLocalSlot && body.locals[slot - 1].kind == mir::MirLocalKind::Parameter;
+    ReceiverSlotPolicy policy = ReceiverSlotPolicy::Strict;
+    if (slot > body.locals.size()) {
+      policy = ReceiverSlotPolicy::ReceiverProjection;
+    } else if (isLocalSlot && receiverLocalIndex == zc::Maybe<size_t>(slot - 1)) {
+      policy = ReceiverSlotPolicy::ReceiverParameter;
+    }
     ++slot;
-    if (!walker.inspectType(id, !parameter, failure)) { rejected = true; }
+    if (!walker.inspectType(id, !parameter, failure, policy)) { rejected = true; }
   });
   if (rejected) { return MonoBodyRejection{failure, 0, 0}; }
   for (uint32_t blockIndex = 0; blockIndex < body.blocks.size(); ++blockIndex) {

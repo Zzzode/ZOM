@@ -107,6 +107,12 @@ public:
                                                          uint32_t ordinal);
   detail::RecordEncodingResult encodeInterfaceInstantiation(const InterfaceInstantiation& interface,
                                                             uint32_t ordinal);
+  /// \brief Encodes one object-safety cause to standalone canonical bytes.
+  ///
+  /// Reuses the exact private cause encoder so builders can order and
+  /// de-duplicate causes with the same bytes `encodeSorted` requires.
+  ZC_NODISCARD zc::Maybe<zc::Array<uint8_t>> encodeObjectSafetyCauseBytes(
+      const ObjectSafetyCause& cause, uint32_t ordinal);
 
 private:
   detail::RecordEncodingResult failedRecord(uint32_t ordinal);

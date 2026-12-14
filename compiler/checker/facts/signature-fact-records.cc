@@ -993,6 +993,13 @@ bool SignatureFactsCanonicalEncoder::encodeObjectSafetyCause(identity::Canonical
          encodeType(encoder, unsized.type, ordinal);
 }
 
+zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalEncoder::encodeObjectSafetyCauseBytes(
+    const ObjectSafetyCause& cause, uint32_t ordinal) {
+  identity::CanonicalEncoder encoder;
+  if (!encodeObjectSafetyCause(encoder, cause, ordinal)) { return zc::none; }
+  return encoder.finish();
+}
+
 bool SignatureFactsCanonicalEncoder::encodePayload(identity::CanonicalEncoder& encoder,
                                                    const SemanticSignaturePayload& payload,
                                                    identity::DefId definition,
@@ -1199,6 +1206,16 @@ zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeSignature(
     }
   }
   return zc::none;
+}
+
+zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeObjectSafetyCause(
+    const ObjectSafetyCause& cause, identity::ModuleId owningModule,
+    const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes) {
+  auto module = identities.module(owningModule);
+  if (module == zc::none) { return zc::none; }
+  SignatureFactsCanonicalEncoder encoder(identities, semanticTypes,
+                                         ZC_ASSERT_NONNULL(module).key());
+  return encoder.encodeObjectSafetyCauseBytes(cause, 0);
 }
 
 zc::Maybe<zc::Array<uint8_t>> SignatureFactsCanonicalCodec::encodeTypeFreeInterfaceSignature(

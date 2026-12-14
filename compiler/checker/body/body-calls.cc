@@ -339,6 +339,11 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
           ZC_IF_SOME(localType, ownerLocalReferenceType(input, argument, nodeTypes.asPtr())) {
             effectiveType = localType;
           }
+          if (!effectiveType.isValid()) {
+            ZC_IF_SOME(parameterType, callableParameterReferenceType(input, argument)) {
+              effectiveType = parameterType;
+            }
+          }
         }
         if (!effectiveType.isValid()) return rejectUnsupported(site);
         if (effectiveType != value.parameters[index]) {
