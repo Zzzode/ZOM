@@ -1,0 +1,3 @@
+interface Flag {}
+fn keep<T: Flag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }

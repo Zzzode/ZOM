@@ -72,6 +72,17 @@ bool definitionOwnedBy(identity::DefId definition, identity::ModuleId module,
   return false;
 }
 
+/// \brief Applies the same locality rule as ordinary impls: the marker is local,
+/// or the alias-normalized outer head is a nominal declaration owned here.
+bool markerHeadIsLocal(const signature::MarkerFact& fact,
+                       const signature::CanonicalTypeHead& subjectHead, identity::ModuleId module,
+                       const CheckerIdentityAuthority& identities) {
+  if (definitionOwnedBy(fact.key.marker, module, identities)) return true;
+  const auto& shape = subjectHead.variant();
+  return shape.is<signature::NominalTypeHead>() &&
+         definitionOwnedBy(shape.get<signature::NominalTypeHead>().definition, module, identities);
+}
+
 bool implIsLocal(const signature::ImplHead& head, identity::ModuleId module,
                  const CheckerIdentityAuthority& identities) {
   if (definitionOwnedBy(signature::SignatureFactsCanonicalCodec::implPatternInterface(head.pattern),
@@ -127,6 +138,7 @@ struct EncodedImpl final {
 struct EncodedMarker final {
   identity::ModuleId module;
   signature::MarkerFact fact;
+  signature::CanonicalTypeHead subjectHead;
   zc::Array<uint8_t> record;
 };
 
@@ -193,6 +205,25 @@ zc::Maybe<EncodedFailure> ordinaryFailure(checked::CheckerErrorId diagnostic,
   return zc::none;
 }
 
+zc::Maybe<EncodedFailure> markerOrphanFailure(const signature::MarkerFact& primary,
+                                              identity::ImplId primaryImpl,
+                                              const CheckerIdentityAuthority& identities) {
+  if (primary.declarationSpan == zc::none) return zc::none;
+  ZC_IF_SOME(span, primary.declarationSpan) {
+    zc::Maybe<identity::ImplId> noRelated;
+    CoherenceFailureRef failure{checked::CheckerErrorId::OrphanImpl(),
+                                primaryImpl,
+                                zc::mv(noRelated),
+                                span.clone(),
+                                failureArguments(primary.key.marker, primary.key.subject),
+                                zc::Vector<checked::CheckerNoteRef>(),
+                                CoherenceFailureProducer::Orphan};
+    auto orderingKey = failureOrderingKey(failure, identities);
+    ZC_IF_SOME(key, orderingKey) { return EncodedFailure{zc::mv(failure), zc::mv(key)}; }
+  }
+  return zc::none;
+}
+
 zc::Maybe<EncodedFailure> markerConflictFailure(const signature::MarkerFact& primary,
                                                 identity::ImplId primaryImpl,
                                                 const signature::MarkerFact& related,
@@ -224,14 +255,16 @@ struct CoherenceModuleInput::Impl final {
        zc::Vector<signature::ImplHead>&& implHeads,
        zc::Vector<zc::Array<uint8_t>>&& implHeadRecords,
        zc::Vector<signature::MarkerFact>&& markerFacts,
-       zc::Vector<zc::Array<uint8_t>>&& markerFactRecords)
+       zc::Vector<zc::Array<uint8_t>>&& markerFactRecords,
+       zc::Vector<signature::CanonicalTypeHead>&& markerSubjectHeads)
       : module(module),
         interfaceRevision(interfaceRevision),
         markerPolicyRegistryRevision(markerPolicyRegistryRevision),
         implHeads(zc::mv(implHeads)),
         implHeadRecords(zc::mv(implHeadRecords)),
         markerFacts(zc::mv(markerFacts)),
-        markerFactRecords(zc::mv(markerFactRecords)) {}
+        markerFactRecords(zc::mv(markerFactRecords)),
+        markerSubjectHeads(zc::mv(markerSubjectHeads)) {}
 
   identity::ModuleId module;
   module_interface::ModuleInterfaceRevision interfaceRevision;
@@ -240,6 +273,7 @@ struct CoherenceModuleInput::Impl final {
   zc::Vector<zc::Array<uint8_t>> implHeadRecords;
   zc::Vector<signature::MarkerFact> markerFacts;
   zc::Vector<zc::Array<uint8_t>> markerFactRecords;
+  zc::Vector<signature::CanonicalTypeHead> markerSubjectHeads;
 };
 
 CoherenceModuleInput::CoherenceModuleInput(zc::Own<Impl>&& impl) noexcept : impl(zc::mv(impl)) {}
@@ -252,10 +286,12 @@ CoherenceModuleInput CoherenceModuleInput::publish(
     signature::MarkerPolicyRegistryRevision markerPolicyRegistryRevision,
     zc::Vector<signature::ImplHead>&& implHeads, zc::Vector<zc::Array<uint8_t>>&& implHeadRecords,
     zc::Vector<signature::MarkerFact>&& markerFacts,
-    zc::Vector<zc::Array<uint8_t>>&& markerFactRecords) {
+    zc::Vector<zc::Array<uint8_t>>&& markerFactRecords,
+    zc::Vector<signature::CanonicalTypeHead>&& markerSubjectHeads) {
   return CoherenceModuleInput(
       zc::heap<Impl>(module, interfaceRevision, markerPolicyRegistryRevision, zc::mv(implHeads),
-                     zc::mv(implHeadRecords), zc::mv(markerFacts), zc::mv(markerFactRecords)));
+                     zc::mv(implHeadRecords), zc::mv(markerFacts), zc::mv(markerFactRecords),
+                     zc::mv(markerSubjectHeads)));
 }
 
 identity::ModuleId CoherenceModuleInput::module() const noexcept { return impl->module; }
@@ -272,6 +308,10 @@ zc::ArrayPtr<const signature::ImplHead> CoherenceModuleInput::implHeads() const 
 }
 zc::ArrayPtr<const signature::MarkerFact> CoherenceModuleInput::markerFacts() const noexcept {
   return impl->markerFacts.asPtr();
+}
+zc::ArrayPtr<const signature::CanonicalTypeHead> CoherenceModuleInput::markerSubjectHeads()
+    const noexcept {
+  return impl->markerSubjectHeads.asPtr();
 }
 zc::ArrayPtr<const zc::Array<uint8_t>> CoherenceModuleInput::implHeadRecords() const noexcept {
   return impl->implHeadRecords.asPtr();
@@ -367,7 +407,8 @@ CoherenceBuildResult CoherenceVerifier::verify(
         !sameDigest(module.markerPolicyRegistryRevision().digest(),
                     candidate.markerPolicyRegistryRevision.digest()) ||
         module.implHeads().size() != module.implHeadRecords().size() ||
-        module.markerFacts().size() != module.markerFactRecords().size()) {
+        module.markerFacts().size() != module.markerFactRecords().size() ||
+        module.markerFacts().size() != module.markerSubjectHeads().size()) {
       return reject(invariant(signature::CheckerInvariantKind::InputReceiptMismatch,
                               module.module(), ordinal));
     }
@@ -410,7 +451,8 @@ CoherenceBuildResult CoherenceVerifier::verify(
               invariant(signature::CheckerInvariantKind::InvalidFact, module.module(), ordinal));
         }
       }
-      markers.add(EncodedMarker{module.module(), fact.clone(), cloneBytes(record)});
+      markers.add(EncodedMarker{module.module(), fact.clone(),
+                                module.markerSubjectHeads()[index].clone(), cloneBytes(record)});
     }
     ++ordinal;
   }
@@ -486,6 +528,18 @@ CoherenceBuildResult CoherenceVerifier::verify(
     if (implementation == zc::none) {
       return reject(invariant(signature::CheckerInvariantKind::InvalidFact, current.module,
                               static_cast<uint32_t>(index)));
+    }
+    if (!markerHeadIsLocal(current.fact, current.subjectHead, current.module, identities)) {
+      zc::Maybe<EncodedFailure> failure;
+      ZC_IF_SOME(primary, implementation) {
+        failure = markerOrphanFailure(current.fact, primary, identities);
+      }
+      if (failure == zc::none) {
+        return reject(invariant(signature::CheckerInvariantKind::InvalidFact, current.module,
+                                static_cast<uint32_t>(index)));
+      }
+      ZC_IF_SOME(item, failure) { sourceFailures.add(zc::mv(item)); }
+      continue;
     }
     for (size_t previous = 0; previous < index; ++previous) {
       const auto& earlier = markers[previous];

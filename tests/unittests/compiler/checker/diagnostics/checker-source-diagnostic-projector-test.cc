@@ -216,6 +216,39 @@ ZC_TEST("CheckerSourceDiagnosticProjector.ProjectsTypedAssociatedTypeProjectionF
   }
 }
 
+ZC_TEST("CheckerSourceDiagnosticProjector.AttachesPreviousImplHereNote") {
+  RendererFixture fixture;
+  const auto& bound = fixture.renderSession.boundModule();
+  const auto subject = fixture.renderIntern(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+  zc::Vector<signature::SignatureSourceArgument> arguments;
+  arguments.add(signature::SignatureSourceArgument(
+      signature::SignatureDefinitionDisplayArg{fixture.renderDefinition()}));
+  arguments.add(signature::SignatureSourceArgument(signature::SignatureTypeDisplayArg{subject}));
+  signature::SignatureFactsSourceRejected rejected;
+  rejected.failures.add(
+      signature::SignatureSourceFailureRef{signature::SignatureSourceDiagnostic::ConflictingImpl,
+                                           bound.tree().root(),
+                                           fixture.renderSession.span(3, 6),
+                                           zc::mv(arguments),
+                                           {0, 0, 0},
+                                           {},
+                                           zc::none,
+                                           fixture.renderSession.span(0, 3)});
+
+  auto result = projectSignatureSourceDiagnostics(bound, fixture.renderSession.identityAuthority(),
+                                                  fixture.renderSession.semanticTypes(), rejected);
+  ZC_REQUIRE(result.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& facts = result.get<diagnostics::SemanticDiagnosticFactBatch>().facts;
+  ZC_REQUIRE(facts.size() == 1);
+  ZC_EXPECT(facts[0].code() == diagnostics::DiagID::ConflictingImpl);
+  ZC_REQUIRE(facts[0].secondary().size() == 1);
+  const auto& note = facts[0].secondary()[0];
+  ZC_EXPECT(note.role() == diagnostics::DiagnosticSecondaryRole::Note);
+  ZC_EXPECT(note.code() == diagnostics::DiagID::PreviousImplHere);
+  ZC_EXPECT(note.arguments().size() == 0);
+}
+
 ZC_TEST("CheckerSourceDiagnosticProjector.RejectsIdentifierInPlaceOfProjectionDefinition") {
   RendererFixture fixture;
   const auto& bound = fixture.renderSession.boundModule();

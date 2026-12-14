@@ -417,9 +417,15 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
   // drain follows conformance.
   bool genericCarrierAdmitted = true;
   zc::Maybe<checked::SubstitutionData> substitution;
+  checked::WitnessArgumentsData genericWitnesses;
+  GenericBoundsDisposition genericBounds = GenericBoundsDisposition::Unbounded;
+  identity::DefId genericMissingBound;
+  identity::SemanticTypeId genericMissingSubject;
+  zc::Maybe<uint32_t> genericCallOwnerOrdinal;
   if (shape == zc::none) {
-    // RFC 0056: try admitting a free, unbounded generic direct call
-    // before falling through to the arity check and capability drain.
+    // RFC 0056: try admitting a free generic direct call and solving its
+    // declared bounds before falling through to the arity check and capability
+    // drain.
     ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, site.node)) {
       ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
         auto resolution = resolveGenericDirectCall(input, site, ownerOrdinal, nodeTypes.asPtr());
@@ -431,6 +437,11 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
           }
           auto admitted = zc::mv(result).template get<GenericCallAdmission>();
           genericCarrierAdmitted = admitted.carrierAdmitted;
+          genericWitnesses = zc::mv(admitted.witnesses);
+          genericBounds = admitted.boundsDisposition;
+          genericMissingBound = admitted.missingBound;
+          genericMissingSubject = admitted.missingSubject;
+          genericCallOwnerOrdinal = ownerOrdinal;
           shape = zc::Maybe<DirectCallableShape>(
               DirectCallableShape{admitted.callee, admitted.calleeType, admitted.success,
                                   zc::mv(admitted.raises), zc::mv(admitted.parameters)});
@@ -780,6 +791,26 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
       // (ZOM4077) and mismatch (ZOM4009) already took precedence.
       return rejectUnsupported(site);
     }
+    if (genericBounds == GenericBoundsDisposition::MissingInterface ||
+        genericBounds == GenericBoundsDisposition::MissingMarker) {
+      // A supported interface or explicit marker constraint is unsatisfied.
+      // Value-argument conformance already ran, so ZOM4009/ZOM4077/ZOM4036
+      // keep their precedence; the obligation reports ZOM4018 rather than the
+      // generic capability drain.
+      if (genericCallOwnerOrdinal == zc::none) {
+        return BodyCheckingResult(rejectInvariant(
+            signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
+            zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
+      }
+      auto failure = rejectTraitNotImplemented(site, ZC_ASSERT_NONNULL(genericCallOwnerOrdinal),
+                                               genericMissingSubject, genericMissingBound);
+      return BodyCheckingResult(attachRecoveryLedger(zc::mv(failure), input, factStoreBrands));
+    }
+    if (genericBounds == GenericBoundsDisposition::Unsupported) {
+      // Complex constraints, generic or conditional impls, non-explicit marker
+      // proofs, and cross-module satisfaction stay fail-closed.
+      return rejectUnsupported(site);
+    }
     if (directCallIntrinsicRole == ast::CoreIntrinsicRole::TaskJoin) {
       const auto parent = syntaxTree.parentOf(site.node);
       if (syntaxTree.contains(parent) &&
@@ -801,8 +832,8 @@ CheckOutcome BodyCheckingContext::checkDirectCall(const BodyProductionSite& site
             rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module,
                             site.key.schemaPreorder));
       }
-      pendingGenericCalls.add(
-          PendingGenericCall{calls.size(), {zc::mv(data), zc::mv(ZC_ASSERT_NONNULL(key))}});
+      pendingGenericCalls.add(PendingGenericCall{
+          calls.size(), {zc::mv(data), zc::mv(ZC_ASSERT_NONNULL(key))}, zc::mv(genericWitnesses)});
     }
     calls.add(checked::CallFactMap::Entry{
         site.node,

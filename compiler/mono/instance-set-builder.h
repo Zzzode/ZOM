@@ -21,6 +21,10 @@ namespace zomlang::compiler::ownership {
 class CheckedMir;
 }  // namespace zomlang::compiler::ownership
 
+namespace zomlang::compiler::checker::coherence {
+class FrozenCoherenceView;
+}  // namespace zomlang::compiler::checker::coherence
+
 namespace zomlang::compiler::mono {
 
 /// \brief Immutable inputs of one module's monomorphization pass.
@@ -37,6 +41,9 @@ struct MonomorphizationInput final {
   type::SemanticTypeStore& semanticTypes;
   uint64_t instanceBudget = kMonomorphizationInstanceBudget;
   uint64_t substitutionNodeBudget = kMonomorphizationSubstitutionNodeBudget;
+  /// \brief Frozen coherence authority used to re-prove bound witnesses.
+  /// Production always supplies it; unbounded component tests may omit it.
+  const checker::coherence::FrozenCoherenceView* coherence = nullptr;
 };
 
 /// \brief Collects the reachable instance fixpoint from post-elaboration templates.

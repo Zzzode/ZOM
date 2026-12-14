@@ -1,0 +1,5 @@
+section: "Ch.12 missing marker bound"
+covers_rule: "callExpression"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; diagnostics runner checks ZOM4018."

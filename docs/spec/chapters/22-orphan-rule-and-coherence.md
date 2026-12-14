@@ -61,8 +61,9 @@ the same closed target type. Positive and negative facts for the same key also
 conflict.
 
 The later source declaration is rejected with registered `ZOM4017
-ConflictingImpl`. The compiler does not select one impl by relative specificity
-or silently replace an earlier impl.
+ConflictingImpl`, and the earlier declaration is attached as a `ZOM4071
+PreviousImplHere` note. The compiler does not select one impl by relative
+specificity or silently replace an earlier impl.
 
 ```mermaid
 flowchart TD
@@ -81,6 +82,7 @@ The authoritative checker registry defines:
 |---|---|---|
 | `ZOM4017` | `ConflictingImpl` | Two implemented coherence heads overlap |
 | `ZOM4054` | `OrphanImpl` | Neither the interface nor the named self type is local |
+| `ZOM4071` | `PreviousImplHere` | Related note naming the earlier conflicting declaration |
 
 Additional locality, polarity, constraint-overlap, or cross-module diagnostics
 must be registered with typed emission and conformance tests before this

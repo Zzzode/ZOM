@@ -1,0 +1,5 @@
+section: "Ch.22 disjoint marker facts"
+covers_rule: "markerImplementationDeclaration"
+expected: "ACCEPT"
+notes:
+  - "Two distinct markers on one primitive are coherent when both markers are local."

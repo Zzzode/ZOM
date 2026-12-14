@@ -1116,6 +1116,11 @@ public:
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSubstitution(
       const SubstitutionData& value, const CheckerIdentityAuthority& identities,
       const type::SemanticTypeStore& semanticTypes);
+  /// \brief Encode one standalone leaf witness record before store-slot assignment.
+  /// Nested witness handles are store-relative and rejected here.
+  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeWitness(
+      const WitnessArgumentsData& value, const CheckerIdentityAuthority& identities,
+      const type::SemanticTypeStore& semanticTypes);
   /// \brief Re-encode one substitution store record from its typed value.
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSubstitution(
       uint32_t recordIndex, const CheckedFactsCandidate& candidate,

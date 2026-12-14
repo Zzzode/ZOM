@@ -1,0 +1,2 @@
+interface Flag {}
+impl !Flag for i32;

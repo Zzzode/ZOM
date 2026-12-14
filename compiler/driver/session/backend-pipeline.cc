@@ -319,8 +319,13 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
     zc::Maybe<checker::checked::CheckedFactsRecordView> monoRecords;
     monoRecords.emplace(input.checkedRepository, input.checkedEvidence[index]);
     mono::MonomorphizationInput monoInput{staged.ownershipCheckedMirModules[index],
-                                          input.signatures[index], ZC_ASSERT_NONNULL(monoRecords),
-                                          input.authority, *session.semanticTypeStore};
+                                          input.signatures[index],
+                                          ZC_ASSERT_NONNULL(monoRecords),
+                                          input.authority,
+                                          *session.semanticTypeStore,
+                                          mono::kMonomorphizationInstanceBudget,
+                                          mono::kMonomorphizationSubstitutionNodeBudget,
+                                          &input.coherence};
     auto monoCandidate = mono::MonoInstanceSetBuilder::build(monoInput);
     if (!monoCandidate.isVerified()) { return rejectIrOperation(monoCandidate); }
     auto verifiedMono =

@@ -304,6 +304,21 @@ package::DigestVerifiedSourceSnapshot importedBehaviorImplementationSnapshot() {
   return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
 }
 
+package::DigestVerifiedSourceSnapshot foreignMarkerSnapshot(zc::StringPtr mainSource) {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(mainSource);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module child;\nexport interface Flag {}"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
 package::DigestVerifiedSourceSnapshot moduleAliasSnapshot() {
   auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
   sourceDirectory
@@ -710,6 +725,14 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> importedBehaviorImplementatio
   return snapshots;
 }
 
+zc::Vector<package::ResolvedPackageSourceSnapshot> foreignMarkerSnapshots(
+    zc::StringPtr mainSource) {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             foreignMarkerSnapshot(mainSource)));
+  return snapshots;
+}
+
 zc::Vector<package::ResolvedPackageSourceSnapshot> moduleAliasSnapshots() {
   zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
   snapshots.add(
@@ -895,6 +918,37 @@ private:
 };
 
 void installCore(CompilerSession& session) { core_library_test::installCoreSources(session); }
+
+/// \brief Run full checking over one imported-marker source and assert the
+/// coherence diagnostic counts. The child module always exports one marker.
+void expectForeignMarkerCheck(zc::StringPtr mainSource, size_t orphanCount, size_t conflictCount) {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      foreignMarkerSnapshots(mainSource));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  const bool checked = session.checkSources();
+  ZC_EXPECT(checked == (orphanCount == 0 && conflictCount == 0));
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::OrphanImpl) == orphanCount);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::ConflictingImpl) == conflictCount);
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  if (orphanCount != 0 || conflictCount != 0) {
+    ZC_EXPECT(session.getFrozenCoherenceView() == zc::none);
+  }
+}
 
 bool isToolchainCore(const identity::CrateKey& crate) {
   return crate.unit().kind() == identity::CompilationUnitKind::Toolchain &&
@@ -1499,6 +1553,226 @@ ZC_TEST("CompilerSession projects module aliases through retained dependency sur
   ZC_EXPECT(!session.hasDiagnosticErrors());
   auto authority = checkerIdentityAuthority(session);
   ZC_EXPECT(userBoundModuleCount(authority) == 3);
+}
+
+ZC_TEST("CompilerSession rejects a foreign marker impl on a primitive") {
+  expectForeignMarkerCheck("import app::child::{Flag};\nunsafe impl Flag for i32;"_zc, 1, 0);
+  expectForeignMarkerCheck("import app::child::{Flag};\nimpl !Flag for i32;"_zc, 1, 0);
+}
+
+ZC_TEST("CompilerSession rejects a foreign marker impl on an alias to a primitive") {
+  expectForeignMarkerCheck(
+      "import app::child::{Flag};\nalias MyInteger = i32;\nunsafe impl Flag for MyInteger;"_zc, 1,
+      0);
+}
+
+ZC_TEST("CompilerSession rejects a foreign marker impl on a tuple containing a local type") {
+  expectForeignMarkerCheck(
+      "import app::child::{Flag};\nstruct Here {}\nunsafe impl Flag for (Here, i32);"_zc, 1, 0);
+}
+
+ZC_TEST("CompilerSession accepts a foreign marker impl on a local nominal subject") {
+  expectForeignMarkerCheck(
+      "import app::child::{Flag};\nstruct Here {}\nunsafe impl Flag for Here;"_zc, 0, 0);
+  expectForeignMarkerCheck("import app::child::{Flag};\nstruct Here {}\nimpl !Flag for Here;"_zc, 0,
+                           0);
+}
+
+ZC_TEST("CompilerSession rejects duplicate marker facts with a prior-impl note") {
+  // The marker and subject are local, so the source rail owns the conflict.
+  expectForeignMarkerCheck("interface Flag {}\nunsafe impl Flag for i32;\nimpl !Flag for i32;"_zc,
+                           0, 1);
+  expectForeignMarkerCheck("interface Flag {}\nimpl !Flag for i32;\nunsafe impl Flag for i32;"_zc,
+                           0, 1);
+}
+
+/// \brief Run full checking over one bounded-generic source and assert the one
+/// expected diagnostic (or a successful check with one published instance).
+void expectGenericBoundCheck(zc::StringPtr source, diagnostics::DiagID diagnostic, bool accepted) {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, source));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  const bool checked = session.checkSources();
+  ZC_EXPECT(checked == accepted);
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  if (accepted) {
+    ZC_EXPECT(session.hasDiagnosticErrors() == false);
+  } else {
+    ZC_EXPECT(diagnosticCount(session, diagnostic) == 1);
+  }
+}
+
+constexpr zc::StringPtr kInterfaceBoundPrelude = R"zom(interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+fn keep<T: Tag>(x: T) -> T { return x; }
+)zom"_zc;
+
+constexpr zc::StringPtr kMarkerBoundPrelude = R"zom(interface Flag {}
+unsafe impl Flag for i32;
+fn keep<T: Flag>(x: T) -> T { return x; }
+)zom"_zc;
+
+ZC_TEST("CompilerSession solves an inferred interface bound and publishes an instance") {
+  const auto source = zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep(42); }"_zc);
+  expectGenericBoundCheck(source, diagnostics::DiagID::CheckerTraitNotImplemented, true);
+  // A second run inspects the published instance count directly.
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots(
+          "app"_zc, zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep(42); }"_zc)));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_REQUIRE(session.checkSources());
+  size_t instances = 0;
+  for (const auto& set : session.getVerifiedMonoInstanceSets()) {
+    instances += set.instances().size();
+  }
+  ZC_EXPECT(instances == 1);
+  auto repository = session.getCheckedFactsRepository();
+  ZC_REQUIRE(repository != zc::none);
+  size_t nonEmptyWitnessRecords = 0;
+  for (const auto& lease : session.getCheckedEvidenceLeases()) {
+    auto facts = ZC_ASSERT_NONNULL(repository).lookup(lease);
+    if (facts == zc::none) { continue; }
+    for (const auto& record : ZC_ASSERT_NONNULL(facts).witnessStore().records()) {
+      if (!record.value.entries.empty()) { ++nonEmptyWitnessRecords; }
+    }
+  }
+  ZC_EXPECT(nonEmptyWitnessRecords == 1);
+}
+
+ZC_TEST("CompilerSession solves a where-clause interface bound") {
+  const auto source = R"zom(interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+fn keep<T>(x: T) -> T where T: Tag { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc;
+  expectGenericBoundCheck(source, diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession solves an explicit interface bound") {
+  expectGenericBoundCheck(
+      zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep<i32>(42); }"_zc),
+      diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession solves a marker bound with explicit positive evidence") {
+  expectGenericBoundCheck(zc::str(kMarkerBoundPrelude, "fn root() -> i32 { return keep(42); }"_zc),
+                          diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession keeps empty and bounded witnesses distinct in one module") {
+  const auto source = R"zom(fn identity<T>(x: T) -> T { return x; }
+interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+fn keep<T: Tag>(x: T) -> T { return x; }
+fn root() -> i32 {
+  let first: i32 = identity(1);
+  if (first == 0) {
+    return 0;
+  }
+  return keep(2);
+}
+)zom"_zc;
+  expectGenericBoundCheck(source, diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession keeps witness rows in generic parameter declaration order") {
+  const auto source = R"zom(interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+fn keep2<A: Tag, B: Tag>(a: A, b: B) -> A { return a; }
+fn root() -> i32 { return keep2(42, 7); }
+)zom"_zc;
+  expectGenericBoundCheck(source, diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession solves mixed interface and marker bounds in declaration order") {
+  const auto source = R"zom(interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+interface Flag {}
+unsafe impl Flag for i32;
+fn keep<T: Tag + Flag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc;
+  expectGenericBoundCheck(source, diagnostics::DiagID::CheckerTraitNotImplemented, true);
+}
+
+ZC_TEST("CompilerSession reports ZOM4018 for an unsatisfied interface bound") {
+  expectGenericBoundCheck(R"zom(interface Tag { fn id(this) -> i32; }
+fn keep<T: Tag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc,
+                          diagnostics::DiagID::CheckerTraitNotImplemented, false);
+}
+
+ZC_TEST("CompilerSession reports ZOM4018 for an explicit negative marker bound") {
+  expectGenericBoundCheck(R"zom(interface Flag {}
+impl !Flag for i32;
+fn keep<T: Flag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc,
+                          diagnostics::DiagID::CheckerTraitNotImplemented, false);
+  expectGenericBoundCheck(R"zom(interface Flag {}
+fn keep<T: Flag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc,
+                          diagnostics::DiagID::CheckerTraitNotImplemented, false);
+}
+
+ZC_TEST("CompilerSession keeps value-argument diagnostics ahead of bound failures") {
+  expectGenericBoundCheck(
+      zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep<i32>(true); }"_zc),
+      diagnostics::DiagID::TypeCheckerTypeMismatch, false);
+  expectGenericBoundCheck(
+      zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep(42, 7); }"_zc),
+      diagnostics::DiagID::CallArgumentCountMismatch, false);
+  // An out-of-range literal keeps ZOM4077 ahead of the bound result.
+  expectGenericBoundCheck(
+      zc::str(kInterfaceBoundPrelude, "fn root() -> i32 { return keep<u8>(300); }"_zc),
+      diagnostics::DiagID::BodyLiteralOutOfRange, false);
+}
+
+ZC_TEST("CompilerSession drains unsupported bound shapes as ZOM4099") {
+  // A generic impl is not a supported bound witness for this slice.
+  expectGenericBoundCheck(R"zom(interface Tag { fn id(this) -> i32; }
+impl<T> Tag for T { fn id(this) -> i32 { return 0; } }
+fn keep<T: Tag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc,
+                          diagnostics::DiagID::FunctionBodySemanticsUnavailable, false);
+  // A builtin marker proof has no explicit impl evidence to publish.
+  expectGenericBoundCheck(R"zom(import core::marker::{Copy};
+fn keep<T: Copy>(x: T) -> T { return x; }
+fn root() -> i32 { return keep(42); }
+)zom"_zc,
+                          diagnostics::DiagID::FunctionBodySemanticsUnavailable, false);
 }
 
 ZC_TEST("CompilerSession projects cross-module coherence failures") {

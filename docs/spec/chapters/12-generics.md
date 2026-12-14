@@ -29,13 +29,14 @@ fn parseValue<T = str>(input: str) -> T? {
 
 #### Call-Site Type Arguments
 
-Call-site type arguments are solved in this revision only for free, unbounded
-generic functions whose value parameters are bare type parameters declared by
-the callee. This does not cover bounded functions, functions with default
-type parameters, generic classes and enums, generic methods,
-receiver-bearing functions, or tuple, aggregate, or other structural
-type-argument positions; the examples elsewhere in this chapter that use those
-forms are reserved, not accepted.
+Call-site type arguments are solved in this revision only for free generic
+functions whose value parameters are bare type parameters declared by the
+callee. Declared interface and marker bounds are solved against the resolved
+substitution as described under *Bound Satisfaction at Call Site*. This does
+not cover functions with default type parameters, generic classes and enums,
+generic methods, receiver-bearing functions, or tuple, aggregate, or other
+structural type-argument positions; the examples elsewhere in this chapter
+that use those forms are reserved, not accepted.
 
 **Resolution.** A call binds equality constraints between the type of each
 value argument and the bare type-parameter type of the corresponding value
@@ -230,10 +231,26 @@ and a primitive type used as an interface bound is rejected with
 parametrically against the abstract parameter and its declared bounds; the
 body may not assume any property of `T` that is not listed in its bound set.
 
-Call-site satisfaction is not implemented in this revision. Impl lookup
-(`ZOM4018 CheckerTraitNotImplemented`), marker bitmap checks, and witness
-production at the call are reserved and land with witnesses, as does positive
-resolution of members made available by a bound.
+A direct call to a free generic function solves every declared bound against
+the resolved substitution before publication. An interface bound is satisfied
+by exactly one unconditional, non-generic impl declared in the calling module
+whose interface instantiation and closed self type match the substituted
+bound. A marker bound is satisfied by a positive explicit marker fact on the
+resolved subject. A missing impl, a missing positive marker fact, or an
+explicit negative marker fact rejects the call with `ZOM4018
+CheckerTraitNotImplemented`; ordinary argument diagnostics (`ZOM4036`,
+`ZOM4077`, `ZOM4009`) take precedence over that obligation. Each satisfied
+bound contributes one `WitnessEntry` to the call's witness arguments, ordered
+by generic parameter declaration order and, within one parameter, interface
+bounds followed by marker bounds in canonical order. The monomorphization
+verifier re-derives that sequence independently from the verified signature
+and substitution.
+
+Bounds over generic or conditional impls, impls owned by another module,
+unresolved bound arguments, non-scalar carriers, and builtin or structural
+marker proofs keep the `ZOM4099 FunctionBodySemanticsUnavailable` capability
+drain. Positive resolution of members made available by a bound remains
+reserved.
 
 ### Variance of Generic Parameters
 

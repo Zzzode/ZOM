@@ -100,6 +100,8 @@ public:
       const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const signature::ImplHead> implHeads() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const signature::MarkerFact> markerFacts() const noexcept;
+  /// \brief Canonical outer head of each marker subject, parallel to markerFacts.
+  ZC_NODISCARD zc::ArrayPtr<const signature::CanonicalTypeHead> markerSubjectHeads() const noexcept;
 
 private:
   struct Impl;
@@ -109,7 +111,8 @@ private:
       signature::MarkerPolicyRegistryRevision markerPolicyRegistryRevision,
       zc::Vector<signature::ImplHead>&& implHeads, zc::Vector<zc::Array<uint8_t>>&& implHeadRecords,
       zc::Vector<signature::MarkerFact>&& markerFacts,
-      zc::Vector<zc::Array<uint8_t>>&& markerFactRecords);
+      zc::Vector<zc::Array<uint8_t>>&& markerFactRecords,
+      zc::Vector<signature::CanonicalTypeHead>&& markerSubjectHeads);
   ZC_NODISCARD zc::ArrayPtr<const zc::Array<uint8_t>> implHeadRecords() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const zc::Array<uint8_t>> markerFactRecords() const noexcept;
   zc::Own<Impl> impl;

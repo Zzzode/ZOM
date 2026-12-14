@@ -1204,6 +1204,54 @@ zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeSubstitution(
   return encoder.finish();
 }
 
+zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeWitness(
+    const WitnessArgumentsData& value, const CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& semanticTypes) {
+  identity::CanonicalEncoder encoder;
+  encoder.encodeSequenceSize(value.entries.size());
+  for (const auto& entry : value.entries) {
+    if (!encodeSemanticType(encoder, semanticTypes, entry.subject)) return zc::none;
+    auto interfaceEntry = identities.definition(entry.interface.interface);
+    if (interfaceEntry == zc::none) return zc::none;
+    ZC_ASSERT_NONNULL(interfaceEntry).key().encode(encoder);
+    encoder.encodeSequenceSize(entry.interface.arguments.size());
+    for (const auto argument : entry.interface.arguments) {
+      if (!encodeSemanticType(encoder, semanticTypes, argument)) return zc::none;
+    }
+    auto implementationEntry = identities.implementation(entry.impl);
+    if (implementationEntry == zc::none) return zc::none;
+    ZC_ASSERT_NONNULL(implementationEntry).key().encode(encoder);
+    zc::Vector<zc::Array<uint8_t>> bindingRecords;
+    for (size_t index = 0; index < entry.associatedBindings.size(); ++index) {
+      for (size_t previous = 0; previous < index; ++previous) {
+        if (entry.associatedBindings[previous].associated ==
+            entry.associatedBindings[index].associated) {
+          return zc::none;
+        }
+      }
+      const auto& binding = entry.associatedBindings[index];
+      auto associatedEntry = identities.definition(binding.associated);
+      if (associatedEntry == zc::none) return zc::none;
+      identity::CanonicalEncoder item;
+      ZC_ASSERT_NONNULL(associatedEntry).key().encode(item);
+      if (!encodeSemanticType(item, semanticTypes, binding.type)) return zc::none;
+      bindingRecords.add(item.finish());
+    }
+    for (size_t index = 1; index < bindingRecords.size(); ++index) {
+      if (!lessBytes(bindingRecords[index - 1].asPtr(), bindingRecords[index].asPtr())) {
+        return zc::none;
+      }
+    }
+    encoder.encodeSequenceSize(bindingRecords.size());
+    for (const auto& record : bindingRecords) { encodeRaw(encoder, record.asPtr()); }
+    // Nested handles name earlier slots of one concrete store, so a standalone
+    // leaf record cannot encode them.
+    if (!entry.nested.empty()) return zc::none;
+    encoder.encodeSequenceSize(0);
+  }
+  return encoder.finish();
+}
+
 zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeSubstitution(
     uint32_t recordIndex, const CheckedFactsCandidate& candidate,
     const CheckedFactsVerificationInput& input) {

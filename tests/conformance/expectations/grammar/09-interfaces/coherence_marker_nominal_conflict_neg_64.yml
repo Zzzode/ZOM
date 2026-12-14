@@ -1,0 +1,5 @@
+section: "Ch.22 marker subject conflict"
+covers_rule: "markerImplementationDeclaration"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; diagnostics runner checks ZOM4017 on a nominal subject."

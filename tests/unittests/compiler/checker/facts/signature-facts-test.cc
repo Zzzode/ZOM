@@ -945,18 +945,41 @@ impl !Copy for &i32;
   ZC_REQUIRE(local.is<VerifiedSignatureFacts>());
   ZC_EXPECT(local.get<VerifiedSignatureFacts>().markerFacts().size() == 2);
 
+  // Chapter 22.2: a foreign marker makes the fact local only through a local
+  // nominal outer head. Four distinct local nominals therefore publish four
+  // explicit facts under the explicit-only marker policy.
   auto explicitOnly = buildSignatures(R"zom(class RecoveryOwner {}
 import core::marker::{Copy};
-struct User { value: i32 }
-impl !Copy for &mut i32;
-impl !Copy for User;
-unsafe impl Copy for (User, i32);
-alias WithUser = { x: i32, y: User };
-unsafe impl Copy for WithUser;
+struct First { value: i32 }
+struct Second { value: i32 }
+struct Third { value: i32 }
+struct Fourth { value: i32 }
+impl !Copy for First;
+impl !Copy for Second;
+unsafe impl Copy for Third;
+unsafe impl Copy for Fourth;
 )zom"_zc,
                                       true);
   ZC_REQUIRE(explicitOnly.is<VerifiedSignatureFacts>());
   ZC_EXPECT(explicitOnly.get<VerifiedSignatureFacts>().markerFacts().size() == 4);
+
+  // Reference, tuple, and object outer heads contribute no locality even when
+  // they nest a local type, so a foreign marker is an orphan for each.
+  auto structural = buildSignatures(R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct User { value: i32 }
+impl !Copy for &mut i32;
+unsafe impl Copy for (User, i32);
+alias WithUser = { x: i32, y: User };
+unsafe impl Copy for WithUser;
+)zom"_zc,
+                                    true);
+  ZC_REQUIRE(structural.is<SignatureFactsSourceRejected>());
+  const auto& failures = structural.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 3);
+  for (const auto& failure : failures) {
+    ZC_EXPECT(failure.diagnostic == SignatureSourceDiagnostic::OrphanImpl);
+  }
 }
 
 ZC_TEST(

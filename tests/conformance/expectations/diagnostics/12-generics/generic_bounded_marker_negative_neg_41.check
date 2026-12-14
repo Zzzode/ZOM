@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 12-generics/generic_bounded_marker_negative_neg_41.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// An explicit negative marker fact proves the bound unsatisfied.
+// CHECK: Error [ZOM4018]:
+// CHECK-LITERAL:   --> conformance/12-generics/generic_bounded_marker_negative_neg_41.zom:4:27
+// CHECK-LITERAL: 4 | fn root() -> i32 { return keep(42); }
+// CHECK-LITERAL:   |                           ^~~~~~~~
+// CHECK-LITERAL: 1 error generated.

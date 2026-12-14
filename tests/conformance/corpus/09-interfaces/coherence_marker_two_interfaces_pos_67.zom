@@ -1,0 +1,4 @@
+interface First {}
+interface Second {}
+unsafe impl First for i32;
+unsafe impl Second for i32;

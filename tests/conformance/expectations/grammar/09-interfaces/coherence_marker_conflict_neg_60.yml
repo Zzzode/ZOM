@@ -1,0 +1,5 @@
+section: "Ch.22 marker polarity coherence"
+covers_rule: "markerImplementationDeclaration"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; diagnostics runner checks ZOM4017 on the later marker declaration."

@@ -1,0 +1,16 @@
+// RUN: %zomc compile --dump-hir %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// An explicit positive marker fact satisfies the marker bound and publishes non-empty witness evidence.
+// CHECK-LITERAL: zom.hir
+// CHECK: call h{{[0-9]+}} callee={{[0-9a-f]+}} callee-type={{[0-9a-f]+}} result=[[I32:[0-9a-f]+]] nargs=1 generic= witnessed= arg0-type=[[I32]] arg0-expr=h{{[0-9]+}}
+
+// BUILT: built-mir functions=2 instances=1
+// BUILT: function keep -> type-parameter
+// BUILT: instance keep -> i32
+// BUILT-NEXT: parameter [[PARAM:l[0-9]+]]: i32
+// BUILT: return move [[PARAM]]
+// BUILT: call keep<instance> (i32:42)

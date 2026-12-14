@@ -1,0 +1,5 @@
+section: "Ch.12 interface and marker bounds"
+covers_rule: "callExpression"
+expected: "ACCEPT"
+notes:
+  - "Both constraints are solved in declaration order."

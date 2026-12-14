@@ -1,0 +1,4 @@
+interface Flag {}
+struct Here {}
+unsafe impl Flag for Here;
+impl !Flag for Here;

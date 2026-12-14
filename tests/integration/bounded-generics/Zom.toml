@@ -1,0 +1,20 @@
+[package]
+name = "bounded_generics"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "infer"
+path = "src/infer.zom"
+
+[[bin]]
+name = "explicit"
+path = "src/explicit.zom"
+
+[[bin]]
+name = "marker"
+path = "src/marker.zom"
+
+[[bin]]
+name = "mixed"
+path = "src/mixed.zom"

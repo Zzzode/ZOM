@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/coherence_marker_twice_negative_neg_63.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// The later source declaration is the primary conflict; the earlier one is
+// attached as PreviousImplHere (ZOM4071).
+// CHECK: Error [ZOM4017]:
+// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_marker_twice_negative_neg_63.zom:3:1
+// CHECK-LITERAL: 3 | impl !Flag for i32;
+// CHECK-LITERAL:   | ^~~~~~~~~~~~~~~~~~~
+// CHECK: Note [ZOM4071]:
+// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_marker_twice_negative_neg_63.zom:2:1
+// CHECK-LITERAL: 2 | impl !Flag for i32;
+// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 1 error generated.
