@@ -1176,6 +1176,34 @@ ZC_TEST("HIR preserves the typed field operand of a receiver call comparison") {
   checkIntegerValue(ZC_REQUIRE_NONNULL(module.expressions(comparison.left)).value, 5);
 }
 
+ZC_TEST("HIR attaches paired generic evidence to a concrete receiver call") {
+  HirPipelineFixture fixture(
+      "interface Echo { fn identity<T>(this, x: T) -> T; }"
+      "struct Dog { count: i32 }"
+      "impl Echo for Dog { fn identity<T>(this, x: T) -> T { return x; } }"
+      "fn entry() -> i32 { let d = Dog { count: 7 }; return d.identity<i32>(3); }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.receiverCalls().size() == 1);
+  const auto& call = module.receiverCalls()[0];
+  ZC_EXPECT(call.interface == zc::none);
+  ZC_EXPECT(call.substitution != zc::none);
+  ZC_EXPECT(call.witnesses != zc::none);
+}
+
+ZC_TEST("HIR leaves generic evidence absent for a non-generic receiver call") {
+  HirPipelineFixture fixture(
+      "interface Count { fn get(this) -> i32; }"
+      "struct Cell { value: i32 }"
+      "impl Count for Cell { fn get(this) -> i32 { return this.value; } }"
+      "fn entry() -> i32 { let c = Cell { value: 3 }; return c.get(); }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.receiverCalls().size() == 1);
+  const auto& call = module.receiverCalls()[0];
+  ZC_EXPECT(call.interface == zc::none);
+  ZC_EXPECT(call.substitution == zc::none);
+  ZC_EXPECT(call.witnesses == zc::none);
+}
+
 ZC_TEST("HIR node table resolves a large mixed sequence in arbitrary order") {
   HirPipelineFixture fixture("fn answer() -> i32 { return 41; }"_zc);
   const auto& sourceSpan = fixture.hirModule().functions()[0].sourceSpan;

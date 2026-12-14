@@ -171,6 +171,27 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
     shape = concreteImplMethodCallShape(input, site.node, nodeTypes.asPtr(), &immutableReceiver);
   }
   if (shape == zc::none) {
+    // Phase E4: a generic method on a closed concrete nominal receiver
+    // (`x.m<T>(...)` or inferred `x.m(...)`). The dedicated resolver owns
+    // inference, bound solving, and the precise generic diagnostics; a
+    // non-generic or unsupported shape returns none and keeps the drain.
+    ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, site.node)) {
+      ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
+        auto genericResolution = resolveGenericMethodCall(input, site.node, site, ownerOrdinal,
+                                                          nodeTypes.asPtr(), &immutableReceiver);
+        ZC_IF_SOME(result, genericResolution) {
+          if (result.template is<checked::CheckedFactsSourceRejected>()) {
+            return BodyCheckingResult(attachRecoveryLedger(
+                zc::mv(result).template get<checked::CheckedFactsSourceRejected>(), input,
+                factStoreBrands));
+          }
+          shape = zc::Maybe<ConcreteMethodCallShape>(
+              zc::mv(result).template get<ConcreteMethodCallShape>());
+        }
+      }
+    }
+  }
+  if (shape == zc::none) {
     // A mutable-receiver method invoked on an immutable `let` local is a
     // genuine mutability error (ZOM4024), distinct from a method the
     // lowering does not implement yet (ZOM4125).
@@ -305,6 +326,38 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
                                          value.parameters[index], zc::mv(noAdjustment)});
         continue;
       }
+      if (value.genericSubstitution != zc::none && argumentTree.contains(argument) &&
+          argumentTree.node(argument).kind == ast::SyntaxKind::IdentExpr) {
+        // Phase E4: a scalar local/parameter argument to an admitted generic
+        // method is checked against the ground substituted parameter type and
+        // lowered as an ordinary operand. The mono carrier gate below decides
+        // whether the instantiation reaches codegen.
+        identity::SemanticTypeId effectiveType;
+        if (argumentType != zc::none) {
+          effectiveType = ZC_ASSERT_NONNULL(argumentType).value;
+        } else {
+          ZC_IF_SOME(localType, ownerLocalReferenceType(input, argument, nodeTypes.asPtr())) {
+            effectiveType = localType;
+          }
+        }
+        if (!effectiveType.isValid()) return rejectUnsupported(site);
+        if (effectiveType != value.parameters[index]) {
+          ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+            ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+              return BodyCheckingResult(attachRecoveryLedger(
+                  rejectTypeMismatch(site, ownerOrdinal, value.parameters[index], effectiveType),
+                  input, factStoreBrands));
+            }
+          }
+          return BodyCheckingResult(rejectInvariant(
+              signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder,
+              zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
+        }
+        zc::Maybe<checked::CoercionAdjustment> noGenericAdjustment;
+        checkedArguments.add(checked::CheckedArgumentFact{
+            argument, effectiveType, value.parameters[index], zc::mv(noGenericAdjustment)});
+        continue;
+      }
       if (!input.boundModule.tree().contains(argument) ||
           !isScalarLiteral(input.boundModule.tree().node(argument).kind) ||
           argumentType == zc::none || literal == zc::none) {
@@ -347,6 +400,31 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
               argument, type.value, value.parameters[index], zc::mv(noAdjustment)});
         }
       }
+    }
+    if (value.genericSubstitution != zc::none && !value.genericCarrierAdmitted) {
+      // A type-correct generic method whose substituted carrier set is outside
+      // the scalar mono slice reaches the drain only after argument
+      // conformance above, so narrowing and mismatch diagnostics keep
+      // precedence.
+      return rejectUnsupported(site);
+    }
+    if (value.genericSubstitution != zc::none &&
+        (value.genericBounds == GenericBoundsDisposition::MissingInterface ||
+         value.genericBounds == GenericBoundsDisposition::MissingMarker)) {
+      ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+        ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+          auto failure = rejectTraitNotImplemented(site, ownerOrdinal, value.genericMissingSubject,
+                                                   value.genericMissingBound);
+          return BodyCheckingResult(attachRecoveryLedger(zc::mv(failure), input, factStoreBrands));
+        }
+      }
+      return BodyCheckingResult(rejectInvariant(
+          signature::CheckerInvariantKind::MissingRequiredFact, module, site.key.schemaPreorder,
+          zc::none, site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
+    }
+    if (value.genericSubstitution != zc::none &&
+        value.genericBounds == GenericBoundsDisposition::Unsupported) {
+      return rejectUnsupported(site);
     }
     zc::Maybe<checked::CoercionAdjustment> noReceiverCoercion;
     zc::Maybe<checked::CheckedArgumentFact> receiver;
@@ -394,6 +472,23 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
             ? checked::SelectedCallable(checked::ImplMethodCallable{
                   ZC_ASSERT_NONNULL(value.devirtualizedImpl), value.method})
             : checked::SelectedCallable(checked::ConcreteMethodCallable{value.method});
+    if (value.genericSubstitution != zc::none) {
+      // Freeze the method-level substitution and solved witness records with
+      // the same pending-call channel as generic free functions; the finalizer
+      // patches the canonical ids into this envelope by call index.
+      auto substitutionData = zc::mv(ZC_ASSERT_NONNULL(value.genericSubstitution));
+      auto encodedKey = checked::CheckedFactsCanonicalCodec::encodeSubstitution(
+          substitutionData, input.identities, input.semanticTypes);
+      if (encodedKey == zc::none) {
+        return BodyCheckingResult(
+            rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module,
+                            site.key.schemaPreorder));
+      }
+      pendingGenericCalls.add(
+          PendingGenericCall{calls.size(),
+                             {zc::mv(substitutionData), zc::mv(ZC_ASSERT_NONNULL(encodedKey))},
+                             zc::mv(value.genericWitnesses)});
+    }
     calls.add(checked::CallFactMap::Entry{
         site.node,
         checked::TypedCallFact{
@@ -896,6 +991,26 @@ CheckOutcome BodyCheckingContext::checkOwnerLocalMethodReference(const BodyProdu
   }
   if (shape == zc::none) {
     shape = concreteImplMethodCallShape(input, callNode, nodeTypes.asPtr(), &immutableReceiver);
+  }
+  if (shape == zc::none) {
+    // Phase E4: the callee-member production must resolve the same generic
+    // method shape as the call production so its MemberFact carries the
+    // substituted callee type instead of draining ZOM4125.
+    ZC_IF_SOME(callOwner, enclosingBodyOwner(input.boundModule, callNode)) {
+      ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, callOwner)) {
+        auto genericResolution = resolveGenericMethodCall(input, callNode, site, ownerOrdinal,
+                                                          nodeTypes.asPtr(), &immutableReceiver);
+        ZC_IF_SOME(result, genericResolution) {
+          if (result.template is<checked::CheckedFactsSourceRejected>()) {
+            return BodyCheckingResult(attachRecoveryLedger(
+                zc::mv(result).template get<checked::CheckedFactsSourceRejected>(), input,
+                factStoreBrands));
+          }
+          shape = zc::Maybe<ConcreteMethodCallShape>(
+              zc::mv(result).template get<ConcreteMethodCallShape>());
+        }
+      }
+    }
   }
   if (shape == zc::none) {
     if (immutableReceiver != zc::none) {

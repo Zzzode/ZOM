@@ -71,6 +71,45 @@ constexpr char kAddProgram[] =
     "    return add(40, 2);\n"
     "}\n";
 
+// Phase E4: a generic trait method on a closed concrete nominal receiver. The
+// receiver is a borrowed &Dog reference; the method-level T is explicit and
+// inferred at the call site. The call edge must become an Instance identity
+// and the substituted method body must pass the mono carrier predicate.
+constexpr char kGenericMethodProgram[] =
+    "interface Echo {\n"
+    "    fn identity<T>(this, x: T) -> T;\n"
+    "}\n"
+    "struct Dog { count: i32 }\n"
+    "impl Echo for Dog {\n"
+    "    fn identity<T>(this, x: T) -> T {\n"
+    "        return x;\n"
+    "    }\n"
+    "}\n"
+    "fn entry() -> i32 {\n"
+    "    let d = Dog { count: 7 };\n"
+    "    let explicit = d.identity<i32>(3);\n"
+    "    let inferred = d.identity(4);\n"
+    "    return explicit + inferred;\n"
+    "}\n";
+
+// The generic method reads a scalar field through its borrowed concrete
+// receiver, exercising the receiver-reference and projection slots in the
+// mono body predicate.
+constexpr char kGenericMethodFieldProgram[] =
+    "interface Counted {\n"
+    "    fn taggedCount<T>(this, marker: T) -> i32;\n"
+    "}\n"
+    "struct Box { value: i32 }\n"
+    "impl Counted for Box {\n"
+    "    fn taggedCount<T>(this, marker: T) -> i32 {\n"
+    "        return this.value;\n"
+    "    }\n"
+    "}\n"
+    "fn entry() -> i32 {\n"
+    "    let b = Box { value: 9 };\n"
+    "    return b.taggedCount<i32>(0);\n"
+    "}\n";
+
 // Two parameter-free roots instantiate identity at the same type, so both call
 // edges name one shared InstanceId and the joined module emits the instance
 // body exactly once.
@@ -182,6 +221,55 @@ ZC_TEST("MonoSession.inferredAndExplicitCallsLowerI64LocalArguments") {
 
 ZC_TEST("MonoSession.genericArithmeticInstanceLowersAndValidatesUnderInstanceIdentity") {
   expectInstanceCallLowersAndValidates(kAddProgram);
+}
+
+ZC_TEST("MonoSession.genericTraitMethodOnConcreteReceiverPublishesInstance") {
+  mir::MirPipelineFixture fixture(kGenericMethodProgram);
+  const auto monoSets = fixture.sessionRef().getVerifiedMonoInstanceSets();
+  ZC_REQUIRE(monoSets.size() == 1);
+  ZC_EXPECT(monoSets[0].instances().size() == 1);
+  const auto& instance = monoSets[0].instances()[0];
+  ZC_EXPECT(instance.identity.isValid());
+  ZC_EXPECT(instance.identityFrame.size() > 0);
+
+  // Both the explicit and inferred i32 call edges name the same InstanceId.
+  size_t instanceEdges = 0;
+  for (const auto& function : fixture.builtMir().functions()) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Call) continue;
+      const auto& callee = block.terminator.callValue().callee;
+      if (callee.kind() == mir::MirCallableIdentityKind::Instance &&
+          callee.instanceValue() == instance.identity) {
+        ++instanceEdges;
+      }
+    }
+  }
+  ZC_EXPECT(instanceEdges == 2);
+
+  auto module = lowerConcreteModule(fixture);
+  ZC_EXPECT(module.functions().size() == 2);
+  ZC_EXPECT(module.functions()[1].symbolName().startsWith("zom.mono."));
+}
+
+ZC_TEST("MonoSession.genericMethodReadingReceiverFieldLowersAndValidates") {
+  expectInstanceCallLowersAndValidates(kGenericMethodFieldProgram);
+}
+
+// A bounded generic method's bound carries an associated type. The selected
+// impl's non-empty associated-type binding must match the frozen witness row
+// under the independent mono verifier; a mismatch would reject the instance.
+ZC_TEST("MonoSession.boundedGenericMethodCarriesAssociatedTypeBinding") {
+  constexpr char kProgram[] =
+      "interface HasAssoc { type Assoc; }\n"
+      "impl HasAssoc for i32 { type Assoc = i64; }\n"
+      "interface Boxed { fn pick<T: HasAssoc>(this, x: T) -> T; }\n"
+      "struct Box { value: i32 }\n"
+      "impl Boxed for Box { fn pick<T: HasAssoc>(this, x: T) -> T { return x; } }\n"
+      "fn entry() -> i32 {\n"
+      "  let b = Box { value: 5 };\n"
+      "  return b.pick<i32>(1);\n"
+      "}\n";
+  expectInstanceCallLowersAndValidates(kProgram);
 }
 
 namespace {

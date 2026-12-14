@@ -418,7 +418,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
     return node;
   }
 
-  if (invocation.substitutions != zc::none) return {};
+  // Phase E4: a generic concrete/impl method call carries substitution and
+  // witness handles and lowers through the receiver path to an Instance edge.
+  // Dyn and non-generic calls have both handles absent; the target checks
+  // below still reject any non-concrete/impl selection.
   const auto node = output.allocNode(source);
   zc::Vector<HirDirectCallArgument> arguments;
   identity::DefId callee;
@@ -456,9 +459,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   if (!value.isValid() || !appendArguments(invocation, plan, arguments)) { return {}; }
   auto steps = zc::heapArray(adjustment.steps.asPtr());
   zc::Vector<checker::checked::ReceiverAdjustmentStep> receiverSteps(zc::mv(steps));
-  output.add(HirReceiverCallExpression{
-      node, value, callee, invocation.calleeType, receiver.sourceType, receiver.parameterType, mode,
-      zc::mv(receiverSteps), type, zc::mv(arguments), span(source), zc::none});
+  output.add(HirReceiverCallExpression{node, value, callee, invocation.calleeType,
+                                       receiver.sourceType, receiver.parameterType, mode,
+                                       zc::mv(receiverSteps), type, zc::mv(arguments), span(source),
+                                       zc::none, invocation.substitutions, invocation.witnesses});
   return node;
 }
 

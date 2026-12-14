@@ -1,0 +1,25 @@
+// Phase E4 native fixture: generic trait methods on a closed concrete
+// nominal are instantiated at i32. One call supplies an explicit type
+// argument and the other infers T from its value argument. Both Instance
+// call edges lower to the verified substituted method body under its
+// derived zom.mono symbol and execute natively with exit code 42
+// (40 + 2). Receiver field access through the borrowed &Dog receiver is
+// covered by the deterministic MonoSession LIR test.
+interface Echo {
+  fn identity<T>(this, x: T) -> T;
+}
+
+struct Dog { count: i32 }
+
+impl Echo for Dog {
+  fn identity<T>(this, x: T) -> T {
+    return x;
+  }
+}
+
+fn entry() -> i32 {
+  let dog = Dog { count: 7 };
+  let explicit = dog.identity<i32>(40);
+  let inferred = dog.identity(2);
+  return explicit + inferred;
+}

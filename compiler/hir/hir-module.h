@@ -529,6 +529,12 @@ struct HirReceiverCallExpression final {
   /// whose concrete type is not statically known, or none for a direct or
   /// devirtualized call.
   zc::Maybe<identity::DefId> interface;
+  /// \brief Checker-resolved method-level monomorphization evidence, present
+  /// together exactly for a generic direct/impl method call on a concrete
+  /// receiver. Dyn and non-generic calls leave both absent so their identity
+  /// and encoded bytes are unchanged.
+  zc::Maybe<checker::checked::CanonicalSubstitutionId> substitution;
+  zc::Maybe<checker::checked::WitnessArgumentsId> witnesses;
 };
 
 /// \brief One verified task_spawn intrinsic call in semantic HIR (RFC 0066 G4).

@@ -437,6 +437,21 @@ struct ConcreteMethodCallShape final {
   /// call whose concrete type is not statically known, or none for a direct
   /// concrete-method or devirtualized call.
   zc::Maybe<identity::DefId> dynInterface;
+  /// \brief Method-level ground substitution for a checker-admitted generic
+  /// method call. Absent for every non-generic and dyn call, which keeps the
+  /// call edge a Source identity and the canonical bytes unchanged.
+  zc::Maybe<checked::SubstitutionData> genericSubstitution;
+  /// \brief Solved bound evidence for the generic method. The canonical empty
+  /// witness is used for unbounded methods; bounded methods carry one row per
+  /// declared bound, including the selected impl's associated-type bindings.
+  checked::WitnessArgumentsData genericWitnesses;
+  /// \brief False when the substituted carrier set leaves the scalar
+  /// monomorphization slice; ordinary argument diagnostics still take
+  /// precedence before the capability drain.
+  bool genericCarrierAdmitted = true;
+  GenericBoundsDisposition genericBounds = GenericBoundsDisposition::Unbounded;
+  identity::DefId genericMissingBound;
+  identity::SemanticTypeId genericMissingSubject;
 };
 
 // RFC 0066 G2b: join-once obligation. The handle behind a Move-receiver method
@@ -1004,6 +1019,10 @@ zc::Maybe<const type::semantic::TypeData&> lookupTypeData(const BodyCheckingInpu
 zc::Maybe<identity::SemanticTypeId> internTypeData(const BodyCheckingInput& input,
                                                    type::semantic::TypeData&& data);
 
+/// \brief True when a semantic type is an admitted monomorphization carrier
+/// (i32/i64/bool, optionally Unit for a result position).
+bool isMonoSliceCarrier(const type::semantic::TypeData& data, bool unitResult = false);
+
 /// \brief Resolves one call to a generic free function under the RFC 0056
 /// first-slice rules. `zc::none` means the shape stays on the capability
 /// drain (ZOM4099); a rejection is a precise user diagnostic.
@@ -1087,6 +1106,19 @@ zc::Maybe<ConcreteMethodCallShape> concreteImplMethodCallShape(
     const BodyCheckingInput& input, ast::NodeId callNode,
     zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
     zc::Maybe<ast::NodeId>* immutableReceiver);
+
+/// \brief Resolves a generic method call on a closed concrete nominal receiver
+/// (`x.m<T>(...)` or inferred `x.m(...)`) supplied by an inherent or trait
+/// implementation. The method's type parameters are inferred from the explicit
+/// type arguments or the bare-parameter value arguments; declared bounds are
+/// solved through `solveGenericCallBounds`. Returns none when the site is not an
+/// admitted generic-method shape so the caller keeps its existing cascade and
+/// capability drain; a rejection carries a precise user diagnostic.
+zc::Maybe<zc::OneOf<ConcreteMethodCallShape, checked::CheckedFactsSourceRejected>>
+resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
+                         const BodyProductionSite& diagnosticSite, uint32_t ownerOrdinal,
+                         zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
+                         zc::Maybe<ast::NodeId>* immutableReceiver);
 
 /// \brief Resolves a dot-method call on a dyn-trait receiver whose concrete
 /// type is not statically known (a dyn parameter or a local erased from a

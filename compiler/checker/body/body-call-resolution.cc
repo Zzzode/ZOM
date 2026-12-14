@@ -26,7 +26,7 @@ namespace zomlang::compiler::checker::body::detail {
 ///
 /// Arguments use the admitted integer and Boolean carriers. A Unit result
 /// carries no value through the return convention.
-bool isMonoSliceCarrier(const type::semantic::TypeData& data, bool unitResult = false) {
+bool isMonoSliceCarrier(const type::semantic::TypeData& data, bool unitResult) {
   if (!data.is<type::semantic::PrimitiveTypeData>()) return false;
   const auto kind = data.get<type::semantic::PrimitiveTypeData>().kind;
   return kind == type::semantic::PrimitiveKind::I32 || kind == type::semantic::PrimitiveKind::I64 ||
@@ -561,7 +561,13 @@ zc::Maybe<ConcreteMethodCallShape> concreteMoveSelfMethodCallShape(
                                    signature::ReceiverMode::Move,
                                    zc::mv(selectedParameters),
                                    zc::Maybe<identity::ImplId>(),
-                                   zc::Maybe<identity::DefId>()};
+                                   zc::Maybe<identity::DefId>(),
+                                   zc::none,
+                                   checked::WitnessArgumentsData{},
+                                   true,
+                                   GenericBoundsDisposition::Unbounded,
+                                   identity::DefId{},
+                                   identity::SemanticTypeId{}};
   }
   ZC_UNREACHABLE
 }
@@ -743,7 +749,13 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
                                    ZC_ASSERT_NONNULL(receiverMode),
                                    zc::mv(parameters),
                                    zc::Maybe<identity::ImplId>(),
-                                   zc::Maybe<identity::DefId>()};
+                                   zc::Maybe<identity::DefId>(),
+                                   zc::none,
+                                   checked::WitnessArgumentsData{},
+                                   true,
+                                   GenericBoundsDisposition::Unbounded,
+                                   identity::DefId{},
+                                   identity::SemanticTypeId{}};
   }
   ZC_UNREACHABLE
 }
@@ -935,7 +947,13 @@ zc::Maybe<ConcreteMethodCallShape> implMethodCallShapeForImpl(
                                  ZC_ASSERT_NONNULL(receiverMode),
                                  zc::mv(parameters),
                                  zc::Maybe<identity::ImplId>(impl),
-                                 zc::Maybe<identity::DefId>()};
+                                 zc::Maybe<identity::DefId>(),
+                                 zc::none,
+                                 checked::WitnessArgumentsData{},
+                                 true,
+                                 GenericBoundsDisposition::Unbounded,
+                                 identity::DefId{},
+                                 identity::SemanticTypeId{}};
 }
 
 /// \brief Resolves a dot-method call on a dyn-trait owner local whose concrete
@@ -1235,7 +1253,13 @@ zc::Maybe<ConcreteMethodCallShape> dynMethodCallShape(
                                  ZC_ASSERT_NONNULL(receiverMode),
                                  zc::mv(parameters),
                                  zc::Maybe<identity::ImplId>(zc::none),
-                                 zc::Maybe<identity::DefId>(interfaceId)};
+                                 zc::Maybe<identity::DefId>(interfaceId),
+                                 zc::none,
+                                 checked::WitnessArgumentsData{},
+                                 true,
+                                 GenericBoundsDisposition::Unbounded,
+                                 identity::DefId{},
+                                 identity::SemanticTypeId{}};
 }
 
 }  // namespace zomlang::compiler::checker::body::detail

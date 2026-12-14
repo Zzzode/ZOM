@@ -184,9 +184,11 @@ bool FunctionBuilder::receiverCall(const hir::HirReceiverCallExpression& call,
         interface, call.callee, zc::mv(ZC_ASSERT_NONNULL(adjusted)), zc::mv(arguments),
         zc::mv(effect), zc::mv(destination), next, zc::none, call.sourceSpan));
   } else {
-    ctx.terminateBlock(MirTerminator::call(MirCallableIdentity::source(call.callee),
-                                           zc::mv(arguments), zc::mv(effect), zc::mv(destination),
-                                           next, zc::none, call.sourceSpan));
+    auto callee = receiverCallIdentityFor(call, identities);
+    if (callee == zc::none) return false;
+    ctx.terminateBlock(MirTerminator::call(zc::mv(ZC_ASSERT_NONNULL(callee)), zc::mv(arguments),
+                                           zc::mv(effect), zc::mv(destination), next, zc::none,
+                                           call.sourceSpan));
   }
   ctx.selectBlock(next);
   return true;

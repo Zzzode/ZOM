@@ -717,7 +717,8 @@ zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynBod
       node, type, span,
       HirReceiverCallExpression{HirNodeId(), HirNodeId(), method, invocation.calleeType,
                                 receiver.sourceType, receiver.parameterType, mode, zc::mv(steps),
-                                type, zc::mv(arguments), span, zc::mv(interface)},
+                                type, zc::mv(arguments), span, zc::mv(interface), zc::none,
+                                zc::none},
       zc::mv(operands)};
 }
 
