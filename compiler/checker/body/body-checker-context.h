@@ -7,6 +7,7 @@
 
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/checker/body/body-checker.h"
+#include "compiler/checker/body/body-generic-bounds.h"
 #include "compiler/checker/inference/inference-recovery-context.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/type/semantic-type-data.h"
@@ -407,6 +408,10 @@ struct GenericCallAdmission final {
   identity::SemanticTypeId success;
   zc::Maybe<identity::SemanticTypeId> raises;
   bool carrierAdmitted;
+  checked::WitnessArgumentsData witnesses;
+  GenericBoundsDisposition boundsDisposition = GenericBoundsDisposition::Unbounded;
+  identity::DefId missingBound;
+  identity::SemanticTypeId missingSubject;
 };
 
 /// \brief Resolved closure value: the anonymous closure definition and its
@@ -1612,6 +1617,7 @@ private:
     // Calls are append-only until publication freezes the call fact map.
     size_t callIndex;
     checked::FrozenSubstitutionStore::Record record;
+    checked::WitnessArgumentsData witnesses;
   };
   zc::Vector<PendingGenericCall> pendingGenericCalls;
 };

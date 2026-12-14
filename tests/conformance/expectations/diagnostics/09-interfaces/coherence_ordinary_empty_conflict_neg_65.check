@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/coherence_ordinary_empty_conflict_neg_65.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// Empty impl bodies do not reach the binder's method redeclaration gate, so the
+// checker reports the duplicate head itself.
+// CHECK: Error [ZOM4017]:
+// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_ordinary_empty_conflict_neg_65.zom:3:1
+// CHECK-LITERAL: 3 | impl Tag for i32 {}
+// CHECK-LITERAL:   | ^~~~~~~~~~~~~~~~~~~
+// CHECK: Note [ZOM4071]:
+// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_ordinary_empty_conflict_neg_65.zom:2:1
+// CHECK-LITERAL: 2 | impl Tag for i32 {}
+// CHECK-LITERAL:   | ^
+// CHECK-LITERAL: 1 error generated.

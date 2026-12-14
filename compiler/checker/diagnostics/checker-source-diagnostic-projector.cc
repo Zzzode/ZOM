@@ -823,6 +823,14 @@ SemanticDiagnosticBatchProjectionResult projectSignatureSourceDiagnostics(
                                            moduleEntry.key())) {
         return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
       }
+      // RFC 0005 requires the earlier declaration of a conflicting impl to be
+      // attached as a related note, not folded into the primary message.
+      if (failure.previousImplSpan != zc::none) {
+        checked::CheckerNoteRef note{checked::CheckerNoteId::PreviousImplHere(),
+                                     ZC_ASSERT_NONNULL(failure.previousImplSpan).clone(),
+                                     zc::Vector<checked::CheckerDisplayArgument>(), zc::none};
+        related.add(projectCheckerNote(note, identities, semanticTypes));
+      }
       if (!appendProjection(
               batch, diagnostics::projectSemanticDiagnosticFact(
                          moduleEntry.key(), diagnostics::SemanticDiagnosticDomain::Signature,

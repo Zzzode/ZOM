@@ -1,0 +1,3 @@
+interface Flag {}
+impl !Flag for i32;
+unsafe impl Flag for i32;

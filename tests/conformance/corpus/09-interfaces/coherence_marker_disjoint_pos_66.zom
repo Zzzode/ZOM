@@ -1,0 +1,5 @@
+interface First {}
+interface Second {}
+struct Here {}
+unsafe impl First for Here;
+unsafe impl Second for Here;

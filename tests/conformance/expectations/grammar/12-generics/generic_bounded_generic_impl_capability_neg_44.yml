@@ -1,0 +1,5 @@
+section: "Ch.12 unsupported generic impl"
+covers_rule: "callExpression"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; diagnostics runner checks the ZOM4099 capability drain."

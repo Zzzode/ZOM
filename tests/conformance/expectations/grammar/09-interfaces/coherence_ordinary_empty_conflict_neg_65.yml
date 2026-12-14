@@ -1,0 +1,5 @@
+section: "Ch.22 duplicate ordinary impls"
+covers_rule: "standaloneImplDeclaration"
+expected: "ACCEPT"
+notes:
+  - "Syntax is valid; empty bodies bypass the binder redeclaration gate and the checker reports ZOM4017."

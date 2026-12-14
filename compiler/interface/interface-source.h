@@ -16,6 +16,46 @@
 
 #include "compiler/interface/module-interface.h"
 
+namespace zomlang::compiler::interface::detail {
+
+inline void append(zc::Vector<uint8_t>& output, zc::ArrayPtr<const uint8_t> bytes) {
+  output.addAll(bytes);
+}
+
+inline bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
+  if (left.size() != right.size()) { return false; }
+  for (size_t index = 0; index < left.size(); ++index) {
+    if (left[index] != right[index]) { return false; }
+  }
+  return true;
+}
+
+inline zc::Maybe<identity::SourceSpan> cloneSpan(
+    const zc::Maybe<identity::SourceSpan>& sourceSpan) {
+  ZC_IF_SOME(value, sourceSpan) { return value.clone(); }
+  return zc::none;
+}
+
+inline zc::Array<uint8_t> cloneBytes(zc::ArrayPtr<const uint8_t> bytes) {
+  zc::Vector<uint8_t> result(bytes.size());
+  result.addAll(bytes);
+  return result.releaseAsArray();
+}
+
+inline void append(zc::Vector<uint8_t>& output, zc::Array<uint8_t>&& bytes) {
+  output.addAll(bytes.asPtr());
+}
+
+inline bool canonicalLess(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
+  const size_t common = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < common; ++index) {
+    if (left[index] != right[index]) { return left[index] < right[index]; }
+  }
+  return left.size() < right.size();
+}
+
+}  // namespace zomlang::compiler::interface::detail
+
 namespace zomlang::compiler::interface {
 
 /// \brief One verified interface originating from any compilation unit.

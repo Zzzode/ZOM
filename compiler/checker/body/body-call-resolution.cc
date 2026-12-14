@@ -10,6 +10,7 @@
 #include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/checker/body/body-checker-context.h"
+#include "compiler/checker/body/body-generic-bounds.h"
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/nominal-substitution.h"
@@ -120,14 +121,13 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
         rejectExplicitArgumentsRequireGeneric(site, ownerOrdinal));
   }
 
-  // Slice 1 admits only free, unbounded generic functions with no defaults,
-  // no receiver, no ABI, and no defaulted value parameters.
+  // This slice admits free generic functions with no defaults, no receiver,
+  // no ABI, and no defaulted value parameters. Declared interface and marker
+  // bounds are solved after inference; a bound outside the supported surface
+  // keeps the capability drain.
   if (callable.receiver != zc::none || callable.abi != zc::none) { return zc::none; }
   for (const auto& generic : callable.genericParameters) {
-    if (generic.defaultType != zc::none || generic.bounds.size() != 0 ||
-        generic.markerBounds.size() != 0) {
-      return zc::none;
-    }
+    if (generic.defaultType != zc::none) { return zc::none; }
   }
   for (const auto& parameter : callable.parameters) {
     if (parameter.hasDefault) { return zc::none; }
@@ -247,6 +247,11 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
     substitutions.add(type::semantic::TypeSubstitution{
         callable.genericParameters[index].parameter.clone(), binding[index]});
   }
+  // Bounds are solved only after value-argument conformance in the call
+  // checker; this stage reports the solved evidence, not the diagnostic.
+  auto boundsResolution = solveGenericCallBounds(input, callable, binding.asPtr());
+  if (boundsResolution == zc::none) { return zc::none; }
+  GenericBoundsSolution boundsSolution = zc::mv(ZC_ASSERT_NONNULL(boundsResolution));
 
   zc::Vector<identity::SemanticTypeId> substitutedParameters(parameterGenericIndex.size());
   // Each value parameter was proven to be a bare callee parameter above.
@@ -282,7 +287,11 @@ resolveGenericDirectCall(const BodyCheckingInput& input, const BodyProductionSit
                            zc::mv(substitutedParameters),
                            successId,
                            zc::mv(substitutedRaises),
-                           carrierAdmitted});
+                           carrierAdmitted,
+                           zc::mv(boundsSolution.witnesses),
+                           boundsSolution.disposition,
+                           boundsSolution.missingBound,
+                           boundsSolution.missingSubject});
 }
 
 bool isMethodCallCallee(const ast::Tree& tree, ast::NodeId member) {

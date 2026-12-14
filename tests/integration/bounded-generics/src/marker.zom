@@ -1,0 +1,10 @@
+interface Flag {}
+unsafe impl Flag for i32;
+
+fn keep<T: Flag>(x: T) -> T {
+  return x;
+}
+
+fn entry() -> i32 {
+  return keep(44);
+}

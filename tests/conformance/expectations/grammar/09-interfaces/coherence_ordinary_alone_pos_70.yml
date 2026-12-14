@@ -1,0 +1,5 @@
+section: "Ch.22 local ordinary impl"
+covers_rule: "standaloneImplDeclaration"
+expected: "ACCEPT"
+notes:
+  - "A local interface makes the ordinary impl local."

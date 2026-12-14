@@ -478,12 +478,36 @@ BodyCheckingResult BodyCheckingContext::publish() {
     arguments.addAll(erase.interfaceArguments.asPtr());
     return signature::InterfaceInstantiation{erase.interface, zc::mv(arguments)};
   };
+  zc::Vector<size_t> genericWitnessSlots;
+  for (size_t index = 0; index < pendingGenericCalls.size(); ++index) {
+    genericWitnessSlots.add(0);
+  }
+  zc::Maybe<size_t> eraseWitnessSlot;
   ZC_IF_SOME(brand, witnessBrand) {
-    zc::Vector<checked::FrozenWitnessStore::Record> records;
-    // Witness records begin with their entry count. The shared empty
-    // generic witness therefore sorts before any concrete erasure evidence.
-    if (pendingGenericCalls.size() != 0) {
-      records.add(checked::FrozenWitnessStore::Record{checked::WitnessArgumentsData{}, {}});
+    struct WitnessCandidate final {
+      checked::WitnessArgumentsData data;
+      zc::Array<uint8_t> record;
+    };
+    zc::Vector<WitnessCandidate> candidates;
+    const auto internWitness = [&](checked::WitnessArgumentsData&& data) -> zc::Maybe<size_t> {
+      auto encoded = checked::CheckedFactsCanonicalCodec::encodeWitness(data, input.identities,
+                                                                        input.semanticTypes);
+      if (encoded == zc::none) return zc::none;
+      auto record = zc::mv(ZC_ASSERT_NONNULL(encoded));
+      for (size_t index = 0; index < candidates.size(); ++index) {
+        if (candidates[index].record.asPtr() == record.asPtr()) return index;
+      }
+      candidates.add(WitnessCandidate{zc::mv(data), zc::mv(record)});
+      return candidates.size() - 1;
+    };
+    // Unbounded calls share the canonical empty witness; bounded calls carry
+    // one entry per declared interface or explicit marker bound.
+    for (size_t index = 0; index < pendingGenericCalls.size(); ++index) {
+      auto slot = internWitness(zc::mv(pendingGenericCalls[index].witnesses));
+      if (slot == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
+      }
+      genericWitnessSlots[index] = ZC_ASSERT_NONNULL(slot);
     }
     if (dynErases.size() != 0) {
       // Collect one entry per distinct concrete subject and impl instantiation.
@@ -508,39 +532,64 @@ BodyCheckingResult BodyCheckingContext::publish() {
       }
       checked::WitnessArgumentsData data;
       for (auto& entry : entries) { data.entries.add(zc::mv(entry)); }
-      records.add(checked::FrozenWitnessStore::Record{zc::mv(data), {}});
+      auto slot = internWitness(zc::mv(data));
+      if (slot == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
+      }
+      eraseWitnessSlot = ZC_ASSERT_NONNULL(slot);
     }
+    // The store requires strictly ascending canonical record bytes. Records
+    // never contain nested handles here, so byte order is position-independent.
+    zc::Vector<size_t> slotOrder(candidates.size());
+    for (size_t index = 0; index < candidates.size(); ++index) slotOrder.add(index);
+    basic::stableSort(slotOrder.asPtr(), [&](size_t left, size_t right) {
+      return candidates[left].record.asPtr() < candidates[right].record.asPtr();
+    });
+    zc::Vector<size_t> sortedSlotOfCandidate;
+    for (size_t index = 0; index < candidates.size(); ++index) { sortedSlotOfCandidate.add(0); }
+    zc::Vector<checked::FrozenWitnessStore::Record> records;
+    for (size_t index = 0; index < slotOrder.size(); ++index) {
+      const auto candidate = slotOrder[index];
+      if (index > 0 &&
+          candidates[slotOrder[index - 1]].record.asPtr() == candidates[candidate].record.asPtr()) {
+        return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
+      }
+      sortedSlotOfCandidate[candidate] = index;
+      records.add(checked::FrozenWitnessStore::Record{zc::mv(candidates[candidate].data),
+                                                      zc::mv(candidates[candidate].record)});
+    }
+    for (size_t index = 0; index < genericWitnessSlots.size(); ++index) {
+      genericWitnessSlots[index] = sortedSlotOfCandidate[genericWitnessSlots[index]];
+    }
+    ZC_IF_SOME(slot, eraseWitnessSlot) { eraseWitnessSlot = sortedSlotOfCandidate[slot]; }
     witnesses = checked::FrozenWitnessStore::from(context, brand, zc::mv(records));
   }
   if (substitutions == zc::none || witnesses == zc::none) {
     return rejectInvariant(signature::CheckerInvariantKind::InferenceLifecycle, module, 0);
   }
 
-  // RFC 0056: attach the frozen substitution and empty-witness record ids to
-  // each admitted generic call's checked envelope. Dispatch facts copy these
-  // fields during dispatch-fact construction.
+  // RFC 0056: attach the frozen substitution and witness record ids to each
+  // admitted generic call's checked envelope. Dispatch facts copy these fields
+  // during dispatch-fact construction.
   if (pendingGenericCalls.size() != 0) {
     const auto& substitutionView = ZC_ASSERT_NONNULL(substitutions);
-    const auto genericWitnessId = ZC_ASSERT_NONNULL(witnesses).idAt(0);
-    if (genericWitnessId == zc::none) {
-      return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
-    }
     for (size_t index = 0; index < pendingGenericCalls.size(); ++index) {
       auto id = substitutionView.idAt(substitutionSlots[index]);
-      if (id == zc::none) {
+      auto witnessId = ZC_ASSERT_NONNULL(witnesses).idAt(genericWitnessSlots[index]);
+      if (id == zc::none || witnessId == zc::none) {
         return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
       }
       auto& invocation = calls[pendingGenericCalls[index].callIndex].value.invocation;
       invocation.substitutions = zc::mv(id);
-      invocation.witnesses = genericWitnessId;
+      invocation.witnesses = zc::mv(witnessId);
     }
   }
 
   // Build the concrete-to-dyn coercion facts once the witness store is frozen,
   // since each DynErase step references the frozen witness set id.
   zc::Maybe<checked::WitnessArgumentsId> eraseWitnessId;
-  if (dynErases.size() != 0) {
-    eraseWitnessId = ZC_ASSERT_NONNULL(witnesses).idAt(pendingGenericCalls.size() == 0 ? 0 : 1);
+  ZC_IF_SOME(slot, eraseWitnessSlot) {
+    eraseWitnessId = ZC_ASSERT_NONNULL(witnesses).idAt(slot);
     if (eraseWitnessId == zc::none) {
       return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0);
     }

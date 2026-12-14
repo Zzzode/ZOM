@@ -1,0 +1,5 @@
+section: "Ch.12 explicit bounded generic call"
+covers_rule: "callExpression"
+expected: "ACCEPT"
+notes:
+  - "Explicit type arguments solve the bound."

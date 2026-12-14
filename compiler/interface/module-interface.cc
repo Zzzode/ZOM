@@ -12,37 +12,17 @@
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/interface/imported-signature-view-projector.h"
+#include "compiler/interface/interface-source.h"
 #include "zc/core/vector.h"
 
 namespace zomlang::compiler::interface {
 namespace {
 
-void append(zc::Vector<uint8_t>& output, zc::ArrayPtr<const uint8_t> bytes) {
-  output.addAll(bytes);
-}
-
-bool sameBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
-  if (left.size() != right.size()) { return false; }
-  for (size_t index = 0; index < left.size(); ++index) {
-    if (left[index] != right[index]) { return false; }
-  }
-  return true;
-}
-
-zc::Maybe<identity::SourceSpan> cloneSpan(const zc::Maybe<identity::SourceSpan>& sourceSpan) {
-  ZC_IF_SOME(value, sourceSpan) { return value.clone(); }
-  return zc::none;
-}
-
-zc::Array<uint8_t> cloneBytes(zc::ArrayPtr<const uint8_t> bytes) {
-  zc::Vector<uint8_t> result(bytes.size());
-  result.addAll(bytes);
-  return result.releaseAsArray();
-}
-
-void append(zc::Vector<uint8_t>& output, zc::Array<uint8_t>&& bytes) {
-  output.addAll(bytes.asPtr());
-}
+using detail::append;
+using detail::canonicalLess;
+using detail::cloneBytes;
+using detail::cloneSpan;
+using detail::sameBytes;
 
 bool encodeDefinition(zc::Vector<uint8_t>& output, identity::DefId definition,
                       const checker::CheckerIdentityAuthority& identities) {
@@ -162,14 +142,6 @@ bool encodeTypeEnrichedTarget(zc::Vector<uint8_t>& output, const TypeEnrichedBin
   if (!encodeModule(output, module.module, identities)) return false;
   output.addAll(module.surfaceRevision.digest().bytes());
   return true;
-}
-
-bool canonicalLess(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
-  const size_t common = left.size() < right.size() ? left.size() : right.size();
-  for (size_t index = 0; index < common; ++index) {
-    if (left[index] != right[index]) { return left[index] < right[index]; }
-  }
-  return left.size() < right.size();
 }
 
 template <typename Value>
@@ -837,7 +809,8 @@ struct VerifiedModuleInterface::Impl final {
        zc::Vector<checker::signature::ImplHead>&& implHeads,
        zc::Vector<zc::Array<uint8_t>>&& implHeadRecords,
        zc::Vector<checker::signature::MarkerFact>&& markerFacts,
-       zc::Vector<zc::Array<uint8_t>>&& markerFactRecords)
+       zc::Vector<zc::Array<uint8_t>>&& markerFactRecords,
+       zc::Vector<checker::signature::CanonicalTypeHead>&& markerSubjectHeads)
       : boundModule(zc::mv(boundModule)),
         semanticContext(semanticContext),
         revision(revision),
@@ -856,7 +829,8 @@ struct VerifiedModuleInterface::Impl final {
         implHeads(zc::mv(implHeads)),
         implHeadRecords(zc::mv(implHeadRecords)),
         markerFacts(zc::mv(markerFacts)),
-        markerFactRecords(zc::mv(markerFactRecords)) {}
+        markerFactRecords(zc::mv(markerFactRecords)),
+        markerSubjectHeads(zc::mv(markerSubjectHeads)) {}
 
   ownership::AdmittedBoundModule boundModule;
   identity::SemanticContextBrand semanticContext;
@@ -877,6 +851,7 @@ struct VerifiedModuleInterface::Impl final {
   zc::Vector<zc::Array<uint8_t>> implHeadRecords;
   zc::Vector<checker::signature::MarkerFact> markerFacts;
   zc::Vector<zc::Array<uint8_t>> markerFactRecords;
+  zc::Vector<checker::signature::CanonicalTypeHead> markerSubjectHeads;
 };
 
 VerifiedModuleInterface::VerifiedModuleInterface(zc::Own<Impl>&& impl) noexcept
@@ -951,13 +926,16 @@ checker::coherence::CoherenceModuleInput VerifiedModuleInterface::projectCoheren
   }
   zc::Vector<checker::signature::MarkerFact> markerFacts(impl->markerFacts.size());
   zc::Vector<zc::Array<uint8_t>> markerFactRecords(impl->markerFactRecords.size());
+  zc::Vector<checker::signature::CanonicalTypeHead> markerSubjectHeads(impl->markerFacts.size());
   for (size_t index = 0; index < impl->markerFacts.size(); ++index) {
     markerFacts.add(impl->markerFacts[index].clone());
     markerFactRecords.add(cloneBytes(impl->markerFactRecords[index].asPtr()));
+    markerSubjectHeads.add(impl->markerSubjectHeads[index].clone());
   }
   return checker::coherence::CoherenceModuleInput::publish(
       impl->module, impl->revision, impl->markerPolicyRegistryRevision, zc::mv(implHeads),
-      zc::mv(implHeadRecords), zc::mv(markerFacts), zc::mv(markerFactRecords));
+      zc::mv(implHeadRecords), zc::mv(markerFacts), zc::mv(markerFactRecords),
+      zc::mv(markerSubjectHeads));
 }
 
 zc::Maybe<checker::cross_module::ImportedSignatureModule>
@@ -1929,7 +1907,15 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
   }
   zc::Vector<checker::signature::MarkerFact> finalMarkers(markerRecords.size());
   zc::Vector<zc::Array<uint8_t>> finalMarkerRecords(markerRecords.size());
+  zc::Vector<checker::signature::CanonicalTypeHead> finalMarkerHeads(markerRecords.size());
   for (auto& record : markerRecords) {
+    auto head = checker::signature::SignatureFactsCanonicalCodec::canonicalTypeHead(
+        record.value.key.subject, input.semanticTypes);
+    if (head == zc::none) {
+      return rejectInterface(module, ModuleInterfaceInvariantKind::CanonicalCodecMismatch,
+                             ModuleInterfaceInvariantStage::Encoding, 24);
+    }
+    finalMarkerHeads.add(zc::mv(ZC_ASSERT_NONNULL(head)));
     finalMarkers.add(zc::mv(record.value));
     finalMarkerRecords.add(zc::mv(record.encoded));
   }
@@ -1943,7 +1929,7 @@ ModuleInterfaceBuildResult ModuleInterfaceVerifier::build(ModuleInterfaceBuildIn
         checker::module_interface::AuthorizedSignatureBundle{
             zc::mv(finalRoots), zc::mv(finalDefinitions), zc::mv(finalSupport)},
         zc::mv(finalVisible), zc::mv(finalExported), zc::mv(finalImpls), zc::mv(finalImplRecords),
-        zc::mv(finalMarkers), zc::mv(finalMarkerRecords)));
+        zc::mv(finalMarkers), zc::mv(finalMarkerRecords), zc::mv(finalMarkerHeads)));
   }
   return rejectInterface(module, ModuleInterfaceInvariantKind::CanonicalCodecMismatch,
                          ModuleInterfaceInvariantStage::Encoding, 25);

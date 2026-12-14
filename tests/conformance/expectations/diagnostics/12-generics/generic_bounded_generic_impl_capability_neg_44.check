@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 12-generics/generic_bounded_generic_impl_capability_neg_44.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// A generic impl is outside the supported witness surface; drain ZOM4099.
+// CHECK: Error [ZOM4099]:
+// CHECK-LITERAL:   --> conformance/12-generics/generic_bounded_generic_impl_capability_neg_44.zom:4:27
+// CHECK-LITERAL: 4 | fn root() -> i32 { return keep(42); }
+// CHECK-LITERAL:   |                           ^~~~~~~~
+// CHECK-LITERAL: 1 error generated.

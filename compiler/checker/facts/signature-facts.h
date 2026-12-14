@@ -1331,6 +1331,8 @@ struct SignatureSourceFailureRef final {
   SignatureEmitterOrdinal emitterOrdinal;
   zc::Vector<identity::DefId> associatedTypeCandidates = {};
   zc::Maybe<checked::VerifiedBodyProjectionFailure> bodyProjection = zc::none;
+  /// \brief Earlier declaration of the same impl head, attached as PreviousImplHere.
+  zc::Maybe<identity::SourceSpan> previousImplSpan = zc::none;
 };
 
 struct SourceTypeResolution final {

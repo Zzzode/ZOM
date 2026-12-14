@@ -887,5 +887,115 @@ let outOfRange: u8 = 256;
   expectSignatureDiagnostics(source, zc::arrayPtr(expected));
 }
 
+// Exact duplicate ordinary impl heads share one canonical ImplId. The later
+// source occurrence is a ZOM4017 source rejection with the earlier declaration
+// attached as PreviousImplHere.
+ZC_TEST("SignatureFactsBuilder rejects duplicate ordinary impl heads with a prior-impl note") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface Tag { fn id(this) -> i32; }
+impl Tag for i32 {}
+impl Tag for i32 {}
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::ConflictingImpl);
+  ZC_REQUIRE(failures[0].previousImplSpan != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(failures[0].previousImplSpan).byteStart() <
+            failures[0].primarySpan.byteStart());
+  ZC_REQUIRE(failures[0].arguments.size() == 2);
+  ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureDefinitionDisplayArg>());
+  ZC_EXPECT(failures[0].arguments[1].variant().is<SignatureTypeDisplayArg>());
+}
+
+// Positive/negative, repeated-positive, and repeated-negative marker heads all
+// conflict on (marker, subject); the later source declaration is primary.
+ZC_TEST("SignatureFactsBuilder rejects every conflicting marker polarity order") {
+  constexpr auto positiveNegative = R"zom(class RecoveryOwner {}
+interface Flag {}
+unsafe impl Flag for i32;
+impl !Flag for i32;
+)zom"_zc;
+  constexpr auto negativePositive = R"zom(class RecoveryOwner {}
+interface Flag {}
+impl !Flag for i32;
+unsafe impl Flag for i32;
+)zom"_zc;
+  constexpr auto twicePositive = R"zom(class RecoveryOwner {}
+interface Flag {}
+unsafe impl Flag for i32;
+unsafe impl Flag for i32;
+)zom"_zc;
+  constexpr auto twiceNegative = R"zom(class RecoveryOwner {}
+interface Flag {}
+impl !Flag for i32;
+impl !Flag for i32;
+)zom"_zc;
+  constexpr auto nominalConflict = R"zom(class RecoveryOwner {}
+interface Flag {}
+class Here {}
+unsafe impl Flag for Here;
+impl !Flag for Here;
+)zom"_zc;
+  for (const auto text :
+       {positiveNegative, negativePositive, twicePositive, twiceNegative, nominalConflict}) {
+    auto result = buildSignatures(text);
+    ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+    const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+    ZC_REQUIRE(failures.size() == 1);
+    ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::ConflictingImpl);
+    ZC_REQUIRE(failures[0].previousImplSpan != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(failures[0].previousImplSpan).byteStart() <
+              failures[0].primarySpan.byteStart());
+  }
+}
+
+// A local marker makes the declaration local even when the outer subject head
+// is primitive, a tuple, or transparently aliased to a primitive. This is the
+// accepted side of Chapter 22.2; the imported-marker side is covered by the
+// session package fixtures.
+// The accepted half of the investigation matrix: disjoint markers, two
+// markers on one subject, a standalone positive, a standalone negative, and a
+// standalone ordinary impl all publish verified facts.
+ZC_TEST("SignatureFactsBuilder accepts disjoint and standalone local impl heads") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface First {}
+interface Second {}
+interface Flag {}
+interface Negated {}
+interface Tag { fn id(this) -> i32; }
+struct A {}
+struct B {}
+unsafe impl First for A;
+unsafe impl Second for B;
+unsafe impl First for i32;
+unsafe impl Second for i32;
+unsafe impl Flag for i32;
+impl !Negated for i32;
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
+  ZC_EXPECT(result.get<VerifiedSignatureFacts>().implHeads().size() == 1);
+  ZC_EXPECT(result.get<VerifiedSignatureFacts>().markerFacts().size() == 6);
+}
+
+ZC_TEST("SignatureFactsBuilder accepts local marker impls over every outer head") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+interface FlagI32 {}
+interface FlagAlias {}
+interface FlagTuple {}
+interface FlagNeg {}
+alias MyInteger = i32;
+unsafe impl FlagI32 for i32;
+unsafe impl FlagAlias for MyInteger;
+unsafe impl FlagTuple for (i32, i32);
+impl !FlagNeg for i32;
+)zom"_zc;
+  auto result = buildSignatures(source);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::checker::signature

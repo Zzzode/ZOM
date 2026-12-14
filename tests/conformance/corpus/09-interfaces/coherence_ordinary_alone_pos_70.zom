@@ -1,0 +1,2 @@
+interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }

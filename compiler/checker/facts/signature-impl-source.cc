@@ -25,6 +25,15 @@ namespace zomlang::compiler::checker::signature {
 namespace detail {
 namespace {
 
+/// \brief Hash key for one explicit marker `(marker, subject)` occurrence.
+struct MarkerOccurrenceKey final {
+  identity::DefId marker;
+  identity::SemanticTypeId subject;
+
+  bool operator==(const MarkerOccurrenceKey&) const noexcept = default;
+  uint32_t hashCode() const noexcept { return zc::hashCode(marker, subject); }
+};
+
 // Only policy-provided evidence excludes an explicit implementation. Nominal
 // types remain under the control of their owner even if every field is Copy.
 bool builtinMarker(const SignatureFactsBuildInput& input, identity::DefId marker,
@@ -86,7 +95,37 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     }
     return false;
   };
-  for (const auto& implementation : input.boundModule.definitions().impls()) {
+  const auto rejectImpl = [&](SignatureSourceDiagnostic code, ast::NodeId node,
+                              identity::DefId interface, identity::SemanticTypeId subject,
+                              zc::Maybe<identity::SourceSpan>&& previousSpan) {
+    auto failure = signatureSourceFailure(code, input.boundModule, node, node);
+    if (failure == zc::none) return false;
+    auto& item = ZC_ASSERT_NONNULL(failure);
+    item.arguments.add(SignatureSourceArgument(SignatureDefinitionDisplayArg{interface}));
+    item.arguments.add(SignatureSourceArgument(SignatureTypeDisplayArg{subject}));
+    item.previousImplSpan = zc::mv(previousSpan);
+    sourceFailures.add(zc::mv(item));
+    return true;
+  };
+  // Source order determines which occurrence owns a duplicate diagnostic.
+  const auto impls = input.boundModule.definitions().impls();
+  zc::Vector<size_t> order(impls.size());
+  for (size_t index = 0; index < impls.size(); ++index) order.add(index);
+  basic::stableSort(order.asPtr(), [&](size_t left, size_t right) {
+    return impls[left].source.byteStart() < impls[right].source.byteStart();
+  });
+  // Index exact duplicates instead of scanning previously built facts. The
+  // authority is canonical, so identical empty-body impls share one ImplId and
+  // identical marker heads share one (marker, subject) key.
+  zc::HashSet<identity::ImplId> emittedImplHeads;
+  emittedImplHeads.reserve(impls.size());
+  zc::HashMap<identity::ImplId, size_t> implDeclarationSpans;
+  implDeclarationSpans.reserve(impls.size());
+  zc::HashMap<MarkerOccurrenceKey, size_t> emittedMarkerOccurrences;
+  emittedMarkerOccurrences.reserve(impls.size());
+  zc::Vector<zc::Maybe<identity::SourceSpan>> previousSpans;
+  for (auto index : order) {
+    const auto& implementation = impls[index];
     if (!tree.contains(implementation.node)) {
       return buildReject(
           checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
@@ -505,6 +544,23 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       BuiltSourceType selfValue{identity::SemanticTypeId(),
                                 TypeKeyPattern::primitive(PrimitiveKind::Unit)};
       ZC_IF_SOME(value, self) { selfValue = zc::mv(value); }
+      // Exact duplicate implementation identities cannot enter a verified
+      // signature set. Report the later source declaration as ZOM4017 with the
+      // earlier declaration attached as PreviousImplHere.
+      if (emittedImplHeads.contains(implementation.authority)) {
+        zc::Maybe<identity::SourceSpan> previousSpan;
+        ZC_IF_SOME(slot, implDeclarationSpans.find(implementation.authority)) {
+          if (previousSpans[slot] != zc::none) {
+            previousSpan = ZC_ASSERT_NONNULL(previousSpans[slot]).clone();
+          }
+        }
+        if (!rejectImpl(SignatureSourceDiagnostic::ConflictingImpl, implementation.node,
+                        interfaceDefinition, selfValue.type, zc::mv(previousSpan))) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InvalidFact, module,
+                                              implementation.node.value));
+        }
+        continue;
+      }
       ImplPattern completePattern{zc::mv(patternInterface), selfValue.pattern.clone()};
       auto patternKey =
           SignatureFactsCanonicalCodec::makeImplPatternKey(completePattern, input.identities);
@@ -547,6 +603,9 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
           }
           ZC_IF_SOME(value, record) {
             builtImplHeads.add(BuiltImplHead{zc::mv(implHead), zc::mv(value)});
+            emittedImplHeads.insert(implementation.authority);
+            previousSpans.add(zc::Maybe<identity::SourceSpan>(implementation.source.clone()));
+            implDeclarationSpans.insert(implementation.authority, previousSpans.size() - 1);
           }
         }
       }
@@ -616,6 +675,48 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
       sourceFailures.add(zc::mv(ZC_ASSERT_NONNULL(failure)));
       continue;
     }
+    // Chapter 22.2: a marker impl is local when the marker itself is declared
+    // here or the alias-normalized outer head is a nominal declared here. Any
+    // other outer head (primitive, tuple, reference, parameter, ...) is
+    // non-local even when it nests a local type.
+    bool orphan = false;
+    if (input.boundModule.definitions().indexOf(marker) == zc::none) {
+      auto head = typeHead(subject, input.semanticTypes);
+      if (head == zc::none) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      const auto& shape = ZC_ASSERT_NONNULL(head).variant();
+      if (!shape.is<NominalTypeHead>() ||
+          input.boundModule.definitions().indexOf(shape.get<NominalTypeHead>().definition) ==
+              zc::none) {
+        orphan = true;
+      }
+    }
+    if (orphan) {
+      zc::Maybe<identity::SourceSpan> noPrevious;
+      if (!rejectImpl(SignatureSourceDiagnostic::OrphanImpl, implementation.node, marker, subject,
+                      zc::mv(noPrevious))) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      continue;
+    }
+    const MarkerOccurrenceKey occurrence{marker, subject};
+    if (emittedMarkerOccurrences.find(occurrence) != zc::none) {
+      zc::Maybe<identity::SourceSpan> previousSpan;
+      ZC_IF_SOME(slot, emittedMarkerOccurrences.find(occurrence)) {
+        if (previousSpans[slot] != zc::none) {
+          previousSpan = ZC_ASSERT_NONNULL(previousSpans[slot]).clone();
+        }
+      }
+      if (!rejectImpl(SignatureSourceDiagnostic::ConflictingImpl, implementation.node, marker,
+                      subject, zc::mv(previousSpan))) {
+        return buildReject(
+            checkerInvariant(CheckerInvariantKind::InvalidFact, module, implementation.node.value));
+      }
+      continue;
+    }
     zc::Maybe<identity::SourceSpan> declarationSpan = implementation.source.clone();
     MarkerFact markerFact{
         MarkerFactKey{marker, subject}, negated ? Polarity::Negative : Polarity::Positive,
@@ -628,6 +729,8 @@ zc::Maybe<SignatureFactsInvariantRejected> buildImplementationSignatures(
     }
     ZC_IF_SOME(value, record) {
       builtMarkerFacts.add(BuiltMarkerFact{zc::mv(markerFact), zc::mv(value)});
+      previousSpans.add(zc::Maybe<identity::SourceSpan>(implementation.source.clone()));
+      emittedMarkerOccurrences.insert(occurrence, previousSpans.size() - 1);
     }
   }
   return zc::none;

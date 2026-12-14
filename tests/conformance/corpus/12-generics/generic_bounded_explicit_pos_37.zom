@@ -1,0 +1,4 @@
+interface Tag { fn id(this) -> i32; }
+impl Tag for i32 { fn id(this) -> i32 { return 9; } }
+fn keep<T: Tag>(x: T) -> T { return x; }
+fn root() -> i32 { return keep<i32>(42); }
