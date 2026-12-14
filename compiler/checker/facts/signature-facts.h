@@ -1433,6 +1433,12 @@ public:
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeInterfaceInstantiation(
       const InterfaceInstantiation& interface, identity::ModuleId owningModule,
       const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes);
+  /// \brief Encodes one object-safety cause through the retained owner module
+  /// authority using the same bytes as the sorted signature encoder, so
+  /// builders can order and de-duplicate causes before publication.
+  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeObjectSafetyCause(
+      const ObjectSafetyCause& cause, identity::ModuleId owningModule,
+      const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes);
   /// \brief Encode one shared canonical constant value through retained Checker authority.
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeCanonicalConstValueFromAuthority(
       const CanonicalConstValue& value, identity::ModuleId owningModule,

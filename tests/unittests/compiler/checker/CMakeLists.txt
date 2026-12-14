@@ -15,6 +15,9 @@ add_ztest_unit_test(body-function-values-test body/body-function-values-test.cc 
 add_ztest_unit_test(
   body-generic-nominal-instantiation-test body/generic-nominal-instantiation-test.cc
   LIBRARIES driver)
+add_ztest_unit_test(
+  body-generic-method-call-test body/generic-method-call-test.cc
+  LIBRARIES driver lir)
 add_ztest_unit_test(body-marker-proof-test body/marker-proof-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   body-marker-existential-proof-test body/marker-existential-proof-test.cc
@@ -76,3 +79,4 @@ set_tests_properties(body-marker-existential-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-primitive-binary-operation-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-primitive-binary-diagnostics-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-generic-nominal-instantiation-test PROPERTIES TIMEOUT 600)
+set_tests_properties(body-generic-method-call-test PROPERTIES TIMEOUT 600)

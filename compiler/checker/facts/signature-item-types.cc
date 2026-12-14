@@ -844,7 +844,45 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildInte
         checkerInvariant(CheckerInvariantKind::InvalidFact, module, definition.node.value));
   }
   zc::Vector<ObjectSafetyCause> objectSafetyCauses;
-  ZC_IF_SOME(causes, analyzedCauses) { objectSafetyCauses = zc::mv(causes); }
+  ZC_IF_SOME(causes, analyzedCauses) {
+    // The canonical encoder emits these through encodeSorted, which requires
+    // strict byte-ascending records and rejects duplicates. Analysis collects
+    // causes in source order, so order and de-duplicate them by the exact
+    // canonical encoding the codec uses; otherwise an interface with several
+    // generic methods can fail CanonicalCodecMismatch depending on identity
+    // digest order.
+    struct SortableCause final {
+      ObjectSafetyCause cause;
+      zc::Array<uint8_t> key;
+    };
+    zc::Vector<SortableCause> sortable;
+    sortable.reserve(causes.size());
+    bool encodeFailed = false;
+    for (auto& cause : causes) {
+      auto key = SignatureFactsCanonicalCodec::encodeObjectSafetyCause(
+          cause, module, input.identities, input.semanticTypes);
+      if (key == zc::none) {
+        encodeFailed = true;
+        break;
+      }
+      sortable.add(SortableCause{zc::mv(cause), zc::mv(ZC_ASSERT_NONNULL(key))});
+    }
+    if (encodeFailed) {
+      return buildReject(checkerInvariant(CheckerInvariantKind::CanonicalCodecMismatch, module,
+                                          definition.node.value));
+    }
+    basic::stableSort(sortable.asPtr(), [](const auto& left, const auto& right) {
+      return lessBytes(left.key.asPtr(), right.key.asPtr());
+    });
+    zc::Maybe<zc::ArrayPtr<const uint8_t>> previousKey;
+    for (auto& entry : sortable) {
+      ZC_IF_SOME(previous, previousKey) {
+        if (sameBytes(previous, entry.key.asPtr())) { continue; }
+      }
+      previousKey = entry.key.asPtr();
+      objectSafetyCauses.add(zc::mv(entry.cause));
+    }
+  }
   built.add(BuiltSignature{
       SemanticSignature{
           definition.definition, definitionKind, zc::mv(scope), zc::Vector<SignatureModifier>(),

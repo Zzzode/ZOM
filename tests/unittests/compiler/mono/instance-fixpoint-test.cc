@@ -720,6 +720,28 @@ MirFunction receiverFunction(DefId owner, identity::SemanticTypeId resultType,
                      zc::mv(blocks)};
 }
 
+/// \brief Builds a method body with an explicit local declaration list.
+MirFunction functionWithLocals(DefId owner, identity::SemanticTypeId resultType,
+                               zc::Vector<MirLocalDeclaration> locals) {
+  zc::Vector<MirSourceScope> scopes;
+  scopes.add(MirSourceScope{scopeId(1), zc::none, span()});
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::Vector<MirStatement>(),
+                           MirTerminator::returnVoid(span())});
+  return MirFunction{owner,
+                     MirFunctionKind::Function,
+                     identity::DefinitionKind::Method,
+                     resultType,
+                     span(),
+                     zc::mv(scopes),
+                     zc::mv(locals),
+                     zc::mv(blocks)};
+}
+
+MirLocalDeclaration localDecl(uint32_t ordinal, MirLocalKind kind, identity::SemanticTypeId type) {
+  return MirLocalDeclaration{localId(ordinal), kind, type, scopeId(1), span()};
+}
+
 }  // namespace
 
 ZC_TEST("MonoInstanceBody.admitsClosedConcreteNominalReceiverReference") {
@@ -750,6 +772,78 @@ ZC_TEST("MonoInstanceBody.rejectsGenericTypeParameterReceiverReference") {
   auto rejection = validateInstanceBody(body, zc::arrayPtr(keys), {}, fixture.store());
   ZC_REQUIRE(rejection != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ReferenceCarrier);
+}
+
+// The receiver nominal/reference must not be admitted in type arguments: the
+// type-argument loop is independent of the receiver slot and stays scalar.
+ZC_TEST("MonoInstanceBody.rejectsReceiverNominalInTypeArguments") {
+  MonoCoreFixture fixture;
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto dog = closedNominal(fixture, fixture.structDefinition("Dog"_zc));
+  const auto receiver = referenceTo(fixture, tpsem::Mutability::Const, dog);
+  const auto method = fixture.functionDefinition("dog_method"_zc);
+  auto body = receiverFunction(method, i32, receiver);
+  zc::Vector<GenericParameterKey> noKeys;
+  const identity::SemanticTypeId typeArguments[] = {dog};
+
+  auto rejection =
+      validateInstanceBody(body, noKeys.asPtr(), zc::arrayPtr(typeArguments), fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
+}
+
+// A nominal result type is not a receiver projection slot and stays rejected.
+ZC_TEST("MonoInstanceBody.rejectsReceiverNominalResultType") {
+  MonoCoreFixture fixture;
+  const auto dog = closedNominal(fixture, fixture.structDefinition("Dog"_zc));
+  const auto receiver = referenceTo(fixture, tpsem::Mutability::Const, dog);
+  const auto method = fixture.functionDefinition("dog_method"_zc);
+  auto body = receiverFunction(method, dog, receiver);
+  zc::Vector<GenericParameterKey> noKeys;
+
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
+}
+
+// A second parameter that names the same closed receiver reference is not the
+// receiver slot and must stay a ReferenceCarrier.
+ZC_TEST("MonoInstanceBody.rejectsReceiverReferenceInSecondParameter") {
+  MonoCoreFixture fixture;
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto dog = closedNominal(fixture, fixture.structDefinition("Dog"_zc));
+  const auto receiver = referenceTo(fixture, tpsem::Mutability::Const, dog);
+  const auto method = fixture.functionDefinition("dog_method"_zc);
+  zc::Vector<MirLocalDeclaration> locals;
+  locals.add(localDecl(1, MirLocalKind::Parameter, receiver));
+  locals.add(localDecl(2, MirLocalKind::Parameter, receiver));
+  locals.add(localDecl(3, MirLocalKind::FunctionResult, i32));
+  auto body = functionWithLocals(method, i32, zc::mv(locals));
+  zc::Vector<GenericParameterKey> noKeys;
+
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::ReferenceCarrier);
+}
+
+// A UserLocal holding the receiver nominal is not a projection slot and must
+// stay a NonScalarCarrier.
+ZC_TEST("MonoInstanceBody.rejectsReceiverNominalUserLocal") {
+  MonoCoreFixture fixture;
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto dog = closedNominal(fixture, fixture.structDefinition("Dog"_zc));
+  const auto receiver = referenceTo(fixture, tpsem::Mutability::Const, dog);
+  const auto method = fixture.functionDefinition("dog_method"_zc);
+  zc::Vector<MirLocalDeclaration> locals;
+  locals.add(localDecl(1, MirLocalKind::Parameter, receiver));
+  locals.add(localDecl(2, MirLocalKind::UserLocal, dog));
+  locals.add(localDecl(3, MirLocalKind::FunctionResult, i32));
+  auto body = functionWithLocals(method, i32, zc::mv(locals));
+  zc::Vector<GenericParameterKey> noKeys;
+
+  auto rejection = validateInstanceBody(body, noKeys.asPtr(), {}, fixture.store());
+  ZC_REQUIRE(rejection != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(rejection).kind == MonoBodyRejectionKind::NonScalarCarrier);
 }
 
 MirFunction statementBody(DefId owner, identity::SemanticTypeId scalar, MirStatement&& statement) {

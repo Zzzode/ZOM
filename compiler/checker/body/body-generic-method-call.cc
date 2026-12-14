@@ -81,6 +81,18 @@ const CallableSignature* findMethodCallable(const BodyCheckingInput& input,
   return nullptr;
 }
 
+void addCandidate(zc::Vector<GenericMethodCandidate>& candidates, identity::DefId method,
+                  const CallableSignature* callable, zc::Maybe<identity::ImplId> impl) {
+  if (callable == nullptr || callable->genericParameters.empty() ||
+      callable->receiver == zc::none) {
+    return;
+  }
+  for (const auto& existing : candidates) {
+    if (existing.method == method) return;
+  }
+  candidates.add(GenericMethodCandidate{method, callable, zc::mv(impl)});
+}
+
 bool methodSurfaceAdmitted(const CallableSignature& callable) {
   if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none ||
       callable.genericParameters.empty()) {
@@ -101,100 +113,21 @@ bool methodSurfaceAdmitted(const CallableSignature& callable) {
   return true;
 }
 
-}  // namespace
-
+/// \brief Infers the method substitution, solves bounds, and builds the ground
+/// receiver-call shape for one selected generic method.
 zc::Maybe<zc::OneOf<ConcreteMethodCallShape, checked::CheckedFactsSourceRejected>>
-resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
-                         const BodyProductionSite& diagnosticSite, uint32_t ownerOrdinal,
-                         zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
-                         zc::Maybe<ast::NodeId>* immutableReceiver) {
+resolveAdmittedMethod(const BodyCheckingInput& input, const BodyProductionSite& diagnosticSite,
+                      uint32_t ownerOrdinal,
+                      zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
+                      ast::NodeId callNode, ast::NodeId receiverNode,
+                      identity::SemanticTypeId concreteType, const CallableSignature& callable,
+                      identity::DefId method, zc::Maybe<identity::ImplId> impl) {
   const auto& tree = input.boundModule.tree();
-  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
-    return zc::none;
-  }
   const auto& call = tree.node(callNode);
-  const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
   const ast::NodeList typeArguments{call.payload.words[ast::kCallExpressionTypeArgsFirstWord],
                                     call.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
   const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
                                 call.payload.words[ast::kCallExpressionArgsSizeWord]};
-  if (!tree.contains(calleeNode) ||
-      tree.node(calleeNode).kind != ast::SyntaxKind::MemberExpression ||
-      !tree.contains(typeArguments) || !tree.contains(arguments)) {
-    return zc::none;
-  }
-  const auto& member = tree.node(calleeNode);
-  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
-      ast::MemberAccessKind::Dot) {
-    return zc::none;
-  }
-  const ast::NodeId receiverNode(member.payload.words[ast::kMemberExpressionObjectWord]);
-  if (!tree.contains(receiverNode) || tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr ||
-      resolvedOwnerLocal(input.boundModule.bindings(), receiverNode) == zc::none) {
-    return zc::none;
-  }
-  const auto memberName =
-      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
-  const auto receiverSourceType = ownerLocalReferenceType(input, receiverNode, nodeTypes);
-  if (receiverSourceType == zc::none) return zc::none;
-  auto receiverLookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(receiverSourceType));
-  if (!receiverLookup.is<type::SemanticTypeLookup>() ||
-      !receiverLookup.get<type::SemanticTypeLookup>()
-           .data()
-           .is<type::semantic::NominalTypeData>()) {
-    return zc::none;
-  }
-  const auto& nominal =
-      receiverLookup.get<type::SemanticTypeLookup>().data().get<type::semantic::NominalTypeData>();
-  // This slice admits a closed concrete receiver nominal only. A generic
-  // nominal (`Box<T>`) keeps the existing narrow Move-self rail or drain.
-  if (!nominal.arguments.empty()) return zc::none;
-  const identity::SemanticTypeId concreteType = ZC_ASSERT_NONNULL(receiverSourceType);
-  const bool receiverLocalIsMutable = isMutableOwnerLocal(input.boundModule, receiverNode);
-
-  // Collect the unique generic method candidate for this concrete receiver.
-  zc::Vector<GenericMethodCandidate> candidates;
-  auto addCandidate = [&](identity::DefId method, const CallableSignature* callable,
-                          zc::Maybe<identity::ImplId> impl) {
-    if (callable == nullptr || callable->genericParameters.empty() ||
-        callable->receiver == zc::none) {
-      return;
-    }
-    for (const auto& existing : candidates) {
-      if (existing.method == method) return;
-    }
-    candidates.add(GenericMethodCandidate{method, callable, zc::mv(impl)});
-  };
-
-  for (const ImplHead& head : input.coherence.implHeads()) {
-    if (head.selfType != concreteType || !head.genericParameters.empty()) continue;
-    if (!implDeclaresMethod(input, head.impl, memberName)) continue;
-    ZC_IF_SOME(method, findImplMethod(input, head.impl, memberName)) {
-      addCandidate(method, findMethodCallable(input, method),
-                   zc::Maybe<identity::ImplId>(head.impl));
-    }
-  }
-  if (const auto* nominalFacts = lookupNominalSignature(input, nominal.definition)) {
-    for (const auto candidate : nominalFacts->members) {
-      if (!memberIsNamedMethod(input, candidate, memberName)) continue;
-      const auto* callable = lookupMemberCallable(input, candidate, nominal.definition);
-      addCandidate(candidate, callable, zc::Maybe<identity::ImplId>());
-    }
-  }
-  if (candidates.size() == 0) return zc::none;
-  if (candidates.size() > 1) return zc::none;
-  const auto& selected = candidates[0];
-  const CallableSignature& callable = *selected.callable;
-  if (!methodSurfaceAdmitted(callable)) return zc::none;
-
-  ZC_IF_SOME(receiver, callable.receiver) {
-    if (receiver.mode == ReceiverMode::Mutable && !receiverLocalIsMutable) {
-      // The genuine mutability error is projected by the caller as ZOM4024.
-      if (immutableReceiver != nullptr) *immutableReceiver = receiverNode;
-      return zc::none;
-    }
-  }
-
   const auto argumentNodes = tree.list(arguments);
   const auto typeArgumentNodes = tree.list(typeArguments);
   if (argumentNodes.size() != callable.parameters.size()) {
@@ -268,6 +201,7 @@ resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
       }
       if (produced == zc::none && tree.contains(argumentNode) &&
           tree.node(argumentNode).kind == ast::SyntaxKind::IdentExpr) {
+        // An enclosing callable parameter is resolved from its signature.
         produced = callableParameterReferenceType(input, argumentNode);
       }
       if (produced == zc::none) return zc::none;
@@ -347,14 +281,14 @@ resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
 
   checked::SubstitutionData substitutionData{zc::mv(parameterKeys), zc::mv(binding)};
   ConcreteMethodCallShape shape{receiverNode,
-                                selected.method,
+                                method,
                                 concreteType,
                                 receiverParameterType,
                                 internedCallee.get<type::SemanticTypeInterned>().id,
                                 successId,
                                 receiverMode,
                                 zc::mv(substitutedParameters),
-                                zc::mv(selected.impl),
+                                zc::mv(impl),
                                 zc::Maybe<identity::DefId>(),
                                 zc::Maybe<checked::SubstitutionData>(zc::mv(substitutionData)),
                                 zc::mv(boundsSolution.witnesses),
@@ -363,6 +297,109 @@ resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
                                 boundsSolution.missingBound,
                                 boundsSolution.missingSubject};
   return zc::OneOf<ConcreteMethodCallShape, checked::CheckedFactsSourceRejected>(zc::mv(shape));
+}
+
+}  // namespace
+
+zc::Maybe<zc::OneOf<ConcreteMethodCallShape, checked::CheckedFactsSourceRejected>>
+resolveGenericMethodCall(const BodyCheckingInput& input, ast::NodeId callNode,
+                         const BodyProductionSite& diagnosticSite, uint32_t ownerOrdinal,
+                         zc::ArrayPtr<const checked::NodeTypeMap::Entry> nodeTypes,
+                         zc::Maybe<ast::NodeId>* immutableReceiver) {
+  const auto& tree = input.boundModule.tree();
+  if (!tree.contains(callNode) || tree.node(callNode).kind != ast::SyntaxKind::CallExpression) {
+    return zc::none;
+  }
+  const auto& call = tree.node(callNode);
+  const ast::NodeId calleeNode(call.payload.words[ast::kCallExpressionCalleeWord]);
+  const ast::NodeList typeArguments{call.payload.words[ast::kCallExpressionTypeArgsFirstWord],
+                                    call.payload.words[ast::kCallExpressionTypeArgsSizeWord]};
+  const ast::NodeList arguments{call.payload.words[ast::kCallExpressionArgsFirstWord],
+                                call.payload.words[ast::kCallExpressionArgsSizeWord]};
+  if (!tree.contains(calleeNode) ||
+      tree.node(calleeNode).kind != ast::SyntaxKind::MemberExpression ||
+      !tree.contains(typeArguments) || !tree.contains(arguments)) {
+    return zc::none;
+  }
+  const auto& member = tree.node(calleeNode);
+  if (static_cast<ast::MemberAccessKind>(member.payload.words[ast::kMemberExpressionAccessWord]) !=
+      ast::MemberAccessKind::Dot) {
+    return zc::none;
+  }
+  const ast::NodeId receiverNode(member.payload.words[ast::kMemberExpressionObjectWord]);
+  if (!tree.contains(receiverNode) || tree.node(receiverNode).kind != ast::SyntaxKind::IdentExpr ||
+      resolvedOwnerLocal(input.boundModule.bindings(), receiverNode) == zc::none) {
+    return zc::none;
+  }
+  const auto memberName =
+      tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
+  const auto receiverSourceType = ownerLocalReferenceType(input, receiverNode, nodeTypes);
+  if (receiverSourceType == zc::none) return zc::none;
+  auto receiverLookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(receiverSourceType));
+  if (!receiverLookup.is<type::SemanticTypeLookup>() ||
+      !receiverLookup.get<type::SemanticTypeLookup>()
+           .data()
+           .is<type::semantic::NominalTypeData>()) {
+    return zc::none;
+  }
+  const auto& nominal =
+      receiverLookup.get<type::SemanticTypeLookup>().data().get<type::semantic::NominalTypeData>();
+  // This slice admits a closed concrete receiver nominal only. A generic
+  // nominal (`Box<T>`) keeps the existing narrow Move-self rail or drain.
+  if (!nominal.arguments.empty()) return zc::none;
+  const identity::SemanticTypeId concreteType = ZC_ASSERT_NONNULL(receiverSourceType);
+  const bool receiverLocalIsMutable = isMutableOwnerLocal(input.boundModule, receiverNode);
+
+  auto checkMutability = [&](const CallableSignature& callable) -> bool {
+    ZC_IF_SOME(receiver, callable.receiver) {
+      if (receiver.mode == ReceiverMode::Mutable && !receiverLocalIsMutable) {
+        // The genuine mutability error is projected by the caller as ZOM4024.
+        if (immutableReceiver != nullptr) *immutableReceiver = receiverNode;
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // An inherent method declared on the nominal always wins over a same-named
+  // trait-impl method, matching the non-generic cascade precedence.
+  zc::Vector<GenericMethodCandidate> inherent;
+  if (const auto* nominalFacts = lookupNominalSignature(input, nominal.definition)) {
+    for (const auto candidate : nominalFacts->members) {
+      if (!memberIsNamedMethod(input, candidate, memberName)) continue;
+      const auto* callable = lookupMemberCallable(input, candidate, nominal.definition);
+      addCandidate(inherent, candidate, callable, zc::Maybe<identity::ImplId>());
+    }
+  }
+  if (!inherent.empty()) {
+    if (inherent.size() > 1) return zc::none;
+    const auto& selected = inherent[0];
+    const CallableSignature& callable = *selected.callable;
+    if (!methodSurfaceAdmitted(callable) || !checkMutability(callable)) return zc::none;
+    return resolveAdmittedMethod(input, diagnosticSite, ownerOrdinal, nodeTypes, callNode,
+                                 receiverNode, concreteType, callable, selected.method,
+                                 selected.impl);
+  }
+
+  // No inherent candidate: resolve the unique generic trait/impl method for
+  // this concrete receiver.
+  zc::Vector<GenericMethodCandidate> candidates;
+  for (const ImplHead& head : input.coherence.implHeads()) {
+    if (head.selfType != concreteType || !head.genericParameters.empty()) continue;
+    if (!implDeclaresMethod(input, head.impl, memberName)) continue;
+    ZC_IF_SOME(method, findImplMethod(input, head.impl, memberName)) {
+      addCandidate(candidates, method, findMethodCallable(input, method),
+                   zc::Maybe<identity::ImplId>(head.impl));
+    }
+  }
+  if (candidates.size() == 0 || candidates.size() > 1) return zc::none;
+  const auto& selected = candidates[0];
+  const CallableSignature& callable = *selected.callable;
+  if (!methodSurfaceAdmitted(callable) || !checkMutability(callable)) return zc::none;
+
+  return resolveAdmittedMethod(input, diagnosticSite, ownerOrdinal, nodeTypes, callNode,
+                               receiverNode, concreteType, callable, selected.method,
+                               selected.impl);
 }
 
 }  // namespace zomlang::compiler::checker::body::detail
