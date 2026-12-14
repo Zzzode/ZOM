@@ -1,0 +1,8 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/coherence_marker_negative_alone_pos_69.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// The source publishes a coherent interface with no function bodies; a clean
+// artifact proves the impl facts were accepted rather than rejected.
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: import-interface {{[0-9a-f]+}} user:{{[0-9a-f]+}}

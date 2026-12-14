@@ -1,0 +1,10 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/coherence_ordinary_alone_pos_70.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// A local ordinary impl publishes its method body as one source function.
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]
+// CHECK-NEXT: block [[BODY]] statement=[[RETURN:h[0-9]+]]
+// CHECK-NEXT: return [[RETURN]] value=h{{[0-9]+}}
+// CHECK-NEXT: literal h{{[0-9]+}} value={{[0-9a-f]+}}

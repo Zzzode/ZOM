@@ -1,8 +1,8 @@
-// RUN: cd %corpus && ! %zomc compile --check 12-generics/generic_bounded_missing_neg_38.zom > %t 2>&1
+// RUN: ! %zomc compile --check "%S/Inputs/generic_bounded_missing_neg_38.zom" > "%t" 2>&1
 // RUN: %FileCheck %s --input-file %t
 
 // CHECK: Error [ZOM4018]:
-// CHECK-LITERAL:   --> conformance/12-generics/generic_bounded_missing_neg_38.zom:3:27
+// CHECK-LITERAL:   --> conformance/generic_bounded_missing_neg_38.zom:3:27
 // CHECK-LITERAL: 3 | fn root() -> i32 { return keep(42); }
 // CHECK-LITERAL:   |                           ^~~~~~~~
 // CHECK-LITERAL: 1 error generated.

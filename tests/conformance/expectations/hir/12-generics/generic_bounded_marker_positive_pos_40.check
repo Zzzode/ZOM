@@ -1,7 +1,7 @@
-// RUN: %zomc compile --dump-hir %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t" 2>&1
+// RUN: %zomc compile --dump-hir "%S/Inputs/generic_bounded_marker_positive_pos_40.zom" > "%t" 2>&1
 // RUN: %FileCheck "%s" --input-file "%t"
-// RUN: %zomc compile --dump-mir %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t.mir" 2>&1
-// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/12-generics/generic_bounded_marker_positive_pos_40.zom > "%t.decoded"
+// RUN: %zomc compile --dump-mir "%S/Inputs/generic_bounded_marker_positive_pos_40.zom" > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" "%S/Inputs/generic_bounded_marker_positive_pos_40.zom" > "%t.decoded"
 // RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
 
 // An explicit positive marker fact satisfies the marker bound and publishes non-empty witness evidence.

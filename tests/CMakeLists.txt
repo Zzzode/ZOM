@@ -1367,13 +1367,13 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::indexed_updates::63"
       --run-case
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::infer::42"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::infer_bound::42"
       --run-case
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::explicit::7"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::explicit_bound::7"
       --run-case
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::marker::44"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::marker_bound::44"
       --run-case
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::mixed::45"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/bounded-generics/Zom.toml::bounded_generics::mixed_bound::45"
       --run-case
       "${ZOM_COMPOSITE_RVALUES_MANIFEST}::composite_rvalues::nested_tuples::43"
       --run-case

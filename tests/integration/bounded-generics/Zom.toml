@@ -4,17 +4,17 @@ version = "1.0.0"
 edition = "2026"
 
 [[bin]]
-name = "infer"
+name = "infer_bound"
 path = "src/infer.zom"
 
 [[bin]]
-name = "explicit"
+name = "explicit_bound"
 path = "src/explicit.zom"
 
 [[bin]]
-name = "marker"
+name = "marker_bound"
 path = "src/marker.zom"
 
 [[bin]]
-name = "mixed"
+name = "mixed_bound"
 path = "src/mixed.zom"

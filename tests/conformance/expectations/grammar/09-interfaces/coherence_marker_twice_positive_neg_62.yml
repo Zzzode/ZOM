@@ -1,5 +1,0 @@
-section: "Ch.22 duplicate marker facts"
-covers_rule: "markerImplementationDeclaration"
-expected: "ACCEPT"
-notes:
-  - "Syntax is valid; diagnostics runner checks ZOM4017."
