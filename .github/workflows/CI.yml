@@ -247,7 +247,42 @@ jobs:
           ctest --test-dir build-release -LE '^(conformance|performance)$' \
             --parallel 4 --output-on-failure --no-tests=error
 
-  check-sanitizer-tests:
+  # The sanitizer suite is split into two independent jobs so the unit and
+  # conformance layers run in parallel on separate runners. `-L unittest` and
+  # `-LE unittest` partition the 403 registered tests exactly once each.
+  check-sanitizer-unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libssl-dev zlib1g-dev libbrotli-dev
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Configure ASan and UBSan
+        run: cmake --preset sanitizer -DPython3_EXECUTABLE="$(command -v python3)"
+
+      - name: Build instrumented compiler and tests
+        run: cmake --build --preset sanitizer --parallel 4
+
+      - name: Run sanitizer unit suite
+        run: ctest --preset default -L unittest --parallel 4 --output-on-failure
+
+  check-sanitizer-conformance-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -282,8 +317,8 @@ jobs:
       - name: Build instrumented compiler and tests
         run: cmake --build --preset sanitizer --parallel 4
 
-      - name: Run full sanitizer suite
-        run: ctest --preset default --parallel 4 --output-on-failure
+      - name: Run sanitizer conformance and zc suite
+        run: ctest --preset default -LE unittest --parallel 4 --output-on-failure
 
   check-fuzz-corpus:
     runs-on: ubuntu-24.04
