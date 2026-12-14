@@ -1,12 +1,12 @@
-// RUN: cd %corpus && ! %zomc compile --check 09-interfaces/coherence_marker_nominal_conflict_neg_64.zom > %t 2>&1
+// RUN: ! %zomc compile --check "%S/Inputs/coherence_marker_nominal_conflict_neg_64.zom" > "%t" 2>&1
 // RUN: %FileCheck %s --input-file %t
 
 // CHECK: Error [ZOM4017]:
-// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_marker_nominal_conflict_neg_64.zom:4:1
+// CHECK-LITERAL:   --> conformance/coherence_marker_nominal_conflict_neg_64.zom:4:1
 // CHECK-LITERAL: 4 | impl !Flag for Here;
 // CHECK-LITERAL:   | ^~~~~~~~~~~~~~~~~~~~
 // CHECK: Note [ZOM4071]:
-// CHECK-LITERAL:   --> conformance/09-interfaces/coherence_marker_nominal_conflict_neg_64.zom:3:1
+// CHECK-LITERAL:   --> conformance/coherence_marker_nominal_conflict_neg_64.zom:3:1
 // CHECK-LITERAL: 3 | unsafe impl Flag for Here;
 // CHECK-LITERAL:   | ^
 // CHECK-LITERAL: 1 error generated.

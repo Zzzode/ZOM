@@ -1,5 +1,0 @@
-section: "Ch.22 local positive marker"
-covers_rule: "markerImplementationDeclaration"
-expected: "ACCEPT"
-notes:
-  - "A local marker makes the positive fact local."

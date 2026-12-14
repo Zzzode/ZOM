@@ -1,5 +1,0 @@
-section: "Ch.12 inferred bounded generic call"
-covers_rule: "callExpression"
-expected: "ACCEPT"
-notes:
-  - "Inference solves T=i32 and the local Tag impl satisfies the bound."

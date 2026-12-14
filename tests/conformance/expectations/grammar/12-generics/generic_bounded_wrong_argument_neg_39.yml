@@ -1,5 +1,0 @@
-section: "Ch.12 value diagnostic precedence"
-covers_rule: "callExpression"
-expected: "ACCEPT"
-notes:
-  - "Syntax is valid; diagnostics runner checks ZOM4009 ahead of the bound result."

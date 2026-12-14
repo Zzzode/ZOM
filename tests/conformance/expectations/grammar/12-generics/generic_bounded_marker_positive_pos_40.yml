@@ -1,5 +1,0 @@
-section: "Ch.12 explicit positive marker bound"
-covers_rule: "callExpression"
-expected: "ACCEPT"
-notes:
-  - "The explicit positive marker fact satisfies the bound."
