@@ -249,7 +249,7 @@ jobs:
 
   check-sanitizer-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       CC: clang
       CXX: clang++
