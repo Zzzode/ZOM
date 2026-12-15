@@ -4,6 +4,7 @@
 // you may not use this file except in compliance with the License.
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/ast/generated/node-traverse.h"
 #include "compiler/checker/body/body-checker-context.h"
 
 namespace zomlang::compiler::checker::body::detail {
@@ -41,19 +42,82 @@ void publishShape(zc::Vector<checked::ErrorUnionShapeFactMap::Entry>& shapes, No
       zc::Array<uint8_t>()});
 }
 
+// True when `node` is the write target of an assignment or increment operator.
+bool isWriteTarget(const ast::Tree& tree, NodeId node) {
+  const auto parent = tree.parentOf(node);
+  if (!tree.contains(parent)) return false;
+  const auto& parentSyntax = tree.node(parent);
+  if (parentSyntax.kind == ast::SyntaxKind::AssignmentExpr) {
+    return node == NodeId(parentSyntax.payload.words[ast::kAssignmentExprLhsWord]);
+  }
+  if (parentSyntax.kind == ast::SyntaxKind::PostfixExpression) {
+    const auto op = static_cast<ast::PostfixOperatorKind>(
+        parentSyntax.payload.words[ast::kPostfixExpressionOpWord]);
+    if (op == ast::PostfixOperatorKind::Increment || op == ast::PostfixOperatorKind::Decrement) {
+      return node == NodeId(parentSyntax.payload.words[ast::kPostfixExpressionOperandWord]);
+    }
+  }
+  if (parentSyntax.kind == ast::SyntaxKind::UnaryExpression) {
+    const auto op = static_cast<ast::UnaryOperatorKind>(
+        parentSyntax.payload.words[ast::kUnaryExpressionOpWord]);
+    if (op == ast::UnaryOperatorKind::PreIncrement || op == ast::UnaryOperatorKind::PreDecrement) {
+      return node == NodeId(parentSyntax.payload.words[ast::kUnaryExpressionOperandWord]);
+    }
+  }
+  return false;
+}
+
+// Returns the body block word of a callable declaration, or none when the
+// node is not a block-bodied callable.
+zc::Maybe<NodeId> callableBodyBlock(const ast::Tree& tree, NodeId callable) {
+  if (!tree.contains(callable)) return zc::none;
+  const auto& syntax = tree.node(callable);
+  switch (syntax.kind) {
+    case ast::SyntaxKind::FunctionDecl:
+      return NodeId(syntax.payload.words[ast::kFunctionDeclBodyWord]);
+    case ast::SyntaxKind::MethodDecl:
+      return NodeId(syntax.payload.words[ast::kMethodDeclBodyWord]);
+    case ast::SyntaxKind::ConstructorDecl:
+      return NodeId(syntax.payload.words[ast::kConstructorDeclBodyWord]);
+    case ast::SyntaxKind::DestructorDecl:
+      return NodeId(syntax.payload.words[ast::kDestructorDeclBodyWord]);
+    case ast::SyntaxKind::FunctionExpression:
+      return NodeId(syntax.payload.words[ast::kFunctionExpressionBodyWord]);
+    case ast::SyntaxKind::LambdaExpression:
+      return NodeId(syntax.payload.words[ast::kLambdaExpressionBodyWord]);
+    default:
+      return zc::none;
+  }
+}
+
 }  // namespace
 
 void BodyCheckingContext::ensureErrorFlowIndex() {
   if (errorFlowIndexBuilt) return;
   errorFlowIndexBuilt = true;
+  // Count pattern leaves per introducer. Destructuring patterns share one
+  // declarator across several bindings and must not own a single role slot.
+  zc::HashMap<uint32_t, uint32_t> introducerLeaves;
   for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
     const auto& site = local.site.value();
     if (!site.is<binder::PatternBindingSite>()) continue;
     const auto& pattern = site.get<binder::PatternBindingSite>();
     if (!syntaxTree.contains(pattern.introducer)) continue;
-    // Destructuring patterns create several leaves sharing one introducer; an
-    // upsert keeps the index valid. Role flow only applies to simple
-    // identifier initializers, which carry one unambiguous binding.
+    uint32_t leaves = 1;
+    ZC_IF_SOME(existing, introducerLeaves.find(pattern.introducer.value)) { leaves = existing + 1; }
+    introducerLeaves.upsert(pattern.introducer.value, leaves);
+  }
+  for (const auto& local : input.boundModule.definitions().ownerLocalBindings()) {
+    const auto& site = local.site.value();
+    if (!site.is<binder::PatternBindingSite>()) continue;
+    const auto& pattern = site.get<binder::PatternBindingSite>();
+    if (!syntaxTree.contains(pattern.introducer)) continue;
+    uint32_t count = 0;
+    ZC_IF_SOME(found, introducerLeaves.find(pattern.introducer.value)) { count = found; }
+    // Index only the unique leaf of an introducer. Destructuring patterns
+    // attach several leaves to one declarator; those aliases are not a single
+    // unambiguous role carrier and are skipped entirely.
+    if (count != 1) continue;
     declaratorBindingSlots.upsert(pattern.introducer.value, local.binding.index());
   }
 }
@@ -103,6 +167,9 @@ CheckOutcome BodyCheckingContext::checkTailReturn(const BodyProductionSite& site
   }
   if (syntaxTree.blockTailExpression(block) != node) return {};
 
+  // Only the callable's own body block is a function return tail. A final
+  // expression inside a nested `scope`/`unsafe`/block expression is that
+  // expression's value, not the enclosing function's return contract.
   const auto closure = enclosingClosure(input, node);
   const auto owner = enclosingBodyOwner(input.boundModule, node);
   zc::Maybe<identity::DefId> callable;
@@ -112,6 +179,14 @@ CheckOutcome BodyCheckingContext::checkTailReturn(const BodyProductionSite& site
     callable = owner;
   }
   if (callable == zc::none) return {};
+  // The block's parent must be the callable declaration and this block must be
+  // its body word. This excludes nested scope/unsafe/if/loop blocks.
+  const auto callableNode = syntaxTree.parentOf(block);
+  ZC_IF_SOME(bodyBlock, callableBodyBlock(syntaxTree, callableNode)) {
+    if (bodyBlock != block) return {};
+  } else {
+    return {};
+  }
   // Only raising callables gain the relaxed tail contract in this slice.
   // Non-raises callables keep the historical checker behavior.
   if (callableRaises(input.signatureFacts, ZC_ASSERT_NONNULL(callable)) == zc::none) { return {}; }
@@ -128,6 +203,119 @@ CheckOutcome BodyCheckingContext::checkTailReturn(const BodyProductionSite& site
                            input, factStoreBrands));
 }
 
+zc::Vector<BindingRoleEntry> BodyCheckingContext::snapshotBindingRoles() const {
+  zc::Vector<BindingRoleEntry> snapshot;
+  for (const auto* it = bindingErrorRoles.begin(); it != bindingErrorRoles.end(); ++it) {
+    snapshot.add(BindingRoleEntry{it->key, it->value});
+  }
+  return snapshot;
+}
+
+void BodyCheckingContext::restoreBindingRoles(zc::ArrayPtr<const BindingRoleEntry> snapshot) {
+  bindingErrorRoles.clear();
+  for (const auto& entry : snapshot) { bindingErrorRoles.upsert(entry.slot, entry.role); }
+}
+
+void BodyCheckingContext::intersectBindingRoles(zc::ArrayPtr<const BindingRoleEntry> reference) {
+  zc::Vector<BindingRoleEntry> kept;
+  for (const auto* it = bindingErrorRoles.begin(); it != bindingErrorRoles.end(); ++it) {
+    for (const auto& expected : reference) {
+      if (expected.slot == it->key && expected.role.matches(it->value)) {
+        kept.add(BindingRoleEntry{it->key, it->value});
+        break;
+      }
+    }
+  }
+  bindingErrorRoles.clear();
+  for (const auto& entry : kept) { bindingErrorRoles.upsert(entry.slot, entry.role); }
+}
+
+void BodyCheckingContext::clearLoopVaryingRoles(ast::NodeId loopNode) {
+  ast::visitTreePreOrder(syntaxTree, loopNode, [&](NodeId node, const ast::Node& syntax) {
+    if (syntax.kind == ast::SyntaxKind::AssignmentExpr) {
+      const NodeId lhs(syntax.payload.words[ast::kAssignmentExprLhsWord]);
+      if (syntaxTree.contains(lhs) && syntaxTree.node(lhs).kind == ast::SyntaxKind::IdentExpr) {
+        ZC_IF_SOME(binding, resolvedOwnerLocal(input.boundModule.bindings(), lhs)) {
+          bindingErrorRoles.erase(binding.index());
+        }
+      }
+    } else if (syntax.kind == ast::SyntaxKind::PostfixExpression) {
+      const auto op = static_cast<ast::PostfixOperatorKind>(
+          syntax.payload.words[ast::kPostfixExpressionOpWord]);
+      if (op == ast::PostfixOperatorKind::Increment || op == ast::PostfixOperatorKind::Decrement) {
+        const NodeId operand(syntax.payload.words[ast::kPostfixExpressionOperandWord]);
+        if (syntaxTree.contains(operand) &&
+            syntaxTree.node(operand).kind == ast::SyntaxKind::IdentExpr) {
+          ZC_IF_SOME(binding, resolvedOwnerLocal(input.boundModule.bindings(), operand)) {
+            bindingErrorRoles.erase(binding.index());
+          }
+        }
+      }
+    } else if (syntax.kind == ast::SyntaxKind::UnaryExpression) {
+      const auto op =
+          static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);
+      if (op == ast::UnaryOperatorKind::PreIncrement ||
+          op == ast::UnaryOperatorKind::PreDecrement) {
+        const NodeId operand(syntax.payload.words[ast::kUnaryExpressionOperandWord]);
+        if (syntaxTree.contains(operand) &&
+            syntaxTree.node(operand).kind == ast::SyntaxKind::IdentExpr) {
+          ZC_IF_SOME(binding, resolvedOwnerLocal(input.boundModule.bindings(), operand)) {
+            bindingErrorRoles.erase(binding.index());
+          }
+        }
+      }
+    }
+  });
+}
+
+CheckOutcome BodyCheckingContext::checkIfStatementFlow(ast::NodeId node) {
+  const auto& syntax = syntaxTree.node(node);
+  const NodeId cond(syntax.payload.words[ast::kIfStmtCondWord]);
+  const NodeId thenStmt(syntax.payload.words[ast::kIfStmtThenStmtWord]);
+  const NodeId elseStmt(syntax.payload.words[ast::kIfStmtElseStmtWord]);
+  if (syntaxTree.contains(cond)) {
+    if (auto outcome = checkNode(cond); !outcome.matched()) return outcome;
+  }
+  // Snapshot after the condition so condition-local writes are part of `pre`.
+  const auto pre = snapshotBindingRoles();
+  if (syntaxTree.contains(thenStmt)) {
+    if (auto outcome = checkNode(thenStmt); !outcome.matched()) return outcome;
+  }
+  const auto thenOut = snapshotBindingRoles();
+  restoreBindingRoles(pre.asPtr());
+  if (syntaxTree.contains(elseStmt)) {
+    if (auto outcome = checkNode(elseStmt); !outcome.matched()) return outcome;
+    const auto elseOut = snapshotBindingRoles();
+    // The join keeps only roles present and identical on both outgoing edges.
+    zc::Vector<BindingRoleEntry> joined;
+    for (const auto& thenEntry : thenOut) {
+      for (const auto& elseEntry : elseOut) {
+        if (thenEntry.slot == elseEntry.slot && thenEntry.role.matches(elseEntry.role)) {
+          joined.add(thenEntry);
+        }
+      }
+    }
+    restoreBindingRoles(joined.asPtr());
+  } else {
+    // No else: the implicit edge carries `pre`, so intersect then with pre.
+    restoreBindingRoles(pre.asPtr());
+    intersectBindingRoles(thenOut.asPtr());
+  }
+  return {};
+}
+
+CheckOutcome BodyCheckingContext::checkLoopFlow(ast::NodeId node) {
+  const auto pre = snapshotBindingRoles();
+  // A loop body may run zero or many times; any local assigned inside the loop
+  // must not inherit its pre-loop role on reads inside the body or after it.
+  clearLoopVaryingRoles(node);
+  if (auto outcome = checkChildren(node); !outcome.matched()) return outcome;
+  // Intersect the post-loop map (current) with the pre-loop snapshot so a role
+  // invented by a body assignment cannot leak on the zero-iteration path.
+  intersectBindingRoles(pre.asPtr());
+  return {};
+}
+
 void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, NodeId node,
                                              const TypeHint& producedType) {
   ensureErrorFlowIndex();
@@ -136,6 +324,9 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
 
   switch (syntax.kind) {
     case ast::SyntaxKind::IdentExpr: {
+      // A write target is a place, not a value read: never publish a
+      // BindingFlow role on an assignment/increment LHS identifier.
+      if (isWriteTarget(syntaxTree, node)) break;
       // A local read inherits the binding's unambiguous role. Parameters and
       // unresolved identifiers have no role and therefore stay ordinary.
       ZC_IF_SOME(binding, resolvedOwnerLocal(input.boundModule.bindings(), node)) {
@@ -156,15 +347,34 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
       }
       break;
     }
+    case ast::SyntaxKind::ScopeExpression:
+    case ast::SyntaxKind::UnsafeBlockExpr: {
+      // A scope/unsafe block is a transparent value boundary: its tail role
+      // flows onto the block expression when the produced type matches.
+      const uint32_t bodyWord = syntax.kind == ast::SyntaxKind::ScopeExpression
+                                    ? ast::kScopeExpressionBodyWord
+                                    : ast::kUnsafeBlockExprBodyWord;
+      const NodeId body(syntax.payload.words[bodyWord]);
+      const NodeId tail = syntaxTree.blockTailExpression(body);
+      if (syntaxTree.contains(tail)) {
+        ZC_IF_SOME(role, errorRoleForNode(tail)) {
+          if (producedType == role.valueType) {
+            publishShape(errorUnionShapes, node, role, ErrorUnionShapeOrigin::Coercion, span);
+          }
+        }
+      }
+      break;
+    }
     case ast::SyntaxKind::ConditionalExpr: {
       const NodeId thenExpr(syntax.payload.words[ast::kConditionalExprThenExprWord]);
       const NodeId elseExpr(syntax.payload.words[ast::kConditionalExprElseExprWord]);
       ZC_IF_SOME(thenRole, errorRoleForNode(thenExpr)) {
         ZC_IF_SOME(elseRole, errorRoleForNode(elseExpr)) {
-          if (thenRole.matches(elseRole)) {
-            auto joined = thenRole;
-            if (producedType != zc::none) joined.valueType = ZC_ASSERT_NONNULL(producedType);
-            publishShape(errorUnionShapes, node, joined, ErrorUnionShapeOrigin::ControlFlowJoin,
+          // Require identical triples and an exact produced-type match rather
+          // than overwriting the role's canonical value type.
+          if (thenRole.matches(elseRole) &&
+              (producedType == zc::none || producedType == thenRole.valueType)) {
+            publishShape(errorUnionShapes, node, thenRole, ErrorUnionShapeOrigin::ControlFlowJoin,
                          span);
           }
         }
@@ -172,11 +382,17 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
       break;
     }
     case ast::SyntaxKind::MatchExpr: {
-      const ast::NodeList arms{syntax.payload.words[ast::kMatchExprArmsFirstWord],
-                               syntax.payload.words[ast::kMatchExprArmsSizeWord]};
+      const uint32_t armsFirst = syntax.payload.words[ast::kMatchExprArmsFirstWord];
+      const uint32_t armCount = syntax.payload.words[ast::kMatchExprArmsSizeWord];
+      if (!syntaxTree.contains(NodeId(armsFirst))) break;
+      const ast::NodeList armList{armsFirst, armCount};
       zc::Maybe<ErrorUnionRole> joined;
       bool allMatched = true;
-      for (const auto arm : syntaxTree.list(arms)) {
+      for (const auto arm : syntaxTree.list(armList)) {
+        if (!syntaxTree.contains(arm)) {
+          allMatched = false;
+          continue;
+        }
         const NodeId body(syntaxTree.node(arm).payload.words[ast::kMatchArmExprBodyWord]);
         ZC_IF_SOME(role, errorRoleForNode(body)) {
           if (joined == zc::none) {
@@ -189,9 +405,10 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
         }
       }
       if (allMatched && joined != zc::none) {
-        auto role = ZC_ASSERT_NONNULL(joined);
-        if (producedType != zc::none) role.valueType = ZC_ASSERT_NONNULL(producedType);
-        publishShape(errorUnionShapes, node, role, ErrorUnionShapeOrigin::ControlFlowJoin, span);
+        const auto role = ZC_ASSERT_NONNULL(joined);
+        if (producedType == zc::none || producedType == role.valueType) {
+          publishShape(errorUnionShapes, node, role, ErrorUnionShapeOrigin::ControlFlowJoin, span);
+        }
       }
       break;
     }
@@ -216,25 +433,31 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
     }
   }
 
-  // A single explicit assignment updates or clears the target role. A write of
-  // an ordinary value or a differently shaped union removes the role so a later
-  // `?!` / `!!` reports the registered non-union diagnostic.
+  // A plain assignment updates or clears the target role. A compound
+  // assignment (`+=`, ...) reads and writes the place, so its role is not a
+  // single unambiguous incoming role and must be cleared.
   if (syntax.kind == ast::SyntaxKind::AssignmentExpr) {
+    const auto op =
+        static_cast<ast::AssignmentOperatorKind>(syntax.payload.words[ast::kAssignmentExprOpWord]);
     const NodeId lhs(syntax.payload.words[ast::kAssignmentExprLhsWord]);
     const NodeId rhs(syntax.payload.words[ast::kAssignmentExprRhsWord]);
     if (syntaxTree.contains(lhs) && syntaxTree.node(lhs).kind == ast::SyntaxKind::IdentExpr) {
       ZC_IF_SOME(binding, resolvedOwnerLocal(input.boundModule.bindings(), lhs)) {
         const auto slot = binding.index();
-        ZC_IF_SOME(role, errorRoleForNode(rhs)) {
-          // A write preserves the role only when it is the single unambiguous
-          // role. A different decomposition clears it so later operators fail.
-          ZC_IF_SOME(current, bindingErrorRoles.find(slot)) {
-            if (!current.matches(role)) { bindingErrorRoles.erase(slot); }
-          } else {
-            bindingErrorRoles.upsert(slot, role);
-          }
-        } else {
+        if (op != ast::AssignmentOperatorKind::Assign) {
           bindingErrorRoles.erase(slot);
+        } else {
+          const auto rhsRole = errorRoleForNode(rhs);
+          if (rhsRole == zc::none) {
+            bindingErrorRoles.erase(slot);
+          } else {
+            const ErrorUnionRole& role = ZC_ASSERT_NONNULL(rhsRole);
+            ZC_IF_SOME(current, bindingErrorRoles.find(slot)) {
+              if (!current.matches(role)) bindingErrorRoles.erase(slot);
+            } else {
+              bindingErrorRoles.upsert(slot, role);
+            }
+          }
         }
       }
     }

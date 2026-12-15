@@ -163,6 +163,11 @@ CheckOutcome BodyCheckingContext::checkStmt(ast::NodeId node) {
       return checkMatch(site, zc::none, unused);
     }
   }
+  if (kind == ast::SyntaxKind::IfStmt) return checkIfStatementFlow(node);
+  if (kind == ast::SyntaxKind::WhileStmt || kind == ast::SyntaxKind::DoWhileStatement ||
+      kind == ast::SyntaxKind::ForStmt) {
+    return checkLoopFlow(node);
+  }
   if (kind == ast::SyntaxKind::ForInStatement) return checkForIn(node);
   if (kind == ast::SyntaxKind::SuspendStatement ||
       (isPattern(kind) && kind != ast::SyntaxKind::IdentifierPattern &&
