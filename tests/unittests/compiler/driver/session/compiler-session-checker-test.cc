@@ -461,6 +461,58 @@ ZC_TEST("CompilerSessionTest.ErrorUnwrapNonUnionUsesCheckerDiagnostic") {
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 0);
 }
 
+ZC_TEST("CompilerSessionTest.RaisingReferenceResidualRejectsDanglingLocal") {
+  auto session = packageSession(
+      "fn fail_ref(x: &i32) -> i32 raises &i32 { return x; }\n"
+      "fn leak() -> i32 raises &i32 {\n"
+      "  let local = 42;\n"
+      "  return fail_ref(&local)?!;\n"
+      "}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  // The call borrow and the returned residual both escape the local, so the
+  // rail reports the same dangling source at the call and at the return.
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::BorrowDoesNotLiveLongEnough) >= 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RaisingReferenceResidualForwardsLiveParameter") {
+  auto session = packageSession(
+      "fn fail_ref(x: &i32) -> i32 raises &i32 { return x; }\n"
+      "fn forward(p: &i32) -> i32 raises &i32 {\n"
+      "  return fail_ref(p)?!;\n"
+      "}\n"
+      "fn entry() -> i32 { return 0; }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(diagnosticSize(*session) == 0);
+}
+
+ZC_TEST("CompilerSessionTest.RaisingReferenceResidualAmbiguousSourceIsRejected") {
+  auto session = packageSession(
+      "fn ambiguous(a: &i32, b: &mut i32) -> i32 raises &i32 { return 0; }\n"
+      "fn entry() -> i32 { return 0; }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::BorrowOutputRegionAmbiguous) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RaisingReferenceResidualHiddenInputIsUnexpressible") {
+  auto session = packageSession(
+      "fn hidden(x: (&i32, i32)) -> i32 raises &i32 { return 0; }\n"
+      "fn entry() -> i32 { return 0; }\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::BorrowOutputRegionUnexpressible) == 1);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 // A raising body over an arithmetic, comparison, unary, or conditional return
 // lowers through the general recursive HIR/MIR path. It must publish the
 // canonical carrier without a capability diagnostic or an internal incident.

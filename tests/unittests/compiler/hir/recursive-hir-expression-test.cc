@@ -91,6 +91,34 @@ fn entry(pair: (i32 | str, i32)) -> i32 raises str {
 )zom"_zc);
 }
 
+ZC_TEST("Function value carriers reject reference components and raises any") {
+  // A code-pointer call has no definition-level return-borrow relation, so a
+  // reference hidden in either canonical carrier component must fail closed.
+  expectRecursiveCapabilityDrain(R"zom(
+fn id_ref(x: &i32) -> &i32 raises str { return x; }
+fn leak(fp: fn(&i32) -> &i32 raises str) -> &i32 raises str {
+  let local = 42;
+  return fp(&local)?!;
+}
+)zom"_zc);
+  // The residual alternative of the carrier is equally untrackable.
+  expectRecursiveCapabilityDrain(R"zom(
+fn fail_ref(x: &i32) -> i32 raises &i32 { return x; }
+fn leak(fp: fn(&i32) -> i32 raises &i32) -> i32 raises &i32 {
+  let local = 42;
+  return fp(&local)?!;
+}
+)zom"_zc);
+  // A function type's raises effect is a value component, and `any` is not a
+  // supported value type.
+  expectRecursiveCapabilityDrain(R"zom(
+fn use(f: fn() -> i32 raises any) -> i32 {
+  let value = f;
+  return 0;
+}
+)zom"_zc);
+}
+
 uint8_t checkedSmallInteger(const checker::checked::CanonicalConstValue& value) {
   const auto& integer = ZC_REQUIRE_NONNULL(value.integerValue());
   ZC_EXPECT(integer.sign == checker::signature::IntegerSign::NonNegative);
