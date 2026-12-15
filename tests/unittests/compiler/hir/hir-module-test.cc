@@ -6909,6 +6909,45 @@ ZC_TEST("HIR pipeline lowers a raising function-value call") {
   ZC_EXPECT(sawIndirectCall);
 }
 
+ZC_TEST("HIR pipeline captures a raising function value before effectful arguments") {
+  HirPipelineFixture fixture(
+      "fn fetch(value: i32) -> i32 raises str { return value; }\n"
+      "fn apply(reader: fn(i32) -> i32 raises str, value: i32) -> i32 raises str {\n"
+      "  return reader(fetch(1)?!)?!;\n"
+      "}\n"
+      "fn start() -> i32 raises str { return apply(fetch, 41)?!; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 3);
+  const auto& apply = module.functions()[1];
+  ZC_REQUIRE(module.functionValueCalls().size() == 1);
+  ZC_REQUIRE(module.errorOperators().size() == 3);
+  ZC_REQUIRE(module.calls().size() == 2);
+
+  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(builtMir.size() == 1);
+  bool sawCodePointerCall = false;
+  bool sawCapturedCallee = false;
+  for (const auto& function : builtMir[0].builtMir().functions()) {
+    if (function.owner != apply.definition) continue;
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::CodePointerCall) continue;
+      sawCodePointerCall = true;
+      const auto& call = block.terminator.codePointerCallValue();
+      // The effectful argument forces the function value into a temporary
+      // before the argument is evaluated, so the callee is a copied place.
+      if (call.function.kind() != mir::MirOperandKind::Copy) continue;
+      const auto calleeLocal = call.function.place().local();
+      for (const auto& declaration : function.locals) {
+        if (declaration.id == calleeLocal && declaration.kind == mir::MirLocalKind::Temporary) {
+          sawCapturedCallee = true;
+        }
+      }
+    }
+  }
+  ZC_EXPECT(sawCodePointerCall);
+  ZC_EXPECT(sawCapturedCallee);
+}
+
 ZC_TEST("HIR pipeline lowers a named-type raising method call") {
   HirPipelineFixture fixture(
       "class Box {\n"
