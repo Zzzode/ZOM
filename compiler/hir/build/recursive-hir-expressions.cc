@@ -100,6 +100,9 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
     case SyntaxKind::UnaryExpression:
       return unary(source, type);
     case SyntaxKind::PostfixExpression:
+      if (checked.errorOperators().entryFor(source) != zc::none) {
+        return errorOperator(source, type);
+      }
       return updateValue(source, type);
     case SyntaxKind::CastExpression: {
       const auto entry = checked.casts().entryFor(source);
@@ -310,7 +313,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::aggregate(ast::NodeId source,
   if (!kind.is<checker::checked::NominalAggregate>()) return {};
   const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
   if (!hasDefinitionKind(definition, identity::DefinitionKind::Struct) &&
-      !hasDefinitionKind(definition, identity::DefinitionKind::Class)) {
+      !hasDefinitionKind(definition, identity::DefinitionKind::Class) &&
+      !hasDefinitionKind(definition, identity::DefinitionKind::Error)) {
     return {};
   }
 
@@ -368,22 +372,47 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   if (checked.aggregates().entryFor(source) != zc::none) return enumConstruction(source, type);
   const auto typed = checked.calls().entryFor(source);
   const auto dispatched = dispatch(source);
-  if (typed == zc::none || dispatched == zc::none || !supportsValueType(type) ||
-      !identityDispatch(ZC_ASSERT_NONNULL(dispatched), type)) {
-    return {};
-  }
+  if (typed == zc::none || dispatched == zc::none || !supportsValueType(type)) return {};
   const auto& invocation = ZC_ASSERT_NONNULL(typed).value.invocation;
   const auto& plan = ZC_ASSERT_NONNULL(dispatched);
-  if (invocation.successType != type || invocation.resultType != type ||
-      invocation.raises != zc::none || invocation.substitutions != plan.substitutions ||
-      invocation.witnesses != plan.witnesses ||
-      (invocation.substitutions == zc::none) != (invocation.witnesses == zc::none)) {
+  const bool raisingCall = invocation.raises != zc::none;
+  if (raisingCall) {
+    // A raising call produces its canonical error-union carrier; verify that
+    // the dispatch envelope and the produced type agree on the same shape.
+    if (plan.raises != invocation.raises || plan.resultType != invocation.resultType ||
+        plan.successType != invocation.successType || invocation.resultType != type ||
+        !plan.resultTransform.variant().is<checker::dispatch::IdentityResultTransform>()) {
+      return {};
+    }
+    const auto sourceShape =
+        type::semantic::errorUnionShapeOfType(context.checkedTypes, type, invocation.successType);
+    const auto declaredShape = type::semantic::flattenErrorUnionShape(
+        context.checkedTypes, invocation.successType, ZC_ASSERT_NONNULL(invocation.raises));
+    if (sourceShape == zc::none || declaredShape == zc::none ||
+        !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(sourceShape),
+                                 ZC_ASSERT_NONNULL(declaredShape))) {
+      return {};
+    }
+  } else if (!identityDispatch(plan, type)) {
+    return {};
+  }
+  if (!raisingCall &&
+      (invocation.successType != type || invocation.resultType != type ||
+       invocation.substitutions != plan.substitutions || invocation.witnesses != plan.witnesses ||
+       (invocation.substitutions == zc::none) != (invocation.witnesses == zc::none))) {
+    return {};
+  }
+  if (raisingCall &&
+      (invocation.substitutions != plan.substitutions || invocation.witnesses != plan.witnesses ||
+       (invocation.substitutions == zc::none) != (invocation.witnesses == zc::none))) {
     return {};
   }
   const auto& selected = invocation.selected.variant();
   const auto& target = plan.target.variant();
   if (target.is<checker::dispatch::IndirectTarget>() &&
       selected.is<checker::checked::IndirectCallable>()) {
+    // A raising indirect call has no verified function-value carrier.
+    if (raisingCall) return {};
     return functionValueCall(source, invocation, plan);
   }
   if (target.is<checker::dispatch::DirectTarget>() &&
@@ -395,7 +424,8 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
       return {};
     }
     if (context.bound.definitions().closureDefinition(callee) != zc::none) {
-      if (invocation.substitutions != zc::none) return {};
+      // A raising closure has no verified closure carrier.
+      if (raisingCall || invocation.substitutions != zc::none) return {};
       return closureCall(source, callee, invocation, plan);
     }
     const auto node = output.allocNode(source);
@@ -407,8 +437,11 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
           signature.payload.variant().tryGet<checker::signature::CallableSignature>();
       if (callable == zc::none || ZC_ASSERT_NONNULL(callable).intrinsic != zc::none) return {};
       ZC_IF_SOME(abi, ZC_ASSERT_NONNULL(callable).abi) {
-        if (abi != checker::signature::ExternAbi::Cdecl || invocation.substitutions != zc::none)
+        // A C ABI boundary cannot carry a compiler error-union carrier.
+        if (abi != checker::signature::ExternAbi::Cdecl || raisingCall ||
+            invocation.substitutions != zc::none) {
           return {};
+        }
         callLinkage = HirLinkage::ExternalCdecl;
       }
     }

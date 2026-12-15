@@ -4,22 +4,33 @@
 // RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/11-error/error_propagate_matching_raises_pos_13.zom > "%t.decoded"
 // RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
 
-// Matching raises clauses let the caller return the propagated call result directly.
-// CHECK-LITERAL: zom.hir
-// CHECK: function h{{[0-9]+}} def=[[FAIL:[0-9a-f]+]] result=[[I32:[0-9a-f]+]] body=[[FAIL_BODY:h[0-9]+]]
-// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[I32]] body=[[MAIN_BODY:h[0-9]+]]
+// A raising callable carries the canonical `i32 | Error` union. The `?!`
+// operator branches on the tag, returns the residual as tag one on the error
+// edge, and wraps the success component as tag zero.
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[FAIL:[0-9a-f]+]] result=[[UNION:[0-9a-f]+]] body=[[FAIL_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[UNION]] body=[[MAIN_BODY:h[0-9]+]]
 // CHECK: block [[FAIL_BODY]] statement=[[FAIL_RETURN:h[0-9]+]]{{$}}
 // CHECK-NEXT: block [[MAIN_BODY]] statement=[[MAIN_RETURN:h[0-9]+]]{{$}}
-// CHECK: return [[FAIL_RETURN]] value=[[ONE:h[0-9]+]]{{$}}
-// CHECK-NEXT: return [[MAIN_RETURN]] value=[[CALL:h[0-9]+]]{{$}}
-// CHECK: literal [[ONE]] value={{[0-9a-f]+}}
-// CHECK: call [[CALL]] callee=[[FAIL]] callee-type={{[0-9a-f]+}} result=[[I32]] nargs=0{{$}}
+// CHECK: return [[FAIL_RETURN]] value=[[FAIL_VALUE:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[MAIN_RETURN]] value=[[MAIN_VALUE:h[0-9]+]]{{$}}
+// CHECK: literal [[FAIL_LITERAL:h[0-9]+]] value=
+// CHECK: call [[CALL:h[0-9]+]] callee=[[FAIL]] callee-type={{[0-9a-f]+}} result=[[UNION]] nargs=0{{$}}
+// CHECK: error-operator [[OPERATOR:h[0-9]+]] kind=propagate operand=[[CALL]] success=[[I32:[0-9a-f]+]] residual={{[0-9a-f]+}}{{$}}
+// CHECK: error-union-construction [[FAIL_VALUE]] value=[[FAIL_LITERAL]] type=[[UNION]] success=[[I32]] residual={{[0-9a-f]+}}{{$}}
+// CHECK: error-union-construction [[MAIN_VALUE]] value=[[OPERATOR]] type=[[UNION]] success=[[I32]] residual={{[0-9a-f]+}}{{$}}
 
 // BUILT: built-mir functions=2 instances=0
-// BUILT: function fail -> i32 bytes={{[1-9][0-9]*}}
-// BUILT: return i32:1{{$}}
-// BUILT: function main -> i32 bytes={{[1-9][0-9]*}}
-// BUILT: temporary [[DEST:l[0-9]+]]: i32
-// BUILT: call fail () -> [[DEST]] then [[NEXT:bb[0-9]+]] [ordinary]
-// BUILT: block [[NEXT]] statements=0
-// BUILT: return copy [[DEST]]{{$}}
+// BUILT: function fail -> union bytes={{[1-9][0-9]*}}
+// BUILT: initialize [[FAIL_UNION:l[0-9]+]] = error-union 0 union (i32, nominal) i32:1
+// BUILT: return move [[FAIL_UNION]]
+// BUILT: function main -> union bytes={{[1-9][0-9]*}}
+// BUILT: call fail () -> [[CARRIER:l[0-9]+]] then {{bb[0-9]+}} [ordinary]
+// BUILT: initialize [[TAG:l[0-9]+]] = discriminant [[CARRIER]] -> i32
+// BUILT: initialize [[PREDICATE:l[0-9]+]] = eq copy [[TAG]], i32:0 -> bool
+// BUILT: switch copy [[PREDICATE]] (true={{bb[0-9]+}}) otherwise {{bb[0-9]+}}
+// BUILT: initialize {{l[0-9]+}} = extract-field 1 move [[CARRIER]] -> i32
+// BUILT: initialize {{l[0-9]+}} = extract-field 1 move [[CARRIER]] -> nominal
+// BUILT: initialize {{l[0-9]+}} = error-union 1 union (i32, nominal) move {{l[0-9]+}}
+// BUILT: initialize {{l[0-9]+}} = error-union 0 union (i32, nominal) copy {{l[0-9]+}}
+// BUILT: return move {{l[0-9]+}}

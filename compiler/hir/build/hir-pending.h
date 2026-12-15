@@ -32,11 +32,6 @@ struct PendingValueDeclaration final {
   ast::NodeId initializerNode{};
 };
 
-struct PendingErrorReturn final {
-  HirDirectCallExpression call;
-  bool unwrap;
-};
-
 /// RFC 0066 G4 join initializer: `let answer: i64 = __zom_task_join(handle);
 /// return answer;`. The join consumes the i64 task handle named by a function
 /// parameter and yields the scalar i64 result. All semantic payload is resolved
@@ -142,9 +137,8 @@ struct PendingRecursiveBody final {
   ast::NodeId expression{};
 };
 
-using PendingFunctionShape =
-    zc::OneOf<PendingRecursiveBody, PendingErrorReturn, TaskJoinInitializerReturn,
-              TaskSpawnInitializerReturn, DynCarrierBody>;
+using PendingFunctionShape = zc::OneOf<PendingRecursiveBody, TaskJoinInitializerReturn,
+                                       TaskSpawnInitializerReturn, DynCarrierBody>;
 
 /// Pending callable header and construction input for its body.
 struct PendingFunctionDeclaration final {
@@ -174,6 +168,10 @@ struct PendingFunctionDeclaration final {
   /// The body shape variant selects the lowering helper
   /// and carries only the fields that shape needs.
   PendingFunctionShape shape;
+  /// Set exactly for a callable with a `raises` clause. `resultType` then
+  /// holds the canonical carrier `successType | raisesType`.
+  zc::Maybe<identity::SemanticTypeId> successType = zc::none;
+  zc::Maybe<identity::SemanticTypeId> raisesType = zc::none;
 };
 
 }  // namespace detail

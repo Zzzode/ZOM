@@ -7,6 +7,7 @@
 
 #include "compiler/mir/build/mir-fn-builder.h"
 #include "compiler/mir/build/recursive-mir-builder.h"
+#include "compiler/type/error-union-type.h"
 #include "zc/core/map.h"
 
 namespace zomlang::compiler::mir::detail {
@@ -133,7 +134,15 @@ private:
                         MirInitializationKind initialization, CompactSpan source);
   bool erase(HirNodeId source, const hir::HirErasureRecord& erasure, MirPlace destination,
              MirInitializationKind initialization, CompactSpan span);
-  bool unwrap(const hir::HirReturnStatement& value);
+  bool errorOperator(const hir::HirErrorOperatorExpression& value, MirPlace destination,
+                     MirInitializationKind initialization, CompactSpan source);
+  bool errorUnionConstruction(const hir::HirErrorUnionConstructionExpression& value,
+                              MirPlace destination, MirInitializationKind initialization,
+                              CompactSpan source);
+  bool errorReturn(const type::semantic::ErrorUnionShape& shape, uint32_t tag, MirOperand&& payload,
+                   CompactSpan source);
+  zc::Maybe<type::semantic::ErrorUnionShape> declarationShape() const;
+  bool raiseDestination(identity::SemanticTypeId residual, MirPlace carrier, CompactSpan span);
   bool directCall(const hir::HirDirectCallExpression& call, MirPlace destination);
   bool receiverCall(const hir::HirReceiverCallExpression& call, MirPlace destination);
   bool functionValueCall(const hir::HirFunctionValueCallExpression& call, MirPlace destination);

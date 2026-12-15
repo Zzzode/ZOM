@@ -7,6 +7,7 @@
 
 #include "compiler/hir/build/hir-build-context.h"
 #include "compiler/hir/build/hir-fn-builder.h"
+#include "compiler/type/error-union-type.h"
 
 namespace zomlang::compiler::checker::dispatch {
 struct DispatchFact;
@@ -63,7 +64,7 @@ private:
   bool bindings(ast::NodeId source, StatementList& statements);
   bool tupleBindings(ast::NodeId pattern, ast::NodeId initializer, bool mutableBinding,
                      StatementList& statements);
-  HirNodeId block(ast::NodeId source);
+  HirNodeId block(ast::NodeId source, bool allowTailReturn = false);
   HirNodeId scopeStatement(ast::NodeId source, ast::NodeId body);
   HirNodeId ifStatement(ast::NodeId source);
   HirNodeId forIn(ast::NodeId source);
@@ -82,6 +83,15 @@ private:
   HirNodeId loop(ast::NodeId source);
   HirNodeId loopJump(ast::NodeId source);
   HirNodeId returnStatement(ast::NodeId source);
+  bool raising() const;
+  identity::SemanticTypeId successComponent() const;
+  identity::SemanticTypeId raisesComponent() const;
+  zc::Maybe<type::semantic::ErrorUnionShape> enclosingShape() const;
+  bool acceptableReturnValue(identity::SemanticTypeId valueType) const;
+  HirNodeId lowerReturnValue(ast::NodeId anchor, ast::NodeId valueSource);
+  HirNodeId tailReturn(ast::NodeId item, ast::NodeId valueSource);
+  HirNodeId errorOperator(ast::NodeId source, identity::SemanticTypeId type);
+  ast::NodeId tailReturnExpression(ast::NodeId item) const;
   HirNodeId closureExpressionBody(ast::NodeId source);
   HirNodeId effect(ast::NodeId source);
   HirNodeId write(ast::NodeId source);

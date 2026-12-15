@@ -139,13 +139,13 @@ private:
     zc::HashMap<uint32_t, identity::SemanticTypeId> localTypes;
     zc::HashMap<uint32_t, size_t> controlTransfers;
     zc::HashSet<uint32_t> moveCapturedBindings;
+    zc::HashSet<identity::SemanticTypeId> errorUnionTypes;
   };
   struct DynBodyCollector;
   HirFactCollection collectDynCarrierBody(const CallableSite& site);
   ast::NodeId dynCarrierReturnValue(ast::NodeId body) const;
   zc::OneOf<PendingFunctionDeclaration, HirBuildResult> collectCallableHeader(
       const CallableSite& site);
-  HirFactCollection collectErrorReturn(const CallableSite& site);
   bool hasReceiverlessTaskBody(
       const binder::MaterializedDefinitionInventoryEntry& definition) const;
   SpecializedHirFactCollection collectTaskBody(

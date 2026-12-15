@@ -3,7 +3,6 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-internal.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-dyn-upcast.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-callable-header.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-error-return.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/collect-task-invocation.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/hir-builder-materialize.cc
@@ -14,6 +13,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-callables.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-closures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-composites.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-errors.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-destructors.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-expressions.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-match.cc

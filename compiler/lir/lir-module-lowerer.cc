@@ -632,6 +632,19 @@ bool ModuleLowerer::discoverTypes(const mir::MirFunction& body) {
           break;
         case mir::MirRvalueKind::ErrorUnion: {
           const auto& construction = value.errorUnionValue();
+          // The native carrier has exactly one residual payload slot; a shape
+          // with several residual alternatives fails closed at LIR.
+          ZC_IF_SOME(unionData, typeData(construction.unionType)) {
+            if (unionData.is<type::semantic::UnionTypeData>() &&
+                unionData.get<type::semantic::UnionTypeData>().alternatives.size() > 2) {
+              multiResidualErrorUnion = true;
+              break;
+            }
+          }
+          if (construction.tag > 1) {
+            multiResidualErrorUnion = true;
+            break;
+          }
           auto& recipe = recipes.findOrCreate(construction.unionType, [&]() {
             LayoutRecipe layout;
             layout.tagged = true;
@@ -810,6 +823,19 @@ void ModuleLowerer::markReferences() {
   }
 }
 
+bool ModuleLowerer::isRaisingIntEntry(const Callable& callable) const {
+  using checker::signature::CallableSignature;
+  ZC_IF_SOME(declaration, signature(callable.body.owner)) {
+    const auto& payload = declaration.payload.variant();
+    if (!payload.is<CallableSignature>()) return false;
+    const auto& contract = payload.get<CallableSignature>();
+    if (contract.raises == zc::none) return false;
+    const auto success = typeData(contract.success);
+    return success != zc::none && ZC_ASSERT_NONNULL(success).primitiveKind() == PrimitiveKind::I32;
+  }
+  return false;
+}
+
 zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> namedEntry;
   zc::Maybe<uint32_t> freeEntry;
@@ -821,8 +847,11 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
     const auto semantic = typeData(candidate.result);
     const bool stringResult =
         semantic != zc::none && ZC_ASSERT_NONNULL(semantic).primitiveKind() == PrimitiveKind::Str;
-    if (result == zc::none ||
-        (ZC_ASSERT_NONNULL(result).kind() != ValueTypeKind::Integer && !stringResult)) {
+    const bool raisingResult = result != zc::none &&
+                               ZC_ASSERT_NONNULL(result).kind() == ValueTypeKind::Aggregate &&
+                               isRaisingIntEntry(candidate);
+    if (result == zc::none || (ZC_ASSERT_NONNULL(result).kind() != ValueTypeKind::Integer &&
+                               !stringResult && !raisingResult)) {
       continue;
     }
     if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) { return i; }
@@ -1081,6 +1110,9 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
       return InvalidMir{zc::str("conflicting native layout facts at ", callable.symbol)};
     }
   }
+  if (multiResidualErrorUnion) {
+    return UnsupportedFeature{zc::str("multi-residual error union has no native ABI carrier")};
+  }
   if (!discoverCallResults()) {
     return InvalidMir{zc::str("conflicting native call result types")};
   }
@@ -1089,8 +1121,13 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   }
   markReferences();
   zc::Maybe<uint32_t> stringEntry;
+  zc::Maybe<uint32_t> raisingEntry;
   ZC_IF_SOME(entry, selectEntry()) {
-    if (carrier(callables[entry].result) == ValueType::pointer(0)) {
+    if (isRaisingIntEntry(callables[entry])) {
+      // The raising callable returns its canonical error union; a synthesized
+      // process-entry wrapper decodes the tag into an exit status.
+      raisingEntry = entry;
+    } else if (carrier(callables[entry].result) == ValueType::pointer(0)) {
       stringEntry = entry;
     } else {
       callables[entry].symbol = zc::str("zom.module_init");
@@ -1117,7 +1154,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
       adapted.add(index);
     }
   }
-  zc::Vector<Function> lowered(callables.size() + adapted.size() + (stringEntry != zc::none));
+  zc::Vector<Function> lowered(callables.size() + adapted.size() + (stringEntry != zc::none) +
+                               (raisingEntry != zc::none));
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
@@ -1146,6 +1184,38 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     auto thunk = Function(callables[index].body.owner, zc::str("zom.task.entry.", index), i64,
                           zc::mv(parameters), zc::mv(locals), zc::mv(blocks));
     lowered.add(zc::mv(thunk).withLinkage(FunctionLinkage::Internal));
+  }
+  ZC_IF_SOME(index, raisingEntry) {
+    // Decode the canonical error-union carrier into the process exit status:
+    // tag zero returns the `i32` success payload; any residual exits with 1.
+    const auto carrierU = carrier(callables[index].result);
+    if (carrierU == zc::none || ZC_ASSERT_NONNULL(carrierU).kind() != ValueTypeKind::Aggregate) {
+      return InvalidMir{zc::str("raising entry has no aggregate error-union carrier")};
+    }
+    const auto status = integerType(IntegerBitWidth::Bit32);
+    const auto boolean = integerType(IntegerBitWidth::Bit1);
+    const auto success = ZC_ASSERT_NONNULL(LirBlockId::fromOrdinal(3));
+    const auto error = ZC_ASSERT_NONNULL(LirBlockId::fromOrdinal(4));
+    auto call = Terminator::callFunction(index, 1, {}, done);
+    zc::Vector<Statement> probe;
+    probe.add(Statement::extractField(2, 1, 0));
+    probe.add(
+        Statement::compare(3, ComparisonOp::Eq, Operand::localUse(2), integerOperand(status, 0)));
+    zc::Vector<Statement> payload;
+    payload.add(Statement::extractField(4, 1, 1));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(body, zc::mv(ZC_ASSERT_NONNULL(call))));
+    blocks.add(BasicBlock(done, zc::mv(probe), Terminator::condBranch(3, success, error)));
+    blocks.add(BasicBlock(success, zc::mv(payload), Terminator::returnLocal(4)));
+    blocks.add(BasicBlock(
+        error, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 1)))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ZC_ASSERT_NONNULL(carrierU)));
+    locals.add(Local(2, status));
+    locals.add(Local(3, boolean));
+    locals.add(Local(4, status));
+    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
+                         zc::mv(locals), zc::mv(blocks)));
   }
   ZC_IF_SOME(index, stringEntry) {
     // The process entry ABI consumes an exit status. Call the string producer

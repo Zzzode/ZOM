@@ -16,6 +16,7 @@
 #include "compiler/mir/build/recursive-mir-builder.h"
 #include "compiler/mir/built-mir-internal.h"
 #include "compiler/mir/mir-unsafe-scopes.h"
+#include "compiler/type/error-union-type.h"
 #include "compiler/type/semantic-type-store.h"
 #include "zc/core/map.h"
 
@@ -520,10 +521,44 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
       case MirRvalueKind::Erase:
         return validType(rvalue.eraseValue().sourceType) &&
                checkOperand(rvalue.eraseValue().source);
-      case MirRvalueKind::ErrorUnion:
-        return validType(rvalue.errorUnionValue().successType) &&
-               validType(rvalue.errorUnionValue().residualType) &&
-               rvalue.errorUnionValue().tag <= 1 && checkOperand(rvalue.errorUnionValue().payload);
+      case MirRvalueKind::ErrorUnion: {
+        const auto& construction = rvalue.errorUnionValue();
+        if (!validType(construction.unionType) || !validType(construction.successType) ||
+            !validType(construction.residualType) || !checkOperand(construction.payload)) {
+          return false;
+        }
+        ZC_IF_SOME(store, types) {
+          const auto found = store.get(construction.unionType);
+          if (!found.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = found.get<type::SemanticTypeLookup>().data();
+          if (!data.is<type::semantic::UnionTypeData>()) {
+            // A degenerate direct-success construction names the success type
+            // as its carrier. It has no residual role and no source lowering
+            // emits it; retain the payload/tag agreement check only.
+            return construction.tag == 0 && construction.successType == construction.unionType &&
+                   construction.residualType == construction.unionType &&
+                   operandResultType(construction.payload) == construction.successType;
+          }
+          const auto& alternatives = data.get<type::semantic::UnionTypeData>().alternatives;
+          if (alternatives.size() < 2) return false;
+          bool hasSuccess = false;
+          for (const auto alternative : alternatives) {
+            if (alternative == construction.successType) hasSuccess = true;
+          }
+          if (!hasSuccess) return false;
+          if (construction.tag == 0) {
+            return operandResultType(construction.payload) == construction.successType;
+          }
+          // A residual construction must cite the alternative's canonical tag.
+          const auto shape = type::semantic::errorUnionShapeOfType(store, construction.unionType,
+                                                                   construction.successType);
+          if (shape == zc::none) return false;
+          const auto tag = ZC_ASSERT_NONNULL(shape).tagFor(construction.residualType);
+          return tag != zc::none && ZC_ASSERT_NONNULL(tag) == construction.tag &&
+                 operandResultType(construction.payload) == construction.residualType;
+        }
+        return true;
+      }
       case MirRvalueKind::ExtractField: {
         const auto& extract = rvalue.extractFieldValue();
         if (!checkOperand(extract.source)) return false;
@@ -535,6 +570,15 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
             const auto& elements = data.get<type::semantic::TupleTypeData>().elements;
             return extract.fieldIndex < elements.size() &&
                    extract.resultType == elements[extract.fieldIndex];
+          }
+          if (data.is<type::semantic::UnionTypeData>()) {
+            // Error-union payload extraction: field one is the active payload
+            // slot and the result names the success or residual alternative.
+            bool hasAlternative = false;
+            for (const auto alternative : data.get<type::semantic::UnionTypeData>().alternatives) {
+              if (alternative == extract.resultType) hasAlternative = true;
+            }
+            return extract.fieldIndex == 1 && hasAlternative;
           }
         }
         return true;

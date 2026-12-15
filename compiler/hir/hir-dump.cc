@@ -559,6 +559,28 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     append(output,
            zc::str("discard h", discard.node.ordinal(), " value=h", discard.value.ordinal(), "\n"));
   }
+  for (const auto& operation : hir.errorOperators()) {
+    const auto kind = operation.kind == checker::checked::ErrorOperatorKind::Propagate
+                          ? "propagate"_zc
+                          : "unwrap"_zc;
+    append(output, zc::str("error-operator h", operation.node.ordinal(), " kind=", kind,
+                           " operand=h", operation.operand.ordinal()));
+    if (!appendType(" success="_zc, operation.type) ||
+        !appendType(" residual="_zc, operation.residualType)) {
+      return zc::none;
+    }
+    append(output, "\n"_zc);
+  }
+  for (const auto& construction : hir.errorUnionConstructions()) {
+    append(output, zc::str("error-union-construction h", construction.node.ordinal(), " value=h",
+                           construction.value.ordinal()));
+    if (!appendType(" type="_zc, construction.type) ||
+        !appendType(" success="_zc, construction.successType) ||
+        !appendType(" residual="_zc, construction.residualType)) {
+      return zc::none;
+    }
+    append(output, "\n"_zc);
+  }
   if (!dumpHirMatchAndArrays(hir, identities, types, output)) return zc::none;
   return zc::str(output.releaseAsArray());
 }

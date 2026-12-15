@@ -1,0 +1,20 @@
+// RUN: %zomc compile --dump-hir %corpus/11-error/error_union_construct_pos_15.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/11-error/error_union_construct_pos_15.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/11-error/error_union_construct_pos_15.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// A success-only raising body still returns the canonical `i32 | str`
+// carrier: the checked literal is wrapped as the tag-zero payload.
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[UNION:[0-9a-f]+]] body=[[BODY:h[0-9]+]]
+// CHECK: block [[BODY]] statement=[[RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[RETURN]] value=[[CONSTRUCTION:h[0-9]+]]{{$}}
+// CHECK: literal [[LITERAL:h[0-9]+]] value={{[0-9a-f]+}}{{$}}
+// CHECK: error-union-construction [[CONSTRUCTION]] value=[[LITERAL]] type=[[UNION]] success=[[I32:[0-9a-f]+]] residual={{[0-9a-f]+}}{{$}}
+
+// BUILT: built-mir functions=1 instances=0
+// BUILT: function answer -> union bytes={{[1-9][0-9]*}}
+// BUILT: temporary [[RESULT:l[0-9]+]]: union
+// BUILT: initialize [[RESULT]] = error-union 0 union (i32, str) i32:42
+// BUILT: return move [[RESULT]]

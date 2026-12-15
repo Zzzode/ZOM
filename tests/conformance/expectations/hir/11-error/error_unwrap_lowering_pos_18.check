@@ -1,0 +1,31 @@
+// RUN: %zomc compile --dump-hir %corpus/11-error/error_unwrap_lowering_pos_18.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+// RUN: %zomc compile --dump-mir %corpus/11-error/error_unwrap_lowering_pos_18.zom > "%t.mir" 2>&1
+// RUN: python3 %repo/tests/tools/decode-built-mir.py "%t.mir" %corpus/11-error/error_unwrap_lowering_pos_18.zom > "%t.decoded"
+// RUN: %FileCheck "%s" --input-file "%t.decoded" --check-prefix BUILT
+
+// `!!` tests the tag, extracts the success component, and terminates the
+// error edge in a trap. The caller still returns its own `i32 | bool` carrier.
+// CHECK: zom.hir
+// CHECK: function h{{[0-9]+}} def=[[FETCH:[0-9a-f]+]] result=[[FETCH_UNION:[0-9a-f]+]] body=[[FETCH_BODY:h[0-9]+]]
+// CHECK-NEXT: function h{{[0-9]+}} def={{[0-9a-f]+}} result=[[ANSWER_UNION:[0-9a-f]+]] body=[[ANSWER_BODY:h[0-9]+]]
+// CHECK: block [[FETCH_BODY]] statement=[[FETCH_RETURN:h[0-9]+]]{{$}}
+// CHECK-NEXT: block [[ANSWER_BODY]] statement=[[ANSWER_RETURN:h[0-9]+]]{{$}}
+// CHECK: return [[FETCH_RETURN]] value=[[FETCH_VALUE:h[0-9]+]]{{$}}
+// CHECK-NEXT: return [[ANSWER_RETURN]] value=[[ANSWER_VALUE:h[0-9]+]]{{$}}
+// CHECK: call [[CALL:h[0-9]+]] callee=[[FETCH]] callee-type={{[0-9a-f]+}} result=[[FETCH_UNION]] nargs=0{{$}}
+// CHECK: error-operator [[OPERATOR:h[0-9]+]] kind=unwrap operand=[[CALL]] success=[[I32:[0-9a-f]+]] residual={{[0-9a-f]+}}{{$}}
+// CHECK: error-union-construction [[ANSWER_VALUE]] value=[[OPERATOR]] type=[[ANSWER_UNION]] success=[[I32]] residual={{[0-9a-f]+}}{{$}}
+
+// BUILT: built-mir functions=2 instances=0
+// BUILT: function fetch -> union bytes={{[1-9][0-9]*}}
+// BUILT: initialize {{l[0-9]+}} = error-union 0 union (i32, str) i32:42
+// BUILT: function answer -> union bytes={{[1-9][0-9]*}}
+// BUILT: call fetch () -> [[CARRIER:l[0-9]+]] then {{bb[0-9]+}} [ordinary]
+// BUILT: initialize [[TAG:l[0-9]+]] = discriminant [[CARRIER]] -> i32
+// BUILT: initialize [[PREDICATE:l[0-9]+]] = eq copy [[TAG]], i32:0 -> bool
+// BUILT: switch copy [[PREDICATE]] (true={{bb[0-9]+}}) otherwise {{bb[0-9]+}}
+// BUILT: initialize [[SUCCESS:l[0-9]+]] = extract-field 1 move [[CARRIER]] -> i32
+// BUILT: unreachable
+// BUILT: initialize {{l[0-9]+}} = error-union 0 union (i32, bool) copy [[SUCCESS]]
+// BUILT: return move {{l[0-9]+}}

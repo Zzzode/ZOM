@@ -11,6 +11,7 @@ set(MIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-calls.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-closures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-composites.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-errors.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-for-in.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-match.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-mir-places.cc

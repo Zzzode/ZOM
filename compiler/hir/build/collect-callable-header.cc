@@ -5,6 +5,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/hir/build/hir-build-context.h"
+#include "compiler/type/error-union-type.h"
 
 namespace zomlang::compiler::hir::detail {
 
@@ -84,6 +85,24 @@ zc::OneOf<PendingFunctionDeclaration, HirBuildResult> HirBuildContext::collectCa
       !typeExists(callable.success, checkedTypes)) {
     return invalid();
   }
+  // A raising callable's HIR/MIR return carrier is the canonical error union
+  // `success | raises`. Both contract components are retained so lowering can
+  // assign canonical tags without re-reading checker state.
+  identity::SemanticTypeId carrier = callable.success;
+  zc::Maybe<identity::SemanticTypeId> successType;
+  zc::Maybe<identity::SemanticTypeId> raisesType;
+  if (callable.raises != zc::none) {
+    const auto raises = ZC_ASSERT_NONNULL(callable.raises);
+    if (!typeExists(raises, checkedTypes)) return invalid();
+    const auto unionType =
+        type::semantic::canonicalErrorUnionType(semanticTypes, callable.success, raises);
+    if (unionType == zc::none || !typeExists(ZC_ASSERT_NONNULL(unionType), semanticTypes)) {
+      return invalid();
+    }
+    carrier = ZC_ASSERT_NONNULL(unionType);
+    successType = callable.success;
+    raisesType = raises;
+  }
 
   const auto paramsWord =
       site.isMethod ? ast::kMethodDeclParamsIdWord : ast::kFunctionDeclParamsIdWord;
@@ -118,7 +137,7 @@ zc::OneOf<PendingFunctionDeclaration, HirBuildResult> HirBuildContext::collectCa
   const auto declarationSpan = compactSpan(definition.source);
   return PendingFunctionDeclaration{definition.definition,
                                     definition.node,
-                                    callable.success,
+                                    carrier,
                                     zc::mv(parameters),
                                     zc::mv(receiver),
                                     zc::mv(ZC_ASSERT_NONNULL(visibilityValue)),
@@ -130,7 +149,9 @@ zc::OneOf<PendingFunctionDeclaration, HirBuildResult> HirBuildContext::collectCa
                                     site.body,
                                     {},
                                     {},
-                                    PendingRecursiveBody{}};
+                                    PendingRecursiveBody{},
+                                    zc::mv(successType),
+                                    zc::mv(raisesType)};
 }
 
 HirFactCollection HirBuildContext::collectRecursiveBody(const CallableSite& site) {

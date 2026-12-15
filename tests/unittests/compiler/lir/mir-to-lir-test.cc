@@ -1077,13 +1077,25 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   ZC_EXPECT(fields[1].type == fields[0].type);
   ZC_EXPECT(fields[2].type == ValueType::pointer(0));
   const auto& zero = operation(fetch, StatementKind::ZeroInitialize);
-  const auto& insert = operation(fetch, StatementKind::InsertField);
-  ZC_EXPECT(insert.destinationOrdinal() == zero.destinationOrdinal());
-  ZC_EXPECT(insert.fieldIndex() == 1);
-  ZC_REQUIRE(insert.storedValue().isConstant());
-  ZC_EXPECT(insert.storedValue().constantValue().bits() == 42);
+  // The canonical construction writes the tag-zero selector before the
+  // success payload.
+  zc::Vector<const Statement*> inserts;
+  for (const auto& block : fetch.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::InsertField) inserts.add(&statement);
+    }
+  }
+  ZC_REQUIRE(inserts.size() == 2);
+  ZC_EXPECT(inserts[0]->destinationOrdinal() == zero.destinationOrdinal());
+  ZC_EXPECT(inserts[0]->fieldIndex() == 0);
+  ZC_REQUIRE(inserts[0]->storedValue().isConstant());
+  ZC_EXPECT(inserts[0]->storedValue().constantValue().bits() == 0);
+  ZC_EXPECT(inserts[1]->destinationOrdinal() == zero.destinationOrdinal());
+  ZC_EXPECT(inserts[1]->fieldIndex() == 1);
+  ZC_REQUIRE(inserts[1]->storedValue().isConstant());
+  ZC_EXPECT(inserts[1]->storedValue().constantValue().bits() == 42);
   ZC_EXPECT(ending(fetch, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
-            insert.destinationOrdinal());
+            inserts[1]->destinationOrdinal());
 
   const auto& call = ending(entry, TerminatorKind::Call);
   ZC_REQUIRE(call.calleeIndex() < module.functions().size());
@@ -1106,9 +1118,77 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   ZC_EXPECT(success.statements()[0].kind() == StatementKind::ExtractField);
   ZC_EXPECT(success.statements()[0].fieldIndex() == 1);
   ZC_EXPECT(success.statements()[0].sourceOrdinal() == call.callDestinationOrdinal());
+  ZC_EXPECT(success.terminator().kind() == TerminatorKind::Goto);
+  // The success component is re-wrapped into the enclosing `i32 | bool` and
+  // returned as the canonical error union.
+  const auto& returned = ending(entry, TerminatorKind::ReturnLocal);
+  bool sawTagInsert = false;
+  bool sawPayloadInsert = false;
+  for (const auto& block : entry.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::InsertField ||
+          statement.destinationOrdinal() != returned.returnLocalOrdinal()) {
+        continue;
+      }
+      if (statement.fieldIndex() == 0) {
+        ZC_REQUIRE(statement.storedValue().isConstant());
+        ZC_EXPECT(statement.storedValue().constantValue().bits() == 0);
+        sawTagInsert = true;
+      } else if (statement.fieldIndex() == 1) {
+        ZC_EXPECT(statement.storedValue().localOrdinal() ==
+                  success.statements()[0].destinationOrdinal());
+        sawPayloadInsert = true;
+      }
+    }
+  }
+  ZC_EXPECT(sawTagInsert);
+  ZC_EXPECT(sawPayloadInsert);
+}
+
+ZC_TEST("MIR to LIR fails closed for a multi-residual error union") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 42; }
+fn answer() -> i32 raises bool | str { return fetch()?!; }
+)zom"_zc);
+  auto result = lowerSource(fixture);
+  ZC_REQUIRE(result.is<UnsupportedFeature>());
+  ZC_EXPECT(result.get<UnsupportedFeature>().reason ==
+            "multi-residual error union has no native ABI carrier"_zc);
+}
+
+ZC_TEST("MIR to LIR decodes a raising process entry into an exit status") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 42; }
+fn entry() -> i32 raises bool { return fetch()!!; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const Function* wrapper = nullptr;
+  for (const auto& function : module.functions()) {
+    if (function.symbolName() == "zom.module_init"_zc) wrapper = &function;
+  }
+  ZC_REQUIRE(wrapper != nullptr);
+  ZC_EXPECT(wrapper->returnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_REQUIRE(wrapper->parameters().size() == 0);
+  ZC_REQUIRE(wrapper->blocks().size() == 4);
+  const auto& call = wrapper->blocks()[0].terminator();
+  ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+  ZC_REQUIRE(call.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[call.calleeIndex()].returnCarrier().kind() ==
+            ValueTypeKind::Aggregate);
+  const auto& probe = wrapper->blocks()[1];
+  ZC_REQUIRE(probe.statements().size() == 2);
+  ZC_EXPECT(probe.statements()[0].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(probe.statements()[0].fieldIndex() == 0);
+  ZC_EXPECT(probe.statements()[1].kind() == StatementKind::Compare);
+  ZC_REQUIRE(probe.terminator().kind() == TerminatorKind::CondBranch);
+  const auto& success = wrapper->blocks()[2];
+  ZC_REQUIRE(success.statements().size() == 1);
+  ZC_EXPECT(success.statements()[0].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(success.statements()[0].fieldIndex() == 1);
   ZC_REQUIRE(success.terminator().kind() == TerminatorKind::ReturnLocal);
-  ZC_EXPECT(success.terminator().returnLocalOrdinal() ==
-            success.statements()[0].destinationOrdinal());
+  const auto& error = wrapper->blocks()[3].terminator();
+  ZC_REQUIRE(error.kind() == TerminatorKind::ReturnInteger);
+  ZC_EXPECT(error.returnIntegerValue().bits() == 1);
 }
 
 ZC_TEST("MIR to LIR reports the triple when the native target ABI is unavailable") {

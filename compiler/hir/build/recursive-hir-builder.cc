@@ -84,6 +84,12 @@ HirFactCollection HirBuildContext::lowerRecursiveBody(PendingFunctionDeclaration
       index.controlTransfers.insert(transfers[position].node.value, position);
     }
     index.moveCapturedBindings = moveCaptureBindingSlots(facts.captures(), module);
+    for (const auto& entry : facts.errorUnionShapes().entries()) {
+      const auto type = entry.value.valueType;
+      if (type.isValid() && !index.errorUnionTypes.contains(type)) {
+        index.errorUnionTypes.insert(type);
+      }
+    }
     recursiveBodyIndex = zc::mv(index);
   }
   return RecursiveBodyBuilder(*this, function, ctx).build();
@@ -94,7 +100,8 @@ HirFactCollection HirBuildContext::RecursiveBodyBuilder::build() {
   HirNodeId body;
   if (supportsValueType(function.resultType) && prepareClosure()) {
     const auto expression = function.shape.get<PendingRecursiveBody>().expression;
-    body = expression ? closureExpressionBody(expression) : block(function.bodyNode);
+    body = expression ? closureExpressionBody(expression)
+                      : block(function.bodyNode, /*allowTailReturn=*/true);
   }
   if (!body.isValid()) {
     return rejectHirCapability<HirModuleCandidate>(
@@ -114,6 +121,8 @@ HirFactCollection HirBuildContext::RecursiveBodyBuilder::build() {
   ZC_IF_SOME(layout, environment) {
     if (layout.consumes) lowered.ownedClosureEnvironment = layout.type;
   }
+  ZC_IF_SOME(value, function.successType) { lowered.successType = value; }
+  ZC_IF_SOME(value, function.raisesType) { lowered.raisesType = value; }
   output.add(zc::mv(lowered));
   return CollectedHirFacts{};
 }
@@ -183,7 +192,24 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
     const auto& nominal = data.get<type::semantic::NominalTypeData>();
     return hasDefinitionKind(nominal.definition, identity::DefinitionKind::Struct) ||
            hasDefinitionKind(nominal.definition, identity::DefinitionKind::Class) ||
-           hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum);
+           hasDefinitionKind(nominal.definition, identity::DefinitionKind::Enum) ||
+           hasDefinitionKind(nominal.definition, identity::DefinitionKind::Error);
+  }
+  if (data.is<type::semantic::UnionTypeData>()) {
+    // Only a type that the checker published as an error-union role carrier,
+    // or the enclosing raising callable's own carrier, is a value type here.
+    // Ordinary unions stay outside HIR lowering.
+    bool recognized = type == function.resultType;
+    if (!recognized) {
+      ZC_IF_SOME(index, context.recursiveBodyIndex) {
+        recognized = index.errorUnionTypes.contains(type);
+      }
+    }
+    if (!recognized) return false;
+    for (const auto alternative : data.get<type::semantic::UnionTypeData>().alternatives) {
+      if (!supportsValueType(alternative)) return false;
+    }
+    return true;
   }
   if (data.is<type::semantic::TupleTypeData>()) {
     for (const auto element : data.get<type::semantic::TupleTypeData>().elements) {
@@ -341,13 +367,21 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
   return true;
 }
 
-HirNodeId HirBuildContext::RecursiveBodyBuilder::block(ast::NodeId source) {
+HirNodeId HirBuildContext::RecursiveBodyBuilder::block(ast::NodeId source, bool allowTailReturn) {
   if (!tree.contains(source)) return {};
   const auto node = output.allocNode(source);
   StatementList statements;
   if (tree.node(source).kind == SyntaxKind::BlockStmt) {
-    for (auto item : blockItems(source)) {
-      if (!appendStatement(item, statements)) return {};
+    const auto items = blockItems(source);
+    const auto tail = allowTailReturn ? tailReturnExpression(source) : ast::NodeId();
+    const size_t statementCount = items.size() - unsigned(static_cast<bool>(tail));
+    for (size_t index = 0; index < statementCount; ++index) {
+      if (!appendStatement(items[index], statements)) return {};
+    }
+    if (tail) {
+      const auto returned = tailReturn(items.back(), tail);
+      if (!returned.isValid()) return {};
+      statements.add(returned);
     }
   } else if (!appendStatement(source, statements)) {
     return {};
@@ -483,10 +517,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::returnStatement(ast::NodeId sou
   const auto valueSource = child(source, ast::kReturnStmtValueWord);
   HirNodeId value;
   if (valueSource) {
-    if (nodeType(valueSource) != function.resultType) return {};
-    value = expression(valueSource);
+    value = lowerReturnValue(source, valueSource);
     if (!value.isValid()) return {};
   } else {
+    // A raising callable always returns its canonical error-union carrier;
+    // an explicit value-less return is not a legal shape for it.
+    if (raising()) return {};
     const auto kind = primitiveKindOf(context.checkedTypes, function.resultType);
     if (kind == zc::none || ZC_ASSERT_NONNULL(kind) != PrimitiveKind::Unit) return {};
   }

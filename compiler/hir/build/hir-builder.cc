@@ -655,7 +655,6 @@ HirFactCollection HirBuildContext::collect() {
   }
   const auto scopedDestructors = scopedDropTypes();
   zc::HashSet<identity::DefId> taskOwners;
-  zc::HashSet<identity::DefId> errorOwners;
   const auto markOwner = [&](auto& owners, ast::NodeId node) {
     ZC_IF_SOME(owner, enclosingExecutableDefinition(sourceTree, boundInventory, node)) {
       owners.findOrCreate(owner, [&] { return owner; });
@@ -663,10 +662,8 @@ HirFactCollection HirBuildContext::collect() {
   };
   for (const auto& entry : facts.taskSpawns().entries()) markOwner(taskOwners, entry.key);
   for (const auto& entry : facts.taskJoins().entries()) markOwner(taskOwners, entry.key);
-  for (const auto& entry : facts.errorOperators().entries()) markOwner(errorOwners, entry.key);
   for (const auto& entry : facts.calls().entries()) {
     const auto& call = entry.value.invocation;
-    if (call.raises != zc::none) markOwner(errorOwners, entry.key);
     if (call.selected.variant().is<checker::checked::DynMethodCallable>())
       markOwner(dynCarrierOwners, entry.key);
   }
@@ -718,15 +715,15 @@ HirFactCollection HirBuildContext::collect() {
       return false;
     const auto& callable =
         ZC_ASSERT_NONNULL(signature).payload.variant().get<checker::signature::CallableSignature>();
-    if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none) {
-      return false;
-    }
+    // A raising method is admitted; its canonical error-union carrier is
+    // handled by the recursive body builder. Only an extern ABI stays out.
+    if (callable.receiver == zc::none || callable.abi != zc::none) return false;
     const auto mode = ZC_ASSERT_NONNULL(callable.receiver).mode;
     return mode == checker::signature::ReceiverMode::Shared ||
            mode == checker::signature::ReceiverMode::Mutable;
   };
-  // A Move receiver is consumed by value and uses the same raises and ABI
-  // restrictions as borrowed receivers.
+  // A Move receiver is consumed by value and uses the same extern-ABI
+  // restriction as borrowed receivers.
   const auto methodReceiverIsMove = [&](identity::DefId method) -> bool {
     const auto signature = lookupSignature(method);
     if (signature == zc::none) return false;
@@ -734,9 +731,7 @@ HirFactCollection HirBuildContext::collect() {
       return false;
     const auto& callable =
         ZC_ASSERT_NONNULL(signature).payload.variant().get<checker::signature::CallableSignature>();
-    if (callable.receiver == zc::none || callable.raises != zc::none || callable.abi != zc::none) {
-      return false;
-    }
+    if (callable.receiver == zc::none || callable.abi != zc::none) return false;
     return ZC_ASSERT_NONNULL(callable.receiver).mode == checker::signature::ReceiverMode::Move;
   };
   // An impl method's signature is published in the signature facts (checked by
@@ -933,13 +928,7 @@ HirFactCollection HirBuildContext::collect() {
         if (task.is<HirBuildResult>()) return zc::mv(task).get<HirBuildResult>();
         if (task.is<CollectedHirFacts>()) continue;
       }
-      const auto& signature = ZC_ASSERT_NONNULL(signaturePtr).payload.variant();
-      const auto callable = signature.tryGet<checker::signature::CallableSignature>();
       auto collected = [&] {
-        if (errorOwners.contains(definition.definition) ||
-            (callable != zc::none && ZC_ASSERT_NONNULL(callable).raises != zc::none)) {
-          return collectErrorReturn(site);
-        }
         if (dynCarrierOwners.contains(definition.definition)) return collectDynCarrierBody(site);
         return collectRecursiveBody(site);
       }();
