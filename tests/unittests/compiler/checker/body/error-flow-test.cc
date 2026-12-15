@@ -202,9 +202,10 @@ ZC_TEST("ErrorFlow.RaisesReturnAcceptsSuccessResidualBranchAndRoleUnion") {
 }
 
 // Function bodies use explicit `return` (the grammar terminates expression
-// statements with ';'). Block-expression contexts such as `scope` allow a
-// final expression; the same relaxed contract applies to that tail.
-ZC_TEST("ErrorFlow.BlockTailReturnContractAcceptsResidualAndRoleUnion") {
+// statements with ';'). A nested `scope` block's final expression is the
+// scope value, not the enclosing function's return tail; it only propagates
+// the error-union role (covered by ScopeAndUnsafeTailPropagateRole).
+ZC_TEST("ErrorFlow.ScopeTailIsAcceptedAsAValue") {
   PrimitiveBinaryFixture residualTail(
       "error E {}\n"
       "fn f() -> i32 raises E {\n"
@@ -361,6 +362,91 @@ ZC_TEST("ErrorFlow.ControlFlowRoleIntersection") {
       "  return x?!;\n"
       "}\n"_zc);
   ZC_EXPECT(ifJoinKeeps.runBodyChecker().is<checked::CheckedFactsCandidate>());
+}
+
+// Round-2 soundness regressions: a break path followed by a reassignment must
+// not resurrect the role after the loop; expression branches and short-circuit
+// operands must join assignment side effects.
+ZC_TEST("ErrorFlow.LoopBreakAndExpressionBranchSideEffects") {
+  // while + conditional break (clear) + fall-through reassignment.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool, cond: bool) -> i32 raises E {\n"
+      "  mut x = fetch();\n"
+      "  while (flag) {\n"
+      "    if (cond) { x = extra; break; }\n"
+      "    x = fetch();\n"
+      "  }\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // Ternary arms assign conflicting roles through scope blocks.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = fetch();\n"
+      "  let v = flag ? (scope { x = extra; 1 }) : (scope { x = fetch(); 2 });\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // One ternary arm assigns a role, the other does not.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = extra;\n"
+      "  let v = flag ? (scope { x = fetch(); 1 }) : 2;\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // && right operand assigns conditionally.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = extra;\n"
+      "  let v = flag && scope { x = fetch(); true };\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // || right operand assigns conditionally.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = extra;\n"
+      "  let v = flag || scope { x = fetch(); true };\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // Positive: both ternary arms assign the identical role; the join keeps it.
+  PrimitiveBinaryFixture ternaryJoinKeeps(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(flag: bool) -> i32 raises E {\n"
+      "  mut x = fetch();\n"
+      "  let v = flag ? (scope { x = fetch(); 1 }) : (scope { x = fetch(); 2 });\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  ZC_EXPECT(ternaryJoinKeeps.runBodyChecker().is<checked::CheckedFactsCandidate>());
+
+  // A short-circuit operand without an assignment preserves the role.
+  PrimitiveBinaryFixture logicalNoSideEffect(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(flag: bool) -> i32 raises E {\n"
+      "  let x = fetch();\n"
+      "  let v = flag && true;\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  ZC_EXPECT(logicalNoSideEffect.runBodyChecker().is<checked::CheckedFactsCandidate>());
 }
 
 ZC_TEST("ErrorFlow.NonRaisesReturnKeepsStrictSuccessCheck") {

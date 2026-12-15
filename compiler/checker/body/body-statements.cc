@@ -43,6 +43,10 @@ CheckOutcome BodyCheckingContext::checkNode(ast::NodeId node) {
 
 CheckOutcome BodyCheckingContext::checkChildren(ast::NodeId node, TypeHint expectedType) {
   const auto& syntax = syntaxTree.node(node);
+  if (syntax.kind == ast::SyntaxKind::ConditionalExpr) {
+    // Isolate assignment side effects in the two arms with a role intersection.
+    return checkConditionalExprFlow(node, expectedType);
+  }
   if (syntax.kind == ast::SyntaxKind::BinaryExpr) {
     const ast::NodeId left(syntax.payload.words[ast::kBinaryExprLhsWord]);
     const ast::NodeId right(syntax.payload.words[ast::kBinaryExprRhsWord]);
@@ -51,9 +55,13 @@ CheckOutcome BodyCheckingContext::checkChildren(ast::NodeId node, TypeHint expec
     const auto arithmetic = scalarArithmeticOperation(op);
     const auto comparison = scalarComparisonOperation(op);
     const auto operation = arithmetic != zc::none ? arithmetic : comparison;
+    const bool logicalOp =
+        op == ast::BinaryOperatorKind::LogAnd || op == ast::BinaryOperatorKind::LogOr;
     // An operand that synthesizes a type can constrain an adjacent literal.
     // Otherwise the arithmetic result constraint flows into both operands.
-    const bool rightFirst = isScalarLiteral(syntaxTree.node(left).kind) &&
+    // Logical operators short-circuit and must be checked in source order so
+    // assignment side effects in the right operand are isolated below.
+    const bool rightFirst = !logicalOp && isScalarLiteral(syntaxTree.node(left).kind) &&
                             !isScalarLiteral(syntaxTree.node(right).kind);
     const auto first = rightFirst ? right : left;
     const auto second = rightFirst ? left : right;
@@ -74,6 +82,17 @@ CheckOutcome BodyCheckingContext::checkChildren(ast::NodeId node, TypeHint expec
     }
     if (operandHint == zc::none || !isScalarLiteral(syntaxTree.node(first).kind)) {
       operandHint = typeOf(first);
+    }
+    if (logicalOp) {
+      // The right operand is conditionally evaluated by short-circuit. Join
+      // the role map across the evaluated and skipped paths so an assignment
+      // inside the right operand cannot leak unconditionally.
+      const auto rhsPre = snapshotBindingRoles();
+      if (auto outcome = checkExpr(second, allowedHint(operandHint)); !outcome.matched()) {
+        return outcome;
+      }
+      intersectBindingRoles(rhsPre.asPtr());
+      return {};
     }
     return checkExpr(second, allowedHint(operandHint));
   }

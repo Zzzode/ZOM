@@ -305,14 +305,49 @@ CheckOutcome BodyCheckingContext::checkIfStatementFlow(ast::NodeId node) {
 }
 
 CheckOutcome BodyCheckingContext::checkLoopFlow(ast::NodeId node) {
-  const auto pre = snapshotBindingRoles();
-  // A loop body may run zero or many times; any local assigned inside the loop
-  // must not inherit its pre-loop role on reads inside the body or after it.
+  // Clear loop-varying roles first, then snapshot. The snapshot therefore
+  // excludes locals assigned anywhere in the loop, so a role re-created by a
+  // body assignment (including after a `break` path) cannot survive the
+  // post-loop intersection.
   clearLoopVaryingRoles(node);
+  const auto pre = snapshotBindingRoles();
   if (auto outcome = checkChildren(node); !outcome.matched()) return outcome;
-  // Intersect the post-loop map (current) with the pre-loop snapshot so a role
-  // invented by a body assignment cannot leak on the zero-iteration path.
+  // Intersect the post-loop map (current) with the cleared pre-loop snapshot.
   intersectBindingRoles(pre.asPtr());
+  return {};
+}
+
+CheckOutcome BodyCheckingContext::checkConditionalExprFlow(NodeId node, TypeHint expectedType) {
+  const auto& syntax = syntaxTree.node(node);
+  const NodeId cond(syntax.payload.words[ast::kConditionalExprCondWord]);
+  const NodeId thenExpr(syntax.payload.words[ast::kConditionalExprThenExprWord]);
+  const NodeId elseExpr(syntax.payload.words[ast::kConditionalExprElseExprWord]);
+  // The condition is always evaluated; the generic path checks it as a node.
+  if (syntaxTree.contains(cond)) {
+    if (auto outcome = checkNode(cond); !outcome.matched()) return outcome;
+  }
+  const auto pre = snapshotBindingRoles();
+  if (syntaxTree.contains(thenExpr)) {
+    if (auto outcome = checkExpr(thenExpr, expectedType); !outcome.matched()) return outcome;
+  }
+  const auto thenOut = snapshotBindingRoles();
+  restoreBindingRoles(pre.asPtr());
+  if (syntaxTree.contains(elseExpr)) {
+    if (auto outcome = checkExpr(elseExpr, expectedType); !outcome.matched()) return outcome;
+    const auto elseOut = snapshotBindingRoles();
+    zc::Vector<BindingRoleEntry> joined;
+    for (const auto& thenEntry : thenOut) {
+      for (const auto& elseEntry : elseOut) {
+        if (thenEntry.slot == elseEntry.slot && thenEntry.role.matches(elseEntry.role)) {
+          joined.add(thenEntry);
+        }
+      }
+    }
+    restoreBindingRoles(joined.asPtr());
+  } else {
+    restoreBindingRoles(pre.asPtr());
+    intersectBindingRoles(thenOut.asPtr());
+  }
   return {};
 }
 
@@ -384,8 +419,10 @@ void BodyCheckingContext::noteErrorUnionFlow(const BodyProductionSite& site, Nod
     case ast::SyntaxKind::MatchExpr: {
       const uint32_t armsFirst = syntax.payload.words[ast::kMatchExprArmsFirstWord];
       const uint32_t armCount = syntax.payload.words[ast::kMatchExprArmsSizeWord];
-      if (!syntaxTree.contains(NodeId(armsFirst))) break;
       const ast::NodeList armList{armsFirst, armCount};
+      // `armsFirst` is a list-storage offset, not a NodeId; validate the
+      // NodeList the same way body-match.cc does.
+      if (!syntaxTree.contains(armList)) break;
       zc::Maybe<ErrorUnionRole> joined;
       bool allMatched = true;
       for (const auto arm : syntaxTree.list(armList)) {

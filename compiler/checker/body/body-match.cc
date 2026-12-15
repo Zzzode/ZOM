@@ -230,7 +230,7 @@ CheckOutcome BodyCheckingContext::checkForIn(ast::NodeId node) {
   if (auto result = checkNode(collection); !result.matched()) return result;
   const auto patternSite = siteFor(binding);
   const auto collectionType = typeOf(collection);
-  if (patternSite == zc::none) return checkChildren(node);
+  if (patternSite == zc::none) return checkLoopFlow(node);
   const auto& site = ZC_ASSERT_NONNULL(patternSite);
   if (collectionType == zc::none) return rejectUnsupported(site);
   const auto data = lookupTypeData(input, ZC_ASSERT_NONNULL(collectionType));
@@ -246,8 +246,10 @@ CheckOutcome BodyCheckingContext::checkForIn(ast::NodeId node) {
       !result.matched()) {
     return result;
   }
-  const auto rolePre = snapshotBindingRoles();
+  // Clear loop-varying roles before snapshot so the join cannot retain a role
+  // re-created by a body assignment on a break/back-edge path.
   clearLoopVaryingRoles(node);
+  const auto rolePre = snapshotBindingRoles();
   if (auto result = checkNode(ast::NodeId(words[ast::kForInStatementBodyWord]));
       !result.matched()) {
     return result;
