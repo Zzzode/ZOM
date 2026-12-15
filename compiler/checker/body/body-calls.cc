@@ -464,8 +464,22 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
                                     zc::mv(adjustmentSteps), site.key.sourceSpan.clone()};
     zc::Maybe<checked::CanonicalSubstitutionId> noSubstitutions;
     zc::Maybe<checked::WitnessArgumentsId> noWitnesses;
-    zc::Maybe<identity::SemanticTypeId> noRaises;
     producedType = value.success;
+    // A raising concrete method has the same `success | raises` result role as a
+    // raising free call. The checker publishes the role fact here; downstream
+    // lowering still fails closed for method receivers until D2/D3.
+    zc::Maybe<identity::SemanticTypeId> raisingResultType;
+    ZC_IF_SOME(raises, value.raises) {
+      raisingResultType = canonicalErrorUnionType(input, value.success, raises);
+      if (raisingResultType == zc::none) {
+        return BodyCheckingResult(rejectInvariant(
+            signature::CheckerInvariantKind::InvalidFact, module, site.key.schemaPreorder, zc::none,
+            site.node, site.key.sourceSpan.clone(), factPath(site.primaryGroup)));
+      }
+      producedType = ZC_ASSERT_NONNULL(raisingResultType);
+    }
+    const identity::SemanticTypeId resultType =
+        raisingResultType != zc::none ? ZC_ASSERT_NONNULL(raisingResultType) : value.success;
     // A dyn-trait call whose concrete type is not statically known
     // selects the interface method for indirect dispatch; a
     // devirtualized dyn-trait call selects the impl method; a direct
@@ -500,10 +514,20 @@ CheckOutcome BodyCheckingContext::checkConcreteMethodCall(const BodyProductionSi
             site.node,
             checked::CheckedCallEnvelope{
                 zc::mv(selectedCallable), value.calleeType, zc::mv(receiver), zc::mv(receiverMode),
-                zc::mv(receiverAdjustment), zc::mv(checkedArguments), value.success, value.success,
-                zc::mv(noSubstitutions), zc::mv(noWitnesses), zc::mv(noRaises)},
+                zc::mv(receiverAdjustment), zc::mv(checkedArguments), value.success, resultType,
+                zc::mv(noSubstitutions), zc::mv(noWitnesses), value.raises},
             site.key.sourceSpan.clone()},
         zc::Array<uint8_t>()});
+    ZC_IF_SOME(raises, value.raises) {
+      ZC_IF_SOME(unionType, raisingResultType) {
+        errorUnionShapes.add(checked::ErrorUnionShapeFactMap::Entry{
+            site.node,
+            checked::ErrorUnionShapeFact{site.node, unionType, value.success, raises,
+                                         checked::ErrorUnionShapeOrigin::RaisingCall,
+                                         site.key.sourceSpan.clone()},
+            zc::Array<uint8_t>()});
+      }
+    }
   }
   return {};
 }

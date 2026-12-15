@@ -623,6 +623,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
       tree.ident(ast::IdentId(member.payload.words[ast::kMemberExpressionPropertyWord]));
   zc::Maybe<identity::DefId> selected;
   zc::Maybe<identity::SemanticTypeId> success;
+  zc::Maybe<identity::SemanticTypeId> raises;
   zc::Maybe<signature::ReceiverMode> receiverMode;
   zc::Vector<identity::SemanticTypeId> parameters;
   for (const auto& nominalSignature : input.signatureFacts.signatures()) {
@@ -654,8 +655,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
         const auto& callable =
             methodSignature.payload.variant().get<signature::CallableSignature>();
         if (scope.owner != nominal.definition || callable.genericParameters.size() != 0 ||
-            callable.receiver == zc::none || callable.raises != zc::none ||
-            callable.abi != zc::none) {
+            callable.receiver == zc::none || callable.abi != zc::none) {
           return zc::none;
         }
         // The owner local's mutability must grant the method's receiver mode.
@@ -690,6 +690,7 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
         }
         selected = candidate;
         success = callable.success;
+        raises = callable.raises;
       }
     }
   }
@@ -731,10 +732,9 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
 
   zc::Vector<identity::SemanticTypeId> canonicalParameters;
   for (const auto parameter : parameters) canonicalParameters.add(parameter);
-  zc::Maybe<identity::SemanticTypeId> noRaises;
   auto canonical = input.semanticTypes.canonicalizeClosed(
       type::semantic::TypeData(type::semantic::FunctionTypeData{
-          zc::mv(canonicalParameters), ZC_ASSERT_NONNULL(success), zc::mv(noRaises)}));
+          zc::mv(canonicalParameters), ZC_ASSERT_NONNULL(success), raises}));
   if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
   auto interned =
       input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
@@ -755,7 +755,8 @@ zc::Maybe<ConcreteMethodCallShape> concreteMethodCallShape(
                                    true,
                                    GenericBoundsDisposition::Unbounded,
                                    identity::DefId{},
-                                   identity::SemanticTypeId{}};
+                                   identity::SemanticTypeId{},
+                                   raises};
   }
   ZC_UNREACHABLE
 }

@@ -452,6 +452,9 @@ struct ConcreteMethodCallShape final {
   GenericBoundsDisposition genericBounds = GenericBoundsDisposition::Unbounded;
   identity::DefId genericMissingBound;
   identity::SemanticTypeId genericMissingSubject;
+  /// \brief The method's declared raises type when the resolved method is a
+  /// raising concrete call, or none for ordinary and still-gated method shapes.
+  zc::Maybe<identity::SemanticTypeId> raises = zc::none;
 };
 
 // RFC 0066 G2b: join-once obligation. The handle behind a Move-receiver method
@@ -1483,6 +1486,19 @@ zc::Maybe<const Entry&> factEntry(zc::ArrayPtr<Entry> entries, const Key& key) {
 
 using TypeHint = zc::Maybe<identity::SemanticTypeId>;
 
+/// \brief The success/residual decomposition carried by a checked error-union
+/// role. `valueType` is the canonical ordinary union `success | residual`.
+struct ErrorUnionRole final {
+  identity::SemanticTypeId valueType;
+  identity::SemanticTypeId successType;
+  identity::SemanticTypeId residualType;
+
+  bool matches(const ErrorUnionRole& other) const noexcept {
+    return valueType == other.valueType && successType == other.successType &&
+           residualType == other.residualType;
+  }
+};
+
 struct Matched final {};
 struct UserSourceError final {
   checked::CheckedFactsSourceRejected diagnostic;
@@ -1587,6 +1603,26 @@ private:
                                    zc::ArrayPtr<const identity::SemanticTypeId> parameters);
   CheckOutcome checkTupleLiteral(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkErrorOperator(const BodyProductionSite& site, TypeHint& producedType);
+  /// \brief Propagates the Chapter 11.2 error-union role through a freshly
+  /// synthesized expression: identifier reads (BindingFlow), checked casts
+  /// (Coercion), and ternary/match joins (ControlFlowJoin), and maintains the
+  /// straight-line binding role map used by identifier reads and assignments.
+  void noteErrorUnionFlow(const BodyProductionSite& site, ast::NodeId node,
+                          const TypeHint& producedType);
+  /// \brief Returns the role triple published for `node`, if any.
+  zc::Maybe<ErrorUnionRole> errorRoleForNode(ast::NodeId node) const;
+  /// \brief Builds the declarator-to-binding index used by role flow.
+  void ensureErrorFlowIndex();
+  /// \brief True when a return/tail value of `actual` type is accepted by the
+  /// callable's success type and optional raises contract, including a residual
+  /// error value, one branch of a residual union, or a matching role-bearing
+  /// error union.
+  bool returnContractAccepts(identity::DefId callable, identity::SemanticTypeId actual,
+                             ast::NodeId valueNode) const;
+  /// \brief Validates a raises callable's block tail expression against the
+  /// relaxed Chapter 11 return contract. Non-raises callables keep the
+  /// pre-existing return-check behavior.
+  CheckOutcome checkTailReturn(const BodyProductionSite& site, const TypeHint& producedType);
   CheckOutcome checkEnumVariantValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantConstruction(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome rejectClosureArity(const BodyProductionSite& site,
@@ -1632,6 +1668,13 @@ private:
   zc::Vector<checked::ExhaustivenessFactMap::Entry> exhaustiveness;
   zc::Vector<checked::ErrorUnionShapeFactMap::Entry> errorUnionShapes;
   zc::Vector<checked::ErrorOperatorFactMap::Entry> errorOperators;
+  // Straight-line role state for owner locals, keyed by OwnerLocalBindingId
+  // slot. Absence means the binding has no unambiguous error-union role.
+  zc::HashMap<uint32_t, ErrorUnionRole> bindingErrorRoles;
+  // VariableDeclarator NodeId -> OwnerLocalBindingId slot for initializer
+  // role association, built lazily from the bound owner-local inventory.
+  zc::HashMap<uint32_t, uint32_t> declaratorBindingSlots;
+  bool errorFlowIndexBuilt = false;
   zc::Vector<checked::UnsafeOperationFactMap::Entry> unsafeOperations;
   struct SelectedDynErase final {
     ast::NodeId node;
