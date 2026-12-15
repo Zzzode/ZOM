@@ -17,6 +17,7 @@
 #include "compiler/mono/instance-set.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
+#include "compiler/type/error-union-type.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
@@ -6741,6 +6742,171 @@ ZC_TEST("HIR raises callable widens a subset error union on return") {
     }
   }
   ZC_EXPECT(sawDiscriminant);
+}
+
+ZC_TEST("HIR pipeline retags subset residual unions through propagate") {
+  // Every two-residual subset of the enclosing three-residual effect is
+  // propagated once. The canonical residual order is independent of the
+  // source order, so covering all three pairs guarantees that at least two
+  // loads remap a tag rather than passing the source tag through.
+  HirPipelineFixture fixture(
+      "error E1 { code: i32 }\n"
+      "error E2 { code: i32 }\n"
+      "error E3 { code: i32 }\n"
+      "fn step12() -> i32 raises E1 | E2 { return 1; }\n"
+      "fn step13() -> i32 raises E1 | E3 { return 1; }\n"
+      "fn step23() -> i32 raises E2 | E3 { return 1; }\n"
+      "fn load12() -> i32 raises E1 | E2 | E3 { return step12()?!; }\n"
+      "fn load13() -> i32 raises E1 | E2 | E3 { return step13()?!; }\n"
+      "fn load23() -> i32 raises E1 | E2 | E3 { return step23()?!; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 6);
+  ZC_REQUIRE(module.calls().size() == 3);
+  ZC_REQUIRE(module.errorOperators().size() == 3);
+  for (size_t index = 0; index < 3; ++index) {
+    const auto& step = module.functions()[index];
+    const auto& load = module.functions()[index + 3];
+    ZC_REQUIRE(step.successType != zc::none);
+    ZC_REQUIRE(step.raisesType != zc::none);
+    ZC_REQUIRE(load.successType != zc::none);
+    ZC_REQUIRE(load.raisesType != zc::none);
+    ZC_EXPECT(step.resultType != load.resultType);
+    ZC_EXPECT(module.calls()[index].resultType == step.resultType);
+    const auto& operation = module.errorOperators()[index];
+    ZC_EXPECT(operation.kind == checker::checked::ErrorOperatorKind::Propagate);
+    ZC_EXPECT(operation.operandType == step.resultType);
+    ZC_EXPECT(operation.residualType == ZC_ASSERT_NONNULL(step.raisesType));
+    ZC_EXPECT(operation.type == ZC_ASSERT_NONNULL(load.successType));
+    const auto& construction =
+        ZC_REQUIRE_NONNULL(module.errorUnionConstructions(module.returns()[index + 3].value));
+    ZC_EXPECT(construction.type == load.resultType);
+    ZC_EXPECT(construction.valueType == operation.type);
+  }
+
+  const auto types = fixture.compilerSession().getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  const auto outerShape = type::semantic::flattenErrorUnionShape(
+      ZC_ASSERT_NONNULL(types), ZC_ASSERT_NONNULL(module.functions()[3].successType),
+      ZC_ASSERT_NONNULL(module.functions()[3].raisesType));
+  ZC_REQUIRE(outerShape != zc::none);
+  ZC_REQUIRE(ZC_ASSERT_NONNULL(outerShape).residuals.size() == 3);
+
+  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(builtMir.size() == 1);
+  size_t retaggedLoads = 0;
+  for (size_t index = 0; index < 3; ++index) {
+    const auto& step = module.functions()[index];
+    const auto& load = module.functions()[index + 3];
+    const auto innerShape = type::semantic::flattenErrorUnionShape(
+        ZC_ASSERT_NONNULL(types), ZC_ASSERT_NONNULL(step.successType),
+        ZC_ASSERT_NONNULL(step.raisesType));
+    ZC_REQUIRE(innerShape != zc::none);
+    ZC_REQUIRE(ZC_ASSERT_NONNULL(innerShape).residuals.size() == 2);
+
+    bool sawSuccessTag = false;
+    bool sawResidualSwitch = false;
+    zc::Vector<uint8_t> destinationTags;
+    for (const auto& function : builtMir[0].builtMir().functions()) {
+      if (function.owner != load.definition) continue;
+      for (const auto& block : function.blocks) {
+        if (block.terminator.kind() == mir::MirTerminatorKind::SwitchInt &&
+            block.terminator.switchIntValue().arms.size() == 2) {
+          sawResidualSwitch = true;
+        }
+        for (const auto& statement : block.statements) {
+          if (statement.kind() != mir::MirStatementKind::Assign) continue;
+          const auto& rvalue = statement.assignmentValue().value;
+          if (rvalue.kind() != mir::MirRvalueKind::ErrorUnion) continue;
+          const auto& carrier = rvalue.errorUnionValue();
+          ZC_EXPECT(carrier.unionType == load.resultType);
+          if (carrier.tag == 0) {
+            sawSuccessTag = true;
+            continue;
+          }
+          destinationTags.add(carrier.tag);
+        }
+      }
+    }
+    ZC_EXPECT(sawSuccessTag);
+    ZC_EXPECT(sawResidualSwitch);
+    ZC_REQUIRE(destinationTags.size() == 2);
+    bool retagged = false;
+    for (const auto& residual : ZC_ASSERT_NONNULL(innerShape).residuals) {
+      const auto outerTag = ZC_ASSERT_NONNULL(outerShape).tagFor(residual.type);
+      ZC_REQUIRE(outerTag != zc::none);
+      bool matched = false;
+      for (const auto tag : destinationTags) {
+        if (tag == static_cast<uint8_t>(ZC_ASSERT_NONNULL(outerTag))) matched = true;
+      }
+      ZC_EXPECT(matched);
+      if (static_cast<uint8_t>(ZC_ASSERT_NONNULL(outerTag)) != residual.tag) retagged = true;
+    }
+    if (retagged) ++retaggedLoads;
+  }
+  ZC_EXPECT(retaggedLoads >= 2);
+}
+
+ZC_TEST("HIR pipeline keeps carrier pass-through inside scope and unsafe blocks") {
+  HirPipelineFixture fixture(
+      "fn fetch() -> i32 raises str { return 1; }\n"
+      "fn load() -> i32 raises str { return unsafe { fetch() }; }\n"
+      "fn scoped() -> i32 raises str { return scope { fetch() }; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 3);
+  ZC_REQUIRE(module.calls().size() == 2);
+  ZC_REQUIRE(module.returns().size() == 3);
+  // Only `fetch`'s success literal needs a tag-zero construction; the two
+  // carrier-typed block expressions are returned as-is.
+  ZC_EXPECT(module.errorUnionConstructions().size() == 1);
+  const auto& unsafeBlock = ZC_REQUIRE_NONNULL(module.unsafeBlocks(module.returns()[1].value));
+  ZC_EXPECT(unsafeBlock.body == module.calls()[0].node);
+  const auto& scopeBlock = ZC_REQUIRE_NONNULL(module.scopeExpressions(module.returns()[2].value));
+  ZC_EXPECT(scopeBlock.value == module.calls()[1].node);
+}
+
+ZC_TEST("HIR pipeline lowers a raising function-value call") {
+  HirPipelineFixture fixture(
+      "fn fetch(value: i32) -> i32 raises str { return value; }\n"
+      "fn apply(reader: fn(i32) -> i32 raises str, value: i32) -> i32 raises str {\n"
+      "  return reader(value)?!;\n"
+      "}\n"
+      "fn start() -> i32 raises str { return apply(fetch, 41)?!; }"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.functions().size() == 3);
+  const auto& fetch = module.functions()[0];
+  const auto& apply = module.functions()[1];
+  const auto& start = module.functions()[2];
+  ZC_EXPECT(fetch.resultType == apply.resultType);
+  ZC_EXPECT(apply.resultType == start.resultType);
+  ZC_REQUIRE(module.functionValueCalls().size() == 1);
+  const auto& invocation = module.functionValueCalls()[0];
+  ZC_REQUIRE(module.errorOperators().size() == 2);
+  const auto& operation = module.errorOperators()[0];
+  ZC_EXPECT(operation.kind == checker::checked::ErrorOperatorKind::Propagate);
+  ZC_EXPECT(operation.operand == invocation.node);
+  ZC_EXPECT(operation.operandType == apply.resultType);
+  ZC_EXPECT(operation.type == ZC_ASSERT_NONNULL(apply.successType));
+  ZC_REQUIRE(module.calls().size() == 1);
+  const auto& call = module.calls()[0];
+  ZC_EXPECT(call.callee == apply.definition);
+  ZC_REQUIRE(call.arguments.size() == 2);
+  ZC_REQUIRE(module.functionAddresses().size() == 1);
+  ZC_EXPECT(module.functionAddresses()[0].function == fetch.definition);
+
+  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(builtMir.size() == 1);
+  bool sawIndirectCall = false;
+  for (const auto& function : builtMir[0].builtMir().functions()) {
+    if (function.owner != apply.definition) continue;
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::CodePointerCall) {
+        sawIndirectCall = true;
+        ZC_EXPECT(block.terminator.codePointerCallValue().destination.resultType() ==
+                  fetch.resultType);
+      }
+    }
+  }
+  ZC_EXPECT(sawIndirectCall);
 }
 
 ZC_TEST("HIR pipeline lowers a named-type raising method call") {

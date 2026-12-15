@@ -139,7 +139,6 @@ private:
     zc::HashMap<uint32_t, identity::SemanticTypeId> localTypes;
     zc::HashMap<uint32_t, size_t> controlTransfers;
     zc::HashSet<uint32_t> moveCapturedBindings;
-    zc::HashSet<identity::SemanticTypeId> errorUnionTypes;
   };
   struct DynBodyCollector;
   HirFactCollection collectDynCarrierBody(const CallableSite& site);

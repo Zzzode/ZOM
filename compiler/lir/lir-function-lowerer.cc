@@ -930,8 +930,14 @@ zc::Maybe<Terminator> FunctionLowerer::codePointerCall(
     return zc::none;
   }
   const auto& signature = ZC_ASSERT_NONNULL(data).get<type::semantic::FunctionTypeData>();
+  if (signature.raises != zc::none) {
+    // A raising function value returns its canonical error union; indirect
+    // calls have no verified native carrier yet, so fail closed.
+    note("raising function values have no native indirect call carrier");
+    return zc::none;
+  }
   if (signature.parameters.size() > value.arguments.size() ||
-      signature.success != value.destination.resultType() || signature.raises != zc::none) {
+      signature.success != value.destination.resultType()) {
     note("the code pointer signature does not agree with the call");
     return zc::none;
   }

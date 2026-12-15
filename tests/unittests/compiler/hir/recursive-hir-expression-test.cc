@@ -20,14 +20,74 @@ void expectRecursiveCapabilityDrain(zc::StringPtr source) {
   ZC_EXPECT(probe.mirModuleCount() == 0);
 }
 
-ZC_TEST("Error return rejects a computed or substituted call without an incident") {
-  expectRecursiveCapabilityDrain(R"zom(
+ZC_TEST("Error return lowers a computed call and drains a generic raising call") {
+  const mir::MirPipelineFixture computed(R"zom(
 fn fetch(value: i32) -> i32 raises str { return value; }
 fn entry(value: i32) -> i32 raises bool { return fetch(value + 1)!!; }
 )zom"_zc);
+  const auto& module = computed.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(module.functions().size() == 2);
+  ZC_REQUIRE(module.calls().size() == 1);
+  ZC_REQUIRE(module.errorOperators().size() == 1);
+  ZC_EXPECT(computed.builtMir().functions().size() == 2);
+  // A substituted generic raising call still has no verified HIR carrier.
   expectRecursiveCapabilityDrain(R"zom(
 fn fetch<T>(value: T) -> T raises str { return value; }
 fn entry(value: i32) -> i32 raises bool { return fetch(value)!!; }
+)zom"_zc);
+}
+
+ZC_TEST("Ordinary unions never enter the verified HIR carrier") {
+  // A standalone pass-through of a user-written union parameter and result.
+  // The checker accepts the signatures, so only the HIR capability gate can
+  // keep the structural union out of the published carrier.
+  expectRecursiveCapabilityDrain(R"zom(
+fn leak(value: i32 | bool) -> i32 | bool { return value; }
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  // A raising function in the same module must not whitelist the ordinary
+  // union that appears elsewhere: the carrier is per-callable, not per-module.
+  expectRecursiveCapabilityDrain(R"zom(
+enum E { Bad(i32) }
+fn raiseit() -> i32 raises E { return 0; }
+fn leak(value: i32 | bool) -> i32 | bool { return value; }
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  // A raising callable never admits a structural union parameter.
+  expectRecursiveCapabilityDrain(R"zom(
+enum E { Bad(i32) }
+fn entry(value: i32 | bool) -> i32 raises E { return 0; }
+)zom"_zc);
+  // A nested component whose type happens to equal the enclosing carrier is
+  // still an ordinary union: the carrier is not inherited positionally.
+  expectRecursiveCapabilityDrain(R"zom(
+fn fetch() -> i32 raises str { return 1; }
+fn entry() -> i32 raises str {
+  let pair = (fetch(), 1);
+  return 0;
+}
+)zom"_zc);
+  expectRecursiveCapabilityDrain(R"zom(
+struct Holder { value: i32 | str }
+fn entry(holder: Holder) -> i32 raises str {
+  let value = holder.value;
+  return 0;
+}
+)zom"_zc);
+  // Structured parameters can carry the carrier type in a nested position
+  // without being a union themselves. Reading that component is still an
+  // ordinary union value and must fail closed without a role fact.
+  expectRecursiveCapabilityDrain(R"zom(
+fn entry(values: [i32 | str; 2]) -> i32 raises str {
+  values[0];
+  return 0;
+}
+)zom"_zc);
+  expectRecursiveCapabilityDrain(R"zom(
+fn entry(pair: (i32 | str, i32)) -> i32 raises str {
+  pair.0;
+  return 0;
+}
 )zom"_zc);
 }
 

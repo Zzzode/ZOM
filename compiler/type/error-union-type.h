@@ -70,4 +70,14 @@ ZC_NODISCARD bool errorUnionAlternativesContained(const SemanticTypeStore& store
                                                   identity::SemanticTypeId type,
                                                   identity::SemanticTypeId expectation);
 
+/// \brief Returns true when a residual type is accepted by a raises effect.
+///
+/// A residual is accepted when it equals `raises`, when it is one alternative
+/// of a union `raises`, or when it is itself a union whose every alternative
+/// is accepted. The last case permits subset-to-superset `?!` propagation
+/// (`E1 | E2` into `E1 | E2 | E3`).
+ZC_NODISCARD bool residualAcceptedByRaises(const SemanticTypeStore& store,
+                                           identity::SemanticTypeId residual,
+                                           identity::SemanticTypeId raises);
+
 }  // namespace zomlang::compiler::type::semantic

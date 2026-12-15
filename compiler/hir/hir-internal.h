@@ -294,6 +294,9 @@ bool isI32SemanticType(const type::SemanticTypeStore& store, identity::SemanticT
 /// \brief Returns true when the semantic type is the primitive i64 type.
 bool isI64SemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
 
+/// \brief Returns true when the semantic type is a structural union type.
+bool isUnionSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id);
+
 /// Returns true when the identifier pattern and the identifier expression name
 /// the same source identifier.
 inline bool matchesLocalReference(const ast::Tree& tree, ast::NodeId pattern,

@@ -707,8 +707,17 @@ fn exercise() -> i32 {
   constexpr auto expression = DiagID::ExpressionStatementSemanticsUnavailable;
   expectSurfaceRejection("fn observe() {} struct Guard { init() { observe(); } }"_zc, expression);
   expectSurfaceRejection("fn outer() { fn inner() { 42; } }"_zc, expression);
-  expectSurfaceRejection("fn fetch() -> i32 raises str { return 42; } fn waste() { fetch()!!; }"_zc,
-                         DiagID::FunctionBodySemanticsUnavailable);
+  // A discarded forced-unwrap lowers through the general error-operator path:
+  // the call is evaluated and a residual traps instead of draining the body.
+  mir::MirPipelineProbe unwrap(
+      "fn fetch() -> i32 raises str { return 42; } fn waste() { fetch()!!; }"_zc);
+  ZC_REQUIRE(unwrap.parsed());
+  ZC_REQUIRE(unwrap.bound());
+  ZC_EXPECT(unwrap.checked());
+  ZC_EXPECT(unwrap.incidentCount() == 0);
+  ZC_EXPECT(unwrap.diagnosticCount(DiagID::FunctionBodySemanticsUnavailable) == 0);
+  ZC_EXPECT(unwrap.hirModuleCount() == 1);
+  ZC_EXPECT(unwrap.mirModuleCount() == 1);
 
   mir::MirPipelineProbe module("fn observe() {} for (observe(); false;) {}"_zc);
   ZC_REQUIRE(module.parsed());

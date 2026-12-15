@@ -85,6 +85,12 @@ zc::OneOf<PendingFunctionDeclaration, HirBuildResult> HirBuildContext::collectCa
       !typeExists(callable.success, checkedTypes)) {
     return invalid();
   }
+  // A structural union is never an ordinary parameter or success carrier.
+  // Only the canonical error-union carrier of a raising callable is a union.
+  if (isUnionSemanticType(checkedTypes, callable.success)) return unsupported();
+  for (const auto& parameter : callable.parameters) {
+    if (isUnionSemanticType(checkedTypes, parameter.type)) return unsupported();
+  }
   // A raising callable's HIR/MIR return carrier is the canonical error union
   // `success | raises`. Both contract components are retained so lowering can
   // assign canonical tags without re-reading checker state.

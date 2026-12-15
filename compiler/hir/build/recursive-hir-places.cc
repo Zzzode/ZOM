@@ -145,8 +145,10 @@ HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
     const auto member = checked.members().entryFor(source);
     if (member == zc::none) return zc::none;
     const auto& field = ZC_ASSERT_NONNULL(member).value;
-    if (field.memberType != type || field.adjustment != zc::none || !supportsValueType(type))
+    if (field.memberType != type || field.adjustment != zc::none ||
+        !supportsValueType(type, source)) {
       return zc::none;
+    }
     if (projection.type != field.receiverType && tree.node(object).kind != SyntaxKind::ThisExpr)
       return zc::none;
     projection.field = field.member;
@@ -158,7 +160,8 @@ HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
     const auto lookup = context.checkedTypes.get(index.collectionType);
     if (index.elementType != type || index.collectionType != projection.baseType ||
         !lookup.is<type::SemanticTypeLookup>() ||
-        !lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::FixedArrayTypeData>()) {
+        !lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::FixedArrayTypeData>() ||
+        !supportsValueType(type, source)) {
       return zc::none;
     }
     projection.index = child(source, ast::kIndexExpressionIndexWord);
@@ -203,7 +206,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::readPlace(ast::NodeId source, c
 HirNodeId HirBuildContext::RecursiveBodyBuilder::placeExpression(ast::NodeId source) {
   ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
   const auto type = nodeType(source);
-  if (!tree.contains(source) || !supportsValueType(type)) return {};
+  if (!tree.contains(source) || !supportsValueType(type, source)) return {};
   if (tree.node(source).kind == SyntaxKind::IdentExpr) {
     ZC_IF_SOME(target, closureBindingTarget(source)) { return capturePlace(source, target); }
   }
@@ -254,7 +257,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::projectedPlace(ast::NodeId sour
       const auto member = checked.members().entryFor(source);
       if (member == zc::none) return {};
       const auto& field = ZC_ASSERT_NONNULL(member).value;
-      if (field.memberType != type || field.adjustment != zc::none) return {};
+      if (field.memberType != type || field.adjustment != zc::none ||
+          !supportsValueType(type, source)) {
+        return {};
+      }
       const auto object = child(source, ast::kMemberExpressionObjectWord);
       const auto node = output.allocNode(source);
       const auto lowered = nodeType(object) == field.receiverType
@@ -276,8 +282,10 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::projectedPlace(ast::NodeId sour
           nodeType(subscript) != fact.indexType || !collection.is<type::SemanticTypeLookup>() ||
           !collection.get<type::SemanticTypeLookup>()
                .data()
-               .is<type::semantic::FixedArrayTypeData>())
+               .is<type::semantic::FixedArrayTypeData>() ||
+          !supportsValueType(type, source)) {
         return {};
+      }
       const auto node = output.allocNode(source);
       const auto lowered = placeExpression(object);
       if (!lowered.isValid()) return {};

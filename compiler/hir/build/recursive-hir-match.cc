@@ -141,7 +141,7 @@ zc::Maybe<HirMatchPattern> HirBuildContext::RecursiveBodyBuilder::enumMatchPatte
 
 zc::Maybe<HirMatchPattern> HirBuildContext::RecursiveBodyBuilder::matchPattern(
     ast::NodeId source, identity::SemanticTypeId type, bool mutableBinding) {
-  if (!tree.contains(source) || !supportsValueType(type)) return zc::none;
+  if (!tree.contains(source) || !supportsValueType(type, source)) return zc::none;
   const auto entry = checked.patterns().entryFor(source);
   const auto& syntax = tree.node(source);
   if (entry == zc::none && syntax.kind == SyntaxKind::EnumPattern) {

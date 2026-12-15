@@ -481,6 +481,142 @@ ZC_TEST("CompilerSessionTest.PublishesNativeDropAtLexicalScopeExit") {
   ZC_EXPECT(foundCleanup);
 }
 
+// Drops of a live local are owned by drop elaboration at function exits. The
+// `?!` residual return is a distinct exit block from the ordinary return, and
+// both must discharge an initialized guard.
+mir::MirLocalId requireGuardLocal(const mir::MirFunction& function) {
+  for (const auto& local : function.locals) {
+    if (local.kind == mir::MirLocalKind::UserLocal) return local.id;
+  }
+  ZC_FAIL_REQUIRE("missing guard user local");
+}
+
+zc::Maybe<mir::MirBlockId> residualExitBlock(const mir::MirFunction& function) {
+  zc::Maybe<mir::MirBlockId> residual;
+  for (const auto& block : function.blocks) {
+    if (block.terminator.kind() != mir::MirTerminatorKind::Return) continue;
+    for (const auto& statement : block.statements) {
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& rvalue = statement.assignmentValue().value;
+      if (rvalue.kind() == mir::MirRvalueKind::ErrorUnion && rvalue.errorUnionValue().tag != 0) {
+        residual = block.id;
+      }
+    }
+  }
+  return residual;
+}
+
+bool hasUnsafeExit(const mir::MirFunction& function, mir::MirBlockId block) {
+  for (const auto& candidate : function.blocks) {
+    if (candidate.id != block) continue;
+    for (const auto& statement : candidate.statements) {
+      if (statement.kind() == mir::MirStatementKind::UnsafeScopeBoundary &&
+          statement.unsafeScopeBoundaryValue().kind == mir::MirUnsafeScopeBoundaryKind::Exit) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+ZC_TEST("CompilerSessionTest.RaisingPropagateCleansGuardBeforeEarlyReturn") {
+  auto session = packageSession(
+      "struct Guard { value: i64, deinit() {} }\n"
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn entry() -> i32 raises str {\n"
+      "  let guard = Guard { value: 1 };\n"
+      "  return fetch()?!;\n"
+      "}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(session->getIrIdentityInvariantFailures().size() == 0);
+
+  const auto checked = session->getOwnershipCheckedMirModules();
+  const auto executable = session->getVerifiedExecutableMirModules();
+  ZC_REQUIRE(checked.size() == 1);
+  ZC_REQUIRE(executable.size() == 1);
+  auto identities = session->materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  const mir::MirFunction* entry = nullptr;
+  for (const auto& function : checked[0].builtMir().functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+      if (definition.record().name() == "entry"_zc) entry = &function;
+    }
+  }
+  ZC_REQUIRE(entry != nullptr);
+  const auto guard = requireGuardLocal(*entry);
+
+  // The `?!` splits the return expression into a success join and an early
+  // residual exit.
+  const auto earlyReturn = residualExitBlock(*entry);
+  ZC_REQUIRE(earlyReturn != zc::none);
+
+  // Drop elaboration owns function-exit cleanup: the live guard is discharged
+  // at the ordinary return and at the residual early return.
+  const auto drops = executable[0].discharges();
+  ZC_REQUIRE(drops.size() == 2);
+  size_t earlyExitDrops = 0;
+  for (const auto& drop : drops) {
+    const auto& point = drop.event.location.point;
+    ZC_REQUIRE(point.kind() == ownership::MirPointKind::Exit);
+    ZC_EXPECT(point.exitValue().kind == ownership::MirExitKind::Return);
+    ZC_EXPECT(drop.place.place.local() == guard);
+    if (point.exitValue().block == ZC_ASSERT_NONNULL(earlyReturn)) ++earlyExitDrops;
+  }
+  ZC_EXPECT(earlyExitDrops == 1);
+}
+
+ZC_TEST("CompilerSessionTest.RaisingPropagateExitsUnsafeAndCleansGuardOnEarlyReturn") {
+  auto session = packageSession(
+      "struct Guard { value: i64, deinit() {} }\n"
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn entry() -> i32 raises str {\n"
+      "  let guard = Guard { value: 1 };\n"
+      "  unsafe { fetch()?! };\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  ZC_EXPECT(session->getIrIdentityInvariantFailures().size() == 0);
+
+  const auto checked = session->getOwnershipCheckedMirModules();
+  const auto executable = session->getVerifiedExecutableMirModules();
+  ZC_REQUIRE(checked.size() == 1);
+  ZC_REQUIRE(executable.size() == 1);
+  auto identities = session->materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  const mir::MirFunction* entry = nullptr;
+  for (const auto& function : checked[0].builtMir().functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+      if (definition.record().name() == "entry"_zc) entry = &function;
+    }
+  }
+  ZC_REQUIRE(entry != nullptr);
+  const auto guard = requireGuardLocal(*entry);
+
+  // A residual return from inside `unsafe` exits the unsafe scope and leaves
+  // the function from its own block; the live guard is cleaned there.
+  const auto earlyReturn = residualExitBlock(*entry);
+  ZC_REQUIRE(earlyReturn != zc::none);
+  ZC_EXPECT(hasUnsafeExit(*entry, ZC_ASSERT_NONNULL(earlyReturn)));
+
+  const auto drops = executable[0].discharges();
+  ZC_REQUIRE(drops.size() == 2);
+  size_t earlyExitDrops = 0;
+  for (const auto& drop : drops) {
+    const auto& point = drop.event.location.point;
+    ZC_REQUIRE(point.kind() == ownership::MirPointKind::Exit);
+    ZC_EXPECT(point.exitValue().kind == ownership::MirExitKind::Return);
+    ZC_EXPECT(drop.place.place.local() == guard);
+    if (point.exitValue().block == ZC_ASSERT_NONNULL(earlyReturn)) ++earlyExitDrops;
+  }
+  ZC_EXPECT(earlyExitDrops == 1);
+}
+
 ZC_TEST("CompilerSessionTest.MonomorphizationRejectsBooleanArithmeticWithoutPartialPublication") {
   constexpr auto prefix =
       "fn add<T>(a: T, b: T) -> T { return a + b; }\n"

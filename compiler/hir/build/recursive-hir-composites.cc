@@ -38,7 +38,7 @@ bool HirBuildContext::RecursiveBodyBuilder::tupleBindings(ast::NodeId pattern,
     }
     const auto authority = ownerLocalBindingForPattern(context.bound.definitions(), binding, tree);
     const auto type = nodeType(value);
-    if (authority == zc::none || !supportsValueType(type)) return false;
+    if (authority == zc::none || !supportsValueType(type, value)) return false;
     const auto node = output.allocNode(binding);
     const auto lowered = expression(value);
     if (!lowered.isValid()) return false;
@@ -93,7 +93,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::tupleProjection(ast::NodeId sou
   const auto receiver = child(source, ast::kIndexExpressionObjectWord);
   const auto tupleType = nodeType(receiver);
   const auto tuple = hirType<type::semantic::TupleTypeData>(context.checkedTypes, tupleType);
-  if (place == zc::none || tuple == zc::none) return {};
+  if (place == zc::none || tuple == zc::none || !supportsValueType(type, source)) return {};
   const auto& fact = ZC_ASSERT_NONNULL(place).value;
   if (fact.type != type || fact.projections.empty()) return {};
   const auto& projection = fact.projections.back().variant();

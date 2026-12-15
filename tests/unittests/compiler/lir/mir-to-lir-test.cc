@@ -1156,6 +1156,31 @@ fn answer() -> i32 raises bool | str { return fetch()?!; }
             "multi-residual error union has no native ABI carrier"_zc);
 }
 
+ZC_TEST("MIR to LIR fails closed for reverse-role error-union carriers") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn first() -> i32 raises str { return 1; }
+fn second(value: str) -> str raises i32 { return value; }
+)zom"_zc);
+  auto result = lowerSource(fixture);
+  ZC_REQUIRE(result.is<UnsupportedFeature>());
+  ZC_EXPECT(result.get<UnsupportedFeature>().reason ==
+            "error union carrier has conflicting success or residual roles"_zc);
+}
+
+ZC_TEST("MIR to LIR fails closed for a raising function-value call") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch(value: i32) -> i32 raises str { return value; }
+fn apply(reader: fn(i32) -> i32 raises str, value: i32) -> i32 raises str {
+  return reader(value)?!;
+}
+fn start() -> i32 raises str { return apply(fetch, 41)?!; }
+)zom"_zc);
+  auto result = lowerSource(fixture);
+  ZC_REQUIRE(result.is<UnsupportedFeature>());
+  ZC_EXPECT(result.get<UnsupportedFeature>().reason.endsWith(
+      "raising function values have no native indirect call carrier"_zc));
+}
+
 ZC_TEST("MIR to LIR decodes a raising process entry into an exit status") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn fetch() -> i32 raises str { return 42; }
