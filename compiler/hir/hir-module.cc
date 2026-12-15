@@ -371,15 +371,27 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                ZC_IF_SOME(erasure, node.returnErasure) {
                  if (!structure.nativeErasure(erasure, node.resultType)) return false;
                }
-               ZC_IF_SOME(tag, node.errorUnwrapTagType) {
-                 if (!isI32SemanticType(types, tag)) return false;
+               // A raising callable carries the canonical error union
+               // `success | raises`; both components must be present together
+               // and the result type must decompose into exactly that shape.
+               if ((node.successType != zc::none) != (node.raisesType != zc::none)) return false;
+               ZC_IF_SOME(success, node.successType) {
+                 const auto raises = ZC_ASSERT_NONNULL(node.raisesType);
+                 if (!structure.typeExists(success) || !structure.typeExists(raises) ||
+                     success == raises) {
+                   return false;
+                 }
+                 const auto shape =
+                     type::semantic::errorUnionShapeOfType(types, node.resultType, success);
+                 const auto declared =
+                     type::semantic::flattenErrorUnionShape(types, success, raises);
+                 if (shape == zc::none || declared == zc::none ||
+                     !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
+                                              ZC_ASSERT_NONNULL(declared))) {
+                   return false;
+                 }
                }
-               ZC_IF_SOME(boolean, node.errorUnwrapBoolType) {
-                 if (!isBoolSemanticType(types, boolean)) return false;
-               }
-               return node.returnsErrorUnwrapCall == (node.errorUnwrapTagType != zc::none) &&
-                      node.returnsErrorUnwrapCall == (node.errorUnwrapBoolType != zc::none) &&
-                      structure.declaration(node.definition, module, node.visibility);
+               return structure.declaration(node.definition, module, node.visibility);
              })) {
     return invalid;
   }
@@ -420,6 +432,75 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                return !node.value.isValid() ||
                       expressionEdge(node.node, node.value, node.resultType);
              })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid, registerPool(table.errorOperators(), ErrorOperator, [&](const auto& node) {
+               if (node.kind != checker::checked::ErrorOperatorKind::Propagate &&
+                   node.kind != checker::checked::ErrorOperatorKind::ForcedUnwrap) {
+                 return false;
+               }
+               if (!structure.typeExists(node.operandType) ||
+                   !structure.typeExists(node.residualType) ||
+                   !isI32SemanticType(types, node.tagType) ||
+                   !isBoolSemanticType(types, node.predicateType) ||
+                   node.operand.ordinal() <= node.node.ordinal()) {
+                 return false;
+               }
+               // The operand union must decompose into the produced success
+               // type plus the declared residual component.
+               const auto shape =
+                   type::semantic::errorUnionShapeOfType(types, node.operandType, node.type);
+               const auto declared =
+                   type::semantic::flattenErrorUnionShape(types, node.type, node.residualType);
+               if (shape == zc::none || declared == zc::none ||
+                   !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
+                                            ZC_ASSERT_NONNULL(declared))) {
+                 return false;
+               }
+               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.operandType);
+               return true;
+             })) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(
+                 table.errorUnionConstructions(), ErrorUnionConstruction, [&](const auto& node) {
+                   if (!structure.typeExists(node.type) || !structure.typeExists(node.valueType) ||
+                       !structure.typeExists(node.successType) ||
+                       !structure.typeExists(node.residualType) ||
+                       !isI32SemanticType(types, node.tagType) ||
+                       !isBoolSemanticType(types, node.predicateType) ||
+                       node.value.ordinal() <= node.node.ordinal()) {
+                     return false;
+                   }
+                   const auto shape =
+                       type::semantic::errorUnionShapeOfType(types, node.type, node.successType);
+                   const auto declared = type::semantic::flattenErrorUnionShape(
+                       types, node.successType, node.residualType);
+                   if (shape == zc::none || declared == zc::none ||
+                       !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
+                                                ZC_ASSERT_NONNULL(declared))) {
+                     return false;
+                   }
+                   bool acceptable =
+                       node.valueType == node.type || node.valueType == node.successType;
+                   if (!acceptable) {
+                     acceptable = ZC_ASSERT_NONNULL(shape).tagFor(node.valueType) != zc::none;
+                   }
+                   if (!acceptable) {
+                     const auto lookup = types.get(node.valueType);
+                     if (!lookup.template is<type::SemanticTypeLookup>()) return false;
+                     const auto& data = lookup.template get<type::SemanticTypeLookup>().data();
+                     acceptable = data.template is<type::semantic::UnionTypeData>() &&
+                                  type::semantic::errorUnionShapeOfType(
+                                      types, node.valueType, node.successType) != zc::none &&
+                                  type::semantic::errorUnionAlternativesContained(
+                                      types, node.valueType, node.type);
+                   }
+                   if (!acceptable) return false;
+                   structure.edge(node.value, kExpression, HirEdgeType::Any, node.valueType);
+                   return true;
+                 })) {
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.patterns(), Pattern, [&](const auto& node) {
@@ -1015,6 +1096,28 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
         return returned.node.ordinal();
       }
     }
+  }
+
+  // A `?!` operator is legal only inside a raising callable whose declared
+  // raises effect accepts the operand residual.
+  for (const auto& operation : table.errorOperators()) {
+    if (operation.kind != checker::checked::ErrorOperatorKind::Propagate) continue;
+    const auto owner = table.functions(structure.nodes[operation.node.ordinal()].owner);
+    if (owner == zc::none || ZC_ASSERT_NONNULL(owner).raisesType == zc::none) {
+      return operation.node.ordinal();
+    }
+    const auto raises = ZC_ASSERT_NONNULL(ZC_ASSERT_NONNULL(owner).raisesType);
+    bool accepted = operation.residualType == raises;
+    if (!accepted) {
+      const auto lookup = types.get(raises);
+      if (!lookup.is<type::SemanticTypeLookup>()) return operation.node.ordinal();
+      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+      if (!data.is<type::semantic::UnionTypeData>()) return operation.node.ordinal();
+      for (const auto alternative : data.get<type::semantic::UnionTypeData>().alternatives) {
+        if (alternative == operation.residualType) accepted = true;
+      }
+    }
+    if (!accepted) return operation.node.ordinal();
   }
 
   // A local ordinal and a parameter key identify storage within the enclosing

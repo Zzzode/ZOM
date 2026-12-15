@@ -784,6 +784,47 @@ struct HirReturnStatement final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A checked postfix error operator (`?!` or `!!`).
+///
+/// `operandType` is the operand's canonical error-union value type. `type` is
+/// the produced success component: `expr?!` and `expr!!` both yield the
+/// success type. `residualType` is the operand shape's declared raises
+/// component, which may itself be a union.
+struct HirErrorOperatorExpression final {
+  HirNodeId node;
+  HirNodeId operand;
+  checker::checked::ErrorOperatorKind kind;
+  identity::SemanticTypeId type;
+  identity::SemanticTypeId operandType;
+  identity::SemanticTypeId residualType;
+  /// The canonical i32 tag type and bool comparison-result type for the tag
+  /// test. The HIR builder interns them so MIR can construct the Discriminant
+  /// and Comparison rvalues without mutable store access.
+  identity::SemanticTypeId tagType;
+  identity::SemanticTypeId predicateType;
+  ir::CompactSpan sourceSpan;
+};
+
+/// \brief Construction of the enclosing canonical error-union value.
+///
+/// The value may be the success component, one residual alternative, a subset
+/// error union whose alternatives are contained in `type`, or `type` itself.
+/// `type` is the canonical destination union; `successType` and
+/// `residualType` are the enclosing callable's success and raises components.
+struct HirErrorUnionConstructionExpression final {
+  HirNodeId node;
+  HirNodeId value;
+  identity::SemanticTypeId type;
+  identity::SemanticTypeId valueType;
+  identity::SemanticTypeId successType;
+  identity::SemanticTypeId residualType;
+  /// The canonical i32 tag type and bool comparison-result type used when a
+  /// subset union value is re-tagged into the destination.
+  identity::SemanticTypeId tagType;
+  identity::SemanticTypeId predicateType;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief One closed lexical block in immutable semantic HIR.
 struct HirBlockStatement final {
   HirNodeId node;
@@ -806,20 +847,15 @@ struct HirFunctionDeclaration final {
   ir::CompactSpan sourceSpan;
   HirNodeId body;
   zc::Maybe<HirNodeId> unsafeBlock;
-  /// True when the return value is a forced-unwrap call (`return f()!!;`).
-  /// The call's result type is the error union; the MIR builder constructs a
-  /// multi-block CFG that tests the tag and traps on error.
-  bool returnsErrorUnwrapCall = false;
-  /// The i32 tag type and bool comparison-result type for the forced-unwrap
-  /// CFG.  Set only when `returnsErrorUnwrapCall` is true; the HIR builder
-  /// interns these primitive types so the MIR builder can construct the
-  /// ExtractField and Comparison rvalues without a mutable type store.
-  zc::Maybe<identity::SemanticTypeId> errorUnwrapTagType = zc::none;
-  zc::Maybe<identity::SemanticTypeId> errorUnwrapBoolType = zc::none;
   /// The checked erasure applied to a concrete value returned as an existential.
   zc::Maybe<HirErasureRecord> returnErasure = zc::none;
   /// Environment tuple transferred from the leading parameter upon a consuming call.
   zc::Maybe<identity::SemanticTypeId> ownedClosureEnvironment = zc::none;
+  /// Set exactly for a callable with a `raises` clause. `resultType` is then
+  /// the canonical error-union carrier `successType | raisesType`; `successType`
+  /// and `raisesType` retain the verified contract components.
+  zc::Maybe<identity::SemanticTypeId> successType = zc::none;
+  zc::Maybe<identity::SemanticTypeId> raisesType = zc::none;
 };
 
 /// \brief One module-scope let, mut, or const declaration in semantic HIR.

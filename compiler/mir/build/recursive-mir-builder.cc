@@ -379,7 +379,6 @@ bool FunctionBuilder::ret(const hir::HirReturnStatement& value) {
     fallsThrough = false;
     return true;
   }
-  if (declaration.returnsErrorUnwrapCall) return unwrap(value);
   zc::Maybe<MirOperand> result;
   ZC_IF_SOME(erasure, declaration.returnErasure) {
     auto dest = storage(MirLocalKind::FunctionResult, value.resultType, value.sourceSpan);
@@ -653,6 +652,12 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
              initialization, span);
       return true;
     }
+    case HirNodeKind::ErrorOperator:
+      return errorOperator(ZC_ASSERT_NONNULL(module.errorOperators(node)), zc::mv(destination),
+                           initialization, span);
+    case HirNodeKind::ErrorUnionConstruction:
+      return errorUnionConstruction(ZC_ASSERT_NONNULL(module.errorUnionConstructions(node)),
+                                    zc::mv(destination), initialization, span);
     case HirNodeKind::Borrow: {
       const auto& value = ZC_ASSERT_NONNULL(module.borrows(node));
       auto source = place(value.place);

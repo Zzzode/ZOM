@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "compiler/hir/hir-module.h"
+#include "compiler/type/error-union-type.h"
 #include "compiler/type/semantic-type-data.h"
 #include "zc/core/map.h"
 
@@ -28,6 +29,10 @@ zc::Maybe<const Data&> hirType(const type::SemanticTypeStore& types,
 
 bool functionValueMatches(const type::semantic::FunctionTypeData& type,
                           const checker::signature::CallableSignature& signature);
+
+/// \brief True when two canonical shapes assign identical residual tags.
+bool sameErrorUnionResiduals(const type::semantic::ErrorUnionShape& left,
+                             const type::semantic::ErrorUnionShape& right);
 
 bool supportsFunctionValueResult(const type::SemanticTypeStore& types,
                                  identity::SemanticTypeId type);
@@ -95,6 +100,8 @@ enum HirPool : uint64_t {
   ClosureCall = poolBit(HirNodeKind::ClosureCall),
   PlaceWrite = poolBit(HirNodeKind::PlaceWrite),
   Discard = poolBit(HirNodeKind::DiscardStatement),
+  ErrorOperator = poolBit(HirNodeKind::ErrorOperator),
+  ErrorUnionConstruction = poolBit(HirNodeKind::ErrorUnionConstruction),
 };
 
 constexpr uint64_t kExpression =
@@ -102,7 +109,8 @@ constexpr uint64_t kExpression =
     ReceiverCall | TaskSpawn | TaskJoin | UnsafeBlock | Binary | Conditional | ScopeExpression |
     LocalIndex | DynUpcast | Borrow | PointerCast | Dereference | FieldProjection |
     IndexProjection | TupleAggregate | TupleProjection | EnumConstruction | FunctionAddress |
-    FunctionValueCall | ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall;
+    FunctionValueCall | ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall |
+    ErrorOperator | ErrorUnionConstruction;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection |
                             TupleProjection;

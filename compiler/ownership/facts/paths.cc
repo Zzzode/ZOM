@@ -159,9 +159,12 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
     return validOperand(function, rvalue.eraseValue().source);
   }
   if (rvalue.kind() == mir::MirRvalueKind::ErrorUnion) {
+    // The canonical tag and payload alternative were verified against the
+    // union's residual set by the Built MIR verifier before this overlay; the
+    // ownership layer only needs the structural identity endpoints.
     const auto& errorUnion = rvalue.errorUnionValue();
     if (!errorUnion.unionType.isValid() || !errorUnion.successType.isValid() ||
-        !errorUnion.residualType.isValid() || errorUnion.tag > 1) {
+        !errorUnion.residualType.isValid()) {
       return false;
     }
     return validOperand(function, errorUnion.payload);

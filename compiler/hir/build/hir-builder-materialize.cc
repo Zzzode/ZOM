@@ -34,19 +34,6 @@ void sortPending(zc::Vector<Declaration>& values) {
   });
 }
 
-// Interns a primitive type and returns its semantic id, or none when
-// canonicalization or interning fails.  Used to resolve the i32 tag and bool
-// comparison-result types for the forced-unwrap (`!!`) CFG.
-zc::Maybe<identity::SemanticTypeId> internPrimitiveType(type::SemanticTypeStore& store,
-                                                        type::semantic::PrimitiveKind kind) {
-  auto canonical =
-      store.canonicalizeClosed(type::semantic::TypeData(type::semantic::PrimitiveTypeData{kind}));
-  if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
-  auto interned = store.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
-  if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-  return interned.get<type::SemanticTypeInterned>().id;
-}
-
 }  // namespace
 
 HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
@@ -83,33 +70,6 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
       } else {
         lowerTaskSpawnInitializerFunction(zc::mv(value), fnCtx);
       }
-    } else {
-      auto& error = value.shape.get<PendingErrorReturn>();
-      zc::Maybe<identity::SemanticTypeId> tagType;
-      zc::Maybe<identity::SemanticTypeId> boolType;
-      if (error.unwrap) {
-        tagType = internPrimitiveType(semanticTypes, type::semantic::PrimitiveKind::I32);
-        boolType = internPrimitiveType(semanticTypes, type::semantic::PrimitiveKind::Bool);
-        if (tagType == zc::none || boolType == zc::none) {
-          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                               ir::IrFailureKind::MissingRequiredFact, module,
-                                               registries, value.sourceNode.value);
-        }
-      }
-      const auto function = fnCtx.allocNode(value.sourceNode);
-      const auto body = fnCtx.allocNode(value.bodyNode);
-      const auto ret = fnCtx.allocNode(value.returnNode);
-      const auto call = fnCtx.allocNode(value.returnValueNode);
-      fnCtx.add(HirFunctionDeclaration{
-          function, value.definition, value.resultType, zc::mv(value.parameters),
-          zc::mv(value.receiver), zc::mv(value.visibility), value.linkage, value.declarationSpan,
-          body, zc::none, error.unwrap, zc::mv(tagType), zc::mv(boolType)});
-      zc::Vector<HirNodeId> statements;
-      statements.add(ret);
-      fnCtx.add(HirBlockStatement{body, zc::mv(statements), value.bodySpan});
-      error.call.node = call;
-      fnCtx.add(zc::mv(error.call));
-      fnCtx.add(HirReturnStatement{ret, value.resultType, call, value.returnSpan});
     }
   }
   // RFC 0066 R7 residual guard: every checker task fact must have been lowered

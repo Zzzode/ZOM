@@ -90,6 +90,8 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(PrimitiveBinary, primitiveBinaryOperations, type)
     TYPE_CASE(Conditional, conditionals, type)
     TYPE_CASE(ScopeExpression, scopeExpressions, type)
+    TYPE_CASE(ErrorOperator, errorOperators, type)
+    TYPE_CASE(ErrorUnionConstruction, errorUnionConstructions, type)
 #undef TYPE_CASE
     default:
       return {};
@@ -424,6 +426,14 @@ bool FunctionBuilder::hasEvaluationEffects(HirNodeId node) {
     case HirNodeKind::Borrow:
       // Issuing a loan must precede uses embedded in subsequent operands.
       effectful = true;
+      break;
+    case HirNodeKind::ErrorOperator:
+      // The operator branches on the tag and may return or trap.
+      effectful = true;
+      break;
+    case HirNodeKind::ErrorUnionConstruction:
+      effectful =
+          hasEvaluationEffects(ZC_ASSERT_NONNULL(module.errorUnionConstructions(node)).value);
       break;
     case HirNodeKind::PointerCast:
       // A cast materializes its operand, including all raw reads, before the next operand.

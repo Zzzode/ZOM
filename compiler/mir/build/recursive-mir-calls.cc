@@ -9,8 +9,6 @@
 
 namespace zomlang::compiler::mir::detail {
 
-using checker::checked::CanonicalConstValue;
-
 bool FunctionBuilder::appendArguments(zc::Vector<MirOperand>& operands,
                                       zc::ArrayPtr<const hir::HirDirectCallArgument> arguments) {
   size_t lastEffectful = arguments.size();
@@ -223,50 +221,6 @@ bool FunctionBuilder::codePointerCall(
                                                     MirCallEffect::noActivation(),
                                                     zc::mv(destination), next, zc::none, source));
   ctx.selectBlock(next);
-  return true;
-}
-
-bool FunctionBuilder::unwrap(const hir::HirReturnStatement& value) {
-  const auto tagType = declaration.errorUnwrapTagType;
-  const auto predicateType = declaration.errorUnwrapBoolType;
-  if (tagType == zc::none || predicateType == zc::none) return false;
-  auto result = operand(value.value);
-  if (result == zc::none) return !fallsThrough;
-  auto& carrier = ZC_ASSERT_NONNULL(result);
-  if (carrier.kind() == MirOperandKind::Constant) return false;
-  auto tag = storage(MirLocalKind::Temporary, ZC_ASSERT_NONNULL(tagType), value.sourceSpan);
-  assign(tag.clone(), MirRvalue::discriminant(carrier.place().clone(), ZC_ASSERT_NONNULL(tagType)),
-         MirInitializationKind::Initialize, value.sourceSpan);
-  auto predicate =
-      storage(MirLocalKind::Temporary, ZC_ASSERT_NONNULL(predicateType), value.sourceSpan);
-  auto tagValue = read(zc::mv(tag));
-  if (tagValue == zc::none) return false;
-  auto zero = CanonicalConstValue::integer(checker::signature::CanonicalInteger{
-      checker::signature::IntegerSign::NonNegative, zc::Array<uint8_t>{}});
-  assign(predicate.clone(),
-         MirRvalue::comparison(MirComparisonOperator::Eq, zc::mv(ZC_ASSERT_NONNULL(tagValue)),
-                               MirOperand::constant(ZC_ASSERT_NONNULL(tagType), zc::mv(zero)),
-                               ZC_ASSERT_NONNULL(predicateType)),
-         MirInitializationKind::Initialize, value.sourceSpan);
-  auto discriminant = read(zc::mv(predicate));
-  if (discriminant == zc::none) return false;
-  const auto trap = ctx.reserveBlock(scope);
-  const auto success = ctx.reserveBlock(scope);
-  switchBool(zc::mv(ZC_ASSERT_NONNULL(discriminant)), success, trap, value.sourceSpan);
-  ctx.selectBlock(trap);
-  appendUnsafeExits(0);
-  ctx.terminateBlock(MirTerminator::unreachable(value.sourceSpan));
-  ctx.selectBlock(success);
-  auto payload = storage(MirLocalKind::FunctionResult, value.resultType, value.sourceSpan);
-  assign(payload.clone(), MirRvalue::extractField(zc::mv(carrier), 1, value.resultType),
-         MirInitializationKind::Initialize, value.sourceSpan);
-  auto extracted = read(zc::mv(payload));
-  if (extracted == zc::none) return false;
-  cleanupLocals(0, value.sourceSpan);
-  appendUnsafeExits(0);
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(extracted)), value.sourceSpan));
-  fallsThrough = false;
   return true;
 }
 

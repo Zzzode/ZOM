@@ -162,6 +162,10 @@ private:
   zc::Maybe<ValueType> pointerSizedInteger() const;
   bool generic(const mir::MirFunction& body) const;
   bool discoverTypes(const mir::MirFunction& body);
+  /// Set when a verified error union carries more than one residual
+  /// alternative. The native ABI has one payload slot for the single-residual
+  /// shape, so lowering fails closed instead of aliasing alternatives.
+  bool multiResidualErrorUnion = false;
   bool discoverCallResults();
   bool recordAggregate(const mir::MirNominalAggregateRvalue& aggregate);
   bool resolveDrops();
@@ -169,6 +173,10 @@ private:
   void markReferenced(DefId id);
   void markReferences();
   zc::Maybe<uint32_t> selectEntry();
+  /// True when the callable is a raising function whose success component is
+  /// `i32`. Its canonical union carrier is decoded by the process-entry
+  /// wrapper: tag zero returns the success payload, any residual returns 1.
+  bool isRaisingIntEntry(const Callable& callable) const;
   zc::Maybe<zc::ArrayPtr<const VtableInterface>> vtableLayout(PrincipalKey principal);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, PrincipalKey principal);
   zc::Maybe<identity::ImplId> vtableImplementation(
