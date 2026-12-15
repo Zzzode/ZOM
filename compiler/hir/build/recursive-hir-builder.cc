@@ -219,6 +219,24 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
   if (data.is<type::semantic::FunctionTypeData>()) {
     const auto& function = data.get<type::semantic::FunctionTypeData>();
     if (!supportsValueType(function.success)) return false;
+    // A function type's raises effect is a residual component carrier. Every
+    // alternative must itself be a supported value type; the union wrapper is
+    // the only positionally allowed union and is checked component-wise.
+    if (function.raises != zc::none) {
+      const auto raises = ZC_ASSERT_NONNULL(function.raises);
+      const auto raisesLookup = context.checkedTypes.get(raises);
+      if (!raisesLookup.is<type::SemanticTypeLookup>()) return false;
+      const auto& raisesData = raisesLookup.get<type::SemanticTypeLookup>().data();
+      if (raisesData.is<type::semantic::UnionTypeData>()) {
+        const auto& alternatives = raisesData.get<type::semantic::UnionTypeData>().alternatives;
+        if (alternatives.empty()) return false;
+        for (const auto alternative : alternatives) {
+          if (!supportsValueType(alternative)) return false;
+        }
+      } else if (!supportsValueType(raises)) {
+        return false;
+      }
+    }
     for (const auto parameter : function.parameters) {
       if (!supportsValueType(parameter)) return false;
     }

@@ -101,13 +101,13 @@ public:
     ZC_FAIL_REQUIRE("missing borrow-interface callable parameter fixture");
   }
 
-  signature::SemanticSignature callable(size_t definitionIndex, signature::SignatureScope&& scope,
-                                        zc::Maybe<signature::ReceiverMode>&& receiver,
-                                        zc::Vector<signature::ParameterSignature>&& parameters,
-                                        identity::SemanticTypeId result,
-                                        zc::Maybe<signature::ExternAbi>&& abi) const {
+  signature::SemanticSignature callable(
+      size_t definitionIndex, signature::SignatureScope&& scope,
+      zc::Maybe<signature::ReceiverMode>&& receiver,
+      zc::Vector<signature::ParameterSignature>&& parameters, identity::SemanticTypeId result,
+      zc::Maybe<signature::ExternAbi>&& abi,
+      zc::Maybe<identity::SemanticTypeId> raises = zc::none) const {
     zc::Vector<signature::GenericParameterSignature> noGenerics;
-    zc::Maybe<identity::SemanticTypeId> noRaises;
     zc::Maybe<signature::IntrinsicDeclaration> noIntrinsic;
     zc::Maybe<signature::ReceiverSignature> receiverSignature;
     ZC_IF_SOME(mode, receiver) {
@@ -135,7 +135,7 @@ public:
         zc::Vector<signature::NormalizedAttributeFact>(),
         signature::SemanticSignaturePayload(signature::CallableSignature{
             zc::mv(noGenerics), zc::mv(receiverSignature), zc::mv(parameters), result,
-            zc::mv(noRaises), zc::mv(abi), zc::mv(noIntrinsic)}),
+            zc::mv(raises), zc::mv(abi), zc::mv(noIntrinsic)}),
         sourceSpan()};
   }
 
@@ -346,6 +346,79 @@ fn concreteSlice(items: [i32]) {}
     ZC_EXPECT(summary.directInputs.size() == 0);
     ZC_EXPECT(summary.returnRelation.tag() == BorrowReturnRelationTag::None);
   }
+}
+
+ZC_TEST("BorrowInterfaceBuilder classifies raises reference regions") {
+  BorrowInterfaceFixture fixture;
+  // A `raises &i32` residual is a direct-root reference: the summary forwards
+  // the single reference input exactly as it would for a success reference.
+  zc::Vector<signature::ParameterSignature> directParameters;
+  directParameters.add(
+      fixture.parameter(0, 0, fixture.sharedI32, signature::ParameterMode::SharedReference));
+  zc::Maybe<signature::ReceiverMode> noReceiver;
+  zc::Maybe<signature::ExternAbi> noAbi;
+  zc::Vector<signature::SemanticSignature> direct;
+  direct.add(fixture.callable(
+      0, signature::SignatureScope(signature::ModuleDefinitionSignatureScope{}), zc::mv(noReceiver),
+      zc::mv(directParameters), fixture.i32, zc::mv(noAbi), fixture.sharedI32));
+  auto directResult = fixture.build(direct.asPtr());
+  ZC_REQUIRE(directResult.is<VerifiedBorrowInterfaceSurface>());
+  const auto& directSummary = directResult.get<VerifiedBorrowInterfaceSurface>().summaries()[0];
+  ZC_REQUIRE(directSummary.directInputs.size() == 1);
+  ZC_EXPECT(directSummary.directInputs[0] == BorrowInputRegion::parameter(0));
+  ZC_EXPECT(directSummary.returnRelation.tag() == BorrowReturnRelationTag::DirectRoot);
+  ZC_EXPECT(directSummary.returnRelation.source() == BorrowInputRegion::parameter(0));
+
+  // A hidden input region makes the raises-derived direct root unexpressible.
+  zc::Vector<signature::ParameterSignature> hiddenParameters;
+  hiddenParameters.add(
+      fixture.parameter(2, 0, fixture.nestedSharedI32, signature::ParameterMode::Value));
+  zc::Maybe<signature::ReceiverMode> noReceiver2;
+  zc::Maybe<signature::ExternAbi> noAbi2;
+  zc::Vector<signature::SemanticSignature> hidden;
+  hidden.add(
+      fixture.callable(2, signature::SignatureScope(signature::ModuleDefinitionSignatureScope{}),
+                       zc::mv(noReceiver2), zc::mv(hiddenParameters), fixture.i32, zc::mv(noAbi2),
+                       fixture.sharedI32));
+  auto hiddenResult = fixture.build(hidden.asPtr());
+  ZC_REQUIRE(hiddenResult.is<BorrowInterfaceSourceRejected>());
+  ZC_REQUIRE(hiddenResult.get<BorrowInterfaceSourceRejected>().failures.size() == 1);
+  ZC_EXPECT(hiddenResult.get<BorrowInterfaceSourceRejected>().failures[0].kind ==
+            BorrowSignatureFailureKind::UnexpressibleResult);
+
+  // Two reference inputs with no receiver make the raises source ambiguous.
+  zc::Vector<signature::ParameterSignature> ambiguousParameters;
+  ambiguousParameters.add(
+      fixture.parameter(0, 0, fixture.sharedI32, signature::ParameterMode::SharedReference));
+  ambiguousParameters.add(
+      fixture.parameter(0, 1, fixture.mutableI32, signature::ParameterMode::MutableReference));
+  zc::Maybe<signature::ReceiverMode> noReceiverAmbiguous;
+  zc::Maybe<signature::ExternAbi> noAbiAmbiguous;
+  zc::Vector<signature::SemanticSignature> ambiguous;
+  ambiguous.add(
+      fixture.callable(0, signature::SignatureScope(signature::ModuleDefinitionSignatureScope{}),
+                       zc::mv(noReceiverAmbiguous), zc::mv(ambiguousParameters), fixture.i32,
+                       zc::mv(noAbiAmbiguous), fixture.sharedI32));
+  auto ambiguousResult = fixture.build(ambiguous.asPtr());
+  ZC_REQUIRE(ambiguousResult.is<BorrowInterfaceSourceRejected>());
+  ZC_REQUIRE(ambiguousResult.get<BorrowInterfaceSourceRejected>().failures.size() == 1);
+  ZC_EXPECT(ambiguousResult.get<BorrowInterfaceSourceRejected>().failures[0].kind ==
+            BorrowSignatureFailureKind::AmbiguousDirectResult);
+
+  // An extern callable never carries a reference region in its raises effect.
+  zc::Maybe<signature::ReceiverMode> noReceiverExtern;
+  zc::Maybe<signature::ExternAbi> externAbi = signature::ExternAbi::Cdecl;
+  zc::Vector<signature::ParameterSignature> noParameters;
+  zc::Vector<signature::SemanticSignature> externCallable;
+  externCallable.add(
+      fixture.callable(1, signature::SignatureScope(signature::ModuleDefinitionSignatureScope{}),
+                       zc::mv(noReceiverExtern), zc::mv(noParameters), fixture.unit,
+                       zc::mv(externAbi), fixture.sharedI32));
+  auto externResult = fixture.build(externCallable.asPtr());
+  ZC_REQUIRE(externResult.is<BorrowInterfaceSourceRejected>());
+  ZC_REQUIRE(externResult.get<BorrowInterfaceSourceRejected>().failures.size() == 1);
+  ZC_EXPECT(externResult.get<BorrowInterfaceSourceRejected>().failures[0].kind ==
+            BorrowSignatureFailureKind::UnverifiedExternContract);
 }
 
 ZC_TEST("BorrowInterfaceBuilder projects the selected source failures in order") {

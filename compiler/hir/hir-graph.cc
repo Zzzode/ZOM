@@ -27,6 +27,14 @@ bool supportsFunctionValueResult(const type::SemanticTypeStore& types,
                                  identity::SemanticTypeId type) {
   // Code-pointer calls have no definition-specific return-borrow relation.
   if (hirType<type::semantic::ReferenceTypeData>(types, type) != zc::none) return false;
+  // A raising function value returns the canonical `success | raises` union.
+  // A reference hidden in either component is equally untrackable through a
+  // code-pointer call, so every alternative must be inspected recursively.
+  ZC_IF_SOME(unionType, hirType<type::semantic::UnionTypeData>(types, type)) {
+    for (const auto alternative : unionType.alternatives) {
+      if (!supportsFunctionValueResult(types, alternative)) return false;
+    }
+  }
   ZC_IF_SOME(tuple, hirType<type::semantic::TupleTypeData>(types, type)) {
     for (const auto element : tuple.elements) {
       if (!supportsFunctionValueResult(types, element)) return false;

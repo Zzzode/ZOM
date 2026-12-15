@@ -801,6 +801,9 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
                if (callable.raises == zc::none) {
                  if (callable.success != node.resultType) return false;
                } else {
+                 // The success component itself is never a structural union;
+                 // only the synthesized carrier may be one.
+                 if (isUnionSemanticType(types, callable.success)) return false;
                  const auto shape = type::semantic::errorUnionShapeOfType(types, node.resultType,
                                                                           callable.success);
                  const auto declared = type::semantic::flattenErrorUnionShape(

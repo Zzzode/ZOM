@@ -674,7 +674,45 @@ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBu
     }
 
     const auto result = resultShape.get<BorrowShape>();
-    if (callable.abi != zc::none && (hasNonNoRegionInput || result != BorrowShape::NoRegion)) {
+    // A `raises` effect participates in the callable's observable reference
+    // result: `?!` and `!!` observe the residual component, so an error-union
+    // value carrying a reference must keep the same region discipline as a
+    // success reference. Classify it with the same rules as the success type.
+    auto raisesShape = BorrowShape::NoRegion;
+    if (callable.raises != zc::none) {
+      auto classified = classifyType(ZC_ASSERT_NONNULL(callable.raises), input, noSubstitutions,
+                                     activeNominals, semanticSignature.definition, ordinal);
+      if (classified.is<identity::IdentityInvariant>()) {
+        return signature::CheckerVerificationFailure(
+            zc::mv(classified.get<identity::IdentityInvariant>()));
+      }
+      if (classified.is<signature::CheckerInvariantFact>()) {
+        return signature::CheckerVerificationFailure(
+            zc::mv(classified.get<signature::CheckerInvariantFact>()));
+      }
+      raisesShape = classified.get<BorrowShape>();
+    }
+    // A plain or generic raises effect (`str`, `E`, `E1 | E2`, `raises T`)
+    // contributes no fixed reference region and keeps the previous result
+    // logic. A reference residual must be expressible by the two-variant
+    // relation: a direct-root residual joins a region-free or direct-root
+    // success, while any hidden or opaque residual region is unexpressible.
+    auto outputShape = result;
+    if (raisesShape == BorrowShape::DirectRootRegion) {
+      if (result != BorrowShape::NoRegion && result != BorrowShape::DirectRootRegion) {
+        sourceFailures.add(BorrowSignatureFailure{
+            BorrowSignatureFailureKind::UnexpressibleResult, semanticSignature.definition,
+            semanticSignature.declarationSpan.clone(), semanticSignature.declarationSpan.clone(),
+            ordinal++});
+        return zc::none;
+      }
+      outputShape = BorrowShape::DirectRootRegion;
+    } else if (raisesShape == BorrowShape::NestedRegion ||
+               raisesShape == BorrowShape::OpaqueRegion) {
+      outputShape = raisesShape;
+    }
+    if (callable.abi != zc::none && (hasNonNoRegionInput || outputShape != BorrowShape::NoRegion ||
+                                     raisesShape != BorrowShape::NoRegion)) {
       sourceFailures.add(BorrowSignatureFailure{
           BorrowSignatureFailureKind::UnverifiedExternContract, semanticSignature.definition,
           semanticSignature.declarationSpan.clone(), semanticSignature.declarationSpan.clone(),
@@ -683,7 +721,7 @@ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBu
     }
 
     auto returnRelation = BorrowReturnRelation::none();
-    if (result == BorrowShape::DirectRootRegion) {
+    if (outputShape == BorrowShape::DirectRootRegion) {
       if (hiddenInputRegion) {
         sourceFailures.add(BorrowSignatureFailure{
             BorrowSignatureFailureKind::UnexpressibleResult, semanticSignature.definition,
@@ -702,7 +740,7 @@ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBu
             ordinal++});
         return zc::none;
       }
-    } else if (result == BorrowShape::ParametricRegion) {
+    } else if (outputShape == BorrowShape::ParametricRegion) {
       // A generic result whose region is supplied by the caller through a type
       // argument: `fn id<T>(x: T) -> T`. The callee neither establishes nor
       // forwards a region of its own — whatever `T` carries at the call site
@@ -710,7 +748,7 @@ BorrowInterfaceBuildResult BorrowInterfaceBuilder::build(const BorrowInterfaceBu
       // This keeps the summary expressible in the two-variant relation codec
       // instead of rejecting a well-formed generic declaration.
       returnRelation = BorrowReturnRelation::none();
-    } else if (result != BorrowShape::NoRegion) {
+    } else if (outputShape != BorrowShape::NoRegion) {
       sourceFailures.add(BorrowSignatureFailure{
           BorrowSignatureFailureKind::UnexpressibleResult, semanticSignature.definition,
           semanticSignature.declarationSpan.clone(), semanticSignature.declarationSpan.clone(),
