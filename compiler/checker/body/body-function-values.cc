@@ -121,8 +121,10 @@ TypeHint BodyCheckingContext::indirectCalleeType(ast::NodeId callNode) const {
   const auto type = typeOf(callee);
   ZC_IF_SOME(value, type) {
     ZC_IF_SOME(data, lookupTypeData(input, value)) {
+      // Raising function values are admitted by the checker so the call
+      // publishes a RaisingCall role; general indirect lowering stays a
+      // downstream D2 capability gate.
       if (data.is<type::semantic::FunctionTypeData>() &&
-          data.get<type::semantic::FunctionTypeData>().raises == zc::none &&
           directCallableShape(input, callee) == zc::none) {
         return value;
       }
@@ -187,17 +189,36 @@ zc::Maybe<CheckOutcome> BodyCheckingContext::checkIndirectCall(const BodyProduct
     const auto type = function.parameters[index];
     facts.add(checked::CheckedArgumentFact{arguments[index], type, type, zc::none});
   }
+  // A raising function value produces the canonical `success | raises`
+  // union and a RaisingCall role, matching a direct raising call.
+  zc::Maybe<identity::SemanticTypeId> raisingResultType;
+  if (function.raises != zc::none) {
+    raisingResultType =
+        canonicalErrorUnionType(input, function.success, ZC_ASSERT_NONNULL(function.raises));
+    if (raisingResultType == zc::none) return rejectUnsupported(site);
+  }
+  const identity::SemanticTypeId resultType =
+      raisingResultType != zc::none ? ZC_ASSERT_NONNULL(raisingResultType) : function.success;
   calls.add(checked::CallFactMap::Entry{
       site.node,
       checked::TypedCallFact{
           site.node,
           checked::CheckedCallEnvelope{checked::SelectedCallable(checked::IndirectCallable{}),
                                        ZC_ASSERT_NONNULL(calleeType), zc::none, zc::none, zc::none,
-                                       zc::mv(facts), function.success, function.success, zc::none,
-                                       zc::none, zc::none},
+                                       zc::mv(facts), function.success, resultType, zc::none,
+                                       zc::none, function.raises},
           site.key.sourceSpan.clone()},
       zc::Array<uint8_t>()});
-  producedType = function.success;
+  if (function.raises != zc::none && raisingResultType != zc::none) {
+    errorUnionShapes.add(checked::ErrorUnionShapeFactMap::Entry{
+        site.node,
+        checked::ErrorUnionShapeFact{site.node, ZC_ASSERT_NONNULL(raisingResultType),
+                                     function.success, ZC_ASSERT_NONNULL(function.raises),
+                                     checked::ErrorUnionShapeOrigin::RaisingCall,
+                                     site.key.sourceSpan.clone()},
+        zc::Array<uint8_t>()});
+  }
+  producedType = resultType;
   return CheckOutcome();
 }
 

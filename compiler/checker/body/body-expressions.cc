@@ -188,6 +188,9 @@ CheckOutcome BodyCheckingContext::checkExpr(ast::NodeId node, TypeHint expectedT
   if (syntax.kind == ast::SyntaxKind::AssignmentExpr) {
     if (auto outcome = checkWrite(current, producedType); !outcome.matched()) { return outcome; }
   }
+  // Publish Chapter 11.2 role flow before return/tail contract checks so a
+  // return of a binding/join/coercion value can see its role fact.
+  noteErrorUnionFlow(current, node, producedType);
   ZC_IF_SOME(target, dynLiteralOrCallInitializerTarget(input.boundModule, input.identities,
                                                        input.semanticTypes, node,
                                                        &input.importedSignatures)) {
@@ -197,6 +200,7 @@ CheckOutcome BodyCheckingContext::checkExpr(ast::NodeId node, TypeHint expectedT
     }
   }
   if (auto outcome = checkReturn(current, producedType); !outcome.matched()) { return outcome; }
+  if (auto outcome = checkTailReturn(current, producedType); !outcome.matched()) { return outcome; }
   recordNodeType(node, ZC_ASSERT_NONNULL(producedType));
   return {};
 }

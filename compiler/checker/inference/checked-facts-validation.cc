@@ -691,13 +691,16 @@ bool validCallEnvelope(const CheckedCallEnvelope& invocation,
     using type::semantic::FunctionTypeData;
     const auto lookup = input.semanticTypes.get(invocation.calleeType);
     if (hasReceiver || invocation.substitutions != zc::none || invocation.witnesses != zc::none ||
-        invocation.raises != zc::none || !lookup.is<type::SemanticTypeLookup>()) {
+        !lookup.is<type::SemanticTypeLookup>()) {
       return false;
     }
     const auto& data = lookup.get<type::SemanticTypeLookup>().data();
     if (!data.is<FunctionTypeData>()) return false;
     const auto& function = data.get<FunctionTypeData>();
-    if (function.raises != zc::none || function.success != invocation.successType ||
+    // A raising function value carries its raises effect on both the function
+    // type and the envelope; the cross-fact rules additionally bind the
+    // RaisingCall role. General indirect lowering stays a downstream gate.
+    if (function.raises != invocation.raises || function.success != invocation.successType ||
         function.parameters.size() != invocation.arguments.size()) {
       return false;
     }

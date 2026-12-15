@@ -13,6 +13,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-closures.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-composites.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-diagnostics.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/body/body-error-flow.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential-erasure.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-existential.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/body/body-expressions.cc

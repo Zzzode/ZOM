@@ -1768,6 +1768,10 @@ ZC_TEST("CheckedFactsAlgebra.UsesNormativeClosedTags") {
   ZC_EXPECT(static_cast<uint8_t>(CastKind::RawPointerReinterpret) == 0x0d);
   ZC_EXPECT(static_cast<uint8_t>(UnsafeOperation::PackedFieldAccess) == 0x05);
   ZC_EXPECT(static_cast<uint8_t>(ErrorOperatorKind::ForcedUnwrap) == 0x02);
+  ZC_EXPECT(static_cast<uint8_t>(ErrorUnionShapeOrigin::RaisingCall) == 0x01);
+  ZC_EXPECT(static_cast<uint8_t>(ErrorUnionShapeOrigin::BindingFlow) == 0x02);
+  ZC_EXPECT(static_cast<uint8_t>(ErrorUnionShapeOrigin::ControlFlowJoin) == 0x03);
+  ZC_EXPECT(static_cast<uint8_t>(ErrorUnionShapeOrigin::Coercion) == 0x04);
 }
 
 ZC_TEST("CheckerAuthoritySession.RepeatedSkeletonMaterializationIsDeterministic") {

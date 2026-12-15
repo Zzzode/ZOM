@@ -189,6 +189,12 @@ CheckOutcome BodyCheckingContext::checkReturn(const BodyProductionSite& site,
       ZC_IF_SOME(ownerOrdinal, ownerPreorder) {
         if (ZC_ASSERT_NONNULL(producedType) != expectedType) {
           const auto actual = ZC_ASSERT_NONNULL(producedType);
+          const auto contractCallable = closure != zc::none ? ZC_ASSERT_NONNULL(closure) : owner;
+          // Chapter 11.1-11.2: a raising callable also accepts a residual
+          // error value, one residual-union branch, or a matching role-bearing
+          // error union. The success-only equality and dyn-erasure path below
+          // remain the contract for every other value.
+          if (returnContractAccepts(contractCallable, actual, site.node)) return {};
           if (site.production != BodyProductionKind::DynUpcast) {
             ZC_IF_SOME(erasure, checkDynErase(site, site.node, actual, expectedType,
                                               checked::CoercionSite::Return)) {

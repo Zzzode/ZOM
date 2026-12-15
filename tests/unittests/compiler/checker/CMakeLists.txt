@@ -31,6 +31,7 @@ target_sources(
 add_ztest_unit_test(
   body-primitive-binary-diagnostics-test body/primitive-binary-body-diagnostics-test.cc
   LIBRARIES driver)
+add_ztest_unit_test(body-error-flow-test body/error-flow-test.cc LIBRARIES driver)
 add_ztest_unit_test(borrow-borrow-interface-test borrow/borrow-interface-test.cc LIBRARIES driver)
 add_ztest_unit_test(
   diagnostics-checker-diagnostic-id-test diagnostics/checker-diagnostic-id-test.cc
