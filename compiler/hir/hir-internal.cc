@@ -692,5 +692,11 @@ bool isI64SemanticType(const type::SemanticTypeStore& store, identity::SemanticT
                  .kind == type::semantic::PrimitiveKind::I64;
 }
 
+bool isUnionSemanticType(const type::SemanticTypeStore& store, identity::SemanticTypeId id) {
+  auto lookup = store.get(id);
+  return lookup.is<type::SemanticTypeLookup>() &&
+         lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::UnionTypeData>();
+}
+
 }  // namespace detail
 }  // namespace zomlang::compiler::hir

@@ -12,9 +12,9 @@ namespace zomlang::compiler::hir::detail {
 bool functionValueMatches(const type::semantic::FunctionTypeData& type,
                           const checker::signature::CallableSignature& signature) {
   if (signature.receiver != zc::none || !signature.genericParameters.empty() ||
-      signature.raises != zc::none || signature.abi != zc::none ||
-      signature.intrinsic != zc::none || type.raises != zc::none ||
-      signature.success != type.success || signature.parameters.size() != type.parameters.size()) {
+      signature.abi != zc::none || signature.intrinsic != zc::none ||
+      signature.raises != type.raises || signature.success != type.success ||
+      signature.parameters.size() != type.parameters.size()) {
     return false;
   }
   for (size_t index = 0; index < type.parameters.size(); ++index) {

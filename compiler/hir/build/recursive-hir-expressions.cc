@@ -87,7 +87,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
       kind == SyntaxKind::MemberExpression) {
     return placeExpression(source);
   }
-  if (!supportsValueType(type)) return {};
+  if (!supportsValueType(type, source)) return {};
   if (isScalarLiteral(kind) || checker::scalar_literal::isUnitValueLiteral(tree.node(source))) {
     return literal(source, type);
   }
@@ -372,10 +372,14 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   if (checked.aggregates().entryFor(source) != zc::none) return enumConstruction(source, type);
   const auto typed = checked.calls().entryFor(source);
   const auto dispatched = dispatch(source);
-  if (typed == zc::none || dispatched == zc::none || !supportsValueType(type)) return {};
+  if (typed == zc::none || dispatched == zc::none || !supportsValueType(type, source)) return {};
   const auto& invocation = ZC_ASSERT_NONNULL(typed).value.invocation;
   const auto& plan = ZC_ASSERT_NONNULL(dispatched);
   const bool raisingCall = invocation.raises != zc::none;
+  // Only a raising call produces a union result. A non-raising call whose
+  // result happens to equal the enclosing canonical carrier is still an
+  // ordinary union value and must not enter HIR.
+  if (!raisingCall && isUnionSemanticType(context.checkedTypes, type)) return {};
   if (raisingCall) {
     // A raising call produces its canonical error-union carrier; verify that
     // the dispatch envelope and the produced type agree on the same shape.
@@ -411,8 +415,6 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::call(ast::NodeId source,
   const auto& target = plan.target.variant();
   if (target.is<checker::dispatch::IndirectTarget>() &&
       selected.is<checker::checked::IndirectCallable>()) {
-    // A raising indirect call has no verified function-value carrier.
-    if (raisingCall) return {};
     return functionValueCall(source, invocation, plan);
   }
   if (target.is<checker::dispatch::DirectTarget>() &&

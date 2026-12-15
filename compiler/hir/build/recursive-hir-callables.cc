@@ -35,13 +35,24 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::functionValueCall(
     const checker::dispatch::DispatchFact& plan) {
   if (invocation.receiver != zc::none || invocation.receiverMode != zc::none ||
       invocation.receiverAdjustment != zc::none || invocation.substitutions != zc::none ||
-      invocation.witnesses != zc::none || invocation.raises != zc::none ||
-      plan.receiver != zc::none ||
+      invocation.witnesses != zc::none || plan.receiver != zc::none ||
       !supportsFunctionValueResult(context.checkedTypes, invocation.resultType)) {
     return {};
   }
   const auto callee = child(source, ast::kCallExpressionCalleeWord);
-  if (nodeType(callee) != invocation.calleeType || !supportsValueType(invocation.calleeType)) {
+  if (nodeType(callee) != invocation.calleeType ||
+      !supportsValueType(invocation.calleeType, callee)) {
+    return {};
+  }
+  // A raising function value must agree with the checked call contract.
+  ZC_IF_SOME(functionType, hirType<type::semantic::FunctionTypeData>(context.checkedTypes,
+                                                                     invocation.calleeType)) {
+    if (functionType.raises != invocation.raises ||
+        functionType.success != invocation.successType ||
+        functionType.parameters.size() != invocation.arguments.size()) {
+      return {};
+    }
+  } else {
     return {};
   }
   const auto node = output.allocNode(source);

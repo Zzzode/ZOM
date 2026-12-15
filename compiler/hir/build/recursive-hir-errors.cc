@@ -43,26 +43,30 @@ zc::Maybe<type::semantic::ErrorUnionShape> HirBuildContext::RecursiveBodyBuilder
 }
 
 bool HirBuildContext::RecursiveBodyBuilder::acceptableReturnValue(
-    identity::SemanticTypeId valueType) const {
+    ast::NodeId valueSource, identity::SemanticTypeId valueType) const {
   if (!valueType.isValid()) return false;
   if (!raising()) return valueType == function.resultType;
-  if (valueType == function.resultType || valueType == successComponent()) return true;
+  if (valueType == successComponent()) return true;
   const auto shape = enclosingShape();
   if (shape == zc::none) return false;
+  // A single residual alternative is a direct component of the carrier.
   if (ZC_ASSERT_NONNULL(shape).tagFor(valueType) != zc::none) return true;
-  // A subset error union may retain the success component and a subset of the
-  // enclosing residual alternatives; the checker accepts it as a widening
-  // source, and MIR re-tags each active alternative.
-  const auto lookup = context.checkedTypes.get(valueType);
-  if (!lookup.is<type::SemanticTypeLookup>()) return false;
-  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<type::semantic::UnionTypeData>()) return false;
-  if (type::semantic::errorUnionShapeOfType(context.checkedTypes, valueType, successComponent()) ==
-      zc::none) {
-    return false;
+  // Every other union-typed value must carry a verified error-union role whose
+  // success component matches this callable and whose residual set fits the
+  // enclosing raises effect. This rejects ordinary unions even when their
+  // alternatives equal a carrier that appears elsewhere in the module.
+  ZC_IF_SOME(entry, checked.errorUnionShapes().entryFor(valueSource)) {
+    const auto& fact = entry.value;
+    if (fact.valueType != valueType || fact.successType != successComponent()) return false;
+    const auto valueShape = type::semantic::flattenErrorUnionShape(
+        context.checkedTypes, fact.successType, fact.residualType);
+    if (valueShape == zc::none) return false;
+    for (const auto& residual : ZC_ASSERT_NONNULL(valueShape).residuals) {
+      if (ZC_ASSERT_NONNULL(shape).tagFor(residual.type) == zc::none) return false;
+    }
+    return true;
   }
-  return type::semantic::errorUnionAlternativesContained(context.checkedTypes, valueType,
-                                                         function.resultType);
+  return false;
 }
 
 HirNodeId HirBuildContext::RecursiveBodyBuilder::lowerReturnValue(ast::NodeId anchor,
@@ -72,7 +76,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::lowerReturnValue(ast::NodeId an
     if (valueType != function.resultType) return {};
     return expression(valueSource);
   }
-  if (!acceptableReturnValue(valueType)) return {};
+  if (!acceptableReturnValue(valueSource, valueType)) return {};
   if (valueType == function.resultType) return expression(valueSource);
   // Allocate the construction before its value so every HIR edge points
   // forward in node order.
@@ -94,7 +98,7 @@ ast::NodeId HirBuildContext::RecursiveBodyBuilder::tailReturnExpression(ast::Nod
   // admits this form in expression blocks, never as a discarded statement.
   const auto value = tree.blockTailExpression(block);
   if (!value) return {};
-  if (!acceptableReturnValue(nodeType(value))) return {};
+  if (!acceptableReturnValue(value, nodeType(value))) return {};
   return value;
 }
 
@@ -124,10 +128,13 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::errorOperator(ast::NodeId sourc
     return {};
   }
   if (fact.kind == checker::checked::ErrorOperatorKind::Propagate) {
-    // `?!` is legal only when the enclosing callable declares exactly the
-    // raises effect the checker accepted the residual against.
+    // `?!` is legal only when the enclosing callable declares the raises
+    // effect the checker accepted the residual against. A residual union is
+    // accepted when every alternative fits the enclosing raises set.
     if (!raising() || fact.enclosingRaises == zc::none ||
-        ZC_ASSERT_NONNULL(fact.enclosingRaises) != raisesComponent()) {
+        ZC_ASSERT_NONNULL(fact.enclosingRaises) != raisesComponent() ||
+        !type::semantic::residualAcceptedByRaises(context.checkedTypes, fact.residualType,
+                                                  raisesComponent())) {
       return {};
     }
   } else if (fact.kind != checker::checked::ErrorOperatorKind::ForcedUnwrap) {

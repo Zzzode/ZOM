@@ -632,17 +632,10 @@ bool ModuleLowerer::discoverTypes(const mir::MirFunction& body) {
           break;
         case mir::MirRvalueKind::ErrorUnion: {
           const auto& construction = value.errorUnionValue();
-          // The native carrier has exactly one residual payload slot; a shape
-          // with several residual alternatives fails closed at LIR.
-          ZC_IF_SOME(unionData, typeData(construction.unionType)) {
-            if (unionData.is<type::semantic::UnionTypeData>() &&
-                unionData.get<type::semantic::UnionTypeData>().alternatives.size() > 2) {
-              multiResidualErrorUnion = true;
-              break;
-            }
-          }
-          if (construction.tag > 1) {
-            multiResidualErrorUnion = true;
+          // The native carrier has exactly one success role and one residual
+          // payload slot; anything else fails closed as an unsupported feature.
+          if (isWideUnion(construction.unionType) || construction.tag > 1) {
+            unsupportedErrorUnion = zc::str("multi-residual error union has no native ABI carrier");
             break;
           }
           auto& recipe = recipes.findOrCreate(construction.unionType, [&]() {
@@ -655,8 +648,16 @@ bool ModuleLowerer::discoverTypes(const mir::MirFunction& body) {
             }
             return decltype(recipes)::Entry{construction.unionType, zc::mv(layout)};
           });
-          if (!recipe.errorUnion || recipe.fields[0].type != construction.successType) {
-            return false;
+          if (!recipe.errorUnion) { return false; }
+          // The same commutative union may be used with different success or
+          // residual roles in one module. That needs two native carriers; the
+          // native ABI has one, so report an unsupported feature.
+          if (recipe.fields[0].type != construction.successType ||
+              (recipe.fields.size() == 2 && construction.residualType != construction.successType &&
+               recipe.fields[1].type != construction.residualType)) {
+            unsupportedErrorUnion =
+                zc::str("error union carrier has conflicting success or residual roles");
+            break;
           }
           break;
         }
@@ -821,6 +822,23 @@ void ModuleLowerer::markReferences() {
       }
     }
   }
+}
+
+bool ModuleLowerer::isWideUnion(SemanticTypeId id) const {
+  ZC_IF_SOME(data, typeData(id)) {
+    if (data.is<type::semantic::UnionTypeData>()) {
+      return data.get<type::semantic::UnionTypeData>().alternatives.size() > 2;
+    }
+  }
+  return false;
+}
+
+bool ModuleLowerer::hasUnsupportedUnionCarrier(const Callable& callable) const {
+  if (isWideUnion(callable.result)) return true;
+  for (const auto& local : callable.body.locals) {
+    if (isWideUnion(local.type)) return true;
+  }
+  return false;
 }
 
 bool ModuleLowerer::isRaisingIntEntry(const Callable& callable) const {
@@ -1106,13 +1124,16 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   }
   if (callables.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
   for (const auto& callable : callables) {
+    if (hasUnsupportedUnionCarrier(callable)) {
+      return UnsupportedFeature{zc::str("multi-residual error union has no native ABI carrier")};
+    }
+  }
+  for (const auto& callable : callables) {
     if (!discoverTypes(callable.body)) {
       return InvalidMir{zc::str("conflicting native layout facts at ", callable.symbol)};
     }
   }
-  if (multiResidualErrorUnion) {
-    return UnsupportedFeature{zc::str("multi-residual error union has no native ABI carrier")};
-  }
+  ZC_IF_SOME(reason, unsupportedErrorUnion) { return UnsupportedFeature{zc::mv(reason)}; }
   if (!discoverCallResults()) {
     return InvalidMir{zc::str("conflicting native call result types")};
   }

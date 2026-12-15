@@ -162,10 +162,16 @@ private:
   zc::Maybe<ValueType> pointerSizedInteger() const;
   bool generic(const mir::MirFunction& body) const;
   bool discoverTypes(const mir::MirFunction& body);
-  /// Set when a verified error union carries more than one residual
-  /// alternative. The native ABI has one payload slot for the single-residual
-  /// shape, so lowering fails closed instead of aliasing alternatives.
-  bool multiResidualErrorUnion = false;
+  /// True when the type is a structural union with more than two alternatives
+  /// (one success component plus more than one residual).
+  bool isWideUnion(SemanticTypeId id) const;
+  /// True when a callable result or any local carries a wide error-union type.
+  /// The native ABI has one payload slot for the single-residual shape, so
+  /// such modules fail closed instead of aliasing alternatives.
+  bool hasUnsupportedUnionCarrier(const Callable& callable) const;
+  /// Why the module has no native error-union carrier, if it does not. LIR
+  /// reports this as `UnsupportedFeature`, never as an invalid MIR input.
+  zc::Maybe<zc::String> unsupportedErrorUnion;
   bool discoverCallResults();
   bool recordAggregate(const mir::MirNominalAggregateRvalue& aggregate);
   bool resolveDrops();

@@ -84,12 +84,6 @@ HirFactCollection HirBuildContext::lowerRecursiveBody(PendingFunctionDeclaration
       index.controlTransfers.insert(transfers[position].node.value, position);
     }
     index.moveCapturedBindings = moveCaptureBindingSlots(facts.captures(), module);
-    for (const auto& entry : facts.errorUnionShapes().entries()) {
-      const auto type = entry.value.valueType;
-      if (type.isValid() && !index.errorUnionTypes.contains(type)) {
-        index.errorUnionTypes.insert(type);
-      }
-    }
     recursiveBodyIndex = zc::mv(index);
   }
   return RecursiveBodyBuilder(*this, function, ctx).build();
@@ -98,7 +92,7 @@ HirFactCollection HirBuildContext::lowerRecursiveBody(PendingFunctionDeclaration
 HirFactCollection HirBuildContext::RecursiveBodyBuilder::build() {
   const auto declaration = output.allocNode(function.sourceNode);
   HirNodeId body;
-  if (supportsValueType(function.resultType) && prepareClosure()) {
+  if (supportsValueType(function.resultType, {}, /*allowCarrier=*/true) && prepareClosure()) {
     const auto expression = function.shape.get<PendingRecursiveBody>().expression;
     body = expression ? closureExpressionBody(expression)
                       : block(function.bodyNode, /*allowTailReturn=*/true);
@@ -175,7 +169,9 @@ bool HirBuildContext::RecursiveBodyBuilder::hasDefinitionKind(identity::DefId de
   return false;
 }
 
-bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::SemanticTypeId type) const {
+bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::SemanticTypeId type,
+                                                              ast::NodeId source,
+                                                              bool allowCarrier) const {
   const auto lookup = context.checkedTypes.get(type);
   if (!lookup.is<type::SemanticTypeLookup>()) return false;
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
@@ -196,13 +192,16 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
            hasDefinitionKind(nominal.definition, identity::DefinitionKind::Error);
   }
   if (data.is<type::semantic::UnionTypeData>()) {
-    // Only a type that the checker published as an error-union role carrier,
-    // or the enclosing raising callable's own carrier, is a value type here.
-    // Ordinary unions stay outside HIR lowering.
-    bool recognized = type == function.resultType;
-    if (!recognized) {
-      ZC_IF_SOME(index, context.recursiveBodyIndex) {
-        recognized = index.errorUnionTypes.contains(type);
+    // A structural union is not a value type. Only the callable's own result
+    // carrier, or a node that the checker published as an error-union role
+    // carrier, is admitted. The carrier is never inherited by a nested
+    // component: a tuple element, function-type component, or member read
+    // whose type happens to equal `function.resultType` is still an ordinary
+    // union value with no verified role.
+    bool recognized = allowCarrier && raising() && type == function.resultType;
+    if (!recognized && source) {
+      ZC_IF_SOME(shape, checked.errorUnionShapes().entryFor(source)) {
+        recognized = shape.value.valueType == type;
       }
     }
     if (!recognized) return false;
@@ -219,7 +218,7 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
   }
   if (data.is<type::semantic::FunctionTypeData>()) {
     const auto& function = data.get<type::semantic::FunctionTypeData>();
-    if (function.raises != zc::none || !supportsValueType(function.success)) return false;
+    if (!supportsValueType(function.success)) return false;
     for (const auto parameter : function.parameters) {
       if (!supportsValueType(parameter)) return false;
     }
@@ -333,7 +332,7 @@ bool HirBuildContext::RecursiveBodyBuilder::bindings(ast::NodeId source,
       const auto& types = ZC_ASSERT_NONNULL(context.recursiveBodyIndex).localTypes;
       ZC_IF_SOME(referenced, types.find(ZC_ASSERT_NONNULL(binding).index())) { type = referenced; }
     }
-    if (!supportsValueType(type) ||
+    if (!supportsValueType(type, initializer ? initializer : pattern) ||
         (!initializer && declarationKind != ast::BindingDeclarationKind::Mut &&
          declarationKind != ast::BindingDeclarationKind::Let) ||
         (initializer && (nodeType(initializer) != type ||
@@ -535,8 +534,12 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::effect(ast::NodeId source) {
   const auto& syntax = tree.node(source);
   switch (syntax.kind) {
     case SyntaxKind::AssignmentExpr:
-    case SyntaxKind::PostfixExpression:
       return write(source);
+    case SyntaxKind::PostfixExpression:
+      // `?!`/`!!` are value expressions even in statement position; only
+      // increment/decrement suffixes are place writes.
+      if (checked.errorOperators().entryFor(source) == zc::none) return write(source);
+      break;
     case SyntaxKind::UnaryExpression: {
       const auto op =
           static_cast<ast::UnaryOperatorKind>(syntax.payload.words[ast::kUnaryExpressionOpWord]);

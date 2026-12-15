@@ -53,7 +53,13 @@ private:
   identity::SemanticTypeId nodeType(ast::NodeId source) const;
   bool isDestructorReceiver(ast::NodeId source) const;
   identity::SemanticTypeId primitive(type::semantic::PrimitiveKind kind);
-  bool supportsValueType(identity::SemanticTypeId type) const;
+  /// True when `type` is a value type this body can lower. A structural union
+  /// is admitted only for the callable's declared carrier (`allowCarrier`, used
+  /// for the function result type itself) or when the AST node `source` carries
+  /// a verified error-union shape role. Nested components never inherit the
+  /// carrier from the type alone.
+  bool supportsValueType(identity::SemanticTypeId type, ast::NodeId source = {},
+                         bool allowCarrier = false) const;
   bool hasDefinitionKind(identity::DefId definition, identity::DefinitionKind kind) const;
   ast::NodeId child(ast::NodeId source, uint32_t word) const;
   ast::NodeId unwrapStatement(ast::NodeId source) const;
@@ -87,7 +93,7 @@ private:
   identity::SemanticTypeId successComponent() const;
   identity::SemanticTypeId raisesComponent() const;
   zc::Maybe<type::semantic::ErrorUnionShape> enclosingShape() const;
-  bool acceptableReturnValue(identity::SemanticTypeId valueType) const;
+  bool acceptableReturnValue(ast::NodeId valueSource, identity::SemanticTypeId valueType) const;
   HirNodeId lowerReturnValue(ast::NodeId anchor, ast::NodeId valueSource);
   HirNodeId tailReturn(ast::NodeId item, ast::NodeId valueSource);
   HirNodeId errorOperator(ast::NodeId source, identity::SemanticTypeId type);

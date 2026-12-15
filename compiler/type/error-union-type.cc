@@ -153,6 +153,24 @@ zc::Maybe<identity::SemanticTypeId> canonicalErrorUnionType(SemanticTypeStore& s
   return interned.get<SemanticTypeInterned>().id;
 }
 
+bool residualAcceptedByRaises(const SemanticTypeStore& store, identity::SemanticTypeId residual,
+                              identity::SemanticTypeId raises) {
+  if (residual == raises) return true;
+  ZC_IF_SOME(residualData, unionData(store, residual)) {
+    if (residualData.alternatives.empty()) return false;
+    for (const auto alternative : residualData.alternatives) {
+      if (!residualAcceptedByRaises(store, alternative, raises)) return false;
+    }
+    return true;
+  }
+  ZC_IF_SOME(raisesData, unionData(store, raises)) {
+    for (const auto alternative : raisesData.alternatives) {
+      if (alternative == residual) return true;
+    }
+  }
+  return false;
+}
+
 bool errorUnionAlternativesContained(const SemanticTypeStore& store, identity::SemanticTypeId type,
                                      identity::SemanticTypeId expectation) {
   if (type == expectation) return true;

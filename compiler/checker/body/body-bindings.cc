@@ -439,16 +439,33 @@ zc::Maybe<identity::SemanticTypeId> canonicalErrorUnionType(const BodyCheckingIn
 }
 
 /// \brief True when the residual type is accepted by the enclosing raises
-/// type: either identical, or the enclosing raises is a union containing the
-/// residual as an alternative.
+/// type: either identical, a union alternative of the enclosing raises, or a
+/// residual union whose every alternative is accepted by the enclosing raises
+/// (subset-to-superset propagation).
+///
+/// This mirrors `type::semantic::residualAcceptedByRaises` for the checker's
+/// canonical type-header boundary. HIR, MIR, and LIR consume the shared
+/// helper; both implementations must stay in lockstep.
 bool residualAcceptedByRaises(const BodyCheckingInput& input, identity::SemanticTypeId residual,
                               identity::SemanticTypeId enclosingRaises) {
   if (residual == enclosingRaises) return true;
-  auto lookup = input.semanticTypes.get(enclosingRaises);
-  if (!lookup.is<type::SemanticTypeLookup>()) return false;
-  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-  if (!data.is<type::semantic::UnionTypeData>()) return false;
-  for (const auto alternative : data.get<type::semantic::UnionTypeData>().alternatives) {
+  auto residualLookup = input.semanticTypes.get(residual);
+  if (residualLookup.is<type::SemanticTypeLookup>()) {
+    const auto& residualData = residualLookup.get<type::SemanticTypeLookup>().data();
+    if (residualData.is<type::semantic::UnionTypeData>()) {
+      const auto& alternatives = residualData.get<type::semantic::UnionTypeData>().alternatives;
+      if (alternatives.empty()) return false;
+      for (const auto alternative : alternatives) {
+        if (!residualAcceptedByRaises(input, alternative, enclosingRaises)) return false;
+      }
+      return true;
+    }
+  }
+  auto raisesLookup = input.semanticTypes.get(enclosingRaises);
+  if (!raisesLookup.is<type::SemanticTypeLookup>()) return false;
+  const auto& raisesData = raisesLookup.get<type::SemanticTypeLookup>().data();
+  if (!raisesData.is<type::semantic::UnionTypeData>()) return false;
+  for (const auto alternative : raisesData.get<type::semantic::UnionTypeData>().alternatives) {
     if (alternative == residual) return true;
   }
   return false;
