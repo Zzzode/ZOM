@@ -1642,6 +1642,9 @@ private:
   CheckOutcome checkIfStatementFlow(ast::NodeId node);
   /// \brief Check a loop with conservative role clearing and pre/post join.
   CheckOutcome checkLoopFlow(ast::NodeId node);
+  /// \brief Check a ternary's condition/arms with role snapshot intersection so
+  /// assignment side effects inside one arm cannot leak past the join.
+  CheckOutcome checkConditionalExprFlow(ast::NodeId node, TypeHint expectedType);
   CheckOutcome checkEnumVariantValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantConstruction(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome rejectClosureArity(const BodyProductionSite& site,
