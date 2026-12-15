@@ -85,6 +85,9 @@ enum class LirVerificationFaultKind : uint8_t {
   MonoInstanceSymbolMismatch = 0x19,
   /// An instance identity names a definition other than its function owner.
   InstanceOwnerMismatch = 0x1a,
+  /// A runtime panic declaration does not have the RFC 0006
+  /// `void(const ZomPanicInfo*)` ABI shape.
+  RuntimePanicSignatureMismatch = 0x1b,
 };
 
 /// \brief One immutable structural verification finding.

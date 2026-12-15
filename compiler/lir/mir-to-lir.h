@@ -78,6 +78,17 @@ struct NativeDropAction final {
   bool conditional;
 };
 
+/// \brief Verified source provenance and text for panic metadata.
+///
+/// Both views are borrowed and must outlive lowering. `name` is the logical
+/// (path-independent) source file name; `text` is the complete verified module
+/// source, used to derive the line and column of a panic span exactly as the
+/// source manager does. A panic site requires both views and a valid range.
+struct PanicSource final {
+  zc::StringPtr name = {};
+  zc::ArrayPtr<const char> text = {};
+};
+
 /// \brief Verified declaration and implementation metadata used by ABI layout.
 struct LoweringMetadata final {
   zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> signatures;
@@ -85,6 +96,7 @@ struct LoweringMetadata final {
   zc::Maybe<const checker::coherence::FrozenCoherenceView&> coherence;
   zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> imports = {};
   zc::ArrayPtr<const NativeDropAction> nativeDrops = {};
+  PanicSource panicSource = {};
 };
 
 struct UnsupportedFeature final {

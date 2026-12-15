@@ -1243,7 +1243,7 @@ ZC_TEST("MonoTypeWalk rewrites rvalue and call carriers without altering the con
       callTerminator(MirCallableIdentity::source(target), parameter, localId(1), blockId(5))});
   blocks.add(
       MirBasicBlock{blockId(5), scopeId(1), {}, MirTerminator::gotoTarget(blockId(7), span())});
-  blocks.add(MirBasicBlock{blockId(6), scopeId(1), {}, MirTerminator::unreachable(span())});
+  blocks.add(MirBasicBlock{blockId(6), scopeId(1), {}, MirTerminator::forcedUnwrapPanic(span())});
   blocks.add(
       MirBasicBlock{blockId(7), scopeId(1), {}, MirTerminator::returnValue(operand(), span())});
   auto original = functionWithBlocks(owner, parameter, zc::mv(blocks));
@@ -1295,7 +1295,10 @@ ZC_TEST("MonoTypeWalk rewrites rvalue and call carriers without altering the con
   ZC_EXPECT(pointer.normalTarget == blockId(4) && pointer.unwindTarget == zc::none);
   ZC_EXPECT(instance.blocks[3].terminator.callValue().callee.isSourceFor(target));
   ZC_EXPECT(instance.blocks[4].terminator.gotoValue().target == blockId(7));
-  ZC_EXPECT(instance.blocks[5].terminator.kind() == mir::MirTerminatorKind::Unreachable);
+  const auto& panic = instance.blocks[5].terminator;
+  ZC_REQUIRE(panic.kind() == mir::MirTerminatorKind::Unreachable);
+  ZC_EXPECT(panic.unreachableValue().kind == mir::MirUnreachableKind::ForcedUnwrapPanic);
+  ZC_EXPECT(panic.sourceSpan() == span());
   ZC_EXPECT(ZC_REQUIRE_NONNULL(instance.blocks[6].terminator.returnValue().value).place().local() ==
             localId(1));
 }

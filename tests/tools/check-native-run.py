@@ -137,6 +137,19 @@ def check_reject_case(zomc: str, manifest: str, package: str, binary: str) -> No
         )
 
 
+def check_panic_case(
+    zomc: str, manifest: str, package: str, binary: str, source_name: str
+) -> None:
+    """Check the published program's runtime metadata and signal."""
+    exit_code, output = run(zomc, manifest, package, binary)
+    expected = (
+        f"panic(kind=forced_unwrap, file={source_name}, line=9, column=12, "
+        "bytes=316..325, message=<none>, task=0)"
+    )
+    if exit_code == 0 or expected not in output or "terminated by signal 6." not in output:
+        raise RuntimeError(f"expected a forced-unwrap abort, got {exit_code}:\n{output}")
+
+
 def check_target_reject_case(zomc: str, manifest: str, package: str, binary: str) -> None:
     """Assert a cross-target run is rejected before any artifact is built."""
     exit_code, output = run(zomc, manifest, package, binary, target=TARGET_REJECT_TRIPLE)
@@ -200,6 +213,14 @@ def main() -> int:
         help="Program that zomc run must reject for a cross target; repeatable.",
     )
     parser.add_argument(
+        "--panic-case",
+        action="append",
+        required=False,
+        default=[],
+        metavar="manifest::package::binary::source-file",
+        help="Program that must reach the runtime forced-unwrap panic entry; repeatable.",
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         default=min(8, os.cpu_count() or 1),
@@ -244,6 +265,19 @@ def main() -> int:
             (
                 f"target-reject {package}",
                 partial(check_target_reject_case, zomc, manifest, package, binary),
+            )
+        )
+    for spec in arguments.panic_case:
+        parts = spec.split("::")
+        if len(parts) != 4:
+            raise ValueError(
+                f"panic case must be manifest::package::binary::source-file, got: {spec!r}"
+            )
+        manifest, package, binary, source_name = parts
+        tasks.append(
+            (
+                f"panic {package}",
+                partial(check_panic_case, zomc, manifest, package, binary, source_name),
             )
         )
 

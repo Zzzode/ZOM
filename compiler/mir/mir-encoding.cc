@@ -297,12 +297,16 @@ bool encodeCalleeIdentity(identity::CanonicalEncoder& encoder, const MirCallable
 }
 
 bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& terminator,
-                      identity::ModuleId module,
+                      const ir::SourceFileTable& sourceFiles, identity::ModuleId module,
                       const checker::CheckerIdentityAuthority& identities,
                       const type::SemanticTypeStore& semanticTypes,
                       zc::Maybe<checker::checked::CheckedFactsRecordView> records) {
   encoder.encodeUint8(static_cast<uint8_t>(terminator.kind()));
-  if (terminator.kind() == MirTerminatorKind::Unreachable) return true;
+  if (terminator.kind() == MirTerminatorKind::Unreachable) {
+    encoder.encodeUint8(static_cast<uint8_t>(terminator.unreachableValue().kind));
+    return terminator.unreachableValue().kind != MirUnreachableKind::ForcedUnwrapPanic ||
+           sourceFiles.encode(encoder, terminator.sourceSpan());
+  }
   if (terminator.kind() == MirTerminatorKind::Goto) {
     const auto& gotoTerminator = terminator.gotoValue();
     encoder.encodeUint32(gotoTerminator.target.ordinal());
@@ -483,7 +487,8 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
         return zc::none;
       }
     }
-    if (!encodeTerminator(encoder, block.terminator, module, identities, semanticTypes, records)) {
+    if (!encodeTerminator(encoder, block.terminator, sourceFiles, module, identities, semanticTypes,
+                          records)) {
       return zc::none;
     }
   }

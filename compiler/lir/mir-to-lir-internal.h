@@ -57,7 +57,37 @@ struct LayoutRecipe final {
   // Each variant retains its own logical paths, including shared storage.
   zc::Vector<Field> variantFields;
   bool tagged = false;
-  bool errorUnion = false;
+};
+
+/// \brief Canonical error-union role: one success component of a union value.
+///
+/// RFC 0006 assigns tag zero to the success component and tags 1..n to the
+/// residual alternatives sorted by canonical `SemanticTypeKey` byte order. The
+/// residual order is fully determined by the value type and the success type,
+/// so those two identities are the complete native-carrier key. Two callables
+/// may use the same commutative union type with opposite roles; role keying
+/// keeps their native carriers distinct in one module.
+struct ErrorUnionRole final {
+  SemanticTypeId valueType;
+  SemanticTypeId successType;
+
+  bool operator==(const ErrorUnionRole&) const noexcept = default;
+  uint32_t hashCode() const { return zc::hashCode(valueType, successType); }
+};
+
+/// \brief One native error-union carrier in canonical tag order.
+struct ErrorUnionCarrier final {
+  ValueType carrier;
+  /// Residual alternatives in canonical tag order: index 0 is tag 1.
+  zc::Vector<SemanticTypeId> residuals;
+};
+
+/// \brief Verified source provenance for one panic-site location.
+struct PanicSourceLocation final {
+  uint32_t line = 0;
+  uint32_t column = 0;
+  uint32_t byteStart = 0;
+  uint32_t byteEnd = 0;
 };
 
 // Native metadata borrows verified MIR. Expansion owns the projected paths
@@ -74,6 +104,14 @@ struct Callable final {
   /// \brief The monomorphized instance identity, or none for a source function.
   zc::Maybe<ir::InstanceId> instance = zc::none;
   SemanticTypeId result;
+  /// \brief The native carrier this function returns.
+  ///
+  /// A raising callable returns the role carrier of its own
+  /// `(valueType, successType)` role; every other callable returns the carrier
+  /// of its result type. Set by `discoverErrorUnionRoles` before lowering.
+  zc::Maybe<ValueType> resultCarrier = zc::none;
+  /// \brief The verified success component of a raising callable, or invalid.
+  SemanticTypeId resultSuccess;
   bool referenced = false;
   bool taskEntry = false;
   zc::Maybe<uint32_t> taskThunkIndex = zc::none;
@@ -125,9 +163,23 @@ public:
   zc::Maybe<uint32_t> callable(const mir::MirCallableIdentity& id) const;
   zc::Maybe<uint32_t> fieldIndex(SemanticTypeId id, DefId field) const;
   zc::Maybe<uint32_t> aggregateIndex(const mir::MirNominalAggregateRvalue& aggregate,
-                                     uint32_t elementIndex) const;
-  uint32_t extractionIndex(SemanticTypeId source, uint32_t field, SemanticTypeId result) const;
+                                     uint32_t elementIndex);
+  /// \brief Resolves the native zero-based field index an extraction reads.
+  ///
+  /// For a role-keyed error-union carrier the MIR logical payload index one is
+  /// resolved onto the active alternative's physical field by the requested
+  /// result carrier; tagged enums keep their logical-variant mapping.
+  uint32_t extractionIndex(SemanticTypeId source, SemanticTypeId success, uint32_t field,
+                           SemanticTypeId result) const;
   bool isTagged(SemanticTypeId type) const;
+  /// \brief Returns (interning on demand) the carrier of one canonical role.
+  zc::Maybe<ValueType> errorUnionCarrierFor(SemanticTypeId valueType, SemanticTypeId successType);
+  /// \brief Returns (interning on demand) the `ZomPanicInfo` ABI aggregate.
+  zc::Maybe<ValueType> panicInfoCarrier();
+  /// \brief Declares and caches the `__zom_panic` runtime symbol ordinal.
+  uint32_t declarePanicRuntimeSymbol();
+  /// \brief Derives the line, column, and byte range of a validated span.
+  zc::Maybe<PanicSourceLocation> panicLocation(ir::CompactSpan span) const;
   zc::Maybe<uint32_t> methodSlot(const type::semantic::ExistentialTypeData& receiver,
                                  DefId interface, DefId method);
   zc::Maybe<uint32_t> upcastSlot(PrincipalKey source, PrincipalKey target);
@@ -162,17 +214,9 @@ private:
   zc::Maybe<ValueType> pointerSizedInteger() const;
   bool generic(const mir::MirFunction& body) const;
   bool discoverTypes(const mir::MirFunction& body);
-  /// True when the type is a structural union with more than two alternatives
-  /// (one success component plus more than one residual).
-  bool isWideUnion(SemanticTypeId id) const;
-  /// True when a callable result or any local carries a wide error-union type.
-  /// The native ABI has one payload slot for the single-residual shape, so
-  /// such modules fail closed instead of aliasing alternatives.
-  bool hasUnsupportedUnionCarrier(const Callable& callable) const;
-  /// Why the module has no native error-union carrier, if it does not. LIR
-  /// reports this as `UnsupportedFeature`, never as an invalid MIR input.
-  zc::Maybe<zc::String> unsupportedErrorUnion;
-  bool discoverCallResults();
+  /// Records every error-union role in the module and assigns each callable its
+  /// result role carrier. Runs before any union-typed carrier is resolved.
+  bool discoverErrorUnionRoles();
   bool recordAggregate(const mir::MirNominalAggregateRvalue& aggregate);
   bool resolveDrops();
   bool expandBuiltin(const NativeDropAction& drop);
@@ -197,6 +241,12 @@ private:
   zc::HashSet<SemanticTypeId> resolvingTypes;
   zc::HashSet<SemanticTypeId> taskTypes;
   zc::HashMap<SemanticTypeId, LayoutRecipe> recipes;
+  zc::HashMap<ErrorUnionRole, ErrorUnionCarrier> errorUnionCarriers;
+  /// Every canonical success role recorded for one union value type, in
+  /// insertion order. More than one entry makes the bare value type ambiguous.
+  zc::HashMap<SemanticTypeId, zc::Vector<SemanticTypeId>> errorUnionSuccesses;
+  zc::Maybe<ValueType> panicInfoValue = zc::none;
+  uint32_t panicSymbolOrdinal = 0;
   zc::HashMap<PrincipalKey, zc::Vector<VtableInterface>> vtableLayouts;
   zc::HashMap<VtableKey, uint32_t> vtableIndices;
   zc::HashSet<PrincipalKey> dispatchInterfaces;
@@ -207,7 +257,7 @@ private:
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(
     ModuleLowerer& module, const mir::MirFunction& source, zc::String&& symbol, bool internal,
-    SemanticTypeId resultType, zc::Maybe<ir::InstanceId> instance = zc::none,
-    zc::ArrayPtr<const uint8_t> identityFrame = {});
+    SemanticTypeId resultType, zc::Maybe<ValueType> resultCarrier, SemanticTypeId resultSuccess,
+    zc::Maybe<ir::InstanceId> instance = zc::none, zc::ArrayPtr<const uint8_t> identityFrame = {});
 
 }  // namespace zomlang::compiler::lir::detail

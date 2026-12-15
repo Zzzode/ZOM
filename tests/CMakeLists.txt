@@ -182,6 +182,17 @@ if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(phase-b-closeout-diagnostics)
 endif()
 if(ZOM_ENABLE_LLVM_BACKEND)
+  if(TARGET zom-runtime-assets AND NOT CMAKE_CROSSCOMPILING)
+    add_test(
+      NAME error-panic
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-error-panic.py"
+              "$<TARGET_FILE:zomc>" "${CMAKE_CURRENT_SOURCE_DIR}/integration/error-panic/Zom.toml"
+              "${CMAKE_C_COMPILER}" "$<TARGET_FILE:runtime>")
+    set_tests_properties(error-panic PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 120)
+    if(ZOM_ENABLE_COVERAGE)
+      add_coverage_to_test(error-panic)
+    endif()
+  endif()
   add_test(
     NAME phase-b-closeout-native
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-native-run.py"
@@ -1402,6 +1413,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::combined::49"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in::1"
+      --panic-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/error-panic/Zom.toml::error_panic::error_panic::main.zom"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml::conditional_consumer::conditional_consumer"
       --reject-case

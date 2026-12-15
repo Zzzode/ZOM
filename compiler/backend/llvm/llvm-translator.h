@@ -46,15 +46,19 @@ public:
 
   /// \brief Builds a success result carrying the verified IR and object bytes.
   ZC_NODISCARD static LlvmTranslationResult success(zc::String&& textualIr,
-                                                    zc::Array<uint8_t>&& objectCode) noexcept {
-    return LlvmTranslationResult(true, zc::mv(textualIr), zc::mv(objectCode), zc::heapString(""));
+                                                    zc::Array<uint8_t>&& objectCode,
+                                                    bool requiresPanic) noexcept {
+    return LlvmTranslationResult(true, zc::mv(textualIr), zc::mv(objectCode), zc::heapString(""),
+                                 requiresPanic);
   }
   /// \brief Builds a failure result carrying the diagnostic text.
   ZC_NODISCARD static LlvmTranslationResult failure(zc::String&& diagnostic) noexcept {
     return LlvmTranslationResult(false, zc::heapString(""), zc::heapArray<uint8_t>(0),
-                                 zc::mv(diagnostic));
+                                 zc::mv(diagnostic), false);
   }
 
+  /// \brief Whether the optimized module references the runtime panic entry.
+  ZC_NODISCARD bool requiresPanic() const noexcept { return requiresPanicValue; }
   ZC_NODISCARD bool verified() const noexcept { return verifiedValue; }
   ZC_NODISCARD zc::StringPtr textualIr() const noexcept { return textualIrValue; }
   /// \brief The emitted native object-file bytes; empty on failure.
@@ -65,16 +69,18 @@ public:
 
 private:
   LlvmTranslationResult(bool verified, zc::String&& textualIr, zc::Array<uint8_t>&& objectCode,
-                        zc::String&& diagnostic) noexcept
+                        zc::String&& diagnostic, bool requiresPanic) noexcept
       : verifiedValue(verified),
         textualIrValue(zc::mv(textualIr)),
         objectCodeValue(zc::mv(objectCode)),
-        diagnosticValue(zc::mv(diagnostic)) {}
+        diagnosticValue(zc::mv(diagnostic)),
+        requiresPanicValue(requiresPanic) {}
 
   bool verifiedValue = false;
   zc::String textualIrValue;
   zc::Array<uint8_t> objectCodeValue;
   zc::String diagnosticValue;
+  bool requiresPanicValue;
 };
 
 /// \brief Deterministic RFC 0021 LIR -> LLVM translator behind the isolation wall.

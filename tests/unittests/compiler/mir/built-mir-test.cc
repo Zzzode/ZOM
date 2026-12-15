@@ -1305,8 +1305,20 @@ ZC_TEST("Built MIR return terminators distinguish value presence") {
 ZC_TEST("Built MIR unreachable terminator retains kind and span") {
   auto terminator = MirTerminator::unreachable(sourceSpan());
   ZC_EXPECT(terminator.kind() == MirTerminatorKind::Unreachable);
+  ZC_EXPECT(terminator.unreachableValue().kind == MirUnreachableKind::Unreachable);
   ZC_EXPECT(terminator.sourceSpan().byteEnd == 7);
   ZC_EXPECT(terminator.clone().kind() == MirTerminatorKind::Unreachable);
+}
+
+ZC_TEST("Built MIR forced-unwrap panic terminator retains its distinct kind") {
+  auto terminator = MirTerminator::forcedUnwrapPanic(sourceSpan());
+  ZC_EXPECT(terminator.kind() == MirTerminatorKind::Unreachable);
+  ZC_EXPECT(terminator.unreachableValue().kind == MirUnreachableKind::ForcedUnwrapPanic);
+  ZC_EXPECT(terminator.sourceSpan().byteStart == 1);
+  auto cloned = terminator.clone();
+  ZC_EXPECT(cloned.kind() == MirTerminatorKind::Unreachable);
+  ZC_EXPECT(cloned.unreachableValue().kind == MirUnreachableKind::ForcedUnwrapPanic);
+  ZC_EXPECT(cloned.sourceSpan().byteEnd == 7);
 }
 
 ZC_TEST("Built MIR call terminator retains callee arguments effect destination and targets") {

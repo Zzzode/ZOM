@@ -168,6 +168,7 @@ private:
   struct NativeObject final {
     zc::Array<uint8_t> bytes;
     bool hasModuleInitializer;
+    bool requiresPanic;
   };
   using NativeObjectResult = zc::OneOf<NativeObject, zc::String, ReportedLirIncident>;
   NativeObjectResult buildNativeObject();
@@ -185,7 +186,7 @@ private:
   zc::MainBuilder::Validity linkAndRunNative(const zc::Filesystem& filesystem,
                                              zc::StringPtr runRoot,
                                              const target::CanonicalTargetSpec& target,
-                                             zc::ArrayPtr<const uint8_t> moduleObject,
+                                             const NativeObject& native,
                                              zc::Maybe<int>& exitStatus);
 #endif
   ZC_NODISCARD bool writeObjectFile(zc::StringPtr outputPath, zc::ArrayPtr<const uint8_t> bytes);

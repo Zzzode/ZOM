@@ -33,6 +33,19 @@ bool matchesInteger(ValueType type, NarrowInteger integer) {
   return integer == NarrowInteger::Signed || integer == NarrowInteger::Unsigned;
 }
 
+/// \brief Validates the RFC 0006 panic entry ABI: `void __zom_panic(ptr)`.
+///
+/// The argument is the address of a `ZomPanicInfo` aggregate; a lowered module
+/// may declare the entry only with the unit result and one opaque pointer
+/// argument. `__zom_abort_panic` shares the same shape.
+bool matchesPanicRuntimeSignature(const ExternalSymbol& declaration) noexcept {
+  const auto symbol = declaration.symbol();
+  if (symbol != "__zom_panic"_zc && symbol != "__zom_abort_panic"_zc) return true;
+  const auto parameters = declaration.parameterCarriers();
+  return declaration.returnCarrier().kind() == ValueTypeKind::Unit && parameters.size() == 1 &&
+         parameters[0] == ValueType::pointer(0);
+}
+
 bool matchesTaskRuntimeSignature(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   const bool spawn = symbol == "__zom_task_spawn"_zc;
@@ -110,6 +123,9 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     if (!basic::isCIdentifier(symbol) || symbol.startsWith(basic::kRuntimeReferenceDomain) !=
                                              (declaration.kind() == ExternalSymbolKind::Runtime)) {
       return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
+    }
+    if (!matchesPanicRuntimeSignature(declaration)) {
+      return fault(LirVerificationFaultKind::RuntimePanicSignatureMismatch, kFunctionLevel);
     }
     if (!matchesTaskRuntimeSignature(declaration) ||
         !matchesInteger(declaration.returnCarrier(), declaration.returnInteger()) ||

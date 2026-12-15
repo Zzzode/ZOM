@@ -63,9 +63,25 @@ instance.
   and an aggregate carries an ID from the owning module's interned aggregate
   table. The lowerer interns the ordered field slice in the module it returns.
   The LLVM translator independently rejects a layout ID owned by another module.
-- LIR records describe target operations and carry no source byte ranges.
-  Canonical source provenance is available through the originating Built MIR
-  for source-level projection.
+- Built MIR supplies canonical source provenance for diagnostic projection.
+  Panic metadata carries the logical file name and source coordinates as
+  runtime constants.
+- Each error union has a canonical union type and a success component.
+  The pair identifies the role of each local, including function-value
+  call results. Field zero stores the tag and field one stores the success
+  payload for tag zero. Tags 1 through n follow unsigned `SemanticTypeKey`
+  byte order, with each payload in field `tag + 1`. Extraction uses the
+  semantic role even when two roles share a native layout.
+- The RFC 0006 forced-unwrap edge lowers to the runtime `ExternCall`
+  `__zom_panic` with one pointer argument addressing a `ZomPanicInfo`
+  aggregate (`kind`, file, line, column, byte start, byte end, message,
+  payload, backtrace, task id). The continuation block terminates in
+  `Unreachable`. The structural verifier pins the declared entry to the
+  `void(ptr)` runtime ABI. LLVM emits a non-returning call immediately
+  followed by `unreachable`. The native inspection profile requires the
+  runtime symbol when optimization retains a reference. The `error-panic`
+  test links the object with the runtime archive and checks the report
+  and abort signal.
 - `lir-algebra-codec.{h,cc}` defines the LIR algebra registry codec and an
   `AlgebraRevision` over `zom.lir-algebra`, with a checked-in empty-registry
   oracle.

@@ -91,14 +91,16 @@ bool FunctionBuilder::errorOperator(const hir::HirErrorOperatorExpression& value
          source);
   if (fallsThrough) ctx.terminateBlock(MirTerminator::gotoTarget(join, value.sourceSpan));
 
-  // Error: propagate the residual or trap, depending on the operator.
+  // Error: propagate the residual or panic, depending on the operator.
   ctx.selectBlock(errorBlock);
   fallsThrough = true;
   if (value.kind == checker::checked::ErrorOperatorKind::ForcedUnwrap) {
-    // The runtime panic entry point lands in Phase D3; the trap is the
-    // verified fail-closed terminator for now.
+    // RFC 0006: the `!!` error edge calls the runtime `__zom_panic` entry with
+    // the operator's validated source span and then terminates. The dedicated
+    // kind keeps the panic fact in the canonical record instead of hiding it
+    // in a bare trap.
     appendUnsafeExits(0);
-    ctx.terminateBlock(MirTerminator::unreachable(value.sourceSpan));
+    ctx.terminateBlock(MirTerminator::forcedUnwrapPanic(value.sourceSpan));
   } else {
     const auto sourceShape =
         type::semantic::errorUnionShapeOfType(types, value.operandType, value.type);

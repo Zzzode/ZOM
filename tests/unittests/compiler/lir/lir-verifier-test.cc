@@ -1077,6 +1077,57 @@ ZC_TEST("LIR structural verifier checks the C ABI of the task join declaration")
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
 }
 
+Module panicSymbolModule(ValueType result, zc::Vector<ValueType>&& parameters) {
+  zc::Vector<ExternalSymbol> symbols;
+  symbols.add(ExternalSymbol(ExternalSymbolKind::Runtime, zc::str("__zom_panic"), result,
+                             zc::mv(parameters)));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1),
+                        Terminator::returnInteger(constant(carrier(IntegerBitWidth::Bit32), 0))));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("zom.module_init"),
+                         carrier(IntegerBitWidth::Bit32), zc::mv(blocks)));
+  return Module({}, zc::mv(functions), {}, {}, zc::mv(symbols));
+}
+
+ZC_TEST("LIR structural verifier accepts the RFC 0006 panic entry ABI") {
+  zc::Vector<ValueType> parameters;
+  parameters.add(ValueType::pointer(0));
+  Module module = panicSymbolModule(ValueType::unit(), zc::mv(parameters));
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+}
+
+ZC_TEST("LIR structural verifier rejects a panic entry with a non-unit result") {
+  zc::Vector<ValueType> parameters;
+  parameters.add(ValueType::pointer(0));
+  Module module = panicSymbolModule(carrier(IntegerBitWidth::Bit64), zc::mv(parameters));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::RuntimePanicSignatureMismatch);
+}
+
+ZC_TEST("LIR structural verifier rejects a panic entry with the wrong argument count") {
+  zc::Vector<ValueType> parameters;
+  parameters.add(ValueType::pointer(0));
+  parameters.add(ValueType::pointer(0));
+  Module module = panicSymbolModule(ValueType::unit(), zc::mv(parameters));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::RuntimePanicSignatureMismatch);
+}
+
+ZC_TEST("LIR structural verifier rejects a panic entry with a non-pointer argument") {
+  zc::Vector<ValueType> parameters;
+  parameters.add(carrier(IntegerBitWidth::Bit64));
+  Module module = panicSymbolModule(ValueType::unit(), zc::mv(parameters));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::RuntimePanicSignatureMismatch);
+}
+
 ZC_TEST("LIR structural verifier rejects an extern call arity mismatch") {
   Module module = externCallModule(zc::heapString("__zom_task_join"), /*argumentCount=*/2,
                                    /*parameterCarrierCount=*/1, blockId(2));

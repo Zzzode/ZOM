@@ -295,6 +295,12 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
   auto* declaration = ::llvm::Function::Create(signature, ::llvm::GlobalValue::ExternalLinkage,
                                                symbol.symbol().cStr(), &module);
   declaration->setCallingConv(::llvm::CallingConv::C);
+  // RFC 0006 panic entry points never return. The attribute lets the optimizer
+  // remove the verified-unreachable continuation without weakening the trap
+  // that guards a genuinely impossible LIR edge.
+  if (symbol.symbol() == "__zom_panic"_zc || symbol.symbol() == "__zom_abort_panic"_zc) {
+    declaration->addFnAttr(::llvm::Attribute::NoReturn);
+  }
   if (result.extension != ::llvm::Attribute::None) declaration->addRetAttr(result.extension);
   unsigned physicalIndex = 0;
   if (resultInMemory) {
@@ -1196,6 +1202,10 @@ LlvmTranslationResult LlvmTranslator::translate(
           }
           ::llvm::IRBuilder<> builder(target);
           auto* callResult = emitExternalCall(builder, *dataLayout, external, callArgs.asPtr());
+          if (external.declaration->doesNotReturn()) {
+            builder.CreateUnreachable();
+            break;
+          }
           if (terminator.hasCallDestination()) {
             builder.CreateStore(callResult, slotFor(terminator.callDestinationOrdinal()));
           }
@@ -1213,6 +1223,10 @@ LlvmTranslationResult LlvmTranslator::translate(
   ZC_IF_SOME(diagnostic, llvmVerificationFailure(*llvmModule)) {
     return LlvmTranslationResult::failure(zc::mv(diagnostic));
   }
+
+  // Only require the archive member when an optimized call still uses it.
+  const auto* panic = llvmModule->getFunction("__zom_panic");
+  const bool requiresPanic = panic != nullptr && !panic->use_empty();
 
   // 11. Materialize the verified IR to text for inspection and testing.
   std::string irBuffer;
@@ -1245,7 +1259,8 @@ LlvmTranslationResult LlvmTranslator::translate(
   for (size_t index = 0; index < objectBytes.size(); ++index) {
     objectCode[index] = static_cast<uint8_t>(objectBytes[index]);
   }
-  return LlvmTranslationResult::success(zc::heapString(irBuffer.c_str()), zc::mv(objectCode));
+  return LlvmTranslationResult::success(zc::heapString(irBuffer.c_str()), zc::mv(objectCode),
+                                        requiresPanic);
 }
 
 }  // namespace zomlang::compiler::backend::llvm

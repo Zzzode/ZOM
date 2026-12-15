@@ -43,12 +43,19 @@ The data model can represent:
 | Initialization | `Initialize` or `Overwrite` |
 | Statement | `Assign`, `StorageLive`, `StorageDead`, `BorrowCreation`, `SetDiscriminant`, `Deinitialize`, or `UnsafeScopeBoundary` |
 | Terminator | `Return`, `Unreachable`, `Call`, `Goto`, `SwitchInt`, `IndirectCall`, `CodePointerCall`, `TaskSpawn`, or `TaskJoin` |
+| Unreachable reason | `Unreachable` (verified-impossible edge) or `ForcedUnwrapPanic` (the RFC 0006 `!!` error edge) |
 | Local kind | `ModuleInitializerResult`, `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
 | Function kind | `ModuleInitializer` or `Function` |
 
 A `MirPlace` owns its local, root and result types, and projection sequence
 directly. A place without projections requires no allocation. Each projection
 records the input and result type for its link in the chain.
+
+The canonical function record encodes each unreachable reason. For
+`ForcedUnwrapPanic` it also encodes the validated source key and byte range
+that identify the `!!` site. Instance cloning preserves this information
+through substitution. The default arm of a canonical tag switch uses plain
+`Unreachable`.
 
 MIR functions, scopes, locals, statements, and terminators use twelve-byte
 `CompactSpan` values. `VerifiedBuiltMir` retains the originating HIR source

@@ -59,7 +59,7 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
 
 LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
                               zc::ArrayPtr<const NativeDropAction> drops,
-                              bool includeIdentity = true) {
+                              bool includeIdentity = true, bool withProvenance = true) {
   const auto& session = fixture.sessionRef();
   const auto types = session.getSemanticTypeStore();
   ZC_REQUIRE(types != zc::none);
@@ -75,19 +75,25 @@ LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
   }
   auto target = target::CanonicalTargetSpec::from(
       "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
-      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
+      target::BackendPanicStrategy::Abort, target::ObjectFormat::Elf);
   ZC_REQUIRE(target != zc::none);
+  PanicSource panicSource;
+  if (withProvenance) {
+    panicSource.name = "main.zom"_zc;
+    panicSource.text = zc::arrayPtr(fixture.sourceText().begin(), fixture.sourceText().size());
+  }
   return MirToLirLowering::lowerModule(
       fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target),
       instances.asPtr(),
       LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
-                       session.getFrozenCoherenceView(), session.getImportedSignatureViews(),
-                       drops});
+                       session.getFrozenCoherenceView(), session.getImportedSignatureViews(), drops,
+                       panicSource});
 }
 
-LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true) {
+LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true,
+                           bool withProvenance = true) {
   const auto drops = nativeDropActions(fixture.sessionRef());
-  return lowerWithDrops(fixture, drops.asPtr(), includeIdentity);
+  return lowerWithDrops(fixture, drops.asPtr(), includeIdentity, withProvenance);
 }
 
 Module requireModule(LoweringResult&& result) {
@@ -1111,8 +1117,20 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   ZC_EXPECT(decision.conditionOrdinal() == compare.destinationOrdinal());
   ZC_REQUIRE(decision.condFalseTarget().ordinal() <= entry.blocks().size());
   ZC_REQUIRE(decision.condTrueTarget().ordinal() <= entry.blocks().size());
-  ZC_EXPECT(entry.blocks()[decision.condFalseTarget().ordinal() - 1].terminator().kind() ==
-            TerminatorKind::Unreachable);
+  // The `!!` error edge calls the RFC 0006 runtime panic entry and only its
+  // continuation is unreachable; no bare trap remains on the error path.
+  const auto& error = entry.blocks()[decision.condFalseTarget().ordinal() - 1];
+  ZC_REQUIRE(error.terminator().kind() == TerminatorKind::ExternCall);
+  ZC_REQUIRE(error.terminator().externSymbolOrdinal() >= 1);
+  const auto& panicDeclaration =
+      module.externalSymbols()[error.terminator().externSymbolOrdinal() - 1];
+  ZC_EXPECT(panicDeclaration.symbol() == "__zom_panic"_zc);
+  ZC_EXPECT(panicDeclaration.kind() == ExternalSymbolKind::Runtime);
+  ZC_EXPECT(panicDeclaration.returnCarrier() == ValueType::unit());
+  ZC_REQUIRE(panicDeclaration.parameterCarriers().size() == 1);
+  ZC_EXPECT(panicDeclaration.parameterCarriers()[0] == ValueType::pointer(0));
+  const auto& continuation = entry.blocks()[error.terminator().callNormalTarget().ordinal() - 1];
+  ZC_EXPECT(continuation.terminator().kind() == TerminatorKind::Unreachable);
   const auto& success = entry.blocks()[decision.condTrueTarget().ordinal() - 1];
   ZC_REQUIRE(success.statements().size() == 1);
   ZC_EXPECT(success.statements()[0].kind() == StatementKind::ExtractField);
@@ -1145,29 +1163,233 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   ZC_EXPECT(sawPayloadInsert);
 }
 
-ZC_TEST("MIR to LIR fails closed for a multi-residual error union") {
+ZC_TEST("MIR to LIR builds ZomPanicInfo metadata for a forced unwrap") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn fetch() -> i32 raises str { return 42; }
-fn answer() -> i32 raises bool | str { return fetch()?!; }
+fn entry() -> i32 raises bool { return fetch()!!; }
 )zom"_zc);
-  auto result = lowerSource(fixture);
-  ZC_REQUIRE(result.is<UnsupportedFeature>());
-  ZC_EXPECT(result.get<UnsupportedFeature>().reason ==
-            "multi-residual error union has no native ABI carrier"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto& call = ending(entry, TerminatorKind::ExternCall);
+  ZC_REQUIRE(call.callArguments().size() == 1);
+  const auto& pointer = call.callArguments()[0];
+  ZC_REQUIRE(!pointer.isConstant());
+  uint32_t infoSlot = 0;
+  for (const auto& block : entry.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::TakeAddress &&
+          statement.destinationOrdinal() == pointer.localOrdinal()) {
+        infoSlot = statement.sourceOrdinal();
+      }
+    }
+  }
+  ZC_REQUIRE(infoSlot != 0);
+  // The aggregate is the exact C ABI order: kind, file, line, column,
+  // byteStart, byteEnd, message, payload, backtrace, taskId.
+  uint32_t kindField = UINT32_MAX;
+  uint32_t lineField = UINT32_MAX;
+  uint32_t columnField = UINT32_MAX;
+  uint32_t byteStartField = UINT32_MAX;
+  uint32_t byteEndField = UINT32_MAX;
+  bool sawFileName = false;
+  for (const auto& block : entry.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::InsertField ||
+          statement.destinationOrdinal() != infoSlot) {
+        continue;
+      }
+      const auto& stored = statement.storedValue();
+      switch (statement.fieldIndex()) {
+        case 0:
+          ZC_REQUIRE(stored.isConstant());
+          kindField = static_cast<uint32_t>(stored.constantValue().bits());
+          break;
+        case 1: {
+          ZC_REQUIRE(stored.isStringConstant());
+          const auto bytes = stored.stringConstantValue().bytes();
+          const auto expected = "main.zom"_zc;
+          ZC_REQUIRE(bytes.size() == expected.size());
+          for (size_t index = 0; index < bytes.size(); ++index) {
+            ZC_EXPECT(bytes[index] == static_cast<uint8_t>(expected[index]));
+          }
+          sawFileName = true;
+          break;
+        }
+        case 2:
+          ZC_REQUIRE(stored.isConstant());
+          lineField = static_cast<uint32_t>(stored.constantValue().bits());
+          break;
+        case 3:
+          ZC_REQUIRE(stored.isConstant());
+          columnField = static_cast<uint32_t>(stored.constantValue().bits());
+          break;
+        case 4:
+          ZC_REQUIRE(stored.isConstant());
+          byteStartField = static_cast<uint32_t>(stored.constantValue().bits());
+          break;
+        case 5:
+          ZC_REQUIRE(stored.isConstant());
+          byteEndField = static_cast<uint32_t>(stored.constantValue().bits());
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  ZC_EXPECT(kindField == 0);
+  ZC_EXPECT(sawFileName);
+  const auto source = fixture.sourceText();
+  size_t start = 0;
+  for (size_t index = 0; index + 9 <= source.size(); ++index) {
+    if (source.slice(index, index + 9) == "fetch()!!"_zc) {
+      start = index;
+      break;
+    }
+  }
+  uint32_t line = 1;
+  uint32_t column = 1;
+  for (size_t index = 0; index < start; ++index) {
+    if (source[index] == '\n') {
+      ++line;
+      column = 1;
+    } else {
+      ++column;
+    }
+  }
+  ZC_EXPECT(lineField == line);
+  ZC_EXPECT(columnField == column);
+  ZC_EXPECT(byteStartField == start);
+  ZC_EXPECT(byteEndField == start + 9);
 }
 
-ZC_TEST("MIR to LIR fails closed for reverse-role error-union carriers") {
+ZC_TEST("MIR to LIR rejects forced unwrap without verified source provenance") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 42; }
+fn entry() -> i32 raises bool { return fetch()!!; }
+)zom"_zc);
+  const auto lowered = lowerSource(fixture, true, false);
+  ZC_REQUIRE(lowered.is<UnsupportedFeature>());
+  ZC_EXPECT(lowered.get<UnsupportedFeature>().reason.contains("valid source file and span"_zc));
+}
+
+ZC_TEST("MIR to LIR reuses one panic carrier and runtime symbol across sites") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 42; }
+fn entry() -> i32 raises bool {
+    let first = fetch()!!;
+    let second = fetch()!!;
+    return first + second;
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  uint32_t externCalls = 0;
+  uint32_t infoSlots = 0;
+  for (const auto& block : entry.blocks()) {
+    if (block.terminator().kind() == TerminatorKind::ExternCall) { ++externCalls; }
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::TakeAddress) { ++infoSlots; }
+    }
+  }
+  // Both `!!` sites call the same cached runtime declaration ordinal.
+  ZC_EXPECT(externCalls == 2);
+  ZC_EXPECT(infoSlots == 2);
+  ZC_EXPECT(module.externalSymbols().size() == 1);
+}
+
+ZC_TEST("MIR to LIR lowers a multi-residual error union in canonical tag order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises bool | str { return 1; }
+fn answer() -> i32 raises bool | str { return fetch()?!; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& fetch = sourceFunction(fixture, module, "fetch"_zc);
+  const auto& answer = sourceFunction(fixture, module, "answer"_zc);
+  // Tag zero is the i32 success; bool (tag one) and str (tag two) follow the
+  // canonical residual key order.
+  const auto fields = module.aggregateTypes().fields(fetch.returnCarrier());
+  ZC_REQUIRE(fields.size() == 4);
+  ZC_EXPECT(fields[0].name == "tag"_zc);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[1].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(fields[2].type == integer(IntegerBitWidth::Bit1));
+  ZC_EXPECT(fields[3].type == ValueType::pointer(0));
+  ZC_EXPECT(answer.returnCarrier() == fetch.returnCarrier());
+  // The propagation answer re-tags each active source residual onto its
+  // enclosing tag: success -> 1, bool -> 2, str -> 3.
+  zc::HashSet<uint32_t> payloadFields;
+  for (const auto& block : answer.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::InsertField || statement.fieldIndex() == 0) {
+        continue;
+      }
+      payloadFields.insert(statement.fieldIndex());
+    }
+  }
+  ZC_EXPECT(payloadFields.contains(1));
+  ZC_EXPECT(payloadFields.contains(2));
+  ZC_EXPECT(payloadFields.contains(3));
+}
+
+ZC_TEST("MIR to LIR keeps opposite error-union roles as separate carriers") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn first() -> i32 raises str { return 1; }
 fn second(value: str) -> str raises i32 { return value; }
 )zom"_zc);
-  auto result = lowerSource(fixture);
-  ZC_REQUIRE(result.is<UnsupportedFeature>());
-  ZC_EXPECT(result.get<UnsupportedFeature>().reason ==
-            "error union carrier has conflicting success or residual roles"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& first = sourceFunction(fixture, module, "first"_zc);
+  const auto& second = sourceFunction(fixture, module, "second"_zc);
+  ZC_EXPECT(first.returnCarrier() != second.returnCarrier());
+  const auto firstFields = module.aggregateTypes().fields(first.returnCarrier());
+  ZC_REQUIRE(firstFields.size() == 3);
+  ZC_EXPECT(firstFields[1].type == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(firstFields[2].type == ValueType::pointer(0));
+  const auto secondFields = module.aggregateTypes().fields(second.returnCarrier());
+  ZC_REQUIRE(secondFields.size() == 3);
+  ZC_EXPECT(secondFields[1].type == ValueType::pointer(0));
+  ZC_EXPECT(secondFields[2].type == integer(IntegerBitWidth::Bit32));
+  // Each body constructs its own success payload into field one.
+  const auto payloadInsert = [](const Function& function) -> const Statement* {
+    for (const auto& block : function.blocks()) {
+      for (const auto& statement : block.statements()) {
+        if (statement.kind() == StatementKind::InsertField && statement.fieldIndex() == 1) {
+          return &statement;
+        }
+      }
+    }
+    return nullptr;
+  };
+  const auto* firstInsert = payloadInsert(first);
+  ZC_REQUIRE(firstInsert != nullptr);
+  ZC_EXPECT(firstInsert->storedValue().isConstant());
+  ZC_EXPECT(firstInsert->storedValue().constantValue().bits() == 1);
+  const auto* secondInsert = payloadInsert(second);
+  ZC_REQUIRE(secondInsert != nullptr);
+  ZC_EXPECT(secondInsert->storedValue().localOrdinal() != 0);
 }
 
-ZC_TEST("MIR to LIR fails closed for a raising function-value call") {
+ZC_TEST("Equal-width payloads preserve the success role of each source local") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn first(value: i32) -> i32 raises u32 { return value; }
+fn second(value: u32) -> u32 raises i32 { return value; }
+fn left(value: i32) -> i32 raises u32 { return first(value)?!; }
+fn right(value: u32) -> u32 raises i32 { return second(value)?!; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  for (const auto name : {"left"_zc, "right"_zc}) {
+    const auto& function = sourceFunction(fixture, module, name);
+    const auto& decision = ending(function, TerminatorKind::CondBranch);
+    const auto& success = function.blocks()[decision.condTrueTarget().ordinal() - 1];
+    const auto& residual = function.blocks()[decision.condFalseTarget().ordinal() - 1];
+    ZC_REQUIRE(success.statements().size() > 0 && residual.statements().size() > 0);
+    ZC_REQUIRE(success.statements()[0].kind() == StatementKind::ExtractField);
+    ZC_REQUIRE(residual.statements()[0].kind() == StatementKind::ExtractField);
+    ZC_EXPECT(success.statements()[0].fieldIndex() == 1);
+    ZC_EXPECT(residual.statements()[0].fieldIndex() == 2);
+  }
+}
+
+ZC_TEST("MIR to LIR carries a raising function-value call through its role carrier") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn fetch(value: i32) -> i32 raises str { return value; }
 fn apply(reader: fn(i32) -> i32 raises str, value: i32) -> i32 raises str {
@@ -1175,10 +1397,18 @@ fn apply(reader: fn(i32) -> i32 raises str, value: i32) -> i32 raises str {
 }
 fn start() -> i32 raises str { return apply(fetch, 41)?!; }
 )zom"_zc);
-  auto result = lowerSource(fixture);
-  ZC_REQUIRE(result.is<UnsupportedFeature>());
-  ZC_EXPECT(result.get<UnsupportedFeature>().reason.endsWith(
-      "raising function values have no native indirect call carrier"_zc));
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& apply = sourceFunction(fixture, module, "apply"_zc);
+  const auto& fetch = sourceFunction(fixture, module, "fetch"_zc);
+  const auto& call = ending(apply, TerminatorKind::IndirectCall);
+  ZC_EXPECT(call.indirectReturnCarrier() == fetch.returnCarrier());
+  ZC_REQUIRE(call.indirectParameterCarriers().size() == 1);
+  ZC_EXPECT(call.indirectParameterCarriers()[0] == integer(IntegerBitWidth::Bit32));
+  // The forwarded call names the same role carrier the direct function returns.
+  const auto& start = sourceFunction(fixture, module, "start"_zc);
+  const auto& direct = ending(start, TerminatorKind::Call);
+  ZC_REQUIRE(direct.calleeIndex() < module.functions().size());
+  ZC_EXPECT(module.functions()[direct.calleeIndex()].returnCarrier() == fetch.returnCarrier());
 }
 
 ZC_TEST("MIR to LIR decodes a raising process entry into an exit status") {
