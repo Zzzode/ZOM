@@ -33,38 +33,9 @@ bool FunctionBuilder::appendArguments(zc::Vector<MirOperand>& operands,
       operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
       continue;
     }
-    if (arg.value != zc::none && arg.comparisonOperation == zc::none) {
-      operands.add(MirOperand::constant(arg.type, ZC_ASSERT_NONNULL(arg.value).clone()));
-      continue;
-    }
-    zc::Maybe<Local> local;
-    ZC_IF_SOME(id, arg.local) { local = locals.find(id.ordinal()); }
-    ZC_IF_SOME(key, arg.parameter) { local = parameter(key); }
-    ZC_IF_SOME(source, local) {
-      auto target = localPlace(source.id, source.type);
-      const auto operandType =
-          arg.comparisonOperandType.isValid() ? arg.comparisonOperandType : arg.type;
-      ZC_IF_SOME(member, arg.field) { target = field(target, member, operandType); }
-      auto value = read(zc::mv(target));
-      if (value == zc::none) return false;
-      ZC_IF_SOME(operation, arg.comparisonOperation) {
-        const auto op = comparisonOperatorFor(operation);
-        if (op == zc::none || arg.value == zc::none || !arg.comparisonOperandType.isValid())
-          return unsupported(arg.sourceSpan);
-        auto temp = storage(MirLocalKind::Temporary, arg.type, arg.sourceSpan);
-        assign(
-            temp.clone(),
-            MirRvalue::comparison(
-                ZC_ASSERT_NONNULL(op), zc::mv(ZC_ASSERT_NONNULL(value)),
-                MirOperand::constant(operandType, ZC_ASSERT_NONNULL(arg.value).clone()), arg.type),
-            MirInitializationKind::Initialize, arg.sourceSpan);
-        value = read(zc::mv(temp));
-        if (value == zc::none) return false;
-      }
-      operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
-    } else {
-      return false;
-    }
+    // Every HIR producer fills the expression carrier; a non-expression
+    // argument has no verified lowering path.
+    return false;
   }
   return true;
 }

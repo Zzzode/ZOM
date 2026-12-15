@@ -83,30 +83,25 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
     }
     return false;
   };
-  for (const auto& entry : facts.taskSpawns().entries()) {
-    if (taskFactLowered(entry.value.node)) continue;
-    const auto owner =
-        enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.value.node);
-    if (owner == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries, 8);
+  const auto checkTaskFacts = [&](const auto& entries,
+                                  uint32_t invalidOrdinal) -> zc::Maybe<HirBuildResult> {
+    for (const auto& entry : entries) {
+      if (taskFactLowered(entry.value.node)) continue;
+      const auto owner =
+          enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.value.node);
+      if (owner == zc::none) {
+        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                             ir::IrFailureKind::InvalidFact, module, registries,
+                                             invalidOrdinal);
+      }
+      return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
+                                                     ir::IrFailureKind::UnsupportedSourceConstruct,
+                                                     entry.value.sourceSpan.clone());
     }
-    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
-                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                   entry.value.sourceSpan.clone());
-  }
-  for (const auto& entry : facts.taskJoins().entries()) {
-    if (taskFactLowered(entry.value.node)) continue;
-    const auto owner =
-        enclosingExecutableDefinition(bound.tree(), bound.definitions(), entry.value.node);
-    if (owner == zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries, 9);
-    }
-    return rejectHirCapability<HirModuleCandidate>(ZC_ASSERT_NONNULL(owner), registries,
-                                                   ir::IrFailureKind::UnsupportedSourceConstruct,
-                                                   entry.value.sourceSpan.clone());
-  }
+    return zc::none;
+  };
+  ZC_IF_SOME(rejected, checkTaskFacts(facts.taskSpawns().entries(), 8)) { return zc::mv(rejected); }
+  ZC_IF_SOME(rejected, checkTaskFacts(facts.taskJoins().entries(), 9)) { return zc::mv(rejected); }
   return CollectedHirFacts{};
 }
 
