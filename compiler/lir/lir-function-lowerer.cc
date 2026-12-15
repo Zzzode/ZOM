@@ -124,7 +124,7 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
             projection.kind() == mir::MirProjectionKind::Field
                 ? module.fieldIndex(projection.inputType(), projection.fieldValue().field)
                 : zc::Maybe<uint32_t>(module.extractionIndex(
-                      projection.inputType(), projection.positionalFieldValue().index,
+                      projection.inputType(), {}, projection.positionalFieldValue().index,
                       projection.resultType()));
         const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
         if (field == zc::none || ZC_ASSERT_NONNULL(field) >= fields.size()) { return zc::none; }
@@ -202,6 +202,11 @@ zc::Maybe<Operand> FunctionLowerer::read(const mir::MirPlace& place) {
   const auto value = temporary(ZC_ASSERT_NONNULL(carrier));
   statements.add(Statement::loadField(value, slot, offset));
   return Operand::localUse(value);
+}
+
+zc::Maybe<ValueType> FunctionLowerer::operandCarrier(const Operand& value) const {
+  if (value.isConstant()) { return value.constantCarrier(); }
+  return local(value.localOrdinal());
 }
 
 zc::Maybe<Operand> FunctionLowerer::operand(const mir::MirOperand& value) {
@@ -517,15 +522,33 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::ErrorUnion: {
       const auto& construction = value.errorUnionValue();
+      // The destination slot's role carrier fixes the tag and payload layout:
+      // tag zero writes payload field one, residual tag N writes field N + 1.
+      const auto carrier = local(destination);
+      if (carrier == zc::none || ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate) {
+        note("error-union construction needs a role-keyed aggregate carrier");
+        return false;
+      }
+      const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(carrier));
+      const uint64_t index =
+          construction.tag == 0 ? 1 : static_cast<uint64_t>(construction.tag) + 1;
+      if (fields.size() < 2 || fields[0].type != integerType(IntegerBitWidth::Bit32) ||
+          index >= fields.size()) {
+        note("error-union construction tag has no payload alternative");
+        return false;
+      }
       auto payload = operand(construction.payload);
       if (payload == zc::none) { return false; }
-      const auto index =
-          construction.tag == 0 || construction.successType == construction.residualType ? 1u : 2u;
+      const auto payloadCarrier = operandCarrier(ZC_ASSERT_NONNULL(payload));
+      if (payloadCarrier == zc::none || ZC_ASSERT_NONNULL(payloadCarrier) != fields[index].type) {
+        note("error-union payload carrier does not match its alternative");
+        return false;
+      }
       statements.add(Statement::zeroInitialize(destination));
       statements.add(Statement::insertField(
           destination, destination, 0,
           integerOperand(integerType(IntegerBitWidth::Bit32), construction.tag)));
-      statements.add(Statement::insertField(destination, destination, index,
+      statements.add(Statement::insertField(destination, destination, static_cast<uint32_t>(index),
                                             zc::mv(ZC_ASSERT_NONNULL(payload))));
       return true;
     }
@@ -541,8 +564,10 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
         return false;
       }
       const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(sourceType));
-      const auto index = module.extractionIndex(operandType(extract.source), extract.fieldIndex,
-                                                extract.resultType);
+      SemanticTypeId success;
+      ZC_IF_SOME(role, localSuccesses.find(ordinal)) { success = role; }
+      const auto index = module.extractionIndex(operandType(extract.source), success,
+                                                extract.fieldIndex, extract.resultType);
       if (index >= fields.size() || fields[index].type != local(destination)) { return false; }
       statements.add(Statement::extractField(destination, ordinal, index));
       return true;
@@ -639,14 +664,6 @@ zc::Maybe<Terminator> FunctionLowerer::returnValue(const mir::MirReturnTerminato
   if (returnCarrier.kind() == ValueTypeKind::Unit) { return Terminator::returnVoid(); }
   if (value.value == zc::none) { return zc::none; }
   const auto& result = ZC_ASSERT_NONNULL(value.value);
-  if (wrapSuccess) {
-    auto payload = operand(result);
-    if (payload == zc::none) { return zc::none; }
-    const auto slot = temporary(returnCarrier);
-    statements.add(Statement::zeroInitialize(slot));
-    statements.add(Statement::insertField(slot, slot, 1, zc::mv(ZC_ASSERT_NONNULL(payload))));
-    return Terminator::returnLocal(slot);
-  }
   auto lowered = operand(result);
   if (lowered == zc::none) { return zc::none; }
   auto& returned = ZC_ASSERT_NONNULL(lowered);
@@ -774,12 +791,23 @@ zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& 
     note("a fresh mutable receiver borrow has no call activation");
     return zc::none;
   }
-  if (value.destination.resultType() != callee.result) {
+  if (value.destination.resultType() != callee.body.resultType) {
     note("direct call result type does not match its destination");
     return zc::none;
   }
-  const auto returnType = module.carrier(callee.result);
-  if (returnType == zc::none) return zc::none;
+  if (callee.resultCarrier == zc::none) {
+    note("direct callee has no native result carrier");
+    return zc::none;
+  }
+  // A unit call stores nothing, so its placeholder destination slot (an i1
+  // local) is intentionally not the void return carrier.
+  if (ZC_ASSERT_NONNULL(callee.resultCarrier).kind() != ValueTypeKind::Unit &&
+      value.destination.projections().size() == 0 &&
+      local(value.destination.local().ordinal()) != callee.resultCarrier) {
+    note("direct call result carrier does not match its destination");
+    return zc::none;
+  }
+  const auto returnType = callee.resultCarrier;
   ZC_IF_SOME(environment, value.effect.consumedClosureEnvironment()) {
     const auto& local = source.locals[environment.ordinal() - 1];
     updateDropFlags(mir::MirPlace(environment, local.type, {}, local.type), false);
@@ -791,16 +819,24 @@ zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& 
                                   output.next);
 }
 
+zc::Maybe<ValueType> FunctionLowerer::callResultCarrier(const mir::MirPlace& destination) {
+  if (destination.projections().size() == 0) {
+    ZC_IF_SOME(success, localSuccesses.find(destination.local().ordinal())) {
+      return module.errorUnionCarrierFor(destination.resultType(), success);
+    }
+  }
+  return module.carrier(destination.resultType());
+}
+
 zc::Maybe<Terminator> FunctionLowerer::callPointer(uint32_t pointer,
                                                    const mir::MirPlace& destination,
                                                    CallOutput output,
                                                    zc::Vector<Operand>&& operands) {
-  const auto returnType = module.carrier(destination.resultType());
+  const auto returnType = callResultCarrier(destination);
   if (returnType == zc::none) return zc::none;
   zc::Vector<ValueType> parameterTypes;
   for (const auto& operand : operands) {
-    const auto carrier = operand.isConstant() ? zc::Maybe<ValueType>(operand.constantCarrier())
-                                              : local(operand.localOrdinal());
+    const auto carrier = operandCarrier(operand);
     if (carrier == zc::none) { return zc::none; }
     parameterTypes.add(ZC_ASSERT_NONNULL(carrier));
   }
@@ -829,6 +865,15 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   if (receiverType == zc::none || !ZC_ASSERT_NONNULL(receiverType).is<ExistentialTypeData>()) {
     note("dynamic dispatch requires an existential value or a reference to one");
     return zc::none;
+  }
+  ZC_IF_SOME(declaration, module.signature(value.method)) {
+    ZC_IF_SOME(contract,
+               declaration.payload.variant().tryGet<checker::signature::CallableSignature>()) {
+      if (contract.raises != zc::none) {
+        note("raising dynamic dispatch has no native ABI");
+        return zc::none;
+      }
+    }
   }
   const auto& existential = ZC_ASSERT_NONNULL(receiverType).get<ExistentialTypeData>();
   const auto field = module.methodSlot(existential, value.interface, value.method);
@@ -930,15 +975,30 @@ zc::Maybe<Terminator> FunctionLowerer::codePointerCall(
     return zc::none;
   }
   const auto& signature = ZC_ASSERT_NONNULL(data).get<type::semantic::FunctionTypeData>();
-  if (signature.raises != zc::none) {
-    // A raising function value returns its canonical error union; indirect
-    // calls have no verified native carrier yet, so fail closed.
-    note("raising function values have no native indirect call carrier");
+  const bool raising = signature.raises != zc::none;
+  if (signature.parameters.size() > value.arguments.size()) {
+    note("the code pointer signature does not agree with the call");
     return zc::none;
   }
-  if (signature.parameters.size() > value.arguments.size() ||
-      signature.success != value.destination.resultType()) {
-    note("the code pointer signature does not agree with the call");
+  // A raising function value returns its canonical error union; its role
+  // carrier is keyed by the called function type's success component.
+  zc::Maybe<ValueType> expectedResult;
+  if (raising) {
+    expectedResult = module.errorUnionCarrierFor(value.destination.resultType(), signature.success);
+  } else {
+    if (signature.success != value.destination.resultType()) {
+      note("the code pointer signature does not agree with the call");
+      return zc::none;
+    }
+    expectedResult = module.carrier(signature.success);
+  }
+  if (expectedResult == zc::none) { return zc::none; }
+  if (raising && value.destination.projections().size() != 0) {
+    note("a code pointer call requires a whole-place destination");
+    return zc::none;
+  }
+  if (raising && local(value.destination.local().ordinal()) != expectedResult) {
+    note("the code pointer result carrier does not match its destination");
     return zc::none;
   }
   for (size_t index = 0; index < signature.parameters.size(); ++index) {
@@ -947,7 +1007,15 @@ zc::Maybe<Terminator> FunctionLowerer::codePointerCall(
   if (!codeOriginsReady) { discoverCodePointers(); }
   ZC_IF_SOME(index, pointerTarget(value.function)) {
     const auto& callable = module.callables[index];
-    if (callable.result != signature.success) { return zc::none; }
+    if (raising) {
+      if (!callable.resultSuccess.isValid() || callable.resultSuccess != signature.success ||
+          callable.resultCarrier != expectedResult) {
+        note("the code pointer's physical result role does not match its signature");
+        return zc::none;
+      }
+    } else if (callable.result != signature.success) {
+      return zc::none;
+    }
     size_t parameter = 0;
     for (const auto& local : callable.body.locals) {
       if (local.kind != mir::MirLocalKind::Parameter) { break; }
@@ -1004,28 +1072,43 @@ zc::Maybe<Terminator> FunctionLowerer::taskJoin(const mir::MirTaskJoinTerminator
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     zc::String&& symbol, bool internal, SemanticTypeId resultType,
+    zc::Maybe<ValueType> resultCarrier, SemanticTypeId resultSuccess,
     zc::Maybe<ir::InstanceId> instance, zc::ArrayPtr<const uint8_t> identityFrame) {
   if (module.typeData(resultType) == zc::none) {
     return InvalidMir{zc::str("result type does not belong to the semantic type store")};
   }
-  const auto result = module.carrier(resultType);
-  if (result == zc::none) {
+  if (resultCarrier == zc::none) {
     return UnsupportedFeature{zc::str("return type has no native ABI carrier")};
   }
-  returnCarrier = ZC_ASSERT_NONNULL(result);
-  wrapSuccess = resultType != source.resultType;
+  returnCarrier = ZC_ASSERT_NONNULL(resultCarrier);
   escapingErasure = module.returnsExistential(resultType);
+  // Validate the local slot shape before resolving role carriers, which read
+  // the declared semantic types.
+  uint32_t expectedOrdinal = 0;
+  bool seenBodyLocal = false;
   for (const auto& sourceLocal : source.locals) {
     const bool parameter = sourceLocal.kind == mir::MirLocalKind::Parameter;
-    if (sourceLocal.id.ordinal() != parameters.size() + locals.size() + 1 ||
-        (parameter && !locals.empty())) {
+    ++expectedOrdinal;
+    if (sourceLocal.id.ordinal() != expectedOrdinal || (parameter && seenBodyLocal)) {
       return InvalidMir{zc::str("non-dense local IDs or parameter declared after body locals")};
     }
+    if (!parameter) { seenBodyLocal = true; }
     if (module.typeData(sourceLocal.type) == zc::none) {
       return InvalidMir{zc::str("local ", sourceLocal.id.ordinal(),
                                 " type does not belong to the semantic type store")};
     }
-    const auto localType = module.carrier(sourceLocal.type);
+  }
+  if (!resolveLocalCarriers(resultSuccess)) {
+    return UnsupportedFeature{zc::str("conflicting local error-union roles")};
+  }
+  for (const auto& sourceLocal : source.locals) {
+    const bool parameter = sourceLocal.kind == mir::MirLocalKind::Parameter;
+    zc::Maybe<ValueType> localType;
+    ZC_IF_SOME(role, localSuccesses.find(sourceLocal.id.ordinal())) {
+      localType = module.errorUnionCarrierFor(sourceLocal.type, role);
+    } else {
+      localType = module.carrier(sourceLocal.type);
+    }
     if (localType == zc::none) {
       return UnsupportedFeature{
           zc::str("local ", sourceLocal.id.ordinal(), " has no native ABI carrier")};
@@ -1069,10 +1152,11 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(
     ModuleLowerer& module, const mir::MirFunction& source, zc::String&& symbol, bool internal,
-    SemanticTypeId resultType, zc::Maybe<ir::InstanceId> instance,
-    zc::ArrayPtr<const uint8_t> identityFrame) {
+    SemanticTypeId resultType, zc::Maybe<ValueType> resultCarrier, SemanticTypeId resultSuccess,
+    zc::Maybe<ir::InstanceId> instance, zc::ArrayPtr<const uint8_t> identityFrame) {
   return FunctionLowerer(module, source)
-      .lower(zc::mv(symbol), internal, resultType, zc::mv(instance), identityFrame);
+      .lower(zc::mv(symbol), internal, resultType, zc::mv(resultCarrier), resultSuccess,
+             zc::mv(instance), identityFrame);
 }
 
 }  // namespace zomlang::compiler::lir::detail

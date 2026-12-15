@@ -393,7 +393,12 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
       return aggregateCarrier(fields.asPtr(), false);
     }
     case TypeDataTag::Union:
-      ZC_IF_SOME(recipe, recipes.find(id)) { return aggregateCarrier(recipe.fields.asPtr(), true); }
+      // A union value has no native carrier of its own. Error unions lower
+      // through their canonical role; a bare type is usable only when exactly
+      // one role was recorded for it in this module.
+      ZC_IF_SOME(successes, errorUnionSuccesses.find(id)) {
+        if (successes.size() == 1) { return errorUnionCarrierFor(id, successes[0]); }
+      }
       break;
     default:
       break;
@@ -410,27 +415,8 @@ zc::Maybe<uint32_t> ModuleLowerer::fieldIndex(SemanticTypeId id, DefId field) co
   return zc::none;
 }
 
-uint32_t ModuleLowerer::extractionIndex(SemanticTypeId source, uint32_t field,
-                                        SemanticTypeId result) const {
-  ZC_IF_SOME(recipe, recipes.find(source)) {
-    // The logical payload position names the active success or residual value.
-    if (recipe.errorUnion && field == 1 && recipe.fields.size() == 2 &&
-        recipe.fields[1].type == result) {
-      return 2;
-    }
-    if (recipe.tagged && !recipe.errorUnion && field > 0) {
-      for (uint32_t index = 0; index < recipe.fields.size(); ++index) {
-        const auto& payload = recipe.fields[index];
-        if (payload.logicalIndex == field - 1 && payload.type == result) { return index + 1; }
-      }
-      return UINT32_MAX;
-    }
-  }
-  return field;
-}
-
 zc::Maybe<uint32_t> ModuleLowerer::aggregateIndex(const mir::MirNominalAggregateRvalue& aggregate,
-                                                  uint32_t elementIndex) const {
+                                                  uint32_t elementIndex) {
   const auto& element = aggregate.elements[elementIndex];
   if (!isTagged(aggregate.type)) { return fieldIndex(aggregate.type, element.field); }
   // Enum constructions carry the variant identity on the tag and the enum
@@ -448,10 +434,11 @@ zc::Maybe<uint32_t> ModuleLowerer::aggregateIndex(const mir::MirNominalAggregate
     return 0u;
   }
   if (element.field != aggregate.definition) { return zc::none; }
-  return extractionIndex(aggregate.type, elementIndex, operandType(element.operand));
+  return extractionIndex(aggregate.type, {}, elementIndex, operandType(element.operand));
 }
 
 bool ModuleLowerer::isTagged(SemanticTypeId type) const {
+  if (errorUnionSuccesses.find(type) != zc::none) { return true; }
   ZC_IF_SOME(recipe, recipes.find(type)) { return recipe.tagged; }
   return false;
 }
@@ -630,37 +617,6 @@ bool ModuleLowerer::discoverTypes(const mir::MirFunction& body) {
         case mir::MirRvalueKind::NominalAggregate:
           if (!recordAggregate(value.nominalAggregateValue())) { return false; }
           break;
-        case mir::MirRvalueKind::ErrorUnion: {
-          const auto& construction = value.errorUnionValue();
-          // The native carrier has exactly one success role and one residual
-          // payload slot; anything else fails closed as an unsupported feature.
-          if (isWideUnion(construction.unionType) || construction.tag > 1) {
-            unsupportedErrorUnion = zc::str("multi-residual error union has no native ABI carrier");
-            break;
-          }
-          auto& recipe = recipes.findOrCreate(construction.unionType, [&]() {
-            LayoutRecipe layout;
-            layout.tagged = true;
-            layout.errorUnion = true;
-            layout.fields.add(Field{{}, construction.successType});
-            if (construction.residualType != construction.successType) {
-              layout.fields.add(Field{{}, construction.residualType});
-            }
-            return decltype(recipes)::Entry{construction.unionType, zc::mv(layout)};
-          });
-          if (!recipe.errorUnion) { return false; }
-          // The same commutative union may be used with different success or
-          // residual roles in one module. That needs two native carriers; the
-          // native ABI has one, so report an unsupported feature.
-          if (recipe.fields[0].type != construction.successType ||
-              (recipe.fields.size() == 2 && construction.residualType != construction.successType &&
-               recipe.fields[1].type != construction.residualType)) {
-            unsupportedErrorUnion =
-                zc::str("error union carrier has conflicting success or residual roles");
-            break;
-          }
-          break;
-        }
         default:
           break;
       }
@@ -695,52 +651,6 @@ bool ModuleLowerer::generic(const mir::MirFunction& body) const {
     if (isParameter(local.type)) { return true; }
   }
   return false;
-}
-
-bool ModuleLowerer::discoverCallResults() {
-  using checker::signature::CallableSignature;
-  using type::semantic::UnionTypeData;
-  for (const auto& function : callables) {
-    for (const auto& block : function.body.blocks) {
-      if (block.terminator.kind() != mir::MirTerminatorKind::Call) { continue; }
-      const auto& edge = block.terminator.callValue();
-      const auto target = callable(edge.callee);
-      if (target == zc::none) { continue; }
-      auto& callee = callables[ZC_ASSERT_NONNULL(target)];
-      const auto destination = edge.destination.resultType();
-      if (callee.body.resultType == destination) { continue; }
-      const auto& success = callee.body.resultType;
-      const auto declaration = signature(callee.body.owner);
-      if (declaration == zc::none ||
-          !ZC_ASSERT_NONNULL(declaration).payload.variant().is<CallableSignature>()) {
-        continue;
-      }
-      const auto& contract =
-          ZC_ASSERT_NONNULL(declaration).payload.variant().get<CallableSignature>();
-      if (contract.success != success || contract.raises == zc::none) { continue; }
-      const auto residual = ZC_ASSERT_NONNULL(contract.raises);
-      const auto encoded = typeData(destination);
-      if (encoded == zc::none || !ZC_ASSERT_NONNULL(encoded).is<UnionTypeData>()) { continue; }
-      const auto& alternatives = ZC_ASSERT_NONNULL(encoded).get<UnionTypeData>().alternatives;
-      if (alternatives.size() != 2 ||
-          !((alternatives[0] == success && alternatives[1] == residual) ||
-            (alternatives[1] == success && alternatives[0] == residual))) {
-        continue;
-      }
-      if (callee.result != callee.body.resultType && callee.result != destination) { return false; }
-      callee.result = destination;
-      auto& recipe = recipes.findOrCreate(destination, [&]() {
-        LayoutRecipe layout;
-        layout.tagged = true;
-        layout.errorUnion = true;
-        layout.fields.add(Field{{}, success});
-        layout.fields.add(Field{{}, residual});
-        return decltype(recipes)::Entry{destination, zc::mv(layout)};
-      });
-      if (!recipe.errorUnion || recipe.fields[0].type != success) { return false; }
-    }
-  }
-  return true;
 }
 
 void ModuleLowerer::markReferenced(DefId id) {
@@ -824,23 +734,6 @@ void ModuleLowerer::markReferences() {
   }
 }
 
-bool ModuleLowerer::isWideUnion(SemanticTypeId id) const {
-  ZC_IF_SOME(data, typeData(id)) {
-    if (data.is<type::semantic::UnionTypeData>()) {
-      return data.get<type::semantic::UnionTypeData>().alternatives.size() > 2;
-    }
-  }
-  return false;
-}
-
-bool ModuleLowerer::hasUnsupportedUnionCarrier(const Callable& callable) const {
-  if (isWideUnion(callable.result)) return true;
-  for (const auto& local : callable.body.locals) {
-    if (isWideUnion(local.type)) return true;
-  }
-  return false;
-}
-
 bool ModuleLowerer::isRaisingIntEntry(const Callable& callable) const {
   using checker::signature::CallableSignature;
   ZC_IF_SOME(declaration, signature(callable.body.owner)) {
@@ -861,7 +754,7 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   for (uint32_t i = 0; i < callables.size(); ++i) {
     const auto& candidate = callables[i];
     if (candidate.instance != zc::none) { continue; }
-    const auto result = carrier(candidate.result);
+    const auto result = candidate.resultCarrier;
     const auto semantic = typeData(candidate.result);
     const bool stringResult =
         semantic != zc::none && ZC_ASSERT_NONNULL(semantic).primitiveKind() == PrimitiveKind::Str;
@@ -1106,8 +999,16 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     }
     const auto index = static_cast<uint32_t>(callables.size());
     sourceIndices.insert(function.owner, index);
-    callables.add(
-        Callable{function, zc::str("zom.function.", index), zc::none, function.resultType});
+    callables.add(Callable{function,
+                           zc::str("zom.function.", index),
+                           zc::none,
+                           function.resultType,
+                           zc::none,
+                           {},
+                           false,
+                           false,
+                           zc::none,
+                           {}});
   }
   for (const auto& instance : instances) {
     if (instance.identity.definition() != instance.body.owner ||
@@ -1118,24 +1019,28 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     if (name == zc::none) { return InvalidMir{zc::str("invalid monomorphic symbol identity")}; }
     const auto index = static_cast<uint32_t>(callables.size());
     instanceIndices.insert(instance.identity, index);
-    callables.add(Callable{instance.body, zc::mv(ZC_ASSERT_NONNULL(name)), instance.identity,
-                           instance.body.resultType, false, false, zc::none,
+    callables.add(Callable{instance.body,
+                           zc::mv(ZC_ASSERT_NONNULL(name)),
+                           instance.identity,
+                           instance.body.resultType,
+                           zc::none,
+                           {},
+                           false,
+                           false,
+                           zc::none,
                            instance.identityFrame});
   }
   if (callables.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
-  for (const auto& callable : callables) {
-    if (hasUnsupportedUnionCarrier(callable)) {
-      return UnsupportedFeature{zc::str("multi-residual error union has no native ABI carrier")};
-    }
-  }
   for (const auto& callable : callables) {
     if (!discoverTypes(callable.body)) {
       return InvalidMir{zc::str("conflicting native layout facts at ", callable.symbol)};
     }
   }
-  ZC_IF_SOME(reason, unsupportedErrorUnion) { return UnsupportedFeature{zc::mv(reason)}; }
-  if (!discoverCallResults()) {
-    return InvalidMir{zc::str("conflicting native call result types")};
+  // Record every error-union role and each callable's result carrier before any
+  // union-typed local is lowered: the same union value type may carry opposite
+  // success/residual roles in one module.
+  if (!discoverErrorUnionRoles()) {
+    return UnsupportedFeature{zc::str("conflicting or unresolvable error-union carrier roles")};
   }
   if (!resolveDrops()) {
     return InvalidMir{zc::str("invalid native drop site or unresolved structural cleanup")};
@@ -1148,7 +1053,7 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
       // The raising callable returns its canonical error union; a synthesized
       // process-entry wrapper decodes the tag into an exit status.
       raisingEntry = entry;
-    } else if (carrier(callables[entry].result) == ValueType::pointer(0)) {
+    } else if (callables[entry].resultCarrier == ValueType::pointer(0)) {
       stringEntry = entry;
     } else {
       callables[entry].symbol = zc::str("zom.module_init");
@@ -1180,7 +1085,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
-                                callable.result, callable.instance, callable.identityFrame);
+                                callable.result, callable.resultCarrier, callable.resultSuccess,
+                                callable.instance, callable.identityFrame);
     if (result.is<UnsupportedFeature>()) {
       return UnsupportedFeature{zc::str(symbol, ": ", result.get<UnsupportedFeature>().reason)};
     }
@@ -1209,7 +1115,7 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   ZC_IF_SOME(index, raisingEntry) {
     // Decode the canonical error-union carrier into the process exit status:
     // tag zero returns the `i32` success payload; any residual exits with 1.
-    const auto carrierU = carrier(callables[index].result);
+    const auto carrierU = callables[index].resultCarrier;
     if (carrierU == zc::none || ZC_ASSERT_NONNULL(carrierU).kind() != ValueTypeKind::Aggregate) {
       return InvalidMir{zc::str("raising entry has no aggregate error-union carrier")};
     }

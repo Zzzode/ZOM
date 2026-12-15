@@ -36,6 +36,7 @@ public:
 
   zc::OneOf<Function, UnsupportedFeature, InvalidMir> lower(
       zc::String&& symbol, bool internal, SemanticTypeId resultType,
+      zc::Maybe<ValueType> resultCarrier, SemanticTypeId resultSuccess,
       zc::Maybe<ir::InstanceId> instance = zc::none,
       zc::ArrayPtr<const uint8_t> identityFrame = {});
 
@@ -70,6 +71,17 @@ private:
   bool lowerStatement(const mir::MirStatement& item, mir::MirBlockId block, uint32_t index,
                       LirBlockId& current);
   bool lowerTerminator(const mir::MirBasicBlock& block, LirBlockId current);
+  /// \brief Resolves each union-typed local's native role carrier.
+  ///
+  /// A local's role is fixed by its producer: an error-union construction, a
+  /// call's verified result role, or a same-role use. A local that would need
+  /// two different carriers fails closed instead of aliasing alternatives.
+  bool resolveLocalCarriers(SemanticTypeId resultSuccess);
+  /// \brief Lowers the RFC 0006 forced-unwrap panic boundary at `current`.
+  ///
+  /// Builds the `ZomPanicInfo` aggregate, calls the noreturn `__zom_panic`
+  /// runtime symbol, and terminates the continuation block in `unreachable`.
+  bool lowerForcedUnwrapPanic(ir::CompactSpan span, LirBlockId current);
   zc::Maybe<LirBlockId> cleanupTarget(LirBlockId current, size_t distance = 1) const;
   bool guardVariants(const mir::MirPlace& place, LirBlockId skip, LirBlockId& current);
   void updateDropFlags(const mir::MirPlace& place, bool initialized);
@@ -82,6 +94,8 @@ private:
   zc::Maybe<Address> address(const mir::MirPlace& place);
   zc::Maybe<uint32_t> addressSlot(const mir::MirPlace& place);
   zc::Maybe<Operand> read(const mir::MirPlace& place);
+  /// \brief Returns the native carrier of one lowered operand.
+  zc::Maybe<ValueType> operandCarrier(const Operand& value) const;
   zc::Maybe<Operand> operand(const mir::MirOperand& value);
   zc::Maybe<Operand> tagOperand(const mir::MirOperand& value);
   zc::Maybe<Operand> readTag(Operand&& lowered);
@@ -109,6 +123,7 @@ private:
                                         CallOutput output);
   zc::Maybe<Terminator> taskSpawn(const mir::MirTaskSpawnTerminator& value, CallOutput output);
   zc::Maybe<Terminator> taskJoin(const mir::MirTaskJoinTerminator& value, CallOutput output);
+  zc::Maybe<ValueType> callResultCarrier(const mir::MirPlace& destination);
   zc::Maybe<Terminator> callPointer(uint32_t pointer, const mir::MirPlace& destination,
                                     CallOutput output, zc::Vector<Operand>&& arguments);
   zc::Maybe<LirBlockId> target(mir::MirBlockId id) const;
@@ -121,10 +136,10 @@ private:
   ModuleLowerer& module;
   const mir::MirFunction& source;
   ValueType returnCarrier;
-  bool wrapSuccess = false;
   bool escapingErasure = false;
   zc::Vector<Local> parameters;
   zc::Vector<Local> locals;
+  zc::HashMap<uint32_t, SemanticTypeId> localSuccesses;
   zc::Vector<Statement> statements;
   zc::Vector<BasicBlock> blocks;
   zc::Vector<BasicBlock> cleanupBlocks;

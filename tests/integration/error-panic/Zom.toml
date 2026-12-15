@@ -1,0 +1,8 @@
+[package]
+name = "error_panic"
+version = "0.1.0"
+edition = "2026"
+
+[[bin]]
+name = "error_panic"
+path = "src/main.zom"

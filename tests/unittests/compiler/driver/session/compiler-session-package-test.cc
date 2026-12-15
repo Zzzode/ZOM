@@ -120,11 +120,13 @@ target::RegisteredTargetProfileName profileName() {
   ZC_FAIL_REQUIRE("package-session profile name was rejected");
 }
 
-target::TargetRegistrySnapshot targetRegistry(zc::StringPtr abiProfile = "zom"_zc) {
+target::TargetRegistrySnapshot targetRegistry(
+    zc::StringPtr abiProfile = "zom"_zc,
+    target::BackendPanicStrategy panic = target::BackendPanicStrategy::Unwind) {
   zc::Vector<target::CanonicalTargetFeature> targetFeatures;
-  auto targetSpec = target::CanonicalTargetSpec::from(
-      "x86_64-zom-none"_zc, "e-p:64:64"_zc, "generic"_zc, zc::mv(targetFeatures), abiProfile,
-      target::BackendPanicStrategy::Unwind, target::ObjectFormat::Elf);
+  auto targetSpec = target::CanonicalTargetSpec::from("x86_64-zom-none"_zc, "e-p:64:64"_zc,
+                                                      "generic"_zc, zc::mv(targetFeatures),
+                                                      abiProfile, panic, target::ObjectFormat::Elf);
   ZC_REQUIRE(targetSpec != zc::none);
   zc::Vector<identity::TargetFeatureName> semanticFeatures;
   zc::Vector<target::CanonicalTargetSpec> specifications;
@@ -3306,6 +3308,33 @@ ZC_TEST("IR capability projection separates source diagnostics from operational 
   const auto& source = bound.parsedModule().source();
   const auto snapshot =
       identity::ImmutableSourceSnapshot::from(source.clone(), zc::heapArray(program.asBytes()));
+  // Abort-only targets reject the requested unwind strategy. With a validated
+  // source span, the target capability failure projects to ZOM6009.
+  const auto abortOnly = targetRegistry("zom"_zc, target::BackendPanicStrategy::Abort);
+  const auto unwindRejection = abortOnly.verify(selection(abortOnly));
+  ZC_REQUIRE(unwindRejection.is<target::TargetSelectionVerificationIssue>());
+  ZC_REQUIRE(unwindRejection.get<target::TargetSelectionVerificationIssue>() ==
+             target::TargetSelectionVerificationIssue::CapabilityUnavailable);
+  auto targetOwner = IrFailureOwner::session(identities.fingerprint().clone());
+  auto targetFallback =
+      IrFailureFallbackContext::from(IrFailurePhase::TargetSelection, targetOwner.clone());
+  auto targetFailure = IrFailureDescriptor::decoded(
+      IrRejectedBranch::CapabilityRejected, IrFailurePhase::TargetSelection,
+      IrFailureKind::UnsupportedTargetCapability, zc::mv(targetOwner), zc::none,
+      IrFailureDetail::none(), ZC_REQUIRE_NONNULL(snapshot).span(28, 30), {}, 1);
+  auto admitted =
+      IrFailureFactory::admit(zc::mv(targetFailure), ZC_REQUIRE_NONNULL(targetFallback), resolver);
+  ZC_REQUIRE(admitted.is<AcceptedIrFailureDescriptor>());
+  zc::Vector<IrFailureFact> capability;
+  capability.add(zc::mv(admitted.get<AcceptedIrFailureDescriptor>().fact));
+  auto projected = project(zc::mv(capability));
+  ZC_REQUIRE(projected.is<IrCapabilityFailureProjection>());
+  const auto& diagnosticsForTarget =
+      projected.get<IrCapabilityFailureProjection>().sourceDiagnostics.facts;
+  ZC_REQUIRE(diagnosticsForTarget.size() == 1);
+  ZC_EXPECT(diagnosticsForTarget[0].code() == diagnostics::DiagID::TargetCapabilityUnavailable);
+  ZC_EXPECT(static_cast<uint32_t>(diagnosticsForTarget[0].code()) == 6009);
+
   const auto moduleOwner = IrFailureOwner::module(bound.module());
   const auto definitionOwner = IrFailureOwner::definition(definitions[0].definition);
   zc::Vector<IrFailureFact> facts;

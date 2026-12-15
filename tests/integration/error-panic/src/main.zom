@@ -1,0 +1,10 @@
+// `fetch` returns a residual, so `fetch()!!` takes the RFC 0006 forced-unwrap
+// panic edge. The linked program calls the runtime `__zom_panic` entry with
+// this module's verified source location and aborts (SIGABRT).
+fn fetch() -> i32 raises str {
+    return "boom";
+}
+
+fn entry() -> i32 raises bool {
+    return fetch()!!;
+}

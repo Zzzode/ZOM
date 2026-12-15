@@ -617,6 +617,43 @@ ZC_TEST("CompilerSessionTest.RaisingPropagateExitsUnsafeAndCleansGuardOnEarlyRet
   ZC_EXPECT(earlyExitDrops == 1);
 }
 
+ZC_TEST("CompilerSessionTest.ForcedUnwrapExitsUnsafeAndOnlyDropsOnReturn") {
+  auto session = packageSession(
+      "struct Guard { value: i64, deinit() {} }\n"
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn entry() -> i32 {\n"
+      "  let guard = Guard { value: 1 };\n"
+      "  unsafe { fetch()!! };\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(session->getIncidents().empty());
+  const auto checked = session->getOwnershipCheckedMirModules();
+  const auto executable = session->getVerifiedExecutableMirModules();
+  ZC_REQUIRE(checked.size() == 1);
+  ZC_REQUIRE(executable.size() == 1);
+  const auto drops = executable[0].discharges();
+  ZC_REQUIRE(drops.size() == 1);
+  const auto& point = drops[0].event.location.point;
+  ZC_REQUIRE(point.kind() == ownership::MirPointKind::Exit);
+  ZC_EXPECT(point.exitValue().kind == ownership::MirExitKind::Return);
+  size_t sites = 0;
+  for (const auto& function : checked[0].builtMir().functions()) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() != mir::MirTerminatorKind::Unreachable) continue;
+      ZC_EXPECT(block.terminator.unreachableValue().kind ==
+                mir::MirUnreachableKind::ForcedUnwrapPanic);
+      ZC_EXPECT(hasUnsafeExit(function, block.id));
+      ZC_EXPECT(drops[0].place.place.local() == requireGuardLocal(function));
+      ZC_EXPECT(point.exitValue().block != block.id);
+      ++sites;
+    }
+  }
+  ZC_EXPECT(sites == 1);
+}
+
 ZC_TEST("CompilerSessionTest.MonomorphizationRejectsBooleanArithmeticWithoutPartialPublication") {
   constexpr auto prefix =
       "fn add<T>(a: T, b: T) -> T { return a + b; }\n"

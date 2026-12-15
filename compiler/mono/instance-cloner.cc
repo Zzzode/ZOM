@@ -293,7 +293,7 @@ zc::Maybe<MirTerminator> substituteTerminator(const MirTerminator& terminator,
       return MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(value)), span);
     }
     case mir::MirTerminatorKind::Unreachable:
-      return MirTerminator::unreachable(span);
+      return terminator.clone();
     case mir::MirTerminatorKind::Goto:
       return MirTerminator::gotoTarget(terminator.gotoValue().target, span);
     case mir::MirTerminatorKind::Call: {

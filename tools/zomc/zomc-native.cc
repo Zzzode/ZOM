@@ -25,6 +25,7 @@
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
 #include "zc/core/exception.h"
 #include "zc/core/filesystem.h"
+#include "zc/core/io.h"
 #include "zc/core/subprocess.h"
 #include "zc/core/time.h"
 #if ZOM_ENABLE_LLVM_BACKEND
@@ -130,12 +131,49 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   if (drops == zc::none) {
     return NativeObjectResult(zc::str("A verified drop has no executable native action."));
   }
+  // RFC 0006 panic metadata needs the verified logical file name and source
+  // text of this module; a panic site without that provenance fails closed
+  // instead of publishing a zero location.
+  zc::Maybe<zc::String> panicFileName;
+  zc::ArrayPtr<const char> panicSourceText;
+  bool hasPanicSite = false;
+  for (const auto& function : mirModules[0].builtMir().functions()) {
+    for (const auto& block : function.blocks) {
+      if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable &&
+          block.terminator.unreachableValue().kind == mir::MirUnreachableKind::ForcedUnwrapPanic) {
+        hasPanicSite = true;
+      }
+    }
+  }
+  if (hasPanicSite) {
+    const auto& files = mirModules[0].builtMir().sourceFiles();
+    auto parsedModules = session->materializeParsedModules();
+    if (parsedModules != zc::none) {
+      ZC_IF_SOME(sourceKey, files.find(ir::SourceFileId::ModuleSource)) {
+        for (const auto& record : ZC_ASSERT_NONNULL(parsedModules)) {
+          if (!(record.parsedModule().source() == sourceKey)) { continue; }
+          const auto text = session->getSourceManager().getEntireTextForBuffer(record.buffer());
+          if (!files.matches(sourceKey, text.size())) continue;
+          ZC_IF_SOME(name, sourceKey.logicalFileName()) { panicFileName = zc::mv(name); }
+          panicSourceText = text.asChars();
+          break;
+        }
+      }
+    }
+    if (panicFileName == zc::none) {
+      return NativeObjectResult(
+          zc::str("A forced-unwrap panic site has no verified source provenance."));
+    }
+  }
+  lir::PanicSource panicSource;
+  ZC_IF_SOME(name, panicFileName) { panicSource.name = name; }
+  panicSource.text = panicSourceText;
   auto lowered = lir::MirToLirLowering::lowerModule(
       mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
       ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
       lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
                             session->getFrozenCoherenceView(), session->getImportedSignatureViews(),
-                            ZC_ASSERT_NONNULL(drops).asPtr()});
+                            ZC_ASSERT_NONNULL(drops).asPtr(), panicSource});
   if (lowered.is<lir::UnsupportedFeature>()) {
     return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
                                       lowered.get<lir::UnsupportedFeature>().reason, "."));
@@ -201,7 +239,8 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto object = result.objectCode();
   auto owned = zc::heapArray<uint8_t>(object.size());
   for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
-  return NativeObjectResult(NativeObject{zc::mv(owned), hasModuleInitializer});
+  return NativeObjectResult(
+      NativeObject{zc::mv(owned), hasModuleInitializer, result.requiresPanic()});
 }
 
 // An execution request needs both an admitted target and a known host profile.
@@ -378,7 +417,7 @@ zc::MainBuilder::Validity CompilerMain::runNativeExecutable() {
   bool cleaned = false;
   auto run = [&]() {
     ZC_DEFER(cleaned = filesystem->getRoot().tryRemove(zc::Path::parse(runRoot.slice(1))));
-    return linkAndRunNative(*filesystem, runRoot, specification, native.bytes.asPtr(), status);
+    return linkAndRunNative(*filesystem, runRoot, specification, native, status);
   };
   auto result = run();
   if (!cleaned) return "Native temporary directory cleanup failed.";
@@ -391,7 +430,7 @@ zc::MainBuilder::Validity CompilerMain::runNativeExecutable() {
 zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& filesystem,
                                                          zc::StringPtr runRoot,
                                                          const target::CanonicalTargetSpec& target,
-                                                         zc::ArrayPtr<const uint8_t> moduleObject,
+                                                         const NativeObject& native,
                                                          zc::Maybe<int>& exitStatus) {
   auto executable = currentExecutablePath(filesystem);
   if (executable == zc::none) return "The compiler executable path is unavailable.";
@@ -424,7 +463,7 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
     objectRecords.add(zc::mv(ZC_ASSERT_NONNULL(record)));
     return true;
   };
-  if (!stage("entry.o"_zc, entryBytes.asPtr()) || !stage("module.o"_zc, moduleObject) ||
+  if (!stage("entry.o"_zc, entryBytes.asPtr()) || !stage("module.o"_zc, native.bytes.asPtr()) ||
       !stage("runtime.a"_zc, archiveBytes.asPtr())) {
     return "Native link inputs could not be staged.";
   }
@@ -436,8 +475,9 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
                            ? artifact::ExecutableMachine::AArch64
                            : artifact::ExecutableMachine::X86_64;
   const bool macho = target.objectFormat() == target::ObjectFormat::MachO;
-  auto runtimeSymbols = zc::heapArray<zc::String>(1);
-  runtimeSymbols[0] = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
+  auto runtimeSymbols = zc::heapArray<zc::String>(native.requiresPanic ? 2 : 1);
+  if (native.requiresPanic) { runtimeSymbols[0] = zc::str(macho ? "___zom_panic" : "__zom_panic"); }
+  runtimeSymbols.back() = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
   auto inspection = artifact::ExecutableInspectionProfile::make(
       target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
       zc::str(macho ? "___zom_" : "__zom_"));
@@ -505,6 +545,9 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
   if (!executed.spawned()) { return zc::str("Published executable failed to start."); }
   const zc::SubprocessOutput& output = executed.output();
   if (output.terminationKind != zc::SubprocessTerminationKind::Exited) {
+    if (output.capturedStderr.size() != 0) {
+      zc::FdOutputStream(STDERR_FILENO).write(output.capturedStderr.asPtr());
+    }
     return zc::str("Published executable was terminated by signal ", output.signal, ".");
   }
   exitStatus = output.code;

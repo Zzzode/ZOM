@@ -121,6 +121,16 @@ def main() -> int:
             if temporary in output or "main.zom" in output or "Other.toml" in output:
                 raise RuntimeError(f"{issue}: diagnostic leaked rejected input: {output}")
 
+        # Target selection precedes manifest discovery. Without a source span,
+        # the CLI reports the operational form of the capability failure.
+        output_path = cwd / "unwind.o"
+        common = ["--package", "app", "--lib", "-o", str(output_path), "--panic"]
+        check_diagnostic(zomc, cwd, [*common, "unwind"],
+                         "error: operational failure [target]: panic-unwind-unsupported")
+        if output_path.exists():
+            raise RuntimeError("unwind rejection published an artifact")
+        check_diagnostic(zomc, cwd, [*common, "abort"], "manifest-not-found")
+
         workspace = cwd / "workspace"
         invocation = cwd / "invocation"
         workspace.mkdir()

@@ -617,7 +617,22 @@ enum class MirTerminatorKind : uint8_t {
 struct MirReturnTerminator final {
   zc::Maybe<MirOperand> value;
 };
-struct MirUnreachableTerminator final {};
+
+/// \brief Why a region of control flow is unreachable.
+///
+/// `Unreachable` is a verified-impossible edge with no runtime action.
+/// `ForcedUnwrapPanic` is the `!!` error edge: it must lower to the RFC 0006
+/// runtime panic entry with the operator's source location and then terminate.
+/// The distinction is part of the canonical record so a consumer cannot
+/// silently downgrade a panic site to a bare trap.
+enum class MirUnreachableKind : uint8_t {
+  Unreachable = 0x01,
+  ForcedUnwrapPanic = 0x02,
+};
+
+struct MirUnreachableTerminator final {
+  MirUnreachableKind kind = MirUnreachableKind::Unreachable;
+};
 
 enum class MirCallEffectKind : uint8_t {
   NoActivation = 0x01,
@@ -803,6 +818,8 @@ public:
                                                 ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator returnVoid(ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator unreachable(ir::CompactSpan sourceSpan) noexcept;
+  /// \brief Builds the forced-unwrap error edge that calls `__zom_panic`.
+  ZC_NODISCARD static MirTerminator forcedUnwrapPanic(ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD static MirTerminator call(MirCallableIdentity&& callee,
                                          zc::Vector<MirOperand>&& arguments, MirCallEffect&& effect,
                                          MirPlace&& destination, MirBlockId normalTarget,
@@ -835,9 +852,10 @@ public:
                                              ir::CompactSpan sourceSpan) noexcept;
   ZC_NODISCARD MirTerminator clone() const;
   ZC_NODISCARD MirTerminatorKind kind() const noexcept;
-  /// \brief Returns presentation-only source ownership for this MIR terminator.
+  /// \brief Returns the source span, also encoded for runtime panic sites.
   ZC_NODISCARD ir::CompactSpan sourceSpan() const noexcept;
   ZC_NODISCARD const MirReturnTerminator& returnValue() const;
+  ZC_NODISCARD const MirUnreachableTerminator& unreachableValue() const;
   ZC_NODISCARD const MirCallTerminator& callValue() const;
   ZC_NODISCARD const MirGotoTerminator& gotoValue() const;
   ZC_NODISCARD const MirSwitchIntTerminator& switchIntValue() const;

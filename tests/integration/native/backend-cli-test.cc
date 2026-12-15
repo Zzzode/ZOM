@@ -13,6 +13,9 @@
 // the License.
 
 #include <cstdlib>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "zc/core/common.h"
 #include "zc/core/debug.h"

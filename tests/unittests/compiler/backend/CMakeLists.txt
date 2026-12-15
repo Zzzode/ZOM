@@ -6,7 +6,7 @@ if(ZOM_ENABLE_LLVM_BACKEND)
   add_ztest_unit_test(
     llvm-translation-test
     ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translation-test.cc
-    LIBRARIES backend_llvm
+    LIBRARIES backend_llvm driver
   )
   target_sources(llvm-translation-test PRIVATE llvm-super-vtable-test.cc)
   if(NOT CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND

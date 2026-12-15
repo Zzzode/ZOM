@@ -463,7 +463,7 @@ bool FunctionLowerer::lowerTerminator(const mir::MirBasicBlock& block, LirBlockI
   const auto call = [&](const auto& value, auto emit) {
     const auto& destination = value.destination;
     const auto normal = target(value.normalTarget);
-    const auto carrier = module.carrier(destination.resultType());
+    const auto carrier = callResultCarrier(destination);
     if (normal == zc::none || carrier == zc::none) return false;
     const bool split = destination.projections().size() != 0 || hasDrops(block.id, zc::none) ||
                        hasDropFlags(destination);
@@ -524,6 +524,12 @@ bool FunctionLowerer::lowerTerminator(const mir::MirBasicBlock& block, LirBlockI
       note("task join has no freestanding runtime ABI representation");
       return call(terminator.taskJoinValue(), &FunctionLowerer::taskJoin);
     case mir::MirTerminatorKind::Unreachable:
+      // RFC 0006: the `!!` error edge is a forced-unwrap panic boundary, not a
+      // bare impossible edge. It calls the runtime entry; every other
+      // unreachable edge stays a verified-impossible trap.
+      if (terminator.unreachableValue().kind == mir::MirUnreachableKind::ForcedUnwrapPanic) {
+        return lowerForcedUnwrapPanic(terminator.sourceSpan(), current);
+      }
       finishBlock(current, Terminator::unreachable());
       return true;
   }

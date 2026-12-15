@@ -624,7 +624,11 @@ MirTerminator MirTerminator::returnVoid(ir::CompactSpan sourceSpan) noexcept {
 }
 
 MirTerminator MirTerminator::unreachable(ir::CompactSpan sourceSpan) noexcept {
-  return MirTerminator(MirUnreachableTerminator{}, sourceSpan);
+  return MirTerminator(MirUnreachableTerminator{MirUnreachableKind::Unreachable}, sourceSpan);
+}
+
+MirTerminator MirTerminator::forcedUnwrapPanic(ir::CompactSpan sourceSpan) noexcept {
+  return MirTerminator(MirUnreachableTerminator{MirUnreachableKind::ForcedUnwrapPanic}, sourceSpan);
 }
 
 MirCallableIdentity::MirCallableIdentity(MirSourceCallableIdentity value) noexcept : value(value) {}
@@ -799,7 +803,10 @@ MirTerminator MirTerminator::taskJoin(MirOperand&& handle, MirPlace&& destinatio
 }
 
 MirTerminator MirTerminator::clone() const {
-  if (kind() == MirTerminatorKind::Unreachable) return unreachable(sourceSpan());
+  if (kind() == MirTerminatorKind::Unreachable) {
+    const auto unreachableKind = unreachableValue().kind;
+    return MirTerminator(MirUnreachableTerminator{unreachableKind}, sourceSpan());
+  }
   if (kind() == MirTerminatorKind::Call) {
     const auto& source = callValue();
     zc::Vector<MirOperand> arguments;
@@ -871,6 +878,10 @@ ir::CompactSpan MirTerminator::sourceSpan() const noexcept { return sourceSpanVa
 
 const MirReturnTerminator& MirTerminator::returnValue() const {
   return value.get<MirReturnTerminator>();
+}
+
+const MirUnreachableTerminator& MirTerminator::unreachableValue() const {
+  return value.get<MirUnreachableTerminator>();
 }
 
 const MirCallTerminator& MirTerminator::callValue() const { return value.get<MirCallTerminator>(); }

@@ -217,7 +217,8 @@ inline zc::Vector<package::ResolvedPackageSourceSnapshot> mirResolvedSnapshots(
 class MirPipelineFixture final {
 public:
   explicit MirPipelineFixture(zc::StringPtr sourceText)
-      : session(contextFactory, languageOptions, compilerOptions) {
+      : sourceTextValue(zc::str(sourceText)),
+        session(contextFactory, languageOptions, compilerOptions) {
     auto registry = test_detail::mirTargetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
         test_detail::mirCompilationRequest(registry),
@@ -244,11 +245,13 @@ public:
   const VerifiedBuiltMir& builtMir() const {
     return session.getOwnershipCheckedMirModules()[0].builtMir();
   }
+  zc::StringPtr sourceText() const { return sourceTextValue; }
 
 private:
   basic::LangOptions languageOptions;
   basic::CompilerOptions compilerOptions;
   identity::SemanticContextFactory contextFactory;
+  zc::String sourceTextValue;
   driver::CompilerSession session;
 };
 

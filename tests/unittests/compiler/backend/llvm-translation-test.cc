@@ -20,6 +20,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "compiler/backend/llvm/llvm-translator.h"
 #include "compiler/checker/facts/signature-facts.h"
@@ -31,6 +34,7 @@
 #include "compiler/mir/built-mir.h"
 #include "compiler/target/target-registry.h"
 #include "compiler/type/semantic-type-data.h"
+#include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/core/filesystem.h"
@@ -270,6 +274,54 @@ ZC_TEST("Scalar module initializer keeps its i32 initialization and return") {
   ZC_EXPECT(object[1] == static_cast<uint8_t>('E'));
   ZC_EXPECT(object[2] == static_cast<uint8_t>('L'));
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
+}
+
+ZC_TEST("LLVM lowers raising calls, canonical residual switches and forced unwrap from source") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch(value: i32) -> i32 raises str | bool { return value; }
+fn apply(reader: fn(i32) -> i32 raises str | bool, value: i32) -> i32 raises bool | str {
+  return reader(value)?!;
+}
+fn first() -> i32 raises str { return 1; }
+fn second(value: str) -> str raises i32 { return value; }
+fn entry() -> i32 { return apply(fetch, 41)!!; }
+)zom"_zc);
+  const auto& session = fixture.sessionRef();
+  auto identities = session.materializeCheckerIdentityAuthority();
+  const auto source = fixture.sourceText();
+  const auto target = verifiedTarget(x86Elf);
+  auto lowered = lir::MirToLirLowering::lowerModule(
+      fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()),
+      target.targetSpec(), {},
+      lir::LoweringMetadata{session.getVerifiedSignatureFacts(),
+                            ZC_REQUIRE_NONNULL(identities),
+                            session.getFrozenCoherenceView(),
+                            session.getImportedSignatureViews(),
+                            {},
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+  if (lowered.is<lir::UnsupportedFeature>())
+    ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
+  ZC_REQUIRE(lowered.is<lir::Module>());
+  const auto& module = lowered.get<lir::Module>();
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(result.requiresPanic());
+    ZC_EXPECT(ir.contains("declare void @__zom_panic(ptr)"_zc));
+    const auto call = ir.slice(ZC_REQUIRE_NONNULL(ir.find("call void @__zom_panic(ptr "_zc)));
+    const auto next = call.slice(ZC_REQUIRE_NONNULL(call.findFirst('\n')) + 1);
+    ZC_EXPECT(next.startsWith("  unreachable\n"_zc));
+    ZC_EXPECT(ir.contains("noreturn"_zc));
+    ZC_EXPECT(ir.contains("c\"main.zom\\00\""_zc));
+    ZC_EXPECT(ir.contains("{ i8, ptr, i32, i32, i32, i32, ptr, ptr, ptr, i64 }"_zc));
+    ZC_EXPECT(ir.contains("switch i32"_zc));
+    ZC_EXPECT(ir.contains("call { i32, i32, i1, ptr } %"_zc));
+    ZC_EXPECT(ir.contains("define { i32, i32, ptr }"_zc));
+    ZC_EXPECT(ir.contains("define { i32, ptr, i32 }"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
 }
 
 // RFC 0021 aggregate first slice: a verified struct-local field-return function

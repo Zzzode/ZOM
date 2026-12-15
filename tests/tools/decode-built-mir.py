@@ -256,7 +256,8 @@ def statement(record: Record, names: dict[bytes, str]) -> str:
             raise ValueError(f"unknown statement tag {tag}")
 
 
-def terminator(record: Record, names: dict[bytes, str]) -> str:
+def terminator(function: "Function", names: dict[bytes, str]) -> str:
+    record = function.record
     kind = record.name((
         "return", "unreachable", "call", "goto", "switch",
         "indirect-call", "code-pointer-call", "task-spawn", "task-join",
@@ -264,7 +265,14 @@ def terminator(record: Record, names: dict[bytes, str]) -> str:
     if kind == "return":
         return "return " + (operand(record) if record.present() else "unit")
     if kind == "unreachable":
-        return kind
+        # The unreachable terminator records why the edge cannot execute:
+        # plain = verified-impossible edge, forced-unwrap = RFC 0006 `!!`
+        # panic boundary.
+        subkind = record.name(("plain", "forced-unwrap"))
+        if subkind == "plain":
+            return "unreachable"
+        start, end = function.span()
+        return f"panic forced-unwrap bytes={start}..{end}"
     if kind == "goto":
         return f"goto {record.block()}"
     if kind == "switch":
@@ -341,7 +349,7 @@ class Function:
             print(f"  block {block} statements={size}")
             for _ in range(size):
                 print(f"    {statement(record, names)}")
-            print(f"    {terminator(record, names)}")
+            print(f"    {terminator(self, names)}")
         record.done()
         print(f"end {label} {name}")
 
