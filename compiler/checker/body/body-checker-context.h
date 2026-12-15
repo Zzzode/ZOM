@@ -1499,6 +1499,13 @@ struct ErrorUnionRole final {
   }
 };
 
+/// \brief One binding slot and its current error-union role, used for
+/// control-flow snapshots and branch intersections.
+struct BindingRoleEntry final {
+  uint32_t slot = 0;
+  ErrorUnionRole role;
+};
+
 struct Matched final {};
 struct UserSourceError final {
   checked::CheckedFactsSourceRejected diagnostic;
@@ -1623,6 +1630,18 @@ private:
   /// relaxed Chapter 11 return contract. Non-raises callables keep the
   /// pre-existing return-check behavior.
   CheckOutcome checkTailReturn(const BodyProductionSite& site, const TypeHint& producedType);
+  /// \brief Snapshot the straight-line binding role map for a branch.
+  zc::Vector<BindingRoleEntry> snapshotBindingRoles() const;
+  /// \brief Replace the role map with a previously taken snapshot.
+  void restoreBindingRoles(zc::ArrayPtr<const BindingRoleEntry> snapshot);
+  /// \brief Keep only roles present in `reference` with identical triples.
+  void intersectBindingRoles(zc::ArrayPtr<const BindingRoleEntry> reference);
+  /// \brief Clear roles of every owner local assigned anywhere in `loopNode`.
+  void clearLoopVaryingRoles(ast::NodeId loopNode);
+  /// \brief Check an `if` statement with role snapshots and branch join.
+  CheckOutcome checkIfStatementFlow(ast::NodeId node);
+  /// \brief Check a loop with conservative role clearing and pre/post join.
+  CheckOutcome checkLoopFlow(ast::NodeId node);
   CheckOutcome checkEnumVariantValue(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome checkEnumVariantConstruction(const BodyProductionSite& site, TypeHint& producedType);
   CheckOutcome rejectClosureArity(const BodyProductionSite& site,

@@ -4,6 +4,7 @@
 // you may not use this file except in compliance with the License.
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/ast/generated/node-traverse.h"
 #include "compiler/checker/body/body-checker-context.h"
 #include "compiler/checker/operator-kind.h"
 #include "tests/unittests/compiler/checker/body/primitive-binary-test-fixture.h"
@@ -157,6 +158,25 @@ ZC_TEST("ErrorFlow.BindingFlowClearsOnConflictingRoleWrite") {
       checked::CheckerErrorId::ErrorPropagateNonUnion());
 }
 
+ZC_TEST("ErrorFlow.AssignmentLhsDoesNotPublishBindingFlow") {
+  PrimitiveBinaryFixture fixture(
+      "fn fetch() -> i32 raises str { return 42; }\n"
+      "fn entry() -> i32 raises str {\n"
+      "  mut x = fetch();\n"
+      "  x = fetch();\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  const auto& facts = fixture.adoptVerifiedFacts();
+  const auto& tree = fixture.tree();
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (syntax.kind != ast::SyntaxKind::AssignmentExpr) return;
+    const ast::NodeId lhs(syntax.payload.words[ast::kAssignmentExprLhsWord]);
+    if (!tree.contains(lhs) || tree.node(lhs).kind != ast::SyntaxKind::IdentExpr) return;
+    // A write target must never carry a BindingFlow role fact.
+    ZC_EXPECT(facts.errorUnionShapes().entryFor(lhs) == zc::none);
+  });
+}
+
 ZC_TEST("ErrorFlow.RaisesReturnAcceptsSuccessResidualBranchAndRoleUnion") {
   PrimitiveBinaryFixture success(
       "error E {}\n"
@@ -213,10 +233,134 @@ ZC_TEST("ErrorFlow.RaisesReturnRejectsUnmatchedTypeWithZOM4009") {
       "error Other {}\n"
       "fn f() -> i32 raises E { return Other{}; }\n"_zc,
       checked::CheckerErrorId::TypeCheckerTypeMismatch());
+  // An ordinary union value with no error-union role is not a legal return.
   expectSingleBodyCode(
       "error E {}\n"
-      "fn f() -> i32 raises E { scope { true }; return 0; }\n"_zc,
+      "fn f(u: i32 | E) -> i32 raises E { return u; }\n"_zc,
       checked::CheckerErrorId::TypeCheckerTypeMismatch());
+  // A role whose success/residual decomposition is reversed is not accepted
+  // for a callable expecting success i32 and residual E.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn g() -> str raises i32 { return \"x\"; }\n"
+      "fn f() -> i32 raises E { return g(); }\n"_zc,
+      checked::CheckerErrorId::TypeCheckerTypeMismatch());
+}
+
+// A final expression inside a nested scope/unsafe block is that block's value,
+// not the enclosing function's return tail. It must not trigger ZOM4009.
+ZC_TEST("ErrorFlow.NestedBlockTailDoesNotCrossCheckReturnContract") {
+  PrimitiveBinaryFixture scopeBool(
+      "error E {}\n"
+      "fn f() -> i32 raises E {\n"
+      "  let ok: bool = scope { true };\n"
+      "  if (ok) { return 1; }\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  ZC_EXPECT(scopeBool.runBodyChecker().is<checked::CheckedFactsCandidate>());
+
+  PrimitiveBinaryFixture unsafeBool(
+      "error E {}\n"
+      "fn f() -> i32 raises E {\n"
+      "  let ok: bool = unsafe { true };\n"
+      "  if (ok) { return 1; }\n"
+      "  return 0;\n"
+      "}\n"_zc);
+  ZC_EXPECT(unsafeBool.runBodyChecker().is<checked::CheckedFactsCandidate>());
+}
+
+// A role flows through a scope/unsafe block tail so the block expression and a
+// binding initialized from it remain usable with ?!.
+ZC_TEST("ErrorFlow.ScopeAndUnsafeTailPropagateRole") {
+  PrimitiveBinaryFixture scopeBind(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry() -> i32 raises E {\n"
+      "  let x = scope { fetch() };\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  const auto& scopeFacts = scopeBind.adoptVerifiedFacts();
+  ZC_EXPECT(countOrigins(scopeFacts, ErrorUnionShapeOrigin::Coercion) >= 1);
+  ZC_EXPECT(scopeFacts.errorOperators().entries().size() == 1);
+
+  PrimitiveBinaryFixture scopeReturn(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry() -> i32 raises E { return scope { fetch() }; }\n"_zc);
+  ZC_EXPECT(scopeReturn.runBodyChecker().is<checked::CheckedFactsCandidate>());
+}
+
+// Branch/loop role joins must be sound: a role is kept only when every edge
+// preserves the identical (success, residual) triple.
+ZC_TEST("ErrorFlow.ControlFlowRoleIntersection") {
+  // One-sided assignment from a non-role union: the no-else edge keeps the
+  // pre-loop/pre-branch absence, so after the if the role is cleared.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = extra;\n"
+      "  if (flag) { x = fetch(); }\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // then clears, else restores the role: intersection drops it.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = fetch();\n"
+      "  if (flag) { x = extra; } else { x = fetch(); }\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // A loop back-edge may observe a cleared role; the read inside the body
+  // must already be rejected.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = fetch();\n"
+      "  while (flag) { let y = x?!; x = extra; }\n"
+      "  return 0;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // A loop that never assigns the read local preserves the role after it.
+  PrimitiveBinaryFixture loopPreserves(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(flag: bool) -> i32 raises E {\n"
+      "  let x = fetch();\n"
+      "  while (flag) { let y = 1; }\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  ZC_EXPECT(loopPreserves.runBodyChecker().is<checked::CheckedFactsCandidate>());
+
+  // A role invented only inside a loop must not survive the zero-iteration
+  // path.
+  expectSingleBodyCode(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(extra: i32 | E, flag: bool) -> i32 {\n"
+      "  mut x = extra;\n"
+      "  while (flag) { x = fetch(); }\n"
+      "  return x?!;\n"
+      "}\n"_zc,
+      checked::CheckerErrorId::ErrorPropagateNonUnion());
+
+  // Both branches assign the identical role: the join keeps it.
+  PrimitiveBinaryFixture ifJoinKeeps(
+      "error E {}\n"
+      "fn fetch() -> i32 raises E { return 42; }\n"
+      "fn entry(flag: bool) -> i32 raises E {\n"
+      "  mut x = fetch();\n"
+      "  if (flag) { x = fetch(); } else { x = fetch(); }\n"
+      "  return x?!;\n"
+      "}\n"_zc);
+  ZC_EXPECT(ifJoinKeeps.runBodyChecker().is<checked::CheckedFactsCandidate>());
 }
 
 ZC_TEST("ErrorFlow.NonRaisesReturnKeepsStrictSuccessCheck") {

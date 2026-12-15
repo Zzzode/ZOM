@@ -184,27 +184,42 @@ CheckOutcome BodyCheckingContext::checkMatch(const BodyProductionSite& site, Typ
     while (patterns.size() > patternStart) patterns.removeLast();
   }
 
+  // Every arm starts from the pre-match role map; after the arms the binding
+  // role map is the intersection of all arm outcomes so a role that one arm
+  // clears cannot leak after the match.
+  const auto rolePre = snapshotBindingRoles();
+  zc::Vector<BindingRoleEntry> roleJoin;
+  bool haveRoleJoin = false;
   for (const auto arm : syntaxTree.list(arms)) {
     const auto nodes = matchArmNodes(syntaxTree.node(arm));
+    restoreBindingRoles(rolePre.asPtr());
     if (!expression) {
       if (auto result = checkNode(nodes.body); !result.matched()) return result;
-      continue;
+    } else {
+      const auto hint = expectedType != zc::none ? expectedType : producedType;
+      if (auto result = checkExpr(nodes.body, hint); !result.matched()) return result;
+      const auto armType = typeOf(nodes.body);
+      if (armType == zc::none) return rejectUnsupported(site);
+      if (hint != zc::none && hint != armType) {
+        const auto bodySite = siteFor(nodes.body);
+        const auto& blame = bodySite != zc::none ? ZC_ASSERT_NONNULL(bodySite) : site;
+        return BodyCheckingResult(attachRecoveryLedger(
+            rejectTypeMismatch(blame, ZC_ASSERT_NONNULL(ordinal), ZC_ASSERT_NONNULL(hint),
+                               ZC_ASSERT_NONNULL(armType)),
+            input, factStoreBrands));
+      }
+      producedType = armType;
     }
-
-    const auto hint = expectedType != zc::none ? expectedType : producedType;
-    if (auto result = checkExpr(nodes.body, hint); !result.matched()) return result;
-    const auto armType = typeOf(nodes.body);
-    if (armType == zc::none) return rejectUnsupported(site);
-    if (hint != zc::none && hint != armType) {
-      const auto bodySite = siteFor(nodes.body);
-      const auto& blame = bodySite != zc::none ? ZC_ASSERT_NONNULL(bodySite) : site;
-      return BodyCheckingResult(attachRecoveryLedger(
-          rejectTypeMismatch(blame, ZC_ASSERT_NONNULL(ordinal), ZC_ASSERT_NONNULL(hint),
-                             ZC_ASSERT_NONNULL(armType)),
-          input, factStoreBrands));
+    if (!haveRoleJoin) {
+      roleJoin = snapshotBindingRoles();
+      haveRoleJoin = true;
+    } else {
+      // Intersect the current arm outcome with the accumulated join.
+      intersectBindingRoles(roleJoin.asPtr());
+      roleJoin = snapshotBindingRoles();
     }
-    producedType = armType;
   }
+  if (haveRoleJoin) restoreBindingRoles(roleJoin.asPtr());
   return {};
 }
 
@@ -231,7 +246,14 @@ CheckOutcome BodyCheckingContext::checkForIn(ast::NodeId node) {
       !result.matched()) {
     return result;
   }
-  return checkNode(ast::NodeId(words[ast::kForInStatementBodyWord]));
+  const auto rolePre = snapshotBindingRoles();
+  clearLoopVaryingRoles(node);
+  if (auto result = checkNode(ast::NodeId(words[ast::kForInStatementBodyWord]));
+      !result.matched()) {
+    return result;
+  }
+  intersectBindingRoles(rolePre.asPtr());
+  return {};
 }
 
 CheckOutcome BodyCheckingContext::checkPattern(ast::NodeId node, identity::SemanticTypeId type,
