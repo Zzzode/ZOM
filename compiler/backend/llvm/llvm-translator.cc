@@ -171,6 +171,10 @@ zc::Maybe<zc::StringPtr> llvmCarrierFailure(const lir::Module& module) {
 ::llvm::Constant* lowerConstant(::llvm::Module& module, const lir::AggregateTypeTable& types,
                                 const lir::Operand& operand) {
   auto& context = module.getContext();
+  if (operand.isNullPointerConstant()) {
+    return ::llvm::ConstantPointerNull::get(::llvm::PointerType::get(
+        context, operand.nullPointerConstantValue().carrier().pointerAddressSpace()));
+  }
   if (operand.isStringConstant()) { return lowerString(module, operand.stringConstantValue()); }
   if (operand.isFloatConstant()) {
     const auto& floatConstant = operand.floatConstantValue();
@@ -497,6 +501,33 @@ LlvmTranslationResult LlvmTranslator::translate(
           }
           ::llvm::Value* written = loadOperand(statement.storedValue(), target);
           new ::llvm::StoreInst(written, fieldAddress, /*isVolatile=*/false, target);
+          continue;
+        }
+        if (statement.kind() == lir::StatementKind::BoundsCheck) {
+          // Compare the unsigned integer operands at pointer width. A false
+          // check traps in an internal block and continues unreachable; no
+          // declared LIR block is reachable from the failure edge.
+          ::llvm::Value* index = loadOperand(statement.left(), target);
+          ::llvm::Value* bound = loadOperand(statement.right(), target);
+          auto* offsetType = llvmModule->getDataLayout().getIntPtrType(*context);
+          if (index->getType() != offsetType) {
+            index = ::llvm::CastInst::CreateIntegerCast(index, offsetType, false, "index", target);
+          }
+          if (bound->getType() != offsetType) {
+            bound = ::llvm::CastInst::CreateIntegerCast(bound, offsetType, false, "bound", target);
+          }
+          const auto predicate = statement.comparisonOp() == lir::ComparisonOp::ULe
+                                     ? ::llvm::CmpInst::ICMP_ULE
+                                     : ::llvm::CmpInst::ICMP_ULT;
+          auto* within = new ::llvm::ICmpInst(target, predicate, index, bound, "in_bounds");
+          auto* next = ::llvm::BasicBlock::Create(*context, "index.ok", llvmFunction);
+          auto* failed = ::llvm::BasicBlock::Create(*context, "index.fail", llvmFunction);
+          ::llvm::BranchInst::Create(next, failed, within, target);
+          auto* trap =
+              ::llvm::Intrinsic::getOrInsertDeclaration(llvmModule.get(), ::llvm::Intrinsic::trap);
+          ::llvm::CallInst::Create(trap, {}, "", failed);
+          new ::llvm::UnreachableInst(*context, failed);
+          target = next;
           continue;
         }
         auto* destination = slotFor(statement.destinationOrdinal());

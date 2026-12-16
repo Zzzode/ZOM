@@ -4,8 +4,11 @@
 // you may not use this file except in compliance with the License.
 
 #include "compiler/ast/generated/node-payload.h"
+#include "compiler/ast/tuple-projection.h"
+#include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/hir/build/hir-build-context.h"
 #include "compiler/hir/build/hir-fn-builder.h"
+#include "compiler/hir/hir-graph.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/type/type-substitution.h"
 
@@ -64,7 +67,8 @@ bool isErasureLeaf(const PendingDynExpression& value) {
   return value.payload.is<HirLocalReferenceExpression>() ||
          value.payload.is<HirParameterReferenceExpression>() ||
          value.payload.is<HirScalarLiteralExpression>() ||
-         value.payload.is<HirNominalAggregateExpression>();
+         value.payload.is<HirNominalAggregateExpression>() ||
+         value.payload.is<HirEnumConstructionExpression>();
 }
 
 }  // namespace
@@ -97,9 +101,14 @@ struct HirBuildContext::DynBodyCollector final {
   zc::Maybe<PendingDynExpression> collectDynExpression(
       ast::NodeId node, zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
       zc::ArrayPtr<const PendingDynLocal> bindings, bool discarded = false);
-  zc::Maybe<PendingDynExpression> collectDynBodyAggregate(ast::NodeId node,
-                                                          identity::SemanticTypeId type,
-                                                          ir::CompactSpan span) const;
+  zc::Maybe<PendingDynExpression> collectDynBodyAggregate(
+      ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
+      zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
+  zc::Maybe<PendingDynExpression> collectDynBodyEnum(
+      ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
+      zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+      zc::ArrayPtr<const PendingDynLocal> bindings);
   zc::Maybe<PendingDynExpression> collectDynBodyCall(
       ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
       zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
@@ -398,11 +407,176 @@ zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynExp
         node, type, span, HirDynUpcastExpression{HirNodeId(), HirNodeId(), cast.source, type, span},
         zc::mv(operands)};
   }
+  if ((syntax.kind == ast::SyntaxKind::TupleLiteral ||
+       syntax.kind == ast::SyntaxKind::ArrayLiteral) &&
+      context.facts.aggregates().entryFor(node) != zc::none) {
+    const auto checked = context.facts.aggregates().entryFor(node);
+    const auto& aggregate = ZC_ASSERT_NONNULL(checked).value;
+    if (aggregate.resultType != type) return zc::none;
+    if (syntax.kind == ast::SyntaxKind::TupleLiteral) {
+      const auto& kind = aggregate.kind.variant();
+      const auto tuple = hirType<type::semantic::TupleTypeData>(context.checkedTypes, type);
+      if (!kind.is<checker::checked::TupleAggregate>() || tuple == zc::none ||
+          ZC_ASSERT_NONNULL(tuple).elements.size() != aggregate.elements.size()) {
+        return zc::none;
+      }
+      const auto& expected = ZC_ASSERT_NONNULL(tuple).elements;
+      zc::Vector<PendingDynExpression> operands;
+      for (size_t index = 0; index < aggregate.elements.size(); ++index) {
+        const auto& element = aggregate.elements[index];
+        if (element.index != index || element.field != zc::none || element.adjustment != zc::none ||
+            element.sourceType != expected[index] || element.destinationType != expected[index]) {
+          return zc::none;
+        }
+        auto value = collectDynExpression(element.sourceNode, bindingIds, bindings);
+        if (value == zc::none || ZC_ASSERT_NONNULL(value).type != expected[index]) {
+          return zc::none;
+        }
+        operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
+      }
+      return PendingDynExpression{node, type, span,
+                                  HirTupleAggregateExpression{HirNodeId(), type, {}, span},
+                                  zc::mv(operands)};
+    }
+    const auto& kind = aggregate.kind.variant();
+    const auto array = hirType<type::semantic::FixedArrayTypeData>(context.checkedTypes, type);
+    if (!kind.is<checker::checked::ArrayAggregate>() || array == zc::none ||
+        ZC_ASSERT_NONNULL(array).length != aggregate.elements.size()) {
+      return zc::none;
+    }
+    const auto elementType = ZC_ASSERT_NONNULL(array).element;
+    zc::Vector<PendingDynExpression> operands;
+    for (size_t index = 0; index < aggregate.elements.size(); ++index) {
+      const auto& element = aggregate.elements[index];
+      if (element.index != index || element.field != zc::none || element.adjustment != zc::none ||
+          element.sourceType != elementType || element.destinationType != elementType) {
+        return zc::none;
+      }
+      auto value = collectDynExpression(element.sourceNode, bindingIds, bindings);
+      if (value == zc::none || ZC_ASSERT_NONNULL(value).type != elementType) { return zc::none; }
+      operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
+    }
+    return PendingDynExpression{node, type, span,
+                                HirArrayAggregateExpression{HirNodeId(), type, {}, span},
+                                zc::mv(operands)};
+  }
+  if (syntax.kind == ast::SyntaxKind::IndexExpression && ast::tupleProjectionIndex(tree, node)) {
+    const auto place = context.facts.places().entryFor(node);
+    const ast::NodeId receiver(syntax.payload.words[ast::kIndexExpressionObjectWord]);
+    const auto receiverType = context.facts.nodeTypes().entryFor(receiver);
+    if (place == zc::none || receiverType == zc::none) return zc::none;
+    const auto tuple = hirType<type::semantic::TupleTypeData>(
+        context.checkedTypes, ZC_ASSERT_NONNULL(receiverType).value);
+    const auto& fact = ZC_ASSERT_NONNULL(place).value;
+    if (tuple == zc::none || fact.type != type || fact.projections.empty()) return zc::none;
+    const auto& projection = fact.projections.back().variant();
+    if (!projection.is<checker::checked::TupleIndexProjection>()) return zc::none;
+    const auto index = projection.get<checker::checked::TupleIndexProjection>().index;
+    const auto& elements = ZC_ASSERT_NONNULL(tuple).elements;
+    if (index >= elements.size() || elements[index] != type) return zc::none;
+    auto object = collectDynExpression(receiver, bindingIds, bindings);
+    if (object == zc::none ||
+        ZC_ASSERT_NONNULL(object).type != ZC_ASSERT_NONNULL(receiverType).value) {
+      return zc::none;
+    }
+    zc::Vector<PendingDynExpression> operands;
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(object)));
+    return PendingDynExpression{
+        node, type, span,
+        HirTupleProjectionExpression{HirNodeId(), HirNodeId(), index,
+                                     ZC_ASSERT_NONNULL(receiverType).value, type, span},
+        zc::mv(operands)};
+  }
+  if (syntax.kind == ast::SyntaxKind::IndexExpression) {
+    const auto checked = context.facts.indexes().entryFor(node);
+    if (checked == zc::none) return zc::none;
+    const auto& fact = ZC_ASSERT_NONNULL(checked).value;
+    const ast::NodeId object(syntax.payload.words[ast::kIndexExpressionObjectWord]);
+    const ast::NodeId subscript(syntax.payload.words[ast::kIndexExpressionIndexWord]);
+    const auto objectType = context.facts.nodeTypes().entryFor(object);
+    const auto subscriptType = context.facts.nodeTypes().entryFor(subscript);
+    const auto array =
+        hirType<type::semantic::FixedArrayTypeData>(context.checkedTypes, fact.collectionType);
+    if (fact.elementType != type || array == zc::none || objectType == zc::none ||
+        subscriptType == zc::none || ZC_ASSERT_NONNULL(objectType).value != fact.collectionType ||
+        ZC_ASSERT_NONNULL(subscriptType).value != fact.indexType) {
+      return zc::none;
+    }
+    auto collection = collectDynExpression(object, bindingIds, bindings);
+    auto index = collectDynExpression(subscript, bindingIds, bindings);
+    if (collection == zc::none || index == zc::none ||
+        ZC_ASSERT_NONNULL(collection).type != fact.collectionType ||
+        ZC_ASSERT_NONNULL(index).type != fact.indexType) {
+      return zc::none;
+    }
+    zc::Vector<PendingDynExpression> operands;
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(collection)));
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(index)));
+    return PendingDynExpression{node, type, span,
+                                HirIndexProjectionExpression{HirNodeId(), HirNodeId(), HirNodeId(),
+                                                             fact.collectionType, type, span},
+                                zc::mv(operands)};
+  }
   if (syntax.kind == ast::SyntaxKind::CallExpression) {
+    if (context.facts.aggregates().entryFor(node) != zc::none) {
+      auto value = collectDynBodyEnum(node, type, span, bindingIds, bindings);
+      if (value != zc::none) { return value; }
+    }
     return collectDynBodyCall(node, type, span, bindingIds, bindings, discarded);
   }
   if (syntax.kind == ast::SyntaxKind::StructLiteralExpr) {
-    return collectDynBodyAggregate(node, type, span);
+    return collectDynBodyAggregate(node, type, span, bindingIds, bindings);
+  }
+  if (syntax.kind == ast::SyntaxKind::MemberExpression &&
+      static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]) ==
+          ast::MemberAccessKind::Qualified &&
+      !containsNode(context.devirtualizedEraseInitializers.asPtr(), node) &&
+      !containsNode(context.deadEraseInitializers.asPtr(), node)) {
+    const auto nominal = hirType<type::semantic::NominalTypeData>(context.checkedTypes, type);
+    const auto tag = context.facts.literals().entryFor(node);
+    if (nominal == zc::none || tag == zc::none || ZC_ASSERT_NONNULL(tag).value.type != type ||
+        type::semantic::containsOpenType(context.checkedTypes, type)) {
+      return zc::none;
+    }
+    const auto definition = ZC_ASSERT_NONNULL(nominal).definition;
+    const auto signature = context.lookupSignature(definition);
+    if (signature == zc::none ||
+        ZC_ASSERT_NONNULL(signature).definitionKind != identity::DefinitionKind::Enum) {
+      return zc::none;
+    }
+    const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+    if (!payload.is<checker::signature::NominalSignature>()) return zc::none;
+    const auto& nominalSignature = payload.get<checker::signature::NominalSignature>();
+    if (nominalSignature.genericParameters.size() != ZC_ASSERT_NONNULL(nominal).arguments.size()) {
+      return zc::none;
+    }
+    const auto name =
+        tree.ident(ast::IdentId(syntax.payload.words[ast::kMemberExpressionPropertyWord]));
+    auto canonicalTag = context.semanticTypes.canonicalizeClosed(type::semantic::TypeData(
+        type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+    if (!canonicalTag.is<type::semantic::CanonicalTypeData>()) return zc::none;
+    auto tagType =
+        context.semanticTypes.intern(zc::mv(canonicalTag).get<type::semantic::CanonicalTypeData>());
+    if (!tagType.is<type::SemanticTypeInterned>()) return zc::none;
+    const auto i32Type = tagType.get<type::SemanticTypeInterned>().id;
+    for (const auto variant : nominalSignature.variants) {
+      const auto record = context.registries.definition(variant);
+      if (record == zc::none || ZC_ASSERT_NONNULL(record).record().name() != name) continue;
+      const auto& tagLiteral = ZC_ASSERT_NONNULL(tag).value;
+      return PendingDynExpression{node,
+                                  type,
+                                  span,
+                                  HirEnumConstructionExpression{HirNodeId(),
+                                                                definition,
+                                                                variant,
+                                                                type,
+                                                                {},
+                                                                i32Type,
+                                                                tagLiteral.literal.clone(),
+                                                                span},
+                                  {}};
+    }
+    return zc::none;
   }
   if (syntax.kind == ast::SyntaxKind::MemberExpression &&
       static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]) ==
@@ -509,7 +683,9 @@ zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynExp
 }
 
 zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynBodyAggregate(
-    ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span) const {
+    ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
+    zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+    zc::ArrayPtr<const PendingDynLocal> bindings) {
   const auto checked = context.facts.aggregates().entryFor(node);
   if (checked == zc::none) return zc::none;
   const auto& aggregate = ZC_ASSERT_NONNULL(checked).value;
@@ -518,54 +694,165 @@ zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynBod
       !context.spanMatches(aggregate.sourceSpan, span)) {
     return zc::none;
   }
-  zc::Vector<HirNominalAggregateElement> elements;
+  const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
+  bool hasErasure = false;
+  bool allLiteral = true;
   for (const auto& field : aggregate.elements) {
     if (field.field == zc::none || !tree.contains(field.sourceNode)) return zc::none;
     const auto fieldSpan = context.compactRange(tree.node(field.sourceNode).range);
     if (fieldSpan == zc::none) return zc::none;
-    ZC_IF_SOME(adjustment, field.adjustment) {
-      if (!isSingleDynEraseAdjustment(adjustment) ||
-          adjustment.site != CoercionSite::AggregateField ||
-          adjustment.source != field.sourceType ||
-          adjustment.destination != field.destinationType ||
-          !context.spanMatches(adjustment.sourceSpan, ZC_ASSERT_NONNULL(fieldSpan))) {
-        return zc::none;
-      }
-      if (field.sourceNode == node) return zc::none;
-      auto concrete =
-          collectDynBodyAggregate(field.sourceNode, field.sourceType, ZC_ASSERT_NONNULL(fieldSpan));
-      if (concrete == zc::none) return zc::none;
-      auto& nominal = ZC_ASSERT_NONNULL(concrete).payload.get<HirNominalAggregateExpression>();
-      auto erasure = eraseRecord(adjustment);
-      erasure.concreteDefinition = nominal.definition;
-      zc::Vector<HirConcreteAggregateElement> concreteElements;
-      for (auto& element : nominal.elements) {
-        if (element.erasure != zc::none) return zc::none;
-        concreteElements.add(
-            HirConcreteAggregateElement{element.field, element.type, zc::mv(element.value)});
-      }
-      elements.add(HirNominalAggregateElement{ZC_ASSERT_NONNULL(field.field), field.destinationType,
-                                              checker::checked::CanonicalConstValue::null(),
-                                              ZC_ASSERT_NONNULL(fieldSpan), zc::mv(erasure),
-                                              zc::mv(concreteElements)});
+    if (field.adjustment != zc::none) {
+      hasErasure = true;
       continue;
     }
+    if (field.sourceType != field.destinationType) return zc::none;
     const auto literal = context.facts.literals().entryFor(field.sourceNode);
-    if (literal == zc::none || field.sourceType != field.destinationType ||
-        ZC_ASSERT_NONNULL(literal).value.type != field.sourceType) {
+    if (literal == zc::none || ZC_ASSERT_NONNULL(literal).value.type != field.sourceType ||
+        !context.spanMatches(ZC_ASSERT_NONNULL(literal).value.sourceSpan,
+                             ZC_ASSERT_NONNULL(fieldSpan))) {
+      allLiteral = false;
+    }
+  }
+  if (hasErasure || allLiteral) {
+    if (hasErasure && !allLiteral) return zc::none;
+    zc::Vector<HirNominalAggregateElement> elements;
+    for (const auto& field : aggregate.elements) {
+      if (field.field == zc::none || !tree.contains(field.sourceNode)) return zc::none;
+      const auto fieldSpan = context.compactRange(tree.node(field.sourceNode).range);
+      if (fieldSpan == zc::none) return zc::none;
+      ZC_IF_SOME(adjustment, field.adjustment) {
+        if (!isSingleDynEraseAdjustment(adjustment) ||
+            adjustment.site != CoercionSite::AggregateField ||
+            adjustment.source != field.sourceType ||
+            adjustment.destination != field.destinationType ||
+            !context.spanMatches(adjustment.sourceSpan, ZC_ASSERT_NONNULL(fieldSpan))) {
+          return zc::none;
+        }
+        if (field.sourceNode == node) return zc::none;
+        auto concrete = collectDynBodyAggregate(field.sourceNode, field.sourceType,
+                                                ZC_ASSERT_NONNULL(fieldSpan), bindingIds, bindings);
+        if (concrete == zc::none) return zc::none;
+        auto& nominal = ZC_ASSERT_NONNULL(concrete).payload.get<HirNominalAggregateExpression>();
+        if (!nominal.evaluatedElements.empty() || !ZC_ASSERT_NONNULL(concrete).operands.empty()) {
+          return zc::none;
+        }
+        auto erasure = eraseRecord(adjustment);
+        erasure.concreteDefinition = nominal.definition;
+        zc::Vector<HirConcreteAggregateElement> concreteElements;
+        for (auto& element : nominal.elements) {
+          if (element.erasure != zc::none) return zc::none;
+          concreteElements.add(
+              HirConcreteAggregateElement{element.field, element.type, zc::mv(element.value)});
+        }
+        elements.add(HirNominalAggregateElement{
+            ZC_ASSERT_NONNULL(field.field), field.destinationType,
+            checker::checked::CanonicalConstValue::null(), ZC_ASSERT_NONNULL(fieldSpan),
+            zc::mv(erasure), zc::mv(concreteElements)});
+        continue;
+      }
+      const auto literal = context.facts.literals().entryFor(field.sourceNode);
+      if (literal == zc::none || field.sourceType != field.destinationType ||
+          ZC_ASSERT_NONNULL(literal).value.type != field.sourceType) {
+        return zc::none;
+      }
+      const auto& value = ZC_ASSERT_NONNULL(literal).value;
+      if (!context.spanMatches(value.sourceSpan, ZC_ASSERT_NONNULL(fieldSpan))) return zc::none;
+      elements.add(HirNominalAggregateElement{ZC_ASSERT_NONNULL(field.field), field.sourceType,
+                                              value.literal.clone(),
+                                              context.compactSpan(value.sourceSpan)});
+    }
+    return PendingDynExpression{
+        node, type, span,
+        HirNominalAggregateExpression{HirNodeId(), definition, type, zc::mv(elements),
+                                      HirValueCategory::Value, span}};
+  }
+  zc::Vector<HirEvaluatedAggregateElement> evaluated;
+  zc::Vector<PendingDynExpression> operands;
+  for (const auto& field : aggregate.elements) {
+    const auto fieldSpan = context.compactRange(tree.node(field.sourceNode).range);
+    if (fieldSpan == zc::none) return zc::none;
+    auto value = collectDynExpression(field.sourceNode, bindingIds, bindings);
+    if (value == zc::none || ZC_ASSERT_NONNULL(value).type != field.destinationType) {
       return zc::none;
     }
-    const auto& value = ZC_ASSERT_NONNULL(literal).value;
-    if (!context.spanMatches(value.sourceSpan, ZC_ASSERT_NONNULL(fieldSpan))) return zc::none;
-    elements.add(HirNominalAggregateElement{ZC_ASSERT_NONNULL(field.field), field.sourceType,
-                                            value.literal.clone(),
-                                            context.compactSpan(value.sourceSpan)});
+    evaluated.add(HirEvaluatedAggregateElement{ZC_ASSERT_NONNULL(field.field),
+                                               field.destinationType, HirNodeId(),
+                                               ZC_ASSERT_NONNULL(fieldSpan)});
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
   }
   return PendingDynExpression{
       node, type, span,
-      HirNominalAggregateExpression{HirNodeId(),
-                                    kind.get<checker::checked::NominalAggregate>().definition, type,
-                                    zc::mv(elements), HirValueCategory::Value, span}};
+      HirNominalAggregateExpression{
+          HirNodeId(), definition, type, {}, HirValueCategory::Value, span, zc::mv(evaluated)},
+      zc::mv(operands)};
+}
+
+zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynBodyEnum(
+    ast::NodeId node, identity::SemanticTypeId type, ir::CompactSpan span,
+    zc::ArrayPtr<const binder::OwnerLocalBindingId> bindingIds,
+    zc::ArrayPtr<const PendingDynLocal> bindings) {
+  if (type::semantic::containsOpenType(context.checkedTypes, type)) return zc::none;
+  const auto entry = context.facts.aggregates().entryFor(node);
+  const auto tag = context.facts.literals().entryFor(node);
+  if (entry == zc::none || tag == zc::none) return zc::none;
+  const auto& aggregate = ZC_ASSERT_NONNULL(entry).value;
+  const auto& tagLiteral = ZC_ASSERT_NONNULL(tag).value;
+  const auto& kind = aggregate.kind.variant();
+  if (aggregate.resultType != type || !kind.is<checker::checked::NominalAggregate>() ||
+      aggregate.elements.size() < 2 || !isI32SemanticType(context.checkedTypes, tagLiteral.type)) {
+    return zc::none;
+  }
+  const auto definition = kind.get<checker::checked::NominalAggregate>().definition;
+  const auto& tagElement = aggregate.elements[0];
+  const auto owner = context.lookupSignature(definition);
+  const auto subject = hirType<type::semantic::NominalTypeData>(context.checkedTypes, type);
+  if (owner == zc::none || subject == zc::none ||
+      ZC_ASSERT_NONNULL(subject).definition != definition ||
+      ZC_ASSERT_NONNULL(owner).definitionKind != identity::DefinitionKind::Enum ||
+      tagElement.field == zc::none || tagElement.index != 0 || tagElement.sourceNode != node ||
+      tagElement.sourceType != tagLiteral.type || tagElement.destinationType != tagLiteral.type ||
+      tagElement.adjustment != zc::none) {
+    return zc::none;
+  }
+  const auto variant = ZC_ASSERT_NONNULL(tagElement.field);
+  const auto signature = context.lookupSignature(variant);
+  if (signature == zc::none) return zc::none;
+  const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+  if (!payload.is<checker::signature::EnumVariantSignature>()) return zc::none;
+  const auto& expected = payload.get<checker::signature::EnumVariantSignature>().payload;
+  if (expected.size() + 1 != aggregate.elements.size()) return zc::none;
+  const auto& nominal = ZC_ASSERT_NONNULL(owner).payload.variant();
+  if (!nominal.is<checker::signature::NominalSignature>()) return zc::none;
+  zc::Vector<type::semantic::TypeSubstitution> substitutions;
+  if (!checker::signature::nominalTypeSubstitutions(
+          context.registries, definition, nominal.get<checker::signature::NominalSignature>(),
+          ZC_ASSERT_NONNULL(subject), substitutions)) {
+    return zc::none;
+  }
+  zc::Vector<HirEvaluatedAggregateElement> elements;
+  zc::Vector<PendingDynExpression> operands;
+  for (const auto& element : aggregate.elements.asPtr().slice(1, aggregate.elements.size())) {
+    const auto expectedType = element.destinationType;
+    if (element.index != elements.size() + 1 || element.field != definition ||
+        element.adjustment != zc::none || element.sourceType != expectedType ||
+        type::semantic::findSubstitutedType(context.checkedTypes, expected[elements.size()],
+                                            substitutions.asPtr()) != expectedType) {
+      return zc::none;
+    }
+    if (!tree.contains(element.sourceNode)) return zc::none;
+    const auto elementSpan = context.compactRange(tree.node(element.sourceNode).range);
+    if (elementSpan == zc::none) return zc::none;
+    auto value = collectDynExpression(element.sourceNode, bindingIds, bindings);
+    if (value == zc::none || ZC_ASSERT_NONNULL(value).type != expectedType) return zc::none;
+    elements.add(HirEvaluatedAggregateElement{definition, expectedType, HirNodeId(),
+                                              ZC_ASSERT_NONNULL(elementSpan)});
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(value)));
+  }
+  return PendingDynExpression{
+      node, type, span,
+      HirEnumConstructionExpression{HirNodeId(), definition, variant, type, zc::mv(elements),
+                                    tagLiteral.type, tagLiteral.literal.clone(), span},
+      zc::mv(operands)};
 }
 
 zc::Maybe<PendingDynExpression> HirBuildContext::DynBodyCollector::collectDynBodyCall(
@@ -738,7 +1025,45 @@ HirNodeId HirFnCtx::lowerDynExpression(PendingDynExpression& expression) {
     ZC_CASE_ONEOF(value, HirScalarLiteralExpression) { leaf(value); }
     ZC_CASE_ONEOF(value, HirLocalReferenceExpression) { leaf(value); }
     ZC_CASE_ONEOF(value, HirParameterReferenceExpression) { leaf(value); }
-    ZC_CASE_ONEOF(value, HirNominalAggregateExpression) { leaf(value); }
+    ZC_CASE_ONEOF(value, HirNominalAggregateExpression) {
+      value.node = node;
+      size_t next = 0;
+      for (auto& element : value.evaluatedElements) {
+        ZC_IREQUIRE(next < expression.operands.size(), "aggregate evaluated operand underflow");
+        element.expression = lowerDynExpression(expression.operands[next++]);
+      }
+      ZC_IREQUIRE(next == expression.operands.size(), "aggregate evaluated operand overflow");
+      add(zc::mv(value));
+    }
+    ZC_CASE_ONEOF(value, HirEnumConstructionExpression) {
+      value.node = node;
+      size_t next = 0;
+      for (auto& element : value.elements) {
+        ZC_IREQUIRE(next < expression.operands.size(), "enum construction operand underflow");
+        element.expression = lowerDynExpression(expression.operands[next++]);
+      }
+      ZC_IREQUIRE(next == expression.operands.size(), "enum construction operand overflow");
+      add(zc::mv(value));
+    }
+    ZC_CASE_ONEOF(value, HirTupleAggregateExpression) {
+      value.node = node;
+      for (auto& operand : expression.operands) { value.elements.add(lowerDynExpression(operand)); }
+      add(zc::mv(value));
+    }
+    ZC_CASE_ONEOF(value, HirArrayAggregateExpression) {
+      value.node = node;
+      for (auto& operand : expression.operands) { value.elements.add(lowerDynExpression(operand)); }
+      add(zc::mv(value));
+    }
+    ZC_CASE_ONEOF(value, HirTupleProjectionExpression) {
+      value.object = lowerDynExpression(expression.operands[0]);
+      leaf(value);
+    }
+    ZC_CASE_ONEOF(value, HirIndexProjectionExpression) {
+      value.object = lowerDynExpression(expression.operands[0]);
+      value.index = lowerDynExpression(expression.operands[1]);
+      leaf(value);
+    }
     ZC_CASE_ONEOF(value, HirDynUpcastExpression) {
       value.operand = lowerDynExpression(expression.operands[0]);
       leaf(value);

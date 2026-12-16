@@ -35,6 +35,13 @@ zc::Maybe<FloatConstant> FloatConstant::from(ValueType carrier, uint64_t bits) n
   return FloatConstant(carrier, bits);
 }
 
+zc::Maybe<NullPointerConstant> NullPointerConstant::from(ValueType carrier) noexcept {
+  if (carrier.kind() != ValueTypeKind::Pointer || carrier.pointerAddressSpace() != 0) {
+    return zc::none;
+  }
+  return NullPointerConstant(carrier);
+}
+
 zc::Maybe<StringConstant> StringConstant::from(ValueType carrier,
                                                zc::Vector<uint8_t>&& bytes) noexcept {
   if (carrier.kind() != ValueTypeKind::Pointer || carrier.pointerAddressSpace() != 0) {
@@ -66,6 +73,7 @@ AggregateConstant::~AggregateConstant() = default;
 Operand Operand::constant(IntegerConstant value) noexcept { return Operand(value); }
 Operand Operand::constant(FloatConstant value) noexcept { return Operand(zc::mv(value)); }
 Operand Operand::constant(AggregateConstant value) noexcept { return Operand(zc::mv(value)); }
+Operand Operand::constant(NullPointerConstant value) noexcept { return Operand(value); }
 Operand Operand::constant(StringConstant value) noexcept { return Operand(zc::mv(value)); }
 Operand Operand::localUse(uint32_t localOrdinal) noexcept { return Operand(localOrdinal); }
 
@@ -79,6 +87,9 @@ Operand Operand::clone() const noexcept {
     zc::Vector<Operand> clonedFields;
     for (const auto& field : aggregate.fields()) { clonedFields.add(field.clone()); }
     return Operand::constant(AggregateConstant(aggregate.carrier(), zc::mv(clonedFields)));
+  }
+  if (constantSlot.is<NullPointerConstant>()) {
+    return Operand::constant(constantSlot.get<NullPointerConstant>());
   }
   if (constantSlot.is<StringConstant>()) {
     const auto& string = constantSlot.get<StringConstant>();
@@ -188,6 +199,12 @@ Statement Statement::offsetAddress(uint32_t destinationOrdinal, uint32_t basePoi
                       Operand::localUse(basePointerOrdinal), zc::mv(index), strideBytes);
   statement.upperBoundValue = upperBound;
   return statement;
+}
+
+Statement Statement::boundsCheck(Operand index, Operand upperBound, bool inclusive) noexcept {
+  return Statement(StatementKind::BoundsCheck, /*destinationOrdinal=*/0,
+                   inclusive ? ComparisonOp::ULe : ComparisonOp::ULt, zc::mv(index),
+                   zc::mv(upperBound));
 }
 
 Terminator Terminator::switchInt(uint32_t discriminantOrdinal, LirBlockId defaultTarget,

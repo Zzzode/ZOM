@@ -480,6 +480,12 @@ fn erase(sprite: Sprite) -> i32 { return take(sprite); }
     return 1;
 }
 )zom"_zc,
+      R"zom(fn erase(value: i32) -> i32 {
+    let source = Sprite { value: value };
+    let erased: dyn Convert<i32> + Send = source;
+    return 1;
+}
+)zom"_zc,
   };
   for (const auto body : bodies) { ErasureSession(zc::str(declarations, body)).expectAccepted(); }
 }
@@ -495,12 +501,6 @@ fn erase(sprite: Sprite) -> Holder { return Holder { item: sprite }; }
 )zom"_zc,
       R"zom(struct Holder { item: dyn Convert<i32> + Send, }
 fn erase(value: i32) -> Holder { return Holder { item: Sprite { value: value } }; }
-)zom"_zc,
-      R"zom(fn erase(value: i32) -> i32 {
-    let source = Sprite { value: value };
-    let erased: dyn Convert<i32> + Send = source;
-    return 1;
-}
 )zom"_zc,
   };
   for (const auto body : bodies) {

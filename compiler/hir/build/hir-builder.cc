@@ -646,9 +646,18 @@ HirFactCollection HirBuildContext::collect() {
         }
       }
       if (entry.value.site == checker::checked::CoercionSite::Return &&
-          bound.tree().contains(entry.key) &&
-          bound.tree().node(entry.key).kind == ast::SyntaxKind::StructLiteralExpr) {
-        continue;
+          bound.tree().contains(entry.key)) {
+        const auto kind = bound.tree().node(entry.key).kind;
+        const bool aggregateConstruction =
+            kind == ast::SyntaxKind::StructLiteralExpr ||
+            (kind == ast::SyntaxKind::CallExpression &&
+             facts.aggregates().entryFor(entry.key) != zc::none) ||
+            (kind == ast::SyntaxKind::MemberExpression &&
+             static_cast<ast::MemberAccessKind>(
+                 bound.tree().node(entry.key).payload.words[ast::kMemberExpressionAccessWord]) ==
+                 ast::MemberAccessKind::Qualified &&
+             facts.literals().entryFor(entry.key) != zc::none);
+        if (aggregateConstruction) continue;
       }
       return rejectDynErase(entry.key, entry.value.sourceSpan);
     }

@@ -52,11 +52,20 @@ instance.
 
 - `lir-module.h` defines `Module`, `Function` (carrying the MIR
   `identity::DefId` of the function it was lowered from, plus the rendering
-  symbol), one-based local slot ordinals, blocks, an `Assign`/`Compare`
+  symbol), one-based local slot ordinals, blocks, the
+  `Assign`/`Compare`/`TakeAddress`/`LoadField`/`StoreField`/`Arithmetic`/
+  `ExtractField`/`InsertField`/`VtableAddr`/`VtableSlotLoad`/`GlobalAddr`/
+  `FunctionSymbolAddr`/`ZeroInitialize`/`OffsetAddress`/`BoundsCheck`
   statement set, and the terminators `ReturnInteger`, `ReturnFloat`, `Goto`,
   `CondBranch`, `ReturnLocal`, `Call`, `ReturnAggregate`, `ReturnVoid`,
-  `ReturnString`, `Unreachable`, `IndirectCall`, and `ExternCall`.
+  `ReturnString`, `Unreachable`, `IndirectCall`, `ExternCall`, and `SwitchInt`.
   Each terminator stores its active payload in a `zc::OneOf`.
+- `BoundsCheck` carries a comparison operator restricted to `ULt` or `ULe` and
+  two integer operands. It names no destination slot and no LIR branch target;
+  translation emits an `icmp ult`/`icmp ule` guard whose failure edge traps and
+  continues `unreachable`, so out-of-bounds control flow cannot enter a declared
+  LIR block. `NullPointerConstant` is a pointer constant restricted to
+  address-space-zero carriers.
 - External call arguments and direct aggregate return slots each have a limit of 64.
   Internal calls and structural aggregates use indexed argument and field lists.
 - `lir-store.h` defines the 16-byte `ValueType`. A scalar embeds its carrier,
@@ -88,9 +97,41 @@ instance.
   `PositionalField` index to resolve the exact physical variant payload and
   byte offset; matching reads, writes, borrows, and drop guards share this
   resolution.
+- Slice carriers intern as two words: `{ data: ptr(0), length: ptrSizedInteger }`.
+  The carrier is retained for zero-sized elements because the dynamic length
+  and bounds check remain observable. Slice indexing emits a `BoundsCheck`
+  with `ULt` followed by a stride-scaled `OffsetAddress` and a field load; a
+  zero-sized element still executes the dynamic check and returns unit without
+  an address computation.
+- `Subslice` projections lower in `lir-fat-pointers.cc`. A fixed-array source
+  validates constant bounds at lowering time, offsets the base by
+  `first * sizeof(T)`, and builds the result carrier with length
+  `pastLast - first`. A slice source extracts `{ data, length }`, emits an
+  inclusive `BoundsCheck` (`pastLast <= length`, `ULe`), offsets the base, and
+  builds the result carrier. A computed slice value is distinguished from an
+  addressable place so reads and element projections chain while whole-value
+  assignment to a computed subslice fails closed.
+- Existential carriers intern as two words `{ data: ptr(0), vtable: ptr(0) }`.
+  Zero-sized concrete erasure uses a module-private one-byte constant global for
+  a non-null data pointer. Escaping concrete erasure requires a module-owned
+  constant aggregate and shared methods; non-escaping erasure stores the value
+  in a temporary slot and takes its address. A multi-variant enum constant
+  zero-fills inactive physical slots recursively with integer zero, `+0.0`,
+  null pointer constants, and zero aggregates.
+- Nominal aggregate construction assembles a fresh temporary slot before
+  assigning the destination, so rebuilding a struct or enum from its own old
+  fields never observes cleared storage. Constant folding covers nominal
+  structs and payload-bearing enum constants.
+- Direct and indirect calls erase concrete explicit arguments to existential
+  parameters. `ModuleLowerer::declareCFunction` rejects C declarations whose
+  parameter or result types directly or recursively contain a slice, dynamic
+  array, or existential fat pointer.
 - `lir-function-lowerer.cc` delegates constant integer exponentiation
   legalization and the layout/variant lookup helpers to
-  `lir-legalization.cc`.
+  `lir-legalization.cc`. It delegates aggregate constant helpers, place
+  lowering for slice and subslice projections, checked slice element
+  addressing, and zero-sized/aggregate existential erasure to
+  `lir-fat-pointers.cc`.
 - The RFC 0006 forced-unwrap edge lowers to the runtime `ExternCall`
   `__zom_panic` with one pointer argument addressing a `ZomPanicInfo`
   aggregate (`kind`, file, line, column, byte start, byte end, message,
@@ -117,8 +158,13 @@ instance.
 
 The lowerer emits typed slots, scalar and aggregate values, conditionals,
 reducible loops, projections, and explicit continuations across the admitted
-constructs. Its callable tables resolve direct source and concrete instance
-edges. Function addresses and receiver dispatch produce typed indirect calls.
+constructs. Phase F3 supplies general aggregate and fat-pointer codegen:
+nominal struct/enum values flow by value through direct, indirect, code-pointer,
+and concrete-instance calls; slice carriers support checked indexing and
+subslice construction; and trait-object carriers cover zero-sized and aggregate
+concrete erasure with explicit dynamic-dispatch argument erasure. Its callable
+tables resolve direct source and concrete instance edges. Function addresses
+and receiver dispatch produce typed indirect calls.
 Task operations and foreign C calls emit `ExternCall` terminators that index
 the module's external declarations. Each declaration owns its C symbol,
 runtime or C namespace, fixed parameter carriers, result carrier,
@@ -196,6 +242,11 @@ channels.
 - `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
   and alias-safe error-union staging;
+- `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
+  fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
+  verification, nominal aggregate and enum constants, alias-safe construction,
+  zero-sized and aggregate existential erasure, dynamic-dispatch argument
+  erasure, code-pointer aggregate calls, and nested drop guards;
 - `lir-verifier-test.cc` exercises admitted operations and rejects structural faults;
 - `lir-verification-failure-test.cc` exercises incident projection.
 - Object-emission and native-execution tests exercise the production lowering,
@@ -209,8 +260,10 @@ channels.
   admitted C ABI subset, and operation legalization beyond constant integer
   exponentiation and zero-sized aggregate compaction remain open. The current
   translator realizes slots as allocas.
-- Phase F3 general aggregate/fat-pointer codegen (slices and full trait-object
-  layout), non-zero-address-space pointers, non-64-bit little-endian targets,
-  and runtime variadic declarations stay fail-closed.
+- Dynamic array values (`T[]`), multi-behavior `dyn` upcasts, open generic
+  `dyn` types, non-zero-address-space pointers, non-64-bit little-endian
+  targets, runtime variadic declarations, and `extern "C"` declarations whose
+  parameters or result directly or recursively contain fat pointers stay
+  fail-closed.
 - The algebra codec has a native oracle. A session-owned LIR revision and
   a canonical LIR dump are open.

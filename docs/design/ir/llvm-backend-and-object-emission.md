@@ -7,7 +7,7 @@ Updated: 2026-12-16
 | Authority | Non-normative compiler implementation guide |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md), [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md), [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) |
 | Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [C ABI classifier and call emitter](../../../compiler/backend/llvm/llvm-c-abi.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
-| Native verification | `llvm-translation-test`, `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
+| Native verification | `llvm-translation-test` (including `llvm-fat-pointer-test.cc`), `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
 
 ## Production pipeline
 
@@ -86,6 +86,17 @@ Module-local calls and indirect calls use the compiler's internal convention.
 An entry adapter gives `zom.module_init` a fixed nullary `i32` result for the
 runtime.
 
+Phase F3 slice and existential fat pointers translate as their two-word literal
+aggregate carriers, including as function parameters, returns, locals, and
+aggregate fields. `BoundsCheck` statements translate to a pointer-width unsigned compare
+with the recorded predicate, a `index.ok` continuation and `index.fail` trap
+block containing `llvm.trap` followed by `unreachable`; the same guard shape
+lowers dynamic slice indexing and inclusive subslice checks. Zero-sized erasure
+data globals, aggregate constants, and null pointer constants emit literal
+private constant globals and pointer constants inside the verified module.
+`llvm-fat-pointer-test.cc` checks four-target verified object emission, the
+emitted check IR, and host O0/O2 linking, execution, and out-of-bounds traps.
+
 `zomc compile --emit=binary` writes the object for the selected target,
 including cross-target objects. `zomc run` requires a verified target and
 matching host execution profile. It discovers the platform linker and
@@ -103,7 +114,9 @@ installed relative to the compiler's executable directory. The CTest native
 integration invokes the installed compiler, checks AArch64 object headers with
 `llvm-readobj`, and exercises both cleanup outcomes.
 
-General entry-point selection, unrestricted source FFI, Phase F3 slice and
-fat-pointer codegen, non-zero-address-space pointers, non-64-bit little-endian
-targets, and runtime variadic declarations remain fail-closed. Host-native test
-results depend on the platform on which the tests run.
+General entry-point selection, unrestricted source FFI, dynamic array values
+(`T[]`), multi-behavior or open generic `dyn` types, non-zero-address-space
+pointers, non-64-bit little-endian targets, runtime variadic declarations, and
+`extern "C"` declarations whose parameters or result directly or recursively
+contain slice, dynamic array, or existential fat pointers remain fail-closed.
+Host-native test results depend on the platform on which the tests run.

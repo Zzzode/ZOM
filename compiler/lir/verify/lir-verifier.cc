@@ -405,6 +405,42 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           }
           continue;
         }
+        if (statement.kind() == StatementKind::BoundsCheck) {
+          // A bounds check names no destination slot and no branch target: its
+          // transient failure branch traps inside translation and cannot reach
+          // any declared LIR block. Both compared values must be unsigned
+          // integer slots or constants, and the comparison is closed to ULt and
+          // ULe.
+          if (statement.destinationOrdinal() != 0) {
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
+          }
+          const auto op = statement.comparisonOp();
+          if (op != ComparisonOp::ULt && op != ComparisonOp::ULe) {
+            return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                 blockOrdinal, statementIndex);
+          }
+          const auto checkOperand =
+              [&](const Operand& operand) noexcept -> zc::Maybe<LirVerificationFinding> {
+            const ValueType* carrier = nullptr;
+            if (operand.isConstant()) {
+              carrier = &operand.constantCarrier();
+            } else {
+              auto slotFinding = requireSlot(operand.localOrdinal(), blockOrdinal, statementIndex);
+              if (slotFinding != zc::none) return slotFinding;
+              carrier = declaredSlotCarrier(function, operand.localOrdinal());
+            }
+            if (carrier == nullptr || carrier->kind() != ValueTypeKind::Integer ||
+                carrier->integerWidth() == IntegerBitWidth::Bit1) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
+            }
+            return zc::none;
+          };
+          ZC_IF_SOME(leftFinding, checkOperand(statement.left())) { return leftFinding; }
+          ZC_IF_SOME(rightFinding, checkOperand(statement.right())) { return rightFinding; }
+          continue;
+        }
         auto destinationFinding =
             requireSlot(statement.destinationOrdinal(), blockOrdinal, statementIndex);
         if (destinationFinding != zc::none) return destinationFinding;
@@ -651,6 +687,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             break;
           }
           case StatementKind::StoreField:
+          case StatementKind::BoundsCheck:
             // Validated before the destination-oriented switch; unreachable here.
             return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                                  blockOrdinal, statementIndex);

@@ -217,6 +217,18 @@ public:
   zc::Maybe<uint32_t> upcastSlot(PrincipalKey source, PrincipalKey target);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, SemanticTypeId target);
   zc::Maybe<Operand> constant(const CanonicalConstValue& value, SemanticTypeId type);
+  /// \brief Returns an all-zero constant operand for one LIR carrier.
+  ///
+  /// Integers produce zero bits, floats produce +0.0, address-space-zero
+  /// pointers produce null, and aggregates recursively zero every field.
+  /// Every other carrier fails closed.
+  zc::Maybe<Operand> zeroConstant(ValueType carrier);
+  /// \brief Returns the private one-byte constant global ordinal used as a
+  /// non-null data address for zero-sized concrete existential values.
+  zc::Maybe<uint32_t> zeroSizedDataGlobal();
+  /// \brief Whether a semantic type directly or structurally contains a slice
+  /// or existential fat pointer.
+  bool containsFatPointer(SemanticTypeId type);
   zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
                                  ValueType scalarCarrier);
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
@@ -243,6 +255,9 @@ private:
 
   zc::Maybe<ValueType> carrierFor(SemanticTypeId id);
   zc::Maybe<ValueType> aggregateCarrier(zc::ArrayPtr<const Field> fields, bool tagged);
+  zc::Maybe<Operand> nominalConstant(const CanonicalConstValue& value, SemanticTypeId type);
+  zc::Maybe<AggregateConstant> nominalAggregateConstant(const CanonicalConstValue& value,
+                                                        SemanticTypeId type);
   /// Resolves one enum variant's logical payload field to its physical ordinal.
   zc::Maybe<uint32_t> variantFieldIndex(SemanticTypeId enumType, DefId variant,
                                         uint32_t logicalIndex, SemanticTypeId result);
@@ -294,6 +309,7 @@ private:
   zc::HashSet<PrincipalKey> upcastSources;
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
+  zc::Maybe<uint32_t> zeroSizedGlobalOrdinal = zc::none;
 };
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(

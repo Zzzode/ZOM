@@ -71,6 +71,9 @@ zc::Maybe<Operand> scalarConstant(const CanonicalConstValue& constant, ValueType
       }
       break;
     }
+    case CanonicalConstValueTag::Null:
+      ZC_IF_SOME(pointer, NullPointerConstant::from(carrier)) { return Operand::constant(pointer); }
+      break;
     default:
       break;
   }
@@ -141,6 +144,7 @@ zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
       contract.receiver != zc::none || !contract.genericParameters.empty())
     return zc::none;
   const auto name = ZC_ASSERT_NONNULL(identity).record().name();
+  if (containsFatPointer(contract.success)) return zc::none;
   const auto result = carrier(contract.success);
   if (result == zc::none) return zc::none;
   const auto narrow = [&](SemanticTypeId type) {
@@ -158,6 +162,7 @@ zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
   zc::Vector<NarrowInteger> integers(contract.parameters.size());
   zc::Vector<ValueType> parameters(contract.parameters.size());
   for (const auto& parameter : contract.parameters) {
+    if (containsFatPointer(parameter.type)) return zc::none;
     const auto type = carrier(parameter.type);
     if (type == zc::none || ZC_ASSERT_NONNULL(type).kind() == ValueTypeKind::Unit) return zc::none;
     parameters.add(ZC_ASSERT_NONNULL(type));
@@ -360,6 +365,16 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
       fields.add(AggregateField(zc::str("vtable"), ValueType::pointer(0)));
       return layouts.intern(zc::mv(fields));
     }
+    case TypeDataTag::Slice: {
+      const auto element = carrier(data.get<SliceTypeData>().element);
+      if (element == zc::none) { return zc::none; }
+      const auto length = pointerSizedInteger();
+      if (length == zc::none) { return zc::none; }
+      zc::Vector<AggregateField> fields;
+      fields.add(AggregateField(zc::str("data"), ValueType::pointer(0)));
+      fields.add(AggregateField(zc::str("length"), ZC_ASSERT_NONNULL(length)));
+      return layouts.intern(zc::mv(fields));
+    }
     case TypeDataTag::Nominal:
       if (signature(data.get<NominalTypeData>().definition) != zc::none &&
           !declareRecipe(id, data.get<NominalTypeData>())) {
@@ -513,6 +528,12 @@ zc::Maybe<Operand> ModuleLowerer::constant(const CanonicalConstValue& value, Sem
   const auto resolved = carrier(type);
   if (resolved == zc::none) { return zc::none; }
   const auto valueCarrier = ZC_ASSERT_NONNULL(resolved);
+  ZC_IF_SOME(data, typeData(type)) {
+    using namespace type::semantic;
+    if (data.is<NominalTypeData>() && valueCarrier.kind() != ValueTypeKind::Integer) {
+      return nominalConstant(value, type);
+    }
+  }
   if (valueCarrier.kind() == ValueTypeKind::Unit) {
     if (value.tag() == CanonicalConstValueTag::Unit) {
       return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
@@ -627,7 +648,8 @@ zc::Maybe<AggregateConstant> ModuleLowerer::aggregateConstant(
   if (aggregate == zc::none || ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) {
     return zc::none;
   }
-  const auto fieldCount = layouts.fields(ZC_ASSERT_NONNULL(aggregate)).size();
+  const auto fieldTypes = layouts.fields(ZC_ASSERT_NONNULL(aggregate));
+  const auto fieldCount = fieldTypes.size();
   zc::Vector<Operand> members;
   zc::Vector<zc::Maybe<Operand>> ordered;
   for (size_t i = 0; i < fieldCount; ++i) { ordered.add(zc::none); }
@@ -648,9 +670,17 @@ zc::Maybe<AggregateConstant> ModuleLowerer::aggregateConstant(
     const auto& operand = element.operand.constantValue();
     ordered[ZC_ASSERT_NONNULL(index)] = constant(operand.value, operand.type);
   }
-  for (auto& member : ordered) {
-    if (member == zc::none) { return zc::none; }
-    members.add(zc::mv(ZC_ASSERT_NONNULL(member)));
+  // A tagged enum construction supplies only its active variant payload.
+  // Physical slots reserved for other variants stay valid zero constants.
+  const bool tagged = isTagged(value.type);
+  for (size_t i = 0; i < ordered.size(); ++i) {
+    if (ordered[i] == zc::none) {
+      if (!tagged || i == 0) { return zc::none; }
+      auto zero = zeroConstant(fieldTypes[i].type);
+      if (zero == zc::none) { return zc::none; }
+      ordered[i] = zc::mv(ZC_ASSERT_NONNULL(zero));
+    }
+    members.add(zc::mv(ZC_ASSERT_NONNULL(ordered[i])));
   }
   return AggregateConstant::from(layouts, ZC_ASSERT_NONNULL(aggregate), zc::mv(members));
 }
@@ -995,6 +1025,8 @@ bool ModuleLowerer::returnsExistential(SemanticTypeId type) {
         for (const auto& field : data.get<ObjectTypeData>().fields) { pending.add(field.type); }
       } else if (data.is<FixedArrayTypeData>()) {
         pending.add(data.get<FixedArrayTypeData>().element);
+      } else if (data.is<SliceTypeData>()) {
+        pending.add(data.get<SliceTypeData>().element);
       } else if (data.is<UnionTypeData>()) {
         for (const auto alternative : data.get<UnionTypeData>().alternatives) {
           pending.add(alternative);
