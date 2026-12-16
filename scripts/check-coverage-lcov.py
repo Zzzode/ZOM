@@ -32,7 +32,10 @@ REQUIRED = {
         "runtime/panic.c",
         "runtime/process.c",
     ),
-    "backend-llvm": ("compiler/backend/llvm/llvm-translator.cc",),
+    "backend-llvm": (
+        "compiler/backend/llvm/llvm-c-abi.cc",
+        "compiler/backend/llvm/llvm-translator.cc",
+    ),
     "linux-sandbox": (SANDBOX, "runtime/task/task-linux.c"),
 }
 
