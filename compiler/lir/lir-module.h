@@ -78,6 +78,26 @@ private:
   uint64_t bitsValue = 0;
 };
 
+/// \brief One immutable null pointer constant carried by a LIR pointer type.
+///
+/// Only an opaque pointer in address space zero has a representable null value;
+/// every other address space fails closed.
+class NullPointerConstant final {
+public:
+  /// \brief Builds a null pointer constant for an address-space-zero pointer.
+  /// \param carrier Pointer SSA carrier occupying the value.
+  /// \return The constant, or none when the carrier is not an address-space-zero
+  ///         pointer.
+  ZC_NODISCARD static zc::Maybe<NullPointerConstant> from(ValueType carrier) noexcept;
+
+  ZC_NODISCARD const ValueType& carrier() const noexcept { return carrierValue; }
+
+private:
+  explicit NullPointerConstant(ValueType carrier) noexcept : carrierValue(carrier) {}
+
+  ValueType carrierValue;
+};
+
 /// \brief One immutable string constant carried by a LIR opaque pointer type.
 ///
 /// The bytes are the UTF-8 content of the string literal. The carrier is an
@@ -242,6 +262,8 @@ public:
   ZC_NODISCARD static Operand constant(FloatConstant value) noexcept;
   /// \brief An aggregate-constant operand.
   ZC_NODISCARD static Operand constant(AggregateConstant value) noexcept;
+  /// \brief A null-pointer constant operand.
+  ZC_NODISCARD static Operand constant(NullPointerConstant value) noexcept;
   /// \brief An immutable string reference operand.
   ZC_NODISCARD static Operand constant(StringConstant value) noexcept;
   /// \brief A use of the local slot with the given one-based ordinal.
@@ -274,6 +296,9 @@ public:
   ZC_NODISCARD bool isStringConstant() const noexcept {
     return isConstantValue && constantSlot.is<StringConstant>();
   }
+  ZC_NODISCARD bool isNullPointerConstant() const noexcept {
+    return isConstantValue && constantSlot.is<NullPointerConstant>();
+  }
   ZC_NODISCARD const IntegerConstant& constantValue() const noexcept {
     return constantSlot.get<IntegerConstant>();
   }
@@ -283,19 +308,28 @@ public:
   ZC_NODISCARD const AggregateConstant& aggregateConstantValue() const noexcept {
     return constantSlot.get<AggregateConstant>();
   }
+  ZC_NODISCARD const NullPointerConstant& nullPointerConstantValue() const noexcept {
+    return constantSlot.get<NullPointerConstant>();
+  }
   ZC_NODISCARD const StringConstant& stringConstantValue() const noexcept {
     return constantSlot.get<StringConstant>();
   }
   ZC_NODISCARD StringConstant releaseStringConstant() && noexcept {
     return zc::mv(constantSlot.get<StringConstant>());
   }
+  ZC_NODISCARD AggregateConstant releaseAggregateConstant() && noexcept {
+    return zc::mv(constantSlot.get<AggregateConstant>());
+  }
   /// \brief The carrier of a constant operand, regardless of whether it is an
-  /// integer, float, or aggregate constant. Only valid when `isConstant()` is
-  /// true.
+  /// integer, float, pointer, or aggregate constant. Only valid when
+  /// `isConstant()` is true.
   ZC_NODISCARD const ValueType& constantCarrier() const noexcept {
     if (constantSlot.is<FloatConstant>()) { return constantSlot.get<FloatConstant>().carrier(); }
     if (constantSlot.is<AggregateConstant>()) {
       return constantSlot.get<AggregateConstant>().carrier();
+    }
+    if (constantSlot.is<NullPointerConstant>()) {
+      return constantSlot.get<NullPointerConstant>().carrier();
     }
     if (constantSlot.is<StringConstant>()) { return constantSlot.get<StringConstant>().carrier(); }
     return constantSlot.get<IntegerConstant>().carrier();
@@ -308,6 +342,8 @@ private:
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
   explicit Operand(AggregateConstant value) noexcept
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
+  explicit Operand(NullPointerConstant value) noexcept
+      : isConstantValue(true), constantSlot(zc::mv(value)) {}
   explicit Operand(StringConstant value) noexcept
       : isConstantValue(true), constantSlot(zc::mv(value)) {}
   explicit Operand(uint32_t localOrdinal) noexcept
@@ -316,7 +352,8 @@ private:
   ZC_NODISCARD static IntegerConstant fallbackConstant() noexcept;
 
   bool isConstantValue;
-  zc::OneOf<IntegerConstant, FloatConstant, AggregateConstant, StringConstant> constantSlot;
+  zc::OneOf<IntegerConstant, FloatConstant, AggregateConstant, NullPointerConstant, StringConstant>
+      constantSlot;
   uint32_t localSlot = 0;
 };
 
@@ -336,6 +373,7 @@ enum class StatementKind : uint8_t {
   FunctionSymbolAddr = 0x0c,
   ZeroInitialize = 0x0d,
   OffsetAddress = 0x0e,
+  BoundsCheck = 0x0f,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -422,6 +460,14 @@ public:
                                               uint32_t basePointerOrdinal, Operand index,
                                               uint32_t strideBytes,
                                               uint32_t upperBound = 0) noexcept;
+  /// \brief Traps unless `index < upperBound` (or `index <= upperBound` when
+  /// `inclusive` is true), comparing unsigned integer operands of any width.
+  ///
+  /// The statement has no destination slot and no branch target in LIR: the
+  /// translator emits an internal trap plus unreachable block, so an
+  /// out-of-bounds execution cannot escape to a declared block.
+  ZC_NODISCARD static Statement boundsCheck(Operand index, Operand upperBound,
+                                            bool inclusive = false) noexcept;
 
   ZC_NODISCARD StatementKind kind() const noexcept { return kindValue; }
   ZC_NODISCARD uint32_t destinationOrdinal() const noexcept { return destinationValue; }

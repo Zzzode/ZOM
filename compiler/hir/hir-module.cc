@@ -1117,7 +1117,8 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
       const auto& operand = structure.nodes[returned.value.ordinal()];
       if (returned.resultType != erasure.targetType || operand.type != erasure.sourceType ||
           returned.value.ordinal() <= returned.node.ordinal() ||
-          (operand.pool & (LocalReference | ParameterReference | Aggregate)) == 0) {
+          (operand.pool & (LocalReference | ParameterReference | Aggregate | EnumConstruction)) ==
+              0) {
         return returned.node.ordinal();
       }
     }

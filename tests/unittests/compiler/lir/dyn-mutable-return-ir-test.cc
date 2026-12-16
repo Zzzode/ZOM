@@ -361,16 +361,31 @@ impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
   return drawn.draw();
 }
 )zom"_zc,
-      R"zom(fn replace(tag: i32) -> i32 {
-  mut drawn: dyn Drawable = First { tag: 13 };
-  drawn = Second { tag: tag };
-  return drawn.draw();
-}
-)zom"_zc,
   };
   for (const auto body : bodies) {
     expectRejected(zc::str(declarations, body), DiagID::FunctionBodySemanticsUnavailable);
   }
+}
+
+ZC_TEST("Mutable existential writes accept computed aggregate replacements") {
+  const MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct First { tag: i32, }
+struct Second { tag: i32, }
+impl Drawable for First { fn draw(this) -> i32 { return 17; } }
+impl Drawable for Second { fn draw(this) -> i32 { return 43; } }
+fn replace(tag: i32) -> i32 {
+  mut drawn: dyn Drawable = First { tag: 13 };
+  drawn = Second { tag: tag };
+  return drawn.draw();
+}
+)zom"_zc);
+  const auto& built = builtFunction(fixture, "replace"_zc);
+  const auto counts = erasures(built);
+  ZC_EXPECT(counts.initializations == 1 && counts.overwrites == 1);
+  const auto module = lowerVerified(fixture);
+  const auto& function = loweredFunction(module, built);
+  ZC_EXPECT(dispatchCount(function) == 1);
 }
 
 ZC_TEST("Discarded concrete calls and Unit fallthrough compose with dyn writes") {

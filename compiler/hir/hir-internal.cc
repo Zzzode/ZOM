@@ -497,7 +497,40 @@ bool isMaterializedEraseInitializer(const ast::Tree& tree,
     // the receiver of a checked dynamic method call.
     zc::Vector<ast::NodeId> carrierReads;
     ast::visitTreePreOrder(tree, body, [&](ast::NodeId node, const ast::Node& syntax) {
+      if (syntax.kind == ast::SyntaxKind::ObjectProperty) {
+        const ast::NodeId value(syntax.payload.words[ast::kObjectPropertyValueWord]);
+        if (tree.contains(value) && tree.node(value).kind == ast::SyntaxKind::IdentExpr) {
+          carrierReads.add(value);
+        }
+        return;
+      }
+      if (syntax.kind == ast::SyntaxKind::TupleLiteral ||
+          syntax.kind == ast::SyntaxKind::ArrayLiteral) {
+        const bool tuple = syntax.kind == ast::SyntaxKind::TupleLiteral;
+        const ast::NodeList elements{
+            syntax.payload
+                .words[tuple ? ast::kTupleLiteralElemsFirstWord : ast::kArrayLiteralElemsFirstWord],
+            syntax.payload
+                .words[tuple ? ast::kTupleLiteralElemsSizeWord : ast::kArrayLiteralElemsSizeWord]};
+        if (tree.contains(elements)) {
+          for (const auto element : tree.list(elements)) {
+            if (tree.contains(element) && tree.node(element).kind == ast::SyntaxKind::IdentExpr) {
+              carrierReads.add(element);
+            }
+          }
+        }
+        return;
+      }
       if (syntax.kind != ast::SyntaxKind::CallExpression) return;
+      const ast::NodeList args{syntax.payload.words[ast::kCallExpressionArgsFirstWord],
+                               syntax.payload.words[ast::kCallExpressionArgsSizeWord]};
+      if (tree.contains(args)) {
+        for (const auto arg : tree.list(args)) {
+          if (tree.contains(arg) && tree.node(arg).kind == ast::SyntaxKind::IdentExpr) {
+            carrierReads.add(arg);
+          }
+        }
+      }
       const ast::NodeId callee(syntax.payload.words[ast::kCallExpressionCalleeWord]);
       if (!tree.contains(callee)) return;
       const auto& target = tree.node(callee);
@@ -511,14 +544,6 @@ bool isMaterializedEraseInitializer(const ast::Tree& tree,
         return;
       }
       if (target.kind != ast::SyntaxKind::IdentExpr) return;
-      const ast::NodeList args{syntax.payload.words[ast::kCallExpressionArgsFirstWord],
-                               syntax.payload.words[ast::kCallExpressionArgsSizeWord]};
-      if (!tree.contains(args)) return;
-      for (const auto arg : tree.list(args)) {
-        if (tree.contains(arg) && tree.node(arg).kind == ast::SyntaxKind::IdentExpr) {
-          carrierReads.add(arg);
-        }
-      }
     });
     bool allCarrierReads = true;
     ast::visitTreePreOrder(tree, body, [&](ast::NodeId node, const ast::Node& syntax) {

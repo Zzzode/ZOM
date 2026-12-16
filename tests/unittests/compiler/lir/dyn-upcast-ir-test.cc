@@ -393,7 +393,30 @@ fn discard(value: dyn Child) {
 }
 
 ZC_TEST("Unsupported upcast bodies reject native lowering without publishing IR") {
-  constexpr zc::StringPtr computedField = R"zom(
+  constexpr zc::StringPtr mixedUpcastAndErasure = R"zom(
+interface Base { fn read(this) -> i32; }
+interface Child : Base { fn child(this) -> i32; }
+struct Sprite { tag: i32, }
+impl Base for Sprite { fn read(this) -> i32 { return 41; } }
+impl Child for Sprite { fn child(this) -> i32 { return 29; } }
+fn consume(value: dyn Base) -> i32 { return value.read(); }
+fn upcast(tag: i32) -> i32 {
+  let child: dyn Child = Sprite { tag: tag };
+  let base = child as dyn Base;
+  let extra = consume(Sprite { tag: tag });
+  return base.read() + extra;
+}
+)zom"_zc;
+  mir::MirPipelineProbe probe(mixedUpcastAndErasure);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0 && probe.mirModuleCount() == 0);
+}
+
+ZC_TEST("Computed aggregate erasure composes with native upcast dispatch") {
+  const mir::MirPipelineFixture fixture(R"zom(
 interface Base { fn read(this) -> i32; }
 interface Child : Base { fn child(this) -> i32; }
 struct Sprite { tag: i32, }
@@ -404,13 +427,14 @@ fn upcast(tag: i32) -> i32 {
   let base = child as dyn Base;
   return base.read();
 }
-)zom"_zc;
-  mir::MirPipelineProbe probe(computedField);
-  ZC_REQUIRE(probe.parsed() && probe.bound());
-  ZC_EXPECT(!probe.checked());
-  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
-  ZC_EXPECT(probe.incidentCount() == 0);
-  ZC_EXPECT(probe.hirModuleCount() == 0 && probe.mirModuleCount() == 0);
+)zom"_zc);
+  const auto module = lowerVerified(fixture);
+  const auto& upcast = loweredFunction(module, builtFunction(fixture, "upcast"_zc).owner);
+  size_t indirectCalls = 0;
+  for (const auto& block : upcast.blocks()) {
+    if (block.terminator().kind() == TerminatorKind::IndirectCall) { ++indirectCalls; }
+  }
+  ZC_EXPECT(indirectCalls == 1);
 }
 
 ZC_TEST("Generic ancestor upcast selects the substituted concrete implementation") {

@@ -97,143 +97,6 @@ uint32_t FunctionLowerer::temporary(ValueType carrier) {
   return ordinal;
 }
 
-zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
-  const uint32_t root = place.local().ordinal();
-  if (local(root) == zc::none) { return zc::none; }
-  uint32_t slot = temporary(ValueType::pointer(0));
-  uint32_t offset = 0;
-  statements.add(Statement::takeAddress(slot, root));
-  DefId activeVariant;
-  SemanticTypeId activeVariantType;
-  const auto projections = place.projections();
-  for (size_t index = 0; index < projections.size(); ++index) {
-    const auto& projection = projections[index];
-    switch (projection.kind()) {
-      case mir::MirProjectionKind::Dereference: {
-        activeVariant = {};
-        activeVariantType = {};
-        const uint32_t pointer = temporary(ValueType::pointer(0));
-        statements.add(Statement::loadField(pointer, slot, offset));
-        slot = pointer;
-        offset = 0;
-        break;
-      }
-      case mir::MirProjectionKind::Field: {
-        activeVariant = {};
-        activeVariantType = {};
-        // Resolving the input carrier first declares a nominal recipe even
-        // when the type is used only behind a reference.
-        const auto aggregate = module.carrier(projection.inputType());
-        if (aggregate == zc::none) { return zc::none; }
-        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
-        if (field == zc::none) { return zc::none; }
-        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
-        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
-        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
-        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
-            module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
-          return zc::none;
-        }
-        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
-        break;
-      }
-      case mir::MirProjectionKind::PositionalField: {
-        const auto& positional = projection.positionalFieldValue();
-        const DefId previousVariant = activeVariant;
-        const SemanticTypeId previousType = activeVariantType;
-        activeVariant = {};
-        activeVariantType = {};
-        if (previousVariant.isValid() && positional.variant.isValid() &&
-            positional.variant != previousVariant) {
-          return zc::none;
-        }
-        const DefId variant = positional.variant.isValid() ? positional.variant : previousVariant;
-        const SemanticTypeId inputType = previousVariant.isValid() && previousType.isValid()
-                                             ? previousType
-                                             : projection.inputType();
-        const auto aggregate = module.carrier(inputType);
-        if (aggregate == zc::none) { return zc::none; }
-        const auto field = module.extractionIndex(inputType, {}, positional.index,
-                                                  projection.resultType(), variant);
-        if (field == zc::none) { return zc::none; }
-        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
-        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
-        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
-        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
-            module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
-          return zc::none;
-        }
-        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
-        break;
-      }
-      case mir::MirProjectionKind::Index: {
-        activeVariant = {};
-        activeVariantType = {};
-        const auto data = module.typeData(projection.inputType());
-        if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<type::semantic::FixedArrayTypeData>()) {
-          return zc::none;
-        }
-        const auto element = module.carrier(projection.resultType());
-        const auto length =
-            ZC_ASSERT_NONNULL(data).get<type::semantic::FixedArrayTypeData>().length;
-        if (element == zc::none || length == 0) { return zc::none; }
-        if (ZC_ASSERT_NONNULL(element).kind() != ValueTypeKind::Unit &&
-            length > kMaxNativeFixedArrayLength) {
-          return zc::none;
-        }
-        if (length > UINT32_MAX) { return zc::none; }
-        if (offset != 0) {
-          const uint32_t base = temporary(ValueType::pointer(0));
-          statements.add(Statement::offsetAddress(
-              base, slot, integerOperand(integerType(IntegerBitWidth::Bit32), offset), 1));
-          slot = base;
-        }
-        const auto indexed = temporary(ValueType::pointer(0));
-        statements.add(Statement::offsetAddress(
-            indexed, slot, Operand::localUse(projection.indexValue().index.ordinal()),
-            module.layout(ZC_ASSERT_NONNULL(element)).bytes, static_cast<uint32_t>(length)));
-        slot = indexed;
-        offset = 0;
-        break;
-      }
-      case mir::MirProjectionKind::Downcast: {
-        const auto& downcast = projection.downcastValue();
-        const auto aggregate = module.carrier(downcast.inputType);
-        if (aggregate == zc::none || !module.isVariant(downcast.inputType, downcast.variant)) {
-          return zc::none;
-        }
-        const auto resultCarrier = module.carrier(downcast.resultType);
-        if (resultCarrier == zc::none) { return zc::none; }
-        if (index + 1 < projections.size() &&
-            projections[index + 1].kind() == mir::MirProjectionKind::PositionalField) {
-          // The adjacent positional field names the exact variant payload; the
-          // pair resolves one physical slot in the next iteration.
-          activeVariant = downcast.variant;
-          activeVariantType = downcast.inputType;
-          break;
-        }
-        if (ZC_ASSERT_NONNULL(resultCarrier) == ZC_ASSERT_NONNULL(aggregate)) { break; }
-        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
-        const auto field =
-            module.variantPayloadIndex(downcast.inputType, downcast.variant, downcast.resultType);
-        if (field == zc::none) { return zc::none; }
-        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
-        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
-        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
-            ZC_ASSERT_NONNULL(resultCarrier) != fields[ZC_ASSERT_NONNULL(field)].type) {
-          return zc::none;
-        }
-        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
-        break;
-      }
-      case mir::MirProjectionKind::Subslice:
-        activeVariant = {};
-        return zc::none;
-    }
-  }
-  return Address{slot, offset};
-}
-
 zc::Maybe<uint32_t> FunctionLowerer::addressSlot(const mir::MirPlace& place) {
   const auto lowered = address(place);
   if (lowered == zc::none) { return zc::none; }
@@ -252,12 +115,16 @@ zc::Maybe<Operand> FunctionLowerer::read(const mir::MirPlace& place) {
   }
   const auto carrier = module.carrier(place.resultType());
   if (carrier == zc::none) { return zc::none; }
-  const auto lowered = address(place);
+  const auto lowered = lowerPlace(place);
   if (lowered == zc::none) { return zc::none; }
   if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
     return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
   }
-  const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered);
+  if (ZC_ASSERT_NONNULL(lowered).isValue) {
+    if (ZC_ASSERT_NONNULL(lowered).valueCarrier != ZC_ASSERT_NONNULL(carrier)) { return zc::none; }
+    return Operand::localUse(ZC_ASSERT_NONNULL(lowered).valueSlot);
+  }
+  const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered).address;
   const auto value = temporary(ZC_ASSERT_NONNULL(carrier));
   statements.add(Statement::loadField(value, slot, offset));
   return Operand::localUse(value);
@@ -332,19 +199,21 @@ bool FunctionLowerer::write(const mir::MirPlace& destination, Operand&& value) {
   }
   const auto carrier = module.carrier(destination.resultType());
   if (carrier == zc::none) { return false; }
-  const auto lowered = address(destination);
+  const auto lowered = lowerPlace(destination);
   if (lowered == zc::none) { return false; }
+  if (ZC_ASSERT_NONNULL(lowered).isValue) { return false; }
   if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
     const auto valueCarrier = operandCarrier(value);
     return valueCarrier != zc::none &&
            ZC_ASSERT_NONNULL(valueCarrier) == integerType(IntegerBitWidth::Bit1);
   }
-  const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered);
+  const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered).address;
   statements.add(Statement::storeField(slot, zc::mv(value), offset));
   return true;
 }
 
-bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value) {
+bool FunctionLowerer::constructDirect(uint32_t destination,
+                                      const mir::MirNominalAggregateRvalue& value) {
   const auto carrier = local(destination);
   if (carrier == zc::none) { return false; }
   if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Integer && module.isTagged(value.type)) {
@@ -395,6 +264,32 @@ bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggre
   return true;
 }
 
+bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value) {
+  const auto carrier = local(destination);
+  if (carrier == zc::none) { return false; }
+  const auto semanticCarrier = module.carrier(value.type);
+  if (semanticCarrier == zc::none) { return false; }
+  const bool stagedAggregate =
+      ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Aggregate &&
+      ZC_ASSERT_NONNULL(semanticCarrier).kind() == ValueTypeKind::Aggregate &&
+      ZC_ASSERT_NONNULL(semanticCarrier) == ZC_ASSERT_NONNULL(carrier) &&
+      module.aggregateConstant(value) == zc::none;
+  if (!stagedAggregate) { return constructDirect(destination, value); }
+  // Stage every field in independent storage before replacing the destination,
+  // so a construction that reads the destination's previous fields never sees
+  // cleared storage.
+  const auto construction = temporary(ZC_ASSERT_NONNULL(carrier));
+  if (!constructDirect(construction, value)) { return false; }
+  statements.add(Statement::assign(destination, Operand::localUse(construction)));
+  return true;
+}
+
+bool FunctionLowerer::rvalueStaged(uint32_t destination, const mir::MirRvalue& value) {
+  if (value.kind() == mir::MirRvalueKind::NominalAggregate) {
+    return constructDirect(destination, value.nominalAggregateValue());
+  }
+  return rvalue(destination, value);
+}
 bool FunctionLowerer::constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
                                                 zc::ArrayPtr<const mir::MirOperand> elements) {
   const auto carrier = module.carrier(type);
@@ -476,44 +371,7 @@ bool FunctionLowerer::erase(uint32_t destination, const mir::MirOperand& value,
     note("the existential does not have a concrete vtable in this module");
     return false;
   }
-  uint32_t data = 0;
-  if (escapingErasure) {
-    // A returned existential cannot name a stack slot. A single immutable
-    // aggregate construction admits a constant with module storage duration.
-    if (value.kind() == mir::MirOperandKind::Constant ||
-        !module.allowsConstantData(ZC_ASSERT_NONNULL(vtable))) {
-      note("an escaping existential needs constant data and shared methods");
-      return false;
-    }
-    const auto construction = soleConstantConstruction(value.place());
-    if (construction == zc::none) {
-      note("an escaping existential requires module-owned constant data");
-      return false;
-    }
-    auto global = module.aggregateConstant(ZC_ASSERT_NONNULL(construction));
-    if (global == zc::none) {
-      note("an escaping existential requires a constant aggregate");
-      return false;
-    }
-    data = temporary(ValueType::pointer(0));
-    statements.add(
-        Statement::globalAddr(data, module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(global)))));
-  } else {
-    auto concrete = operand(value);
-    const auto carrier = module.carrier(sourceType);
-    if (concrete == zc::none || carrier == zc::none ||
-        ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
-      return false;
-    }
-    const auto storage = temporary(ZC_ASSERT_NONNULL(carrier));
-    statements.add(Statement::assign(storage, zc::mv(ZC_ASSERT_NONNULL(concrete))));
-    data = temporary(ValueType::pointer(0));
-    statements.add(Statement::takeAddress(data, storage));
-  }
-  const auto table = temporary(ValueType::pointer(0));
-  statements.add(Statement::vtableAddr(table, ZC_ASSERT_NONNULL(vtable)));
-  buildExistential(destination, data, table);
-  return true;
+  return eraseConcrete(destination, value, sourceType, ZC_ASSERT_NONNULL(vtable));
 }
 
 bool FunctionLowerer::upcastExistential(uint32_t destination, const mir::MirOperand& value,
@@ -738,11 +596,7 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
 }
 
 bool FunctionLowerer::assignment(const mir::MirAssignmentStatement& assignment) {
-  // Moving every field out of the destination may leave no drop actions.
-  // Construct into separate storage before replacing any aliased source.
-  const bool rebuild = assignment.initialization == mir::MirInitializationKind::Overwrite &&
-                       assignment.value.kind() == mir::MirRvalueKind::NominalAggregate;
-  if (!rebuild && assignment.destination.projections().size() == 0) {
+  if (assignment.destination.projections().size() == 0) {
     return rvalue(assignment.destination.local().ordinal(), assignment.value);
   }
   if (assignment.value.kind() == mir::MirRvalueKind::Use) {
@@ -755,7 +609,8 @@ bool FunctionLowerer::assignment(const mir::MirAssignmentStatement& assignment) 
     const auto slotCarrier =
         carrier.kind() == ValueTypeKind::Unit ? integerType(IntegerBitWidth::Bit1) : carrier;
     const auto slot = temporary(slotCarrier);
-    return rvalue(slot, assignment.value) && write(assignment.destination, Operand::localUse(slot));
+    return rvalueStaged(slot, assignment.value) &&
+           write(assignment.destination, Operand::localUse(slot));
   }
   return false;
 }
@@ -1014,12 +869,16 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
     note("dynamic dispatch requires an existential value or a reference to one");
     return zc::none;
   }
+  zc::ArrayPtr<const checker::signature::ParameterSignature> parameterTypes;
   ZC_IF_SOME(declaration, module.signature(value.method)) {
     ZC_IF_SOME(contract,
                declaration.payload.variant().tryGet<checker::signature::CallableSignature>()) {
       if (contract.raises != zc::none) {
         note("raising dynamic dispatch has no native ABI");
         return zc::none;
+      }
+      if (contract.parameters.size() == value.arguments.size()) {
+        parameterTypes = contract.parameters.asPtr();
       }
     }
   }
@@ -1035,11 +894,15 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   statements.add(Statement::extractField(data, base, 0));
   statements.add(Statement::extractField(table, base, 1));
   statements.add(Statement::vtableSlotLoad(function, table, ZC_ASSERT_NONNULL(field)));
-  auto explicitArgs = arguments(value.arguments.asPtr());
-  if (explicitArgs == zc::none) { return zc::none; }
   zc::Vector<Operand> operands;
   operands.add(Operand::localUse(data));
-  for (auto& argument : ZC_ASSERT_NONNULL(explicitArgs)) { operands.add(zc::mv(argument)); }
+  for (size_t index = 0; index < value.arguments.size(); ++index) {
+    const SemanticTypeId parameterType =
+        index < parameterTypes.size() ? parameterTypes[index].type : SemanticTypeId{};
+    auto lowered = dynamicArgument(value.arguments[index], parameterType);
+    if (lowered == zc::none) { return zc::none; }
+    operands.add(zc::mv(ZC_ASSERT_NONNULL(lowered)));
+  }
   return callPointer(function, value.destination, output, zc::mv(operands));
 }
 

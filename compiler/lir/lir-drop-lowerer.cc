@@ -444,7 +444,7 @@ bool FunctionLowerer::lowerStatement(const mir::MirStatement& item, mir::MirBloc
                                  ? integerType(IntegerBitWidth::Bit1)
                                  : ZC_ASSERT_NONNULL(carrier);
     const auto result = temporary(slotCarrier);
-    if (!rvalue(result, assignment.value) ||
+    if (!rvalueStaged(result, assignment.value) ||
         !lowerDrops(block, index, NativeDropKind::Overwrite, current) ||
         !write(assignment.destination, Operand::localUse(result)))
       return false;

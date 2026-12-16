@@ -2,6 +2,7 @@ set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-algebra-codec.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-drop-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-error-lowering.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/lir-fat-pointers.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-function-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-legalization.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module-lowerer.cc

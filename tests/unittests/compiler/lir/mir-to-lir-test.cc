@@ -735,10 +735,23 @@ fn empty() -> Sample { return Sample::Empty; }
   ZC_EXPECT(second);
   const auto& empty = sourceFunction(fixture, module, "empty"_zc);
   ZC_EXPECT(empty.returnCarrier() == wrap.returnCarrier());
-  const auto& emptyTag = operation(empty, StatementKind::InsertField);
-  ZC_EXPECT(emptyTag.fieldIndex() == 0);
-  ZC_REQUIRE(emptyTag.storedValue().isConstant());
-  ZC_EXPECT(emptyTag.storedValue().constantValue().bits() == 0);
+  const auto* emptyConstant = static_cast<const Statement*>(nullptr);
+  for (const auto& block : empty.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::Assign && statement.value().isAggregateConstant()) {
+        emptyConstant = &statement;
+      }
+    }
+  }
+  ZC_REQUIRE(emptyConstant != nullptr);
+  const auto& constantFields = emptyConstant->value().aggregateConstantValue().fields();
+  ZC_REQUIRE(constantFields.size() == 3);
+  ZC_REQUIRE(constantFields[0].isConstant());
+  ZC_EXPECT(constantFields[0].constantValue().bits() == 0);
+  ZC_REQUIRE(constantFields[1].isConstant());
+  ZC_EXPECT(constantFields[1].constantValue().bits() == 0);
+  ZC_REQUIRE(constantFields[2].isConstant());
+  ZC_EXPECT(constantFields[2].constantValue().bits() == 0);
 }
 
 ZC_TEST("A returned named function keeps its symbol and can be called through its carrier") {

@@ -1,6 +1,7 @@
 add_ztest_unit_test(dyn-mutable-return-ir-test dyn-mutable-return-ir-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(dyn-upcast-ir-test dyn-upcast-ir-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(extended-dyn-lir-test extended-dyn-lir-test.cc LIBRARIES driver lir)
+add_ztest_unit_test(lir-fat-pointers-test lir-fat-pointers-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(lir-aggregate-test lir-aggregate-test.cc LIBRARIES lir)
 add_ztest_unit_test(lir-algebra-codec-oracle-test lir-algebra-codec-oracle-test.cc LIBRARIES lir)
 add_ztest_unit_test(

@@ -90,11 +90,12 @@ struct PendingDynExpression final {
   ast::NodeId anchor;
   identity::SemanticTypeId type;
   ir::CompactSpan sourceSpan;
-  using Payload =
-      zc::OneOf<HirScalarLiteralExpression, HirLocalReferenceExpression,
-                HirParameterReferenceExpression, HirNominalAggregateExpression,
-                HirDynUpcastExpression, HirDirectCallExpression, HirReceiverCallExpression,
-                HirFieldProjectionExpression, HirPrimitiveBinaryExpression>;
+  using Payload = zc::OneOf<
+      HirScalarLiteralExpression, HirLocalReferenceExpression, HirParameterReferenceExpression,
+      HirNominalAggregateExpression, HirEnumConstructionExpression, HirTupleAggregateExpression,
+      HirArrayAggregateExpression, HirTupleProjectionExpression, HirIndexProjectionExpression,
+      HirDynUpcastExpression, HirDirectCallExpression, HirReceiverCallExpression,
+      HirFieldProjectionExpression, HirPrimitiveBinaryExpression>;
   Payload payload;
   // Upcast operand, or receiver (if present) followed by explicit arguments.
   zc::Vector<PendingDynExpression> operands{};
