@@ -1,0 +1,9 @@
+enum Mixed { Number(i32), Fraction(f64), Label(str) }
+fn classify(value: Mixed) -> i32 {
+  return match (value) {
+    when Mixed::Number(number) => number;
+    when Mixed::Fraction(_) => 2;
+    when Mixed::Label(_) => 3;
+  };
+}
+fn entry() -> i32 { return classify(Mixed::Number(42)); }

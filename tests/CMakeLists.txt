@@ -781,6 +781,18 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-spawn-consumer/Zom.toml::reject_spawn_consumer::reject_spawn_consumer"
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/reject-dynamic-array-consumer/Zom.toml::reject_dynamic_array_consumer::reject_dynamic_array_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/constant-pow-consumer/Zom.toml::constant_pow_consumer::constant_pow_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unit-zst-value-consumer/Zom.toml::unit_zst_value_consumer::unit_zst_value_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unit-raising-entry-consumer/Zom.toml::unit_raising_entry_consumer::unit_raising_entry_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/empty-error-union-entry-consumer/Zom.toml::empty_error_union_entry_consumer::empty_error_union_entry_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/multi-variant-enum-consumer/Zom.toml::multi_variant_enum_consumer::multi_variant_enum_consumer"
+      --case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/multi-variant-enum-drop-consumer/Zom.toml::multi_variant_enum_drop_consumer::multi_variant_enum_drop_consumer"
       --incident-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/installed-consumer/Zom.toml::installed_consumer::installed_consumer"
       --instance-incident-case
@@ -1413,6 +1425,18 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       "${ZOM_MATCH_AND_ARRAYS_MANIFEST}::match_and_arrays::combined::49"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/recursive-control-flow/Zom.toml::recursive_control_flow::reject_for_in::1"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/constant-pow-consumer/Zom.toml::constant_pow_consumer::constant_pow_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unit-zst-value-consumer/Zom.toml::unit_zst_value_consumer::unit_zst_value_consumer::41"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/unit-raising-entry-consumer/Zom.toml::unit_raising_entry_consumer::unit_raising_entry_consumer::0"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/empty-error-union-entry-consumer/Zom.toml::empty_error_union_entry_consumer::empty_error_union_entry_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/multi-variant-enum-consumer/Zom.toml::multi_variant_enum_consumer::multi_variant_enum_consumer::42"
+      --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/multi-variant-enum-drop-consumer/Zom.toml::multi_variant_enum_drop_consumer::multi_variant_enum_drop_consumer::42"
       --panic-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/error-panic/Zom.toml::error_panic::error_panic::main.zom"
       --reject-case

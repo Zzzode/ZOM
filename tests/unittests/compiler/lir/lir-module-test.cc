@@ -1140,24 +1140,25 @@ ZC_TEST("Malformed MIR distinguishes invalid identities and ordinals from missin
             "zom.module_init: local 1 has no native ABI carrier"_zc);
 }
 
-ZC_TEST("Integer exponentiation and unrepresentable literals fail at the native boundary") {
+ZC_TEST("Dynamic exponentiation and unrepresentable literals fail at the native boundary") {
   tests::TestSemanticTypeContext context;
   const auto i8 = context.internPrimitive(semantic::PrimitiveKind::I8);
   auto exponent = mirFunction(0, i8);
+  declareLocal(exponent, i8, mir::MirLocalKind::Parameter);
   declareLocal(exponent, i8);
   zc::Vector<mir::MirStatement> statements;
-  statements.add(mir::MirStatement::storageLive(mirLocal(1), kMirSpan));
-  statements.add(initialize(1, i8,
-                            mir::MirRvalue::arithmetic(mir::MirArithmeticOperator::Pow,
-                                                       integerUse(i8, 2), integerUse(i8, 3), i8)));
+  statements.add(mir::MirStatement::storageLive(mirLocal(2), kMirSpan));
+  statements.add(
+      initialize(2, i8,
+                 mir::MirRvalue::arithmetic(mir::MirArithmeticOperator::Pow, integerUse(i8, 2),
+                                            mir::MirOperand::copy(place(1, i8)), i8)));
   appendBlock(exponent,
-              mir::MirTerminator::returnValue(mir::MirOperand::move(place(1, i8)), kMirSpan),
+              mir::MirTerminator::returnValue(mir::MirOperand::move(place(2, i8)), kMirSpan),
               zc::mv(statements));
   const auto exponentResult = lowerBodies(context, {&exponent, 1});
   ZC_REQUIRE(exponentResult.is<UnsupportedFeature>());
-  ZC_EXPECT(
-      exponentResult.get<UnsupportedFeature>().reason ==
-      "zom.module_init: block 1 statement 2: integer exponentiation has no native reduction"_zc);
+  ZC_EXPECT(exponentResult.get<UnsupportedFeature>().reason.contains(
+      "power requires an integer base and a non-negative constant integer exponent"_zc));
 
   auto tooNegative = mirFunction(0, i8);
   appendBlock(tooNegative, mir::MirTerminator::returnValue(

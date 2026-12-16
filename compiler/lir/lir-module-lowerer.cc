@@ -235,12 +235,13 @@ zc::Maybe<ValueType> ModuleLowerer::aggregateCarrier(zc::ArrayPtr<const Field> f
   if (tagged) { members.add(AggregateField(zc::str("tag"), integerType(IntegerBitWidth::Bit32))); }
   for (const auto& field : ordered) {
     auto type = carrier(field.type);
-    if (type == zc::none || ZC_ASSERT_NONNULL(type).kind() == ValueTypeKind::Unit) {
-      return zc::none;
-    }
+    if (type == zc::none) { return zc::none; }
+    // Zero-sized fields occupy no storage and are omitted from the physical
+    // layout; a tagged aggregate always keeps its discriminant field.
+    if (ZC_ASSERT_NONNULL(type).kind() == ValueTypeKind::Unit) { continue; }
     members.add(AggregateField(zc::str("field", members.size()), ZC_ASSERT_NONNULL(type)));
   }
-  if (members.empty()) { return zc::none; }
+  if (members.empty()) { return ValueType::unit(); }
   return layouts.intern(zc::mv(members));
 }
 
@@ -271,6 +272,7 @@ bool ModuleLowerer::declareRecipe(SemanticTypeId id,
             !ZC_ASSERT_NONNULL(variant).payload.variant().is<EnumVariantSignature>()) {
           return false;
         }
+        recipe.variants.add(variantId);
         const auto& branch =
             ZC_ASSERT_NONNULL(variant).payload.variant().get<EnumVariantSignature>();
         for (uint32_t index = 0; index < branch.payload.size(); ++index) {
@@ -386,7 +388,10 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
     }
     case TypeDataTag::FixedArray: {
       const auto& array = data.get<FixedArrayTypeData>();
-      if (array.length == 0) { return layouts.intern({}); }
+      if (array.length == 0) { return ValueType::unit(); }
+      auto element = carrier(array.element);
+      if (element == zc::none) { return zc::none; }
+      if (ZC_ASSERT_NONNULL(element).kind() == ValueTypeKind::Unit) { return ValueType::unit(); }
       if (array.length > kMaxNativeFixedArrayLength) { return zc::none; }
       zc::Vector<Field> fields;
       for (uint64_t i = 0; i < array.length; ++i) { fields.add(Field{{}, array.element}); }
@@ -402,15 +407,6 @@ zc::Maybe<ValueType> ModuleLowerer::carrierFor(SemanticTypeId id) {
       break;
     default:
       break;
-  }
-  return zc::none;
-}
-
-zc::Maybe<uint32_t> ModuleLowerer::fieldIndex(SemanticTypeId id, DefId field) const {
-  ZC_IF_SOME(recipe, recipes.find(id)) {
-    for (uint32_t i = 0; i < recipe.fields.size(); ++i) {
-      if (recipe.fields[i].name == field) { return i + (recipe.tagged ? 1 : 0); }
-    }
   }
   return zc::none;
 }
@@ -434,7 +430,11 @@ zc::Maybe<uint32_t> ModuleLowerer::aggregateIndex(const mir::MirNominalAggregate
     return 0u;
   }
   if (element.field != aggregate.definition) { return zc::none; }
-  return extractionIndex(aggregate.type, {}, elementIndex, operandType(element.operand));
+  DefId variant;
+  if (aggregate.elements.size() != 0 && aggregate.elements[0].field.isValid()) {
+    variant = aggregate.elements[0].field;
+  }
+  return extractionIndex(aggregate.type, {}, elementIndex, operandType(element.operand), variant);
 }
 
 bool ModuleLowerer::isTagged(SemanticTypeId type) const {
@@ -513,8 +513,44 @@ zc::Maybe<Operand> ModuleLowerer::constant(const CanonicalConstValue& value, Sem
   const auto resolved = carrier(type);
   if (resolved == zc::none) { return zc::none; }
   const auto valueCarrier = ZC_ASSERT_NONNULL(resolved);
-  if (valueCarrier.kind() == ValueTypeKind::Unit && value.tag() == CanonicalConstValueTag::Unit) {
-    return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
+  if (valueCarrier.kind() == ValueTypeKind::Unit) {
+    if (value.tag() == CanonicalConstValueTag::Unit) {
+      return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
+    }
+    ZC_IF_SOME(data, typeData(type)) {
+      using namespace type::semantic;
+      if (data.is<FixedArrayTypeData>()) {
+        const auto& array = data.get<FixedArrayTypeData>();
+        if (array.length != 0) {
+          auto element = carrier(array.element);
+          if (element == zc::none || ZC_ASSERT_NONNULL(element).kind() != ValueTypeKind::Unit) {
+            return zc::none;
+          }
+        }
+        ZC_IF_SOME(elements, value.elements()) {
+          if (elements.size() == array.length) {
+            return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
+          }
+        }
+        return zc::none;
+      }
+      zc::Vector<SemanticTypeId> types;
+      if (data.is<TupleTypeData>()) {
+        for (const auto element : data.get<TupleTypeData>().elements) { types.add(element); }
+      } else if (data.is<ObjectTypeData>()) {
+        for (const auto& field : data.get<ObjectTypeData>().fields) { types.add(field.type); }
+      } else {
+        return zc::none;
+      }
+      ZC_IF_SOME(elements, value.elements()) {
+        if (elements.size() != types.size()) { return zc::none; }
+        for (size_t i = 0; i < types.size(); ++i) {
+          if (constant(elements[i], types[i]) == zc::none) { return zc::none; }
+        }
+        return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
+      }
+    }
+    return zc::none;
   }
   ZC_IF_SOME(bytes, value.stringValue()) {
     zc::Vector<uint8_t> owned(bytes.size());
@@ -553,6 +589,9 @@ zc::Maybe<Operand> ModuleLowerer::constant(const CanonicalConstValue& value, Sem
     for (size_t i = 0; i < types.size(); ++i) {
       auto field = constant(elements[i], types[i]);
       if (field == zc::none) { return zc::none; }
+      auto member = carrier(types[i]);
+      if (member == zc::none) { return zc::none; }
+      if (ZC_ASSERT_NONNULL(member).kind() == ValueTypeKind::Unit) { continue; }
       fields.add(zc::mv(ZC_ASSERT_NONNULL(field)));
     }
     ZC_IF_SOME(aggregate, AggregateConstant::from(layouts, valueCarrier, zc::mv(fields))) {
@@ -589,7 +628,6 @@ zc::Maybe<AggregateConstant> ModuleLowerer::aggregateConstant(
     return zc::none;
   }
   const auto fieldCount = layouts.fields(ZC_ASSERT_NONNULL(aggregate)).size();
-  if (value.elements.size() != fieldCount) { return zc::none; }
   zc::Vector<Operand> members;
   zc::Vector<zc::Maybe<Operand>> ordered;
   for (size_t i = 0; i < fieldCount; ++i) { ordered.add(zc::none); }
@@ -597,7 +635,16 @@ zc::Maybe<AggregateConstant> ModuleLowerer::aggregateConstant(
     const auto& element = value.elements[i];
     if (element.operand.kind() != mir::MirOperandKind::Constant) { return zc::none; }
     const auto index = aggregateIndex(value, i);
-    if (index == zc::none || ZC_ASSERT_NONNULL(index) >= ordered.size()) { return zc::none; }
+    if (index == zc::none) { return zc::none; }
+    if (ZC_ASSERT_NONNULL(index) == kZeroSizedFieldIndex) {
+      const auto& operand = element.operand.constantValue();
+      if (constant(operand.value, operand.type) == zc::none) { return zc::none; }
+      continue;
+    }
+    if (ZC_ASSERT_NONNULL(index) >= ordered.size() ||
+        ordered[ZC_ASSERT_NONNULL(index)] != zc::none) {
+      return zc::none;
+    }
     const auto& operand = element.operand.constantValue();
     ordered[ZC_ASSERT_NONNULL(index)] = constant(operand.value, operand.type);
   }
@@ -734,19 +781,6 @@ void ModuleLowerer::markReferences() {
   }
 }
 
-bool ModuleLowerer::isRaisingIntEntry(const Callable& callable) const {
-  using checker::signature::CallableSignature;
-  ZC_IF_SOME(declaration, signature(callable.body.owner)) {
-    const auto& payload = declaration.payload.variant();
-    if (!payload.is<CallableSignature>()) return false;
-    const auto& contract = payload.get<CallableSignature>();
-    if (contract.raises == zc::none) return false;
-    const auto success = typeData(contract.success);
-    return success != zc::none && ZC_ASSERT_NONNULL(success).primitiveKind() == PrimitiveKind::I32;
-  }
-  return false;
-}
-
 zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> namedEntry;
   zc::Maybe<uint32_t> freeEntry;
@@ -758,11 +792,13 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
     const auto semantic = typeData(candidate.result);
     const bool stringResult =
         semantic != zc::none && ZC_ASSERT_NONNULL(semantic).primitiveKind() == PrimitiveKind::Str;
-    const bool raisingResult = result != zc::none &&
-                               ZC_ASSERT_NONNULL(result).kind() == ValueTypeKind::Aggregate &&
-                               isRaisingIntEntry(candidate);
-    if (result == zc::none || (ZC_ASSERT_NONNULL(result).kind() != ValueTypeKind::Integer &&
-                               !stringResult && !raisingResult)) {
+    const auto resultKind =
+        result == zc::none ? ValueTypeKind::Unit : ZC_ASSERT_NONNULL(result).kind();
+    const bool raisingResult =
+        result != zc::none && resultKind == ValueTypeKind::Aggregate && isRaisingEntry(candidate);
+    const bool unitResult = result != zc::none && resultKind == ValueTypeKind::Unit;
+    if (result == zc::none ||
+        (resultKind != ValueTypeKind::Integer && !stringResult && !raisingResult && !unitResult)) {
       continue;
     }
     if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) { return i; }
@@ -1048,13 +1084,17 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   markReferences();
   zc::Maybe<uint32_t> stringEntry;
   zc::Maybe<uint32_t> raisingEntry;
+  zc::Maybe<uint32_t> unitEntry;
   ZC_IF_SOME(entry, selectEntry()) {
-    if (isRaisingIntEntry(callables[entry])) {
+    if (isRaisingEntry(callables[entry])) {
       // The raising callable returns its canonical error union; a synthesized
       // process-entry wrapper decodes the tag into an exit status.
       raisingEntry = entry;
     } else if (callables[entry].resultCarrier == ValueType::pointer(0)) {
       stringEntry = entry;
+    } else if (callables[entry].resultCarrier != zc::none &&
+               ZC_ASSERT_NONNULL(callables[entry].resultCarrier).kind() == ValueTypeKind::Unit) {
+      unitEntry = entry;
     } else {
       callables[entry].symbol = zc::str("zom.module_init");
     }
@@ -1081,7 +1121,7 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     }
   }
   zc::Vector<Function> lowered(callables.size() + adapted.size() + (stringEntry != zc::none) +
-                               (raisingEntry != zc::none));
+                               (raisingEntry != zc::none) + (unitEntry != zc::none));
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
@@ -1114,7 +1154,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   }
   ZC_IF_SOME(index, raisingEntry) {
     // Decode the canonical error-union carrier into the process exit status:
-    // tag zero returns the `i32` success payload; any residual exits with 1.
+    // tag zero returns an `i32` success payload or zero for a zero-sized
+    // success; any residual exits with 1.
     const auto carrierU = callables[index].resultCarrier;
     if (carrierU == zc::none || ZC_ASSERT_NONNULL(carrierU).kind() != ValueTypeKind::Aggregate) {
       return InvalidMir{zc::str("raising entry has no aggregate error-union carrier")};
@@ -1128,19 +1169,29 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     probe.add(Statement::extractField(2, 1, 0));
     probe.add(
         Statement::compare(3, ComparisonOp::Eq, Operand::localUse(2), integerOperand(status, 0)));
-    zc::Vector<Statement> payload;
-    payload.add(Statement::extractField(4, 1, 1));
     zc::Vector<BasicBlock> blocks;
     blocks.add(BasicBlock(body, zc::mv(ZC_ASSERT_NONNULL(call))));
     blocks.add(BasicBlock(done, zc::mv(probe), Terminator::condBranch(3, success, error)));
-    blocks.add(BasicBlock(success, zc::mv(payload), Terminator::returnLocal(4)));
-    blocks.add(BasicBlock(
-        error, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 1)))));
     zc::Vector<Local> locals;
     locals.add(Local(1, ZC_ASSERT_NONNULL(carrierU)));
     locals.add(Local(2, status));
     locals.add(Local(3, boolean));
-    locals.add(Local(4, status));
+    if (isRaisingIntEntry(callables[index])) {
+      const auto payloadIndex =
+          errorUnionPayloadIndex(callables[index].result, callables[index].resultSuccess, 0);
+      if (payloadIndex == zc::none || ZC_ASSERT_NONNULL(payloadIndex) == kZeroSizedFieldIndex) {
+        return InvalidMir{zc::str("raising entry has no integer success payload field")};
+      }
+      zc::Vector<Statement> payload;
+      payload.add(Statement::extractField(4, 1, ZC_ASSERT_NONNULL(payloadIndex)));
+      blocks.add(BasicBlock(success, zc::mv(payload), Terminator::returnLocal(4)));
+      locals.add(Local(4, status));
+    } else {
+      blocks.add(BasicBlock(
+          success, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 0)))));
+    }
+    blocks.add(BasicBlock(
+        error, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 1)))));
     lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
                          zc::mv(locals), zc::mv(blocks)));
   }
@@ -1157,6 +1208,22 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     locals.add(Local(1, ValueType::pointer(0)));
     lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
                          zc::mv(locals), zc::mv(blocks)));
+  }
+  ZC_IF_SOME(index, unitEntry) {
+    // A unit-returning entry contributes no process status; call it and report
+    // success with a stable zero exit status.
+    auto call = Terminator::callVoidFunction(index, {}, done);
+    if (call == zc::none) {
+      return InvalidMir{zc::str("unit entry wrapper has no void call terminator")};
+    }
+    const auto status = integerType(IntegerBitWidth::Bit32);
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(body, zc::mv(ZC_ASSERT_NONNULL(call))));
+    blocks.add(BasicBlock(
+        done, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 0)))));
+    zc::Vector<Local> noLocals;
+    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
+                         zc::mv(noLocals), zc::mv(blocks)));
   }
   return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
                 zc::mv(externalSymbols));

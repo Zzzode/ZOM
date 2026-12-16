@@ -103,38 +103,72 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
   uint32_t slot = temporary(ValueType::pointer(0));
   uint32_t offset = 0;
   statements.add(Statement::takeAddress(slot, root));
-  for (const auto& projection : place.projections()) {
+  DefId activeVariant;
+  SemanticTypeId activeVariantType;
+  const auto projections = place.projections();
+  for (size_t index = 0; index < projections.size(); ++index) {
+    const auto& projection = projections[index];
     switch (projection.kind()) {
       case mir::MirProjectionKind::Dereference: {
+        activeVariant = {};
+        activeVariantType = {};
         const uint32_t pointer = temporary(ValueType::pointer(0));
         statements.add(Statement::loadField(pointer, slot, offset));
         slot = pointer;
         offset = 0;
         break;
       }
-      case mir::MirProjectionKind::Field:
-      case mir::MirProjectionKind::PositionalField: {
-        // A type used only behind a reference has no recipe until its carrier is resolved.
+      case mir::MirProjectionKind::Field: {
+        activeVariant = {};
+        activeVariantType = {};
+        // Resolving the input carrier first declares a nominal recipe even
+        // when the type is used only behind a reference.
         const auto aggregate = module.carrier(projection.inputType());
-        if (aggregate == zc::none ||
-            ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) {
+        if (aggregate == zc::none) { return zc::none; }
+        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
+        if (field == zc::none) { return zc::none; }
+        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
+        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
+        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
+        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
+            module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
           return zc::none;
         }
-        const zc::Maybe<uint32_t> field =
-            projection.kind() == mir::MirProjectionKind::Field
-                ? module.fieldIndex(projection.inputType(), projection.fieldValue().field)
-                : zc::Maybe<uint32_t>(module.extractionIndex(
-                      projection.inputType(), {}, projection.positionalFieldValue().index,
-                      projection.resultType()));
+        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
+        break;
+      }
+      case mir::MirProjectionKind::PositionalField: {
+        const auto& positional = projection.positionalFieldValue();
+        const DefId previousVariant = activeVariant;
+        const SemanticTypeId previousType = activeVariantType;
+        activeVariant = {};
+        activeVariantType = {};
+        if (previousVariant.isValid() && positional.variant.isValid() &&
+            positional.variant != previousVariant) {
+          return zc::none;
+        }
+        const DefId variant = positional.variant.isValid() ? positional.variant : previousVariant;
+        const SemanticTypeId inputType = previousVariant.isValid() && previousType.isValid()
+                                             ? previousType
+                                             : projection.inputType();
+        const auto aggregate = module.carrier(inputType);
+        if (aggregate == zc::none) { return zc::none; }
+        const auto field = module.extractionIndex(inputType, {}, positional.index,
+                                                  projection.resultType(), variant);
+        if (field == zc::none) { return zc::none; }
+        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
+        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
         const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
-        if (field == zc::none || ZC_ASSERT_NONNULL(field) >= fields.size()) { return zc::none; }
-        if (module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
+        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
+            module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
           return zc::none;
         }
         offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
         break;
       }
       case mir::MirProjectionKind::Index: {
+        activeVariant = {};
+        activeVariantType = {};
         const auto data = module.typeData(projection.inputType());
         if (data == zc::none || !ZC_ASSERT_NONNULL(data).is<type::semantic::FixedArrayTypeData>()) {
           return zc::none;
@@ -142,9 +176,12 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
         const auto element = module.carrier(projection.resultType());
         const auto length =
             ZC_ASSERT_NONNULL(data).get<type::semantic::FixedArrayTypeData>().length;
-        if (element == zc::none || length == 0 || length > kMaxNativeFixedArrayLength) {
+        if (element == zc::none || length == 0) { return zc::none; }
+        if (ZC_ASSERT_NONNULL(element).kind() != ValueTypeKind::Unit &&
+            length > kMaxNativeFixedArrayLength) {
           return zc::none;
         }
+        if (length > UINT32_MAX) { return zc::none; }
         if (offset != 0) {
           const uint32_t base = temporary(ValueType::pointer(0));
           statements.add(Statement::offsetAddress(
@@ -160,16 +197,37 @@ zc::Maybe<Address> FunctionLowerer::address(const mir::MirPlace& place) {
         break;
       }
       case mir::MirProjectionKind::Downcast: {
-        const auto aggregate = module.carrier(projection.inputType());
-        if (aggregate == zc::none ||
-            ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate ||
-            module.layouts.fields(ZC_ASSERT_NONNULL(aggregate)).size() < 2) {
+        const auto& downcast = projection.downcastValue();
+        const auto aggregate = module.carrier(downcast.inputType);
+        if (aggregate == zc::none || !module.isVariant(downcast.inputType, downcast.variant)) {
           return zc::none;
         }
-        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), 1);
+        const auto resultCarrier = module.carrier(downcast.resultType);
+        if (resultCarrier == zc::none) { return zc::none; }
+        if (index + 1 < projections.size() &&
+            projections[index + 1].kind() == mir::MirProjectionKind::PositionalField) {
+          // The adjacent positional field names the exact variant payload; the
+          // pair resolves one physical slot in the next iteration.
+          activeVariant = downcast.variant;
+          activeVariantType = downcast.inputType;
+          break;
+        }
+        if (ZC_ASSERT_NONNULL(resultCarrier) == ZC_ASSERT_NONNULL(aggregate)) { break; }
+        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) { return zc::none; }
+        const auto field =
+            module.variantPayloadIndex(downcast.inputType, downcast.variant, downcast.resultType);
+        if (field == zc::none) { return zc::none; }
+        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { break; }
+        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
+        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
+            ZC_ASSERT_NONNULL(resultCarrier) != fields[ZC_ASSERT_NONNULL(field)].type) {
+          return zc::none;
+        }
+        offset += module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
         break;
       }
       case mir::MirProjectionKind::Subslice:
+        activeVariant = {};
         return zc::none;
     }
   }
@@ -192,11 +250,12 @@ zc::Maybe<Operand> FunctionLowerer::read(const mir::MirPlace& place) {
     if (local(place.local().ordinal()) == zc::none) { return zc::none; }
     return Operand::localUse(place.local().ordinal());
   }
-  const auto lowered = address(place);
   const auto carrier = module.carrier(place.resultType());
-  if (lowered == zc::none || carrier == zc::none ||
-      ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
-    return zc::none;
+  if (carrier == zc::none) { return zc::none; }
+  const auto lowered = address(place);
+  if (lowered == zc::none) { return zc::none; }
+  if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
+    return integerOperand(integerType(IntegerBitWidth::Bit1), 0);
   }
   const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered);
   const auto value = temporary(ZC_ASSERT_NONNULL(carrier));
@@ -271,8 +330,15 @@ bool FunctionLowerer::write(const mir::MirPlace& destination, Operand&& value) {
     statements.add(Statement::assign(destination.local().ordinal(), zc::mv(value)));
     return true;
   }
+  const auto carrier = module.carrier(destination.resultType());
+  if (carrier == zc::none) { return false; }
   const auto lowered = address(destination);
   if (lowered == zc::none) { return false; }
+  if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
+    const auto valueCarrier = operandCarrier(value);
+    return valueCarrier != zc::none &&
+           ZC_ASSERT_NONNULL(valueCarrier) == integerType(IntegerBitWidth::Bit1);
+  }
   const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered);
   statements.add(Statement::storeField(slot, zc::mv(value), offset));
   return true;
@@ -290,18 +356,39 @@ bool FunctionLowerer::construct(uint32_t destination, const mir::MirNominalAggre
     statements.add(Statement::assign(destination, zc::mv(ZC_ASSERT_NONNULL(tag))));
     return true;
   }
+  const auto semanticCarrier = module.carrier(value.type);
+  if (semanticCarrier == zc::none) { return false; }
+  if (ZC_ASSERT_NONNULL(semanticCarrier).kind() == ValueTypeKind::Unit) {
+    for (uint32_t i = 0; i < value.elements.size(); ++i) {
+      const auto field = module.aggregateIndex(value, i);
+      auto argument = operand(value.elements[i].operand);
+      if (field == zc::none || argument == zc::none) { return false; }
+    }
+    if (ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Integer ||
+        ZC_ASSERT_NONNULL(carrier).integerWidth() != IntegerBitWidth::Bit1) {
+      return false;
+    }
+    statements.add(
+        Statement::assign(destination, integerOperand(integerType(IntegerBitWidth::Bit1), 0)));
+    return true;
+  }
+  if (ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
+      ZC_ASSERT_NONNULL(semanticCarrier) != ZC_ASSERT_NONNULL(carrier)) {
+    return false;
+  }
   ZC_IF_SOME(constant, module.aggregateConstant(value)) {
     statements.add(Statement::assign(destination, Operand::constant(zc::mv(constant))));
     return true;
   }
+  const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(carrier));
   statements.add(Statement::zeroInitialize(destination));
   for (uint32_t i = 0; i < value.elements.size(); ++i) {
     const auto& element = value.elements[i];
     const auto field = module.aggregateIndex(value, i);
     auto argument = operand(element.operand);
-    if (field == zc::none || ZC_ASSERT_NONNULL(field) == UINT32_MAX || argument == zc::none) {
-      return false;
-    }
+    if (field == zc::none || argument == zc::none) { return false; }
+    if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { continue; }
+    if (ZC_ASSERT_NONNULL(field) >= fields.size()) { return false; }
     statements.add(Statement::insertField(destination, destination, ZC_ASSERT_NONNULL(field),
                                           zc::mv(ZC_ASSERT_NONNULL(argument))));
   }
@@ -312,19 +399,36 @@ bool FunctionLowerer::constructOrderedAggregate(uint32_t destination, SemanticTy
                                                 zc::ArrayPtr<const mir::MirOperand> elements) {
   const auto carrier = module.carrier(type);
   const auto target = local(destination);
-  if (carrier == zc::none || target == zc::none ||
-      ZC_ASSERT_NONNULL(carrier) != ZC_ASSERT_NONNULL(target) ||
-      ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
-      module.layouts.fields(ZC_ASSERT_NONNULL(carrier)).size() != elements.size()) {
+  if (carrier == zc::none || target == zc::none) { return false; }
+  const auto logicalCount = module.orderedFieldCount(type);
+  if (logicalCount == zc::none || ZC_ASSERT_NONNULL(logicalCount) != elements.size()) {
+    return false;
+  }
+  if (ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
+    auto fields = arguments(elements);
+    if (fields == zc::none) { return false; }
+    if (ZC_ASSERT_NONNULL(target).kind() != ValueTypeKind::Integer ||
+        ZC_ASSERT_NONNULL(target).integerWidth() != IntegerBitWidth::Bit1) {
+      return false;
+    }
+    statements.add(
+        Statement::assign(destination, integerOperand(integerType(IntegerBitWidth::Bit1), 0)));
+    return true;
+  }
+  if (ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate ||
+      ZC_ASSERT_NONNULL(carrier) != ZC_ASSERT_NONNULL(target)) {
     return false;
   }
   auto fields = arguments(elements);
   if (fields == zc::none) { return false; }
   const auto construction = temporary(ZC_ASSERT_NONNULL(carrier));
   statements.add(Statement::zeroInitialize(construction));
-  uint32_t index = 0;
-  for (auto& field : ZC_ASSERT_NONNULL(fields)) {
-    statements.add(Statement::insertField(construction, construction, index++, zc::mv(field)));
+  for (uint32_t index = 0; index < ZC_ASSERT_NONNULL(fields).size(); ++index) {
+    const auto field = module.orderedFieldIndex(type, index);
+    if (field == zc::none) { return false; }
+    if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) { continue; }
+    statements.add(Statement::insertField(construction, construction, ZC_ASSERT_NONNULL(field),
+                                          zc::mv(ZC_ASSERT_NONNULL(fields)[index])));
   }
   statements.add(Statement::assign(destination, Operand::localUse(construction)));
   return true;
@@ -480,6 +584,9 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::Arithmetic: {
       const auto& arithmetic = value.arithmeticValue();
+      if (arithmetic.op == mir::MirArithmeticOperator::Pow) {
+        return lowerPower(destination, arithmetic);
+      }
       const auto op = lirArithmeticOpFor(arithmetic, module.types);
       if (op == zc::none) {
         note("integer exponentiation has no native reduction");
@@ -522,34 +629,57 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::ErrorUnion: {
       const auto& construction = value.errorUnionValue();
-      // The destination slot's role carrier fixes the tag and payload layout:
-      // tag zero writes payload field one, residual tag N writes field N + 1.
+      // The role carrier names the physical field for each canonical tag;
+      // zero-sized alternatives have no payload slot.
       const auto carrier = local(destination);
       if (carrier == zc::none || ZC_ASSERT_NONNULL(carrier).kind() != ValueTypeKind::Aggregate) {
         note("error-union construction needs a role-keyed aggregate carrier");
         return false;
       }
+      const auto unionCarrier =
+          module.errorUnionCarrierFor(construction.unionType, construction.successType);
+      if (unionCarrier == zc::none ||
+          ZC_ASSERT_NONNULL(unionCarrier) != ZC_ASSERT_NONNULL(carrier)) {
+        note("error-union construction carrier does not match its role");
+        return false;
+      }
+      const auto payloadIndex = module.errorUnionPayloadIndex(
+          construction.unionType, construction.successType, construction.tag);
+      if (payloadIndex == zc::none) {
+        note("error-union construction tag has no payload alternative");
+        return false;
+      }
       const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(carrier));
-      const uint64_t index =
-          construction.tag == 0 ? 1 : static_cast<uint64_t>(construction.tag) + 1;
-      if (fields.size() < 2 || fields[0].type != integerType(IntegerBitWidth::Bit32) ||
-          index >= fields.size()) {
+      if (fields.size() < 1 || fields[0].type != integerType(IntegerBitWidth::Bit32)) {
         note("error-union construction tag has no payload alternative");
         return false;
       }
       auto payload = operand(construction.payload);
       if (payload == zc::none) { return false; }
       const auto payloadCarrier = operandCarrier(ZC_ASSERT_NONNULL(payload));
-      if (payloadCarrier == zc::none || ZC_ASSERT_NONNULL(payloadCarrier) != fields[index].type) {
+      const auto index = ZC_ASSERT_NONNULL(payloadIndex);
+      if (index == kZeroSizedFieldIndex) {
+        const auto semantic = module.carrier(operandType(construction.payload));
+        if (semantic == zc::none || ZC_ASSERT_NONNULL(semantic).kind() != ValueTypeKind::Unit) {
+          note("error-union payload carrier does not match its alternative");
+          return false;
+        }
+      } else if (payloadCarrier == zc::none || index >= fields.size() ||
+                 ZC_ASSERT_NONNULL(payloadCarrier) != fields[index].type) {
         note("error-union payload carrier does not match its alternative");
         return false;
       }
-      statements.add(Statement::zeroInitialize(destination));
+      // Stage the aggregate in a fresh slot so a payload that aliases the
+      // destination still reads the previous value before it is replaced.
+      const auto temp = temporary(ZC_ASSERT_NONNULL(carrier));
+      statements.add(Statement::zeroInitialize(temp));
       statements.add(Statement::insertField(
-          destination, destination, 0,
-          integerOperand(integerType(IntegerBitWidth::Bit32), construction.tag)));
-      statements.add(Statement::insertField(destination, destination, static_cast<uint32_t>(index),
-                                            zc::mv(ZC_ASSERT_NONNULL(payload))));
+          temp, temp, 0, integerOperand(integerType(IntegerBitWidth::Bit32), construction.tag)));
+      if (index != kZeroSizedFieldIndex) {
+        statements.add(
+            Statement::insertField(temp, temp, index, zc::mv(ZC_ASSERT_NONNULL(payload))));
+      }
+      statements.add(Statement::assign(destination, Operand::localUse(temp)));
       return true;
     }
     case mir::MirRvalueKind::ExtractField: {
@@ -557,6 +687,22 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
       auto lowered = operand(extract.source);
       if (lowered == zc::none) { return false; }
       const auto ordinal = materialize(zc::mv(ZC_ASSERT_NONNULL(lowered)));
+      SemanticTypeId success;
+      ZC_IF_SOME(role, localSuccesses.find(ordinal)) { success = role; }
+      const auto index = module.extractionIndex(operandType(extract.source), success,
+                                                extract.fieldIndex, extract.resultType);
+      if (index == zc::none) { return false; }
+      const auto resultCarrier = module.carrier(extract.resultType);
+      const auto destinationCarrier = local(destination);
+      if (resultCarrier == zc::none || destinationCarrier == zc::none) { return false; }
+      if (ZC_ASSERT_NONNULL(resultCarrier).kind() == ValueTypeKind::Unit) {
+        if (ZC_ASSERT_NONNULL(destinationCarrier) != integerType(IntegerBitWidth::Bit1)) {
+          return false;
+        }
+        statements.add(
+            Statement::assign(destination, integerOperand(integerType(IntegerBitWidth::Bit1), 0)));
+        return true;
+      }
       const auto sourceType = local(ordinal);
       if (sourceType == zc::none ||
           ZC_ASSERT_NONNULL(sourceType).kind() != ValueTypeKind::Aggregate) {
@@ -564,12 +710,12 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
         return false;
       }
       const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(sourceType));
-      SemanticTypeId success;
-      ZC_IF_SOME(role, localSuccesses.find(ordinal)) { success = role; }
-      const auto index = module.extractionIndex(operandType(extract.source), success,
-                                                extract.fieldIndex, extract.resultType);
-      if (index >= fields.size() || fields[index].type != local(destination)) { return false; }
-      statements.add(Statement::extractField(destination, ordinal, index));
+      if (ZC_ASSERT_NONNULL(index) == kZeroSizedFieldIndex ||
+          ZC_ASSERT_NONNULL(index) >= fields.size() ||
+          fields[ZC_ASSERT_NONNULL(index)].type != ZC_ASSERT_NONNULL(destinationCarrier)) {
+        return false;
+      }
+      statements.add(Statement::extractField(destination, ordinal, ZC_ASSERT_NONNULL(index)));
       return true;
     }
     case mir::MirRvalueKind::Discriminant: {
@@ -606,7 +752,9 @@ bool FunctionLowerer::assignment(const mir::MirAssignmentStatement& assignment) 
     return false;
   }
   ZC_IF_SOME(carrier, module.carrier(assignment.destination.resultType())) {
-    const auto slot = temporary(carrier);
+    const auto slotCarrier =
+        carrier.kind() == ValueTypeKind::Unit ? integerType(IntegerBitWidth::Bit1) : carrier;
+    const auto slot = temporary(slotCarrier);
     return rvalue(slot, assignment.value) && write(assignment.destination, Operand::localUse(slot));
   }
   return false;

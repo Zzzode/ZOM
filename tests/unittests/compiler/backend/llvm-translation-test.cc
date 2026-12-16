@@ -5025,5 +5025,177 @@ ZC_TEST("Integer switch preserves multiple arm values and their default edge") {
   expectVerifiedElf(translateFixture(module));
 }
 
+lir::Module requireSourceModule(const mir::MirPipelineFixture& fixture) {
+  const auto& session = fixture.sessionRef();
+  auto identities = session.materializeCheckerIdentityAuthority();
+  const auto source = fixture.sourceText();
+  const auto target = verifiedTarget(x86Elf);
+  auto lowered = lir::MirToLirLowering::lowerModule(
+      fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()),
+      target.targetSpec(), {},
+      lir::LoweringMetadata{session.getVerifiedSignatureFacts(),
+                            ZC_REQUIRE_NONNULL(identities),
+                            session.getFrozenCoherenceView(),
+                            session.getImportedSignatureViews(),
+                            {},
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+  if (lowered.is<lir::UnsupportedFeature>()) {
+    ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
+  }
+  if (lowered.is<lir::InvalidMir>()) {
+    ZC_FAIL_REQUIRE(lowered.get<lir::InvalidMir>().reason.cStr());
+  }
+  auto& module = lowered.get<lir::Module>();
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  return zc::mv(module);
+}
+
+ZC_TEST("LLVM translates constant integer powers into verified multiplication chains") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn base(value: i32) -> i32 { return value + 1; }
+fn power(value: i32) -> i32 { return base(value) ** 5; }
+fn square(value: i32) -> i32 { return value ** 2; }
+fn zero(value: i32) -> i32 { return value ** 0; }
+fn wide(value: u64) -> u64 { return value ** 13; }
+fn mutate(value: i32) -> i32 {
+  mut result: i32 = value;
+  result = result ** 3;
+  return result;
+}
+fn entry() -> i32 { return power(2); }
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("mul i32"_zc));
+    ZC_EXPECT(ir.contains("mul i64"_zc));
+    ZC_EXPECT(ir.contains("ret i32"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  const mir::MirPipelineFixture dynamicFixture(
+      "fn power(a: i32, b: i32) -> i32 { let z: i32 = a ** b; return z; }"_zc);
+  const auto& session = dynamicFixture.sessionRef();
+  auto identities = session.materializeCheckerIdentityAuthority();
+  const auto source = dynamicFixture.sourceText();
+  const auto target = verifiedTarget(x86Elf);
+  auto lowered = lir::MirToLirLowering::lowerModule(
+      dynamicFixture.builtMir().functions(), ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()),
+      target.targetSpec(), {},
+      lir::LoweringMetadata{session.getVerifiedSignatureFacts(),
+                            ZC_REQUIRE_NONNULL(identities),
+                            session.getFrozenCoherenceView(),
+                            session.getImportedSignatureViews(),
+                            {},
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+  ZC_REQUIRE(lowered.is<lir::UnsupportedFeature>());
+  ZC_EXPECT(lowered.get<lir::UnsupportedFeature>().reason.contains(
+      "non-negative constant integer exponent"_zc));
+}
+
+ZC_TEST("LLVM translates zero-sized aggregates and unit error unions without unit fields") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+struct Holder { mut marker: (), value: i32 }
+fn makeHolder() -> Holder { return Holder { marker: (), value: 41 }; }
+fn readHolder() -> i32 {
+  let h = Holder { marker: (), value: 41 };
+  return h.value;
+}
+fn zeroArray() -> i32 {
+  let values: [i32; 0] = [];
+  return 3;
+}
+fn unitArray() -> i32 {
+  let values: [(); 2] = [(), ()];
+  return 4;
+}
+fn give() -> i32 raises Empty { return 42; }
+fn unitGive() -> () raises i32 { return (); }
+fn bothGive() -> () raises Empty { return (); }
+fn entry() -> i32 {
+  unitGive()!!;
+  bothGive()!!;
+  return give()!!;
+}
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("{ i32 }"_zc));
+    ZC_EXPECT(ir.contains("declare void @__zom_panic(ptr)"_zc));
+    ZC_EXPECT(!ir.contains("void, "_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
+
+ZC_TEST("LLVM translates unit and unit-raising process entry wrappers") {
+  {
+    const mir::MirPipelineFixture fixture("fn entry() -> () { return (); }"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init()"_zc));
+    ZC_EXPECT(ir.contains("call void @"_zc));
+    ZC_EXPECT(ir.contains("ret i32 0"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(
+        "struct Empty {}\nfn entry() -> () raises Empty { return (); }"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init()"_zc));
+    ZC_EXPECT(ir.contains("ret i32 0"_zc));
+    ZC_EXPECT(ir.contains("ret i32 1"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
+
+ZC_TEST("LLVM translates multi-variant enum payload extraction and error-union staging") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Mixed { Number(i32), Fraction(f64), Pair(str, i16) }
+fn classify(value: Mixed) -> i32 {
+  return match (value) {
+    when Mixed::Number(number) => number;
+    when Mixed::Fraction(_) => 2;
+    when Mixed::Pair(_, _) => 3;
+  };
+}
+fn fractionValue(value: Mixed) -> f64 {
+  return match (value) {
+    when Mixed::Fraction(amount) => amount;
+    when Mixed::Number(_) => 0.0;
+    when Mixed::Pair(_, _) => 1.0;
+  };
+}
+fn fetch() -> i32 raises str { return 42; }
+fn refetch() -> i32 raises str { return fetch()!!; }
+fn entry() -> i32 {
+  let mixed = Mixed::Pair("hi", 4);
+  let value = classify(mixed);
+  let fraction = fractionValue(Mixed::Fraction(1.5));
+  if (fraction > 0.0) { return value + refetch()!!; }
+  return 0;
+}
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("load double"_zc));
+    ZC_EXPECT(ir.contains("getelementptr i8"_zc));
+    ZC_EXPECT(ir.contains("switch i32"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::backend::llvm

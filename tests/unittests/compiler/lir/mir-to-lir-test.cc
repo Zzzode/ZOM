@@ -8,6 +8,8 @@
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
+#include "compiler/type/semantic-type-data.h"
+#include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/ztest/test.h"
@@ -1100,8 +1102,19 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   ZC_EXPECT(inserts[1]->fieldIndex() == 1);
   ZC_REQUIRE(inserts[1]->storedValue().isConstant());
   ZC_EXPECT(inserts[1]->storedValue().constantValue().bits() == 42);
-  ZC_EXPECT(ending(fetch, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
-            inserts[1]->destinationOrdinal());
+  const auto returnOrdinal = ending(fetch, TerminatorKind::ReturnLocal).returnLocalOrdinal();
+  bool committed = false;
+  for (const auto& block : fetch.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::Assign ||
+          statement.destinationOrdinal() != returnOrdinal) {
+        continue;
+      }
+      ZC_EXPECT(statement.value().localOrdinal() == zero.destinationOrdinal());
+      committed = true;
+    }
+  }
+  ZC_EXPECT(committed);
 
   const auto& call = ending(entry, TerminatorKind::Call);
   ZC_REQUIRE(call.calleeIndex() < module.functions().size());
@@ -1140,12 +1153,23 @@ fn entry() -> i32 raises bool { return fetch()!!; }
   // The success component is re-wrapped into the enclosing `i32 | bool` and
   // returned as the canonical error union.
   const auto& returned = ending(entry, TerminatorKind::ReturnLocal);
+  uint32_t staged = 0;
+  for (const auto& block : entry.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::Assign &&
+          statement.destinationOrdinal() == returned.returnLocalOrdinal() &&
+          !statement.value().isConstant()) {
+        staged = statement.value().localOrdinal();
+      }
+    }
+  }
+  ZC_REQUIRE(staged != 0);
   bool sawTagInsert = false;
   bool sawPayloadInsert = false;
   for (const auto& block : entry.blocks()) {
     for (const auto& statement : block.statements()) {
       if (statement.kind() != StatementKind::InsertField ||
-          statement.destinationOrdinal() != returned.returnLocalOrdinal()) {
+          statement.destinationOrdinal() != staged) {
         continue;
       }
       if (statement.fieldIndex() == 0) {
@@ -1550,7 +1574,7 @@ ZC_TEST("MIR to LIR writes residual error-union values into the residual payload
       MirToLirLowering::lowerModule(zc::arrayPtr(&body, 1), types.semanticTypes(), zc::none));
   ZC_REQUIRE(module.functions().size() == 1);
   const auto& result = module.functions()[0];
-  ZC_REQUIRE(result.locals().size() == 2);
+  ZC_REQUIRE(result.locals().size() == 3);
   const auto fields = module.aggregateTypes().fields(result.locals()[0].carrier());
   ZC_REQUIRE(fields.size() == 3);
   ZC_EXPECT(fields[0].name == "tag"_zc);
@@ -1559,22 +1583,728 @@ ZC_TEST("MIR to LIR writes residual error-union values into the residual payload
   ZC_EXPECT(fields[2].type == ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64)));
   ZC_REQUIRE(result.blocks().size() == 1);
   const auto lowered = result.blocks()[0].statements();
-  ZC_REQUIRE(lowered.size() == 4);
+  ZC_REQUIRE(lowered.size() == 5);
+  const auto staged = result.locals()[2].ordinal();
   ZC_EXPECT(lowered[0].kind() == StatementKind::ZeroInitialize);
-  ZC_EXPECT(lowered[0].destinationOrdinal() == valueLocal.ordinal());
+  ZC_EXPECT(lowered[0].destinationOrdinal() == staged);
   ZC_EXPECT(lowered[1].kind() == StatementKind::InsertField);
+  ZC_EXPECT(lowered[1].destinationOrdinal() == staged);
   ZC_EXPECT(lowered[1].fieldIndex() == 0);
   ZC_REQUIRE(lowered[1].storedValue().isConstant());
   ZC_EXPECT(lowered[1].storedValue().constantValue().bits() == 1);
   ZC_EXPECT(lowered[2].kind() == StatementKind::InsertField);
+  ZC_EXPECT(lowered[2].destinationOrdinal() == staged);
   ZC_EXPECT(lowered[2].fieldIndex() == 2);
   ZC_REQUIRE(lowered[2].storedValue().isFloatConstant());
   ZC_EXPECT(lowered[2].storedValue().floatConstantValue().bits() == bits);
-  ZC_EXPECT(lowered[3].kind() == StatementKind::ExtractField);
-  ZC_EXPECT(lowered[3].sourceOrdinal() == valueLocal.ordinal());
-  ZC_EXPECT(lowered[3].fieldIndex() == 2);
+  ZC_EXPECT(lowered[3].kind() == StatementKind::Assign);
+  ZC_EXPECT(lowered[3].destinationOrdinal() == valueLocal.ordinal());
+  ZC_EXPECT(lowered[3].value().localOrdinal() == staged);
+  ZC_EXPECT(lowered[4].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(lowered[4].sourceOrdinal() == valueLocal.ordinal());
+  ZC_EXPECT(lowered[4].fieldIndex() == 2);
   ZC_EXPECT(ending(result, TerminatorKind::ReturnLocal).returnLocalOrdinal() ==
-            lowered[3].destinationOrdinal());
+            lowered[4].destinationOrdinal());
 }
+
+constexpr ir::CompactSpan kMirSpan{ir::SourceFileId::ModuleSource, 1, 7};
+
+mir::MirLocalId mirLocal(uint32_t ordinal) {
+  return ZC_REQUIRE_NONNULL(mir::MirLocalId::fromOrdinal(ordinal));
+}
+
+mir::MirBlockId mirBlock(uint32_t ordinal) {
+  return ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(ordinal));
+}
+
+mir::MirSourceScopeId mirScope() {
+  return ZC_REQUIRE_NONNULL(mir::MirSourceScopeId::fromOrdinal(1));
+}
+
+mir::MirPlace place(uint32_t ordinal, identity::SemanticTypeId type) {
+  return mir::MirPlace(mirLocal(ordinal), type, {}, type);
+}
+
+mir::MirOperand integerUse(identity::SemanticTypeId type, uint64_t value) {
+  return mir::MirOperand::constant(type,
+                                   checker::signature::CanonicalConstValue::integer(
+                                       checker::signature::CanonicalInteger::fromScalar(
+                                           checker::signature::IntegerSign::NonNegative, value)));
+}
+
+mir::MirFunction mirFunction(uint32_t owner, identity::SemanticTypeId result) {
+  zc::Vector<mir::MirSourceScope> scopes;
+  scopes.add(mir::MirSourceScope{mirScope(), zc::none, kMirSpan});
+  return {tests::testDefinition(owner),
+          mir::MirFunctionKind::Function,
+          identity::DefinitionKind::Function,
+          result,
+          kMirSpan,
+          zc::mv(scopes),
+          {},
+          {}};
+}
+
+void declareLocal(mir::MirFunction& function, identity::SemanticTypeId type,
+                  mir::MirLocalKind kind = mir::MirLocalKind::Temporary) {
+  function.locals.add(
+      mir::MirLocalDeclaration{mirLocal(static_cast<uint32_t>(function.locals.size() + 1)), kind,
+                               type, mirScope(), kMirSpan});
+}
+
+void appendBlock(mir::MirFunction& function, mir::MirTerminator&& terminator,
+                 zc::Vector<mir::MirStatement>&& statements = {}) {
+  const uint32_t ordinal = static_cast<uint32_t>(function.blocks.size() + 1);
+  function.blocks.add(mir::MirBasicBlock{ZC_REQUIRE_NONNULL(mir::MirBlockId::fromOrdinal(ordinal)),
+                                         mirScope(), zc::mv(statements), zc::mv(terminator)});
+}
+
+LoweringResult lowerCustomFunctions(const mir::MirPipelineFixture& fixture,
+                                    zc::ArrayPtr<const mir::MirFunction> functions,
+                                    zc::ArrayPtr<const NativeDropAction> drops = {}) {
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  auto identities = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  auto target = target::CanonicalTargetSpec::from(
+      "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
+      target::BackendPanicStrategy::Abort, target::ObjectFormat::Elf);
+  ZC_REQUIRE(target != zc::none);
+  const auto source = fixture.sourceText();
+  return MirToLirLowering::lowerModule(
+      functions, ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target), {},
+      LoweringMetadata{session.getVerifiedSignatureFacts(),
+                       ZC_REQUIRE_NONNULL(identities),
+                       session.getFrozenCoherenceView(),
+                       session.getImportedSignatureViews(),
+                       drops,
+                       {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+}
+
+identity::SemanticTypeId mirOperandSemanticType(const mir::MirOperand& operand) {
+  if (operand.kind() == mir::MirOperandKind::Constant) { return operand.constantValue().type; }
+  return operand.place().resultType();
+}
+
+ZC_TEST("Source constant powers evaluate the base once across widths and aliases") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn base(value: i32) -> i32 { return value + 1; }
+fn power(value: i32) -> i32 { return base(value) ** 5; }
+fn zero(value: i32) -> i32 { return base(value) ** 0; }
+fn one(value: i32) -> i32 { return base(value) ** 1; }
+fn mutate(value: i32) -> i32 {
+  mut result: i32 = value;
+  result = result ** 5;
+  return result;
+}
+fn wide(value: u64) -> u64 { return value ** 13; }
+fn narrow(value: i8) -> i8 { return value ** 2; }
+fn entry() -> i32 { return power(2); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  struct Case {
+    zc::StringPtr name;
+    size_t calls;
+    size_t products;
+  };
+  const Case cases[] = {{"power"_zc, 1, 3},  {"zero"_zc, 1, 0}, {"one"_zc, 1, 0},
+                        {"mutate"_zc, 0, 3}, {"wide"_zc, 0, 5}, {"narrow"_zc, 0, 1}};
+  for (const auto& testCase : cases) {
+    const auto& function = sourceFunction(fixture, module, testCase.name);
+    size_t calls = 0;
+    size_t products = 0;
+    for (const auto& block : function.blocks()) {
+      if (block.terminator().kind() == TerminatorKind::Call) ++calls;
+      for (const auto& statement : block.statements()) {
+        if (statement.kind() != StatementKind::Arithmetic) continue;
+        ZC_REQUIRE(statement.arithmeticOp() == ArithmeticOp::Mul);
+        ++products;
+      }
+    }
+    ZC_EXPECT(calls == testCase.calls);
+    ZC_EXPECT(products == testCase.products);
+  }
+  const auto& wide = sourceFunction(fixture, module, "wide"_zc);
+  ZC_EXPECT(wide.returnCarrier() == integer(IntegerBitWidth::Bit64));
+  const auto& narrow = sourceFunction(fixture, module, "narrow"_zc);
+  ZC_EXPECT(narrow.returnCarrier() == integer(IntegerBitWidth::Bit8));
+}
+
+ZC_TEST("Source dynamic and floating powers stay unsupported") {
+  {
+    const mir::MirPipelineFixture fixture(
+        "fn power(a: i32, b: i32) -> i32 { let z: i32 = a ** b; return z; }"_zc);
+    const auto result = lowerSource(fixture);
+    ZC_REQUIRE(result.is<UnsupportedFeature>());
+    ZC_EXPECT(result.get<UnsupportedFeature>().reason.contains(
+        "power requires an integer base and a non-negative constant integer exponent"_zc));
+  }
+  {
+    const mir::MirPipelineFixture fixture("fn power(x: f64) -> f64 { return x ** 2.0; }"_zc);
+    const auto result = lowerSource(fixture);
+    ZC_REQUIRE(result.is<UnsupportedFeature>());
+    ZC_EXPECT(result.get<UnsupportedFeature>().reason.contains(
+        "power requires an integer base and a non-negative constant integer exponent"_zc));
+  }
+}
+
+ZC_TEST("Source zero-sized values lower through structs arrays tuples and closures") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+struct Holder { mut marker: (), value: i32 }
+fn make_holder() -> Holder { return Holder { marker: (), value: 41 }; }
+fn read_holder() -> i32 {
+  let h = Holder { marker: (), value: 41 };
+  return h.value;
+}
+fn write_holder() -> i32 {
+  mut h = Holder { marker: (), value: 40 };
+  h.marker = ();
+  return h.value;
+}
+fn zero_array() -> i32 {
+  let values: [i32; 0] = [];
+  return 3;
+}
+fn unit_array() -> i32 {
+  let values: [(); 2] = [(), ()];
+  return 4;
+}
+fn tuple_unit() -> i32 {
+  let pair: ((), i32) = ((), 41);
+  return pair.1;
+}
+fn empty_struct() -> i32 {
+  let e = Empty {};
+  return 5;
+}
+fn take_empty(e: Empty) -> i32 { return 6; }
+fn closure_unit(seed: i32) -> i32 {
+  let e = Empty {};
+  let f = fn() -> Empty { return e; };
+  let produced = f();
+  return take_empty(produced) + seed;
+}
+fn entry() -> i32 { return read_holder(); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& read = sourceFunction(fixture, module, "read_holder"_zc);
+  ZC_EXPECT(read.locals().size() >= 1);
+  const auto& holder = sourceFunction(fixture, module, "make_holder"_zc);
+  const auto fields = module.aggregateTypes().fields(holder.returnCarrier());
+  ZC_REQUIRE(fields.size() == 1);
+  ZC_EXPECT(fields[0].type == integer(IntegerBitWidth::Bit32));
+  const auto& zeroArray = sourceFunction(fixture, module, "zero_array"_zc);
+  const auto& unitArray = sourceFunction(fixture, module, "unit_array"_zc);
+  const auto& tuple = sourceFunction(fixture, module, "tuple_unit"_zc);
+  const auto& empty = sourceFunction(fixture, module, "empty_struct"_zc);
+  const auto& closure = sourceFunction(fixture, module, "closure_unit"_zc);
+  ZC_EXPECT(zeroArray.blocks().size() == 1);
+  ZC_EXPECT(unitArray.blocks().size() == 1);
+  ZC_EXPECT(tuple.blocks().size() >= 1);
+  ZC_EXPECT(empty.blocks().size() >= 1);
+  ZC_EXPECT(closure.parameters().size() == 1);
+}
+
+ZC_TEST("Source unit and unit-raising entries synthesize exit-status wrappers") {
+  {
+    const mir::MirPipelineFixture fixture("fn entry() -> () { return (); }"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const Function* wrapper = nullptr;
+    for (const auto& function : module.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) wrapper = &function;
+    }
+    ZC_REQUIRE(wrapper != nullptr);
+    ZC_EXPECT(wrapper->returnCarrier() == integer(IntegerBitWidth::Bit32));
+    ZC_REQUIRE(wrapper->blocks().size() == 2);
+    const auto& call = wrapper->blocks()[0].terminator();
+    ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+    ZC_EXPECT(!call.hasCallDestination());
+    const auto& done = wrapper->blocks()[1].terminator();
+    ZC_REQUIRE(done.kind() == TerminatorKind::ReturnInteger);
+    ZC_EXPECT(done.returnIntegerValue().bits() == 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(
+        "struct Empty {}\nfn entry() -> () raises Empty { return (); }"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const Function* wrapper = nullptr;
+    for (const auto& function : module.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) wrapper = &function;
+    }
+    ZC_REQUIRE(wrapper != nullptr);
+    ZC_EXPECT(wrapper->returnCarrier() == integer(IntegerBitWidth::Bit32));
+    ZC_REQUIRE(wrapper->blocks().size() == 4);
+    const auto& done = wrapper->blocks()[1];
+    ZC_REQUIRE(done.statements().size() == 2);
+    ZC_EXPECT(done.statements()[0].kind() == StatementKind::ExtractField);
+    ZC_EXPECT(done.statements()[0].fieldIndex() == 0);
+    const auto& success = wrapper->blocks()[2].terminator();
+    ZC_REQUIRE(success.kind() == TerminatorKind::ReturnInteger);
+    ZC_EXPECT(success.returnIntegerValue().bits() == 0);
+    const auto& error = wrapper->blocks()[3].terminator();
+    ZC_REQUIRE(error.kind() == TerminatorKind::ReturnInteger);
+    ZC_EXPECT(error.returnIntegerValue().bits() == 1);
+  }
+  {
+    const mir::MirPipelineFixture fixture("fn entry() -> () raises i32 { return (); }"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const Function* wrapper = nullptr;
+    for (const auto& function : module.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) wrapper = &function;
+    }
+    ZC_REQUIRE(wrapper != nullptr);
+    ZC_REQUIRE(wrapper->blocks().size() == 4);
+    const auto& success = wrapper->blocks()[2].terminator();
+    ZC_REQUIRE(success.kind() == TerminatorKind::ReturnInteger);
+    ZC_EXPECT(success.returnIntegerValue().bits() == 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(
+        "struct Empty {}\nfn entry() -> i32 raises Empty { return 42; }"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const Function* wrapper = nullptr;
+    for (const auto& function : module.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) wrapper = &function;
+    }
+    ZC_REQUIRE(wrapper != nullptr);
+    ZC_REQUIRE(wrapper->blocks().size() == 4);
+    const auto& success = wrapper->blocks()[2];
+    ZC_REQUIRE(success.statements().size() == 1);
+    ZC_EXPECT(success.statements()[0].kind() == StatementKind::ExtractField);
+    ZC_EXPECT(success.statements()[0].fieldIndex() == 1);
+    ZC_REQUIRE(success.terminator().kind() == TerminatorKind::ReturnLocal);
+  }
+}
+
+ZC_TEST("Source error unions with zero-sized components lower all role mappings") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+fn give() -> i32 raises Empty { return 42; }
+fn unit_raise() -> () raises i32 { return (); }
+fn both_unit() -> () raises Empty { return (); }
+fn entry() -> i32 {
+  unit_raise()!!;
+  both_unit()!!;
+  return give()!!;
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& give = sourceFunction(fixture, module, "give"_zc);
+  const auto& unitRaise = sourceFunction(fixture, module, "unit_raise"_zc);
+  const auto& bothUnit = sourceFunction(fixture, module, "both_unit"_zc);
+  const auto giveFields = module.aggregateTypes().fields(give.returnCarrier());
+  ZC_REQUIRE(giveFields.size() == 2);
+  ZC_EXPECT(giveFields[0].name == "tag"_zc);
+  ZC_EXPECT(giveFields[1].type == integer(IntegerBitWidth::Bit32));
+  const auto unitFields = module.aggregateTypes().fields(unitRaise.returnCarrier());
+  ZC_REQUIRE(unitFields.size() == 2);
+  ZC_EXPECT(unitFields[1].type == integer(IntegerBitWidth::Bit32));
+  const auto bothFields = module.aggregateTypes().fields(bothUnit.returnCarrier());
+  ZC_REQUIRE(bothFields.size() == 1);
+  ZC_EXPECT(bothFields[0].name == "tag"_zc);
+}
+
+ZC_TEST("Source enum downcasts resolve distinct variant payload offsets") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Mixed { Number(i32), Fraction(f64), Pair(str, i16) }
+fn makeNumber(value: i32) -> Mixed { return Mixed::Number(value); }
+fn makeFraction(value: f64) -> Mixed { return Mixed::Fraction(value); }
+fn makePair(text: str, value: i16) -> Mixed { return Mixed::Pair(text, value); }
+fn ref_f64(value: &f64) -> f64 { return *value; }
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  using identity::SemanticTypeId;
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  const auto identities = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  SemanticTypeId enumType;
+  SemanticTypeId i32Type;
+  SemanticTypeId f64Type;
+  SemanticTypeId strType;
+  SemanticTypeId i16Type;
+  SemanticTypeId refF64Type;
+  identity::DefId numberVariant;
+  identity::DefId fractionVariant;
+  identity::DefId pairVariant;
+  for (const auto& function : fixture.builtMir().functions()) {
+    auto definition = ZC_REQUIRE_NONNULL(identities).definition(function.owner);
+    if (definition == zc::none) continue;
+    const auto name = ZC_ASSERT_NONNULL(definition).record().name();
+    for (const auto& block : function.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& value = statement.assignmentValue().value;
+        if (value.kind() != mir::MirRvalueKind::NominalAggregate) continue;
+        const auto& aggregate = value.nominalAggregateValue();
+        if (aggregate.elements.size() < 2) continue;
+        enumType = aggregate.type;
+        const auto variant = aggregate.elements[0].field;
+        const auto payload = mirOperandSemanticType(aggregate.elements[1].operand);
+        if (name == "makeNumber"_zc) {
+          numberVariant = variant;
+          i32Type = payload;
+        } else if (name == "makeFraction"_zc) {
+          fractionVariant = variant;
+          f64Type = payload;
+        } else if (name == "makePair"_zc) {
+          pairVariant = variant;
+          strType = payload;
+          i16Type = mirOperandSemanticType(aggregate.elements[2].operand);
+        }
+      }
+    }
+  }
+  ZC_REQUIRE(enumType.isValid());
+  ZC_REQUIRE(numberVariant.isValid());
+  ZC_REQUIRE(fractionVariant.isValid());
+  ZC_REQUIRE(pairVariant.isValid());
+  ZC_REQUIRE(i32Type.isValid() && f64Type.isValid() && strType.isValid() && i16Type.isValid());
+  for (const auto& function : fixture.builtMir().functions()) {
+    for (const auto& local : function.locals) {
+      const auto lookup = ZC_REQUIRE_NONNULL(types).get(local.type);
+      if (!lookup.is<type::SemanticTypeLookup>()) continue;
+      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+      if (data.is<type::semantic::ReferenceTypeData>() &&
+          data.get<type::semantic::ReferenceTypeData>().referent == f64Type) {
+        refF64Type = local.type;
+      }
+    }
+  }
+  ZC_REQUIRE(refF64Type.isValid());
+
+  const auto makeRead = [&](identity::DefId variant, SemanticTypeId payloadType,
+                            uint32_t payloadIndex) {
+    auto function = mirFunction(42, payloadType);
+    declareLocal(function, enumType, mir::MirLocalKind::Parameter);
+    zc::Vector<mir::MirProjection> downcast;
+    downcast.add(mir::MirProjection::downcast(variant, enumType, enumType));
+    downcast.add(mir::MirProjection::positionalField(payloadIndex, enumType, payloadType));
+    mir::MirPlace field(mirLocal(1), enumType, zc::mv(downcast), payloadType);
+    appendBlock(function,
+                mir::MirTerminator::returnValue(mir::MirOperand::copy(zc::mv(field)), kMirSpan));
+    return function;
+  };
+  auto fractionRead = makeRead(fractionVariant, f64Type, 1);
+  auto numberRead = makeRead(numberVariant, i32Type, 1);
+  auto pairRead = makeRead(pairVariant, i16Type, 2);
+  auto loneRead = [&] {
+    auto function = mirFunction(43, f64Type);
+    declareLocal(function, enumType, mir::MirLocalKind::Parameter);
+    zc::Vector<mir::MirProjection> downcast;
+    downcast.add(mir::MirProjection::downcast(fractionVariant, enumType, f64Type));
+    mir::MirPlace field(mirLocal(1), enumType, zc::mv(downcast), f64Type);
+    appendBlock(function,
+                mir::MirTerminator::returnValue(mir::MirOperand::copy(zc::mv(field)), kMirSpan));
+    return function;
+  }();
+  auto writeFraction = [&] {
+    auto function = mirFunction(44, i32Type);
+    declareLocal(function, enumType, mir::MirLocalKind::Parameter);
+    declareLocal(function, f64Type, mir::MirLocalKind::Parameter);
+    zc::Vector<mir::MirProjection> projections;
+    projections.add(mir::MirProjection::downcast(fractionVariant, enumType, enumType));
+    projections.add(mir::MirProjection::positionalField(1, enumType, f64Type));
+    mir::MirPlace field(mirLocal(1), enumType, zc::mv(projections), f64Type);
+    zc::Vector<mir::MirStatement> statements;
+    statements.add(mir::MirStatement::assign(
+        zc::mv(field), mir::MirRvalue::use(mir::MirOperand::copy(place(2, f64Type))),
+        mir::MirInitializationKind::Overwrite, kMirSpan));
+    appendBlock(function, mir::MirTerminator::returnValue(integerUse(i32Type, 1), kMirSpan),
+                zc::mv(statements));
+    return function;
+  }();
+  auto borrowFraction = [&] {
+    auto function = mirFunction(45, refF64Type);
+    declareLocal(function, enumType, mir::MirLocalKind::Parameter);
+    declareLocal(function, refF64Type);
+    zc::Vector<mir::MirProjection> projections;
+    projections.add(mir::MirProjection::downcast(fractionVariant, enumType, enumType));
+    projections.add(mir::MirProjection::positionalField(1, enumType, f64Type));
+    mir::MirPlace field(mirLocal(1), enumType, zc::mv(projections), f64Type);
+    zc::Vector<mir::MirStatement> statements;
+    statements.add(mir::MirStatement::borrowCreation(
+        place(2, refF64Type), mir::MirBorrowKind::Shared, zc::mv(field), kMirSpan));
+    appendBlock(
+        function,
+        mir::MirTerminator::returnValue(mir::MirOperand::copy(place(2, refF64Type)), kMirSpan),
+        zc::mv(statements));
+    return function;
+  }();
+  const mir::MirFunction bodies[] = {zc::mv(numberRead),    zc::mv(fractionRead),
+                                     zc::mv(pairRead),      zc::mv(loneRead),
+                                     zc::mv(writeFraction), zc::mv(borrowFraction)};
+  const auto result = lowerCustomFunctions(fixture, bodies);
+  if (result.is<UnsupportedFeature>()) {
+    ZC_FAIL_REQUIRE(result.get<UnsupportedFeature>().reason.cStr());
+  }
+  if (result.is<InvalidMir>()) { ZC_FAIL_REQUIRE(result.get<InvalidMir>().reason.cStr()); }
+  auto& module = result.get<Module>();
+  ZC_REQUIRE(LirStructuralVerifier::verify(module) == zc::none);
+  ZC_REQUIRE(module.functions().size() == 6);
+  const auto fields =
+      module.aggregateTypes().fields(module.functions()[0].parameters()[0].carrier());
+  struct ScalarLayout {
+    uint32_t bytes;
+    uint32_t alignment;
+  };
+  const auto scalarLayout = [](ValueType type) -> ScalarLayout {
+    if (type.kind() == ValueTypeKind::Pointer) return {8, 8};
+    if (type.kind() == ValueTypeKind::Float) return {8, 8};
+    ZC_REQUIRE(type.kind() == ValueTypeKind::Integer);
+    const uint32_t bytes = (static_cast<unsigned>(type.integerWidth()) + 7) / 8;
+    return {bytes, bytes};
+  };
+  const auto expectedOffset = [&](ValueType fieldType) {
+    uint32_t offset = 0;
+    for (size_t index = 0; index < fields.size(); ++index) {
+      const auto& field = fields[index];
+      const auto layout = scalarLayout(field.type);
+      offset = (offset + layout.alignment - 1) & ~(layout.alignment - 1);
+      if (index > 0 && field.type == fieldType) return offset;
+      offset += layout.bytes;
+    }
+    ZC_FAIL_REQUIRE("missing enum payload field");
+    return uint32_t{0};
+  };
+  const auto expectedF64 =
+      expectedOffset(ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64)));
+  const auto expectedI16 = expectedOffset(integer(IntegerBitWidth::Bit16));
+  const auto expectedI32 = expectedOffset(integer(IntegerBitWidth::Bit32));
+  const auto loadOffset = [](const Function& function) {
+    uint32_t offset = 0xffffffffU;
+    for (const auto& block : function.blocks()) {
+      for (const auto& statement : block.statements()) {
+        if (statement.kind() == StatementKind::LoadField) { offset = statement.fieldOffsetBytes(); }
+      }
+    }
+    return offset;
+  };
+  ZC_EXPECT(loadOffset(module.functions()[0]) == expectedI32);
+  ZC_EXPECT(loadOffset(module.functions()[1]) == expectedF64);
+  ZC_EXPECT(loadOffset(module.functions()[2]) == expectedI16);
+  ZC_EXPECT(loadOffset(module.functions()[3]) == expectedF64);
+  uint32_t storeOffset = 0xffffffffU;
+  for (const auto& block : module.functions()[4].blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::StoreField) continue;
+      storeOffset = statement.fieldOffsetBytes();
+      ZC_REQUIRE(!statement.storedValue().isConstant());
+      ZC_EXPECT(statement.storedValue().localOrdinal() ==
+                module.functions()[4].parameters()[1].ordinal());
+    }
+  }
+  ZC_EXPECT(storeOffset == expectedF64);
+  uint32_t borrowOffset = 0xffffffffU;
+  for (const auto& block : module.functions()[5].blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::OffsetAddress) continue;
+      ZC_REQUIRE(statement.right().isConstant());
+      borrowOffset = static_cast<uint32_t>(statement.right().constantValue().bits());
+      ZC_EXPECT(statement.fieldOffsetBytes() == 1);
+    }
+  }
+  ZC_EXPECT(borrowOffset == expectedF64);
+  ZC_EXPECT(expectedF64 != expectedI32);
+}
+
+ZC_TEST("Source multi-variant enum reads and drops distinct payload fields") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+enum Load { Weight(i32), ParcelBox(Parcel), Other(str) }
+fn makeParcel(value: i32) -> Parcel { return Parcel { value: value }; }
+fn dropHeld(value: i32) -> i32 {
+  let held = Load::ParcelBox(makeParcel(value));
+  return 7;
+}
+fn matchLoad(load: Load) -> i32 {
+  return match (load) {
+    when Load::Weight(weight) => weight;
+    when Load::ParcelBox(parcel) => parcel.value;
+    when Load::Other(_) => 3;
+  };
+}
+fn entry() -> i32 { return matchLoad(Load::Weight(41)); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto destructor = definitionOfKind(fixture, identity::DefinitionKind::Destructor);
+  const auto destructorIndex = functionIndex(module, destructor);
+  size_t destructorCalls = 0;
+  for (const auto& function : module.functions()) {
+    for (const auto& block : function.blocks()) {
+      const auto& ending = block.terminator();
+      if (ending.kind() == TerminatorKind::Call && ending.calleeIndex() == destructorIndex) {
+        ++destructorCalls;
+      }
+    }
+  }
+  ZC_EXPECT(destructorCalls >= 1);
+  const auto& matchLoad = sourceFunction(fixture, module, "matchLoad"_zc);
+  ZC_EXPECT(matchLoad.parameters().size() == 1);
+  const auto fields = module.aggregateTypes().fields(matchLoad.parameters()[0].carrier());
+  ZC_REQUIRE(fields.size() >= 2);
+}
+
+ZC_TEST("Downcast drop cleanup checks the variant tag and addresses its payload") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+enum Load { Weight(i32), ParcelBox(Parcel), Other(str) }
+fn makeParcel(value: i32) -> Parcel { return Parcel { value: value }; }
+fn peek(parcel: &Parcel) -> i32 { return parcel.value; }
+fn dropHeld(value: i32) -> i32 {
+  let held = Load::ParcelBox(makeParcel(value));
+  return 7;
+}
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  using identity::SemanticTypeId;
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  const auto identities = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  SemanticTypeId parcelType;
+  SemanticTypeId enumType;
+  SemanticTypeId i32Type;
+  SemanticTypeId unitType;
+  identity::DefId parcelVariant;
+  for (const auto& function : fixture.builtMir().functions()) {
+    if (function.sourceDefinitionKind == identity::DefinitionKind::Destructor) {
+      unitType = function.resultType;
+    }
+    auto definition = ZC_REQUIRE_NONNULL(identities).definition(function.owner);
+    if (definition == zc::none) continue;
+    const auto name = ZC_ASSERT_NONNULL(definition).record().name();
+    if (name == "makeParcel"_zc) { i32Type = function.locals[0].type; }
+    for (const auto& block : function.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& value = statement.assignmentValue().value;
+        if (value.kind() != mir::MirRvalueKind::NominalAggregate) continue;
+        const auto& aggregate = value.nominalAggregateValue();
+        if (name == "makeParcel"_zc) {
+          parcelType = aggregate.type;
+        } else if (aggregate.elements.size() >= 2) {
+          const auto payload = mirOperandSemanticType(aggregate.elements[1].operand);
+          if (payload == parcelType) {
+            enumType = aggregate.type;
+            parcelVariant = aggregate.elements[0].field;
+          }
+        }
+      }
+    }
+  }
+  ZC_REQUIRE(parcelType.isValid());
+  ZC_REQUIRE(enumType.isValid());
+  ZC_REQUIRE(i32Type.isValid());
+  ZC_REQUIRE(unitType.isValid());
+  ZC_REQUIRE(parcelVariant.isValid());
+  SemanticTypeId parcelReference;
+  for (const auto& function : fixture.builtMir().functions()) {
+    for (const auto& local : function.locals) {
+      const auto lookup = ZC_REQUIRE_NONNULL(types).get(local.type);
+      if (!lookup.is<type::SemanticTypeLookup>()) continue;
+      const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+      if (data.is<type::semantic::ReferenceTypeData>() &&
+          data.get<type::semantic::ReferenceTypeData>().referent == parcelType) {
+        parcelReference = local.type;
+      }
+    }
+  }
+  ZC_REQUIRE(parcelReference.isValid());
+  auto destructor = mirFunction(90, unitType);
+  destructor.sourceDefinitionKind = identity::DefinitionKind::Destructor;
+  declareLocal(destructor, parcelReference, mir::MirLocalKind::Parameter);
+  appendBlock(destructor, mir::MirTerminator::returnVoid(kMirSpan));
+  auto custom = mirFunction(91, i32Type);
+  declareLocal(custom, enumType, mir::MirLocalKind::Parameter);
+  zc::Vector<mir::MirProjection> projections;
+  projections.add(mir::MirProjection::downcast(parcelVariant, enumType, enumType));
+  projections.add(mir::MirProjection::positionalField(1, enumType, parcelType));
+  mir::MirPlace droppedPlace(mirLocal(1), enumType, zc::mv(projections), parcelType);
+  appendBlock(custom, mir::MirTerminator::returnValue(integerUse(i32Type, 1), kMirSpan));
+  NativeDropAction dropAction{NativeDropKind::Logical,
+                              custom.owner,
+                              mirBlock(1),
+                              zc::none,
+                              droppedPlace,
+                              NativeDeclaredDrop{destructor.owner},
+                              false};
+  const mir::MirFunction bodies[] = {zc::mv(custom), zc::mv(destructor)};
+  const auto result = lowerCustomFunctions(fixture, bodies, zc::arrayPtr(&dropAction, 1));
+  if (result.is<UnsupportedFeature>()) {
+    ZC_FAIL_REQUIRE(result.get<UnsupportedFeature>().reason.cStr());
+  }
+  if (result.is<InvalidMir>()) { ZC_FAIL_REQUIRE(result.get<InvalidMir>().reason.cStr()); }
+  auto& module = result.get<Module>();
+  ZC_REQUIRE(LirStructuralVerifier::verify(module) == zc::none);
+  ZC_REQUIRE(module.functions().size() == 2);
+  const auto& lowered = module.functions()[0];
+  const auto fields = module.aggregateTypes().fields(lowered.parameters()[0].carrier());
+  struct Layout {
+    uint32_t bytes;
+    uint32_t alignment;
+  };
+  const auto layoutOf = [&](auto&& self, ValueType type) -> Layout {
+    if (type.kind() == ValueTypeKind::Pointer || type.kind() == ValueTypeKind::Float) {
+      return {8, 8};
+    }
+    if (type.kind() == ValueTypeKind::Integer) {
+      const uint32_t bytes = (static_cast<unsigned>(type.integerWidth()) + 7) / 8;
+      return {bytes, bytes};
+    }
+    ZC_REQUIRE(type.kind() == ValueTypeKind::Aggregate);
+    uint32_t bytes = 0;
+    uint32_t alignment = 1;
+    for (const auto& field : module.aggregateTypes().fields(type)) {
+      const auto member = self(self, field.type);
+      bytes = (bytes + member.alignment - 1) & ~(member.alignment - 1);
+      bytes += member.bytes;
+      if (member.alignment > alignment) alignment = member.alignment;
+    }
+    return {(bytes + alignment - 1) & ~(alignment - 1), alignment};
+  };
+  uint32_t expectedOffset = 0;
+  bool foundPayload = false;
+  uint32_t offset = 0;
+  for (size_t index = 0; index < fields.size(); ++index) {
+    const auto layout = layoutOf(layoutOf, fields[index].type);
+    offset = (offset + layout.alignment - 1) & ~(layout.alignment - 1);
+    if (index > 0 && fields[index].type.kind() == ValueTypeKind::Aggregate) {
+      expectedOffset = offset;
+      foundPayload = true;
+    }
+    offset += layout.bytes;
+  }
+  ZC_REQUIRE(foundPayload);
+  ZC_REQUIRE(lowered.blocks().size() == 3);
+  const auto& guard = lowered.blocks()[0].terminator();
+  ZC_REQUIRE(guard.kind() == TerminatorKind::SwitchInt);
+  ZC_EXPECT(guard.switchArms().size() == 1);
+  ZC_EXPECT(guard.switchArms()[0].target.ordinal() == 2);
+  ZC_EXPECT(guard.switchDefaultTarget().ordinal() == 3);
+  uint32_t addressOffset = 0xffffffffU;
+  for (const auto& statement : lowered.blocks()[1].statements()) {
+    if (statement.kind() != StatementKind::OffsetAddress) continue;
+    ZC_REQUIRE(statement.right().isConstant());
+    addressOffset = static_cast<uint32_t>(statement.right().constantValue().bits());
+  }
+  ZC_EXPECT(addressOffset == expectedOffset);
+  const auto& cleanup = lowered.blocks()[1].terminator();
+  ZC_REQUIRE(cleanup.kind() == TerminatorKind::Call);
+  ZC_EXPECT(cleanup.calleeIndex() == 1);
+  ZC_EXPECT(!cleanup.hasCallDestination());
+  ZC_REQUIRE(cleanup.callArguments().size() == 1);
+  ZC_EXPECT(!cleanup.callArguments()[0].isConstant());
+  ZC_EXPECT(lowered.blocks()[2].terminator().kind() == TerminatorKind::ReturnInteger);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

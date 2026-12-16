@@ -1,0 +1,8 @@
+fn base(value: i32) -> i32 { return value + 1; }
+fn power(value: i32) -> i32 { return base(value) ** 5; }
+fn mutate(value: i32) -> i32 {
+  mut result: i32 = value;
+  result = result ** 3;
+  return result;
+}
+fn entry() -> i32 { return power(1) + mutate(3) - 17; }

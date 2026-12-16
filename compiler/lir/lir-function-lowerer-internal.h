@@ -105,6 +105,8 @@ private:
   bool statement(const mir::MirStatement& statement);
   bool assignment(const mir::MirAssignmentStatement& assignment);
   bool rvalue(uint32_t destination, const mir::MirRvalue& value);
+  /// \brief Legalizes integer exponentiation into repeated-squaring products.
+  bool lowerPower(uint32_t destination, const mir::MirArithmeticRvalue& arithmetic);
   bool construct(uint32_t destination, const mir::MirNominalAggregateRvalue& value);
   bool constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
                                  zc::ArrayPtr<const mir::MirOperand> elements);

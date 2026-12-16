@@ -65,6 +65,24 @@ zc::Maybe<const mir::MirPlace&> callDestination(const mir::MirTerminator& term) 
   }
 }
 
+/// \brief Whether projection `index` introduces the first tag guard for one
+/// enum or union variant carried by a drop place path.
+bool variantGuardAt(zc::ArrayPtr<const mir::MirProjection> path, size_t index, DefId& variant) {
+  const auto& step = path[index];
+  if (step.kind() == mir::MirProjectionKind::Downcast) {
+    variant = step.downcastValue().variant;
+    return variant.isValid();
+  }
+  if (step.kind() != mir::MirProjectionKind::PositionalField) { return false; }
+  variant = step.positionalFieldValue().variant;
+  if (!variant.isValid()) { return false; }
+  if (index > 0 && path[index - 1].kind() == mir::MirProjectionKind::Downcast &&
+      path[index - 1].downcastValue().variant.isValid()) {
+    return false;
+  }
+  return true;
+}
+
 bool validDropSite(const mir::MirFunction& source, const NativeDropAction& drop) {
   const auto id = drop.place.local();
   if (!id.isValid() || id.ordinal() > source.locals.size() ||
@@ -152,6 +170,9 @@ bool ModuleLowerer::expandBuiltin(const NativeDropAction& drop) {
         child(mir::MirProjection::positionalField(i, id, elements[i]));
     } else if (data.is<FixedArrayTypeData>()) {
       const auto& array = data.get<FixedArrayTypeData>();
+      auto element = carrier(array.element);
+      if (element == zc::none) return false;
+      if (ZC_ASSERT_NONNULL(element).kind() == ValueTypeKind::Unit) continue;
       if (array.length > kMaxNativeFixedArrayLength) return false;
       for (uint32_t i = 0; i < array.length; ++i)
         child(mir::MirProjection::positionalField(i, id, array.element));
@@ -323,12 +344,14 @@ bool FunctionLowerer::guardVariants(const mir::MirPlace& place, LirBlockId skip,
   const auto path = place.projections();
   for (size_t index = 0; index < path.size(); ++index) {
     const auto& step = path[index];
-    if (step.kind() != mir::MirProjectionKind::PositionalField) continue;
-    const auto variant = step.positionalFieldValue().variant;
-    if (!variant.isValid()) continue;
+    DefId variant;
+    if (!variantGuardAt(path, index, variant)) continue;
     const auto tag = module.discriminant(variant);
     const auto action = cleanupTarget(current);
-    if (tag == zc::none || action == zc::none || !module.isTagged(step.inputType())) return false;
+    const auto inputType = step.kind() == mir::MirProjectionKind::Downcast
+                               ? step.downcastValue().inputType
+                               : step.inputType();
+    if (tag == zc::none || action == zc::none || !module.isTagged(inputType)) return false;
     zc::Vector<mir::MirProjection> prefix(index);
     for (size_t i = 0; i < index; ++i) prefix.add(path[i].clone());
     const auto addressOfEnum =
@@ -355,10 +378,10 @@ bool FunctionLowerer::lowerDrop(const ResolvedDrop& drop, LirBlockId& current) {
   }
 
   size_t guards = drop.site.conditional ? 1 : 0;
-  for (const auto& step : drop.place.projections()) {
-    if (step.kind() == mir::MirProjectionKind::PositionalField &&
-        step.positionalFieldValue().variant.isValid())
-      ++guards;
+  const auto path = drop.place.projections();
+  for (size_t index = 0; index < path.size(); ++index) {
+    DefId variant;
+    if (variantGuardAt(path, index, variant)) { ++guards; }
   }
   const auto continuation = cleanupTarget(current, guards + 1);
   if (continuation == zc::none) return false;
@@ -416,10 +439,11 @@ bool FunctionLowerer::lowerStatement(const mir::MirStatement& item, mir::MirBloc
     note("overwrite has no native value or destination representation");
     const auto& assignment = item.assignmentValue();
     const auto carrier = module.carrier(assignment.destination.resultType());
-    if (carrier == zc::none || ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit) {
-      return false;
-    }
-    const auto result = temporary(ZC_ASSERT_NONNULL(carrier));
+    if (carrier == zc::none) { return false; }
+    const auto slotCarrier = ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit
+                                 ? integerType(IntegerBitWidth::Bit1)
+                                 : ZC_ASSERT_NONNULL(carrier);
+    const auto result = temporary(slotCarrier);
     if (!rvalue(result, assignment.value) ||
         !lowerDrops(block, index, NativeDropKind::Overwrite, current) ||
         !write(assignment.destination, Operand::localUse(result)))

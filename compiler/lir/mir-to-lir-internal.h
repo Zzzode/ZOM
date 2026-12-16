@@ -28,6 +28,12 @@ namespace zomlang::compiler::lir::detail {
 
 inline constexpr uint32_t kMaxNativeFixedArrayLength = 64;
 
+/// \brief Physical field index marking a logical field with no stored bytes.
+///
+/// Zero-sized fields are omitted from physical aggregate layouts; callers that
+/// resolve a logical field receive this sentinel instead of an ordinal.
+inline constexpr uint32_t kZeroSizedFieldIndex = UINT32_MAX;
+
 using checker::signature::CanonicalConstValue;
 using checker::signature::SemanticSignature;
 using identity::DefId;
@@ -56,6 +62,8 @@ struct LayoutRecipe final {
   zc::Vector<Field> fields;
   // Each variant retains its own logical paths, including shared storage.
   zc::Vector<Field> variantFields;
+  /// Every declared enum variant identity, including payload-free variants.
+  zc::Vector<DefId> variants;
   bool tagged = false;
 };
 
@@ -80,6 +88,9 @@ struct ErrorUnionCarrier final {
   ValueType carrier;
   /// Residual alternatives in canonical tag order: index 0 is tag 1.
   zc::Vector<SemanticTypeId> residuals;
+  /// Physical payload field indexed by tag: zero is success, one is tag one.
+  /// A zero-sized alternative maps to `kZeroSizedFieldIndex`.
+  zc::Vector<uint32_t> payloadFields;
 };
 
 /// \brief Verified source provenance for one panic-site location.
@@ -161,16 +172,37 @@ public:
   zc::Maybe<const SemanticSignature&> signature(DefId id) const;
   zc::Maybe<uint32_t> callable(DefId id) const;
   zc::Maybe<uint32_t> callable(const mir::MirCallableIdentity& id) const;
-  zc::Maybe<uint32_t> fieldIndex(SemanticTypeId id, DefId field) const;
+  /// \brief Resolves a named field to its physical ordinal.
+  /// \return `kZeroSizedFieldIndex` when the logical field is zero-sized, or
+  ///         none when the recipe does not declare the field.
+  zc::Maybe<uint32_t> fieldIndex(SemanticTypeId id, DefId field);
   zc::Maybe<uint32_t> aggregateIndex(const mir::MirNominalAggregateRvalue& aggregate,
                                      uint32_t elementIndex);
+  /// \brief Resolves an ordered logical element (tuple/array/object) to its
+  /// compacted physical ordinal, or `kZeroSizedFieldIndex` when omitted.
+  zc::Maybe<uint32_t> orderedFieldIndex(SemanticTypeId type, uint32_t index);
+  /// \brief Returns the logical element count of a tuple, fixed array, or
+  /// structural object, or none for other type families.
+  zc::Maybe<size_t> orderedFieldCount(SemanticTypeId type);
   /// \brief Resolves the native zero-based field index an extraction reads.
   ///
   /// For a role-keyed error-union carrier the MIR logical payload index one is
   /// resolved onto the active alternative's physical field by the requested
-  /// result carrier; tagged enums keep their logical-variant mapping.
-  uint32_t extractionIndex(SemanticTypeId source, SemanticTypeId success, uint32_t field,
-                           SemanticTypeId result) const;
+  /// result carrier; tagged enums use `variant` when present to select the
+  /// exact logical payload through `variantFields`; zero-sized fields return
+  /// `kZeroSizedFieldIndex`.
+  zc::Maybe<uint32_t> extractionIndex(SemanticTypeId source, SemanticTypeId success, uint32_t field,
+                                      SemanticTypeId result, DefId variant = {});
+  /// \brief Resolves the physical payload field for an error-union tag.
+  /// \return `kZeroSizedFieldIndex` for a zero-sized payload, or none when the
+  ///         role or tag is not recorded.
+  zc::Maybe<uint32_t> errorUnionPayloadIndex(SemanticTypeId valueType, SemanticTypeId successType,
+                                             uint32_t tag);
+  /// \brief Resolves a lone downcast's unique variant payload by type.
+  zc::Maybe<uint32_t> variantPayloadIndex(SemanticTypeId enumType, DefId variant,
+                                          SemanticTypeId resultType);
+  /// \brief Whether `variant` is a declared variant of the tagged enum type.
+  bool isVariant(SemanticTypeId enumType, DefId variant) const;
   bool isTagged(SemanticTypeId type) const;
   /// \brief Returns (interning on demand) the carrier of one canonical role.
   zc::Maybe<ValueType> errorUnionCarrierFor(SemanticTypeId valueType, SemanticTypeId successType);
@@ -211,6 +243,9 @@ private:
 
   zc::Maybe<ValueType> carrierFor(SemanticTypeId id);
   zc::Maybe<ValueType> aggregateCarrier(zc::ArrayPtr<const Field> fields, bool tagged);
+  /// Resolves one enum variant's logical payload field to its physical ordinal.
+  zc::Maybe<uint32_t> variantFieldIndex(SemanticTypeId enumType, DefId variant,
+                                        uint32_t logicalIndex, SemanticTypeId result);
   zc::Maybe<ValueType> pointerSizedInteger() const;
   bool generic(const mir::MirFunction& body) const;
   bool discoverTypes(const mir::MirFunction& body);
@@ -226,7 +261,13 @@ private:
   /// True when the callable is a raising function whose success component is
   /// `i32`. Its canonical union carrier is decoded by the process-entry
   /// wrapper: tag zero returns the success payload, any residual returns 1.
-  bool isRaisingIntEntry(const Callable& callable) const;
+  bool isRaisingIntEntry(const Callable& callable);
+  /// True when the callable is a raising function whose success component is
+  /// zero-sized (for example `unit` or an empty struct). Its process-entry
+  /// wrapper returns 0 for tag zero and 1 for any residual.
+  bool isRaisingUnitEntry(const Callable& callable);
+  /// True for either supported raising process-entry shape.
+  bool isRaisingEntry(const Callable& callable);
   zc::Maybe<zc::ArrayPtr<const VtableInterface>> vtableLayout(PrincipalKey principal);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, PrincipalKey principal);
   zc::Maybe<identity::ImplId> vtableImplementation(

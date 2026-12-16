@@ -1,0 +1,2 @@
+struct EmptyErr {}
+fn entry() -> () raises EmptyErr { return (); }

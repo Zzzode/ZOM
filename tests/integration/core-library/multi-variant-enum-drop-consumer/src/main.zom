@@ -1,0 +1,9 @@
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+enum Load { Weight(i32), ParcelBox(Parcel), Other(str), Marker(()) }
+fn dropHeld(value: i32) -> i32 {
+  let held = Load::ParcelBox(Parcel { value: value });
+  return 42;
+}
+fn entry() -> i32 { return dropHeld(5); }

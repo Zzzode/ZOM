@@ -1,0 +1,15 @@
+struct Empty {}
+struct Holder { mut marker: (), value: i32 }
+fn take_empty(e: Empty) -> i32 { return 2; }
+fn compute() -> i32 {
+  mut h = Holder { marker: (), value: 41 };
+  h.marker = ();
+  let pair: ((), i32) = ((), h.value);
+  let zeroValues: [i32; 0] = [];
+  let unitValues: [(); 2] = [(), ()];
+  let e = Empty {};
+  let f = fn() -> Empty { return e; };
+  let produced = f();
+  return pair.1 + zeroValues.length + unitValues.length - 2 + take_empty(produced) - 2;
+}
+fn entry() -> i32 { return compute(); }
