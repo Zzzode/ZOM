@@ -1143,5 +1143,232 @@ ZC_TEST("LIR structural verifier rejects an extern call with a dangling target")
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::DanglingBlockTarget);
 }
 
+template <typename T, typename... Rest>
+zc::Vector<T> valuesOf(T first, Rest... rest) {
+  zc::Vector<T> result;
+  result.add(first);
+  (result.add(rest), ...);
+  return result;
+}
+
+zc::Vector<Operand> localUses(uint32_t count) {
+  zc::Vector<Operand> result;
+  for (uint32_t index = 0; index < count; ++index) { result.add(Operand::localUse(index + 1)); }
+  return result;
+}
+
+ValueType floatCarrier(FloatFormat format) {
+  auto value = ValueType::floating(format);
+  ZC_REQUIRE(value != zc::none);
+  return ZC_REQUIRE_NONNULL(value);
+}
+
+Module variadicExternModule(ExternalSymbolKind kind, bool variadic,
+                            zc::Vector<ValueType>&& fixedCarriers,
+                            zc::Vector<NarrowInteger>&& fixedIntegers,
+                            zc::Vector<ValueType>&& parameterCarriers,
+                            zc::Vector<Operand>&& arguments,
+                            zc::Vector<NarrowInteger>&& annotations,
+                            AggregateTypeTable&& aggregateTypes = {}) {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  zc::Vector<Local> parameters;
+  for (uint32_t index = 0; index < parameterCarriers.size(); ++index) {
+    parameters.add(Local(index + 1, parameterCarriers[index]));
+  }
+  const uint32_t destination = static_cast<uint32_t>(parameters.size()) + 1;
+  zc::Vector<Local> locals;
+  locals.add(Local(destination, i32));
+  zc::Vector<BasicBlock> blocks;
+  auto call =
+      Terminator::externCall(1, destination, zc::mv(arguments), blockId(2), zc::mv(annotations));
+  blocks.add(BasicBlock(blockId(1), zc::Vector<Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  blocks.add(BasicBlock(blockId(2), zc::Vector<Statement>(), Terminator::returnLocal(destination)));
+  zc::Vector<ExternalSymbol> symbols;
+  symbols.add(ExternalSymbol(kind,
+                             kind == ExternalSymbolKind::Runtime ? zc::str("__zom_variadic_probe")
+                                                                 : zc::str("foreign_variadic"),
+                             i32, zc::mv(fixedCarriers), NarrowInteger::None, zc::mv(fixedIntegers),
+                             variadic));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("zom.variadic_owner"), i32,
+                         zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  return Module(zc::mv(aggregateTypes), zc::mv(functions), {}, {}, zc::mv(symbols));
+}
+
+ZC_TEST("LIR structural verifier rejects a variadic runtime declaration") {
+  Module module = variadicExternModule(ExternalSymbolKind::Runtime, /*variadic=*/true,
+                                       valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32)),
+                                       zc::Vector<NarrowInteger>(),
+                                       valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32)),
+                                       localUses(1), zc::Vector<NarrowInteger>());
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
+}
+
+ZC_TEST("LIR structural verifier rejects a variadic C declaration without fixed parameters") {
+  Module module = variadicExternModule(ExternalSymbolKind::C, /*variadic=*/true,
+                                       zc::Vector<ValueType>(), zc::Vector<NarrowInteger>(),
+                                       valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32)),
+                                       localUses(1), zc::Vector<NarrowInteger>());
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("LIR structural verifier accepts variadic C calls") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i8 = carrier(IntegerBitWidth::Bit8);
+  const auto i16 = carrier(IntegerBitWidth::Bit16);
+  const auto f64 = floatCarrier(FloatFormat::Binary64);
+  {
+    Module module = variadicExternModule(
+        ExternalSymbolKind::C, true, valuesOf<ValueType>(i32), zc::Vector<NarrowInteger>(),
+        valuesOf<ValueType>(i32, f64, i32), localUses(3), zc::Vector<NarrowInteger>());
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    Module module = variadicExternModule(
+        ExternalSymbolKind::C, true, valuesOf<ValueType>(i32), zc::Vector<NarrowInteger>(),
+        valuesOf<ValueType>(i32, i8, i16, i32, f64), localUses(5),
+        valuesOf<NarrowInteger>(NarrowInteger::Signed, NarrowInteger::Unsigned, NarrowInteger::None,
+                                NarrowInteger::None));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    Module module = variadicExternModule(ExternalSymbolKind::C, true, valuesOf<ValueType>(i32),
+                                         zc::Vector<NarrowInteger>(), valuesOf<ValueType>(i32),
+                                         localUses(1), zc::Vector<NarrowInteger>());
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+}
+
+ZC_TEST("LIR structural verifier rejects variadic annotations on a fixed-arity call") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  Module module = variadicExternModule(ExternalSymbolKind::C, false, valuesOf<ValueType>(i32),
+                                       zc::Vector<NarrowInteger>(), valuesOf<ValueType>(i32),
+                                       localUses(1), valuesOf<NarrowInteger>(NarrowInteger::None));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("LIR structural verifier rejects variadic call shape mismatches") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i64 = carrier(IntegerBitWidth::Bit64);
+  {
+    Module module = variadicExternModule(ExternalSymbolKind::C, true, valuesOf<ValueType>(i32, i32),
+                                         zc::Vector<NarrowInteger>(), valuesOf<ValueType>(i32),
+                                         localUses(1), zc::Vector<NarrowInteger>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::TerminatorArity);
+  }
+  {
+    Module module = variadicExternModule(ExternalSymbolKind::C, true, valuesOf<ValueType>(i32),
+                                         zc::Vector<NarrowInteger>(), valuesOf<ValueType>(i64),
+                                         localUses(1), zc::Vector<NarrowInteger>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+}
+
+ZC_TEST("LIR structural verifier rejects missing or mismatched variadic narrow annotations") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i8 = carrier(IntegerBitWidth::Bit8);
+  {
+    Module module = variadicExternModule(ExternalSymbolKind::C, true, valuesOf<ValueType>(i32),
+                                         zc::Vector<NarrowInteger>(), valuesOf<ValueType>(i32, i8),
+                                         localUses(2), zc::Vector<NarrowInteger>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    Module module = variadicExternModule(
+        ExternalSymbolKind::C, true, valuesOf<ValueType>(i32), zc::Vector<NarrowInteger>(),
+        valuesOf<ValueType>(i32, i8), localUses(2),
+        valuesOf<NarrowInteger>(NarrowInteger::Signed, NarrowInteger::None));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  const auto expectRejected = [](ValueType variadicCarrier, NarrowInteger annotation) {
+    Module module = variadicExternModule(
+        ExternalSymbolKind::C, true, valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32)),
+        zc::Vector<NarrowInteger>(),
+        valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32), variadicCarrier), localUses(2),
+        valuesOf<NarrowInteger>(annotation));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  };
+  expectRejected(i8, NarrowInteger::None);
+  expectRejected(i32, NarrowInteger::Signed);
+  expectRejected(floatCarrier(FloatFormat::Binary64), NarrowInteger::Signed);
+  expectRejected(carrier(IntegerBitWidth::Bit1), NarrowInteger::Signed);
+  expectRejected(ValueType::pointer(0), NarrowInteger::Unsigned);
+}
+
+ZC_TEST("LIR structural verifier rejects a unit variadic argument") {
+  Module module = variadicExternModule(
+      ExternalSymbolKind::C, true, valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32)),
+      zc::Vector<NarrowInteger>(),
+      valuesOf<ValueType>(carrier(IntegerBitWidth::Bit32), ValueType::unit()), localUses(2),
+      zc::Vector<NarrowInteger>());
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("LIR structural verifier validates registered variadic aggregate arguments") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto f32 = floatCarrier(FloatFormat::Binary32);
+  const auto makeRegisteredModule = [&](zc::Vector<NarrowInteger>&& annotations) {
+    AggregateTypeTable types;
+    zc::Vector<AggregateField> fields;
+    fields.add(AggregateField(zc::str("integer"), i32));
+    fields.add(AggregateField(zc::str("floating"), f32));
+    auto aggregate = types.intern(zc::mv(fields));
+    ZC_REQUIRE(aggregate != zc::none);
+    return variadicExternModule(ExternalSymbolKind::C, true, valuesOf<ValueType>(i32),
+                                zc::Vector<NarrowInteger>(),
+                                valuesOf<ValueType>(i32, ZC_REQUIRE_NONNULL(aggregate)),
+                                localUses(2), zc::mv(annotations), zc::mv(types));
+  };
+  ZC_EXPECT(LirStructuralVerifier::verify(makeRegisteredModule({})) == zc::none);
+  ZC_EXPECT(LirStructuralVerifier::verify(
+                makeRegisteredModule(valuesOf<NarrowInteger>(NarrowInteger::None))) == zc::none);
+  auto mismatch = LirStructuralVerifier::verify(
+      makeRegisteredModule(valuesOf<NarrowInteger>(NarrowInteger::Signed)));
+  ZC_REQUIRE(mismatch != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(mismatch).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("LIR structural verifier rejects an unregistered variadic aggregate constant") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  AggregateTypeTable foreign;
+  zc::Vector<AggregateField> fields;
+  fields.add(AggregateField(zc::str("value"), i32));
+  auto foreignAggregate = foreign.intern(zc::mv(fields));
+  ZC_REQUIRE(foreignAggregate != zc::none);
+  zc::Vector<Operand> members;
+  members.add(Operand::constant(constant(i32, 1)));
+  auto foreignConstant =
+      AggregateConstant::from(foreign, ZC_REQUIRE_NONNULL(foreignAggregate), zc::mv(members));
+  ZC_REQUIRE(foreignConstant != zc::none);
+  zc::Vector<Operand> arguments;
+  arguments.add(Operand::constant(constant(i32, 1)));
+  arguments.add(Operand::constant(zc::mv(ZC_REQUIRE_NONNULL(foreignConstant))));
+  Module module = variadicExternModule(
+      ExternalSymbolKind::C, true, valuesOf<ValueType>(i32), zc::Vector<NarrowInteger>(),
+      zc::Vector<ValueType>(), zc::mv(arguments), valuesOf<NarrowInteger>(NarrowInteger::None));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

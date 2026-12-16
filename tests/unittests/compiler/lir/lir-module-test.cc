@@ -1202,5 +1202,48 @@ ZC_TEST("LIR function instance identity and linkage compose without field loss")
   expectCarried(linkageThenInstance);
 }
 
+ZC_TEST("LIR external symbols expose the variadic flag and default it off") {
+  const auto i32 = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+  zc::Vector<ValueType> fixedParameters;
+  fixedParameters.add(i32);
+  ExternalSymbol fixed(ExternalSymbolKind::C, zc::heapString("fixed"), i32,
+                       zc::mv(fixedParameters));
+  ZC_EXPECT(!fixed.isVariadic());
+  zc::Vector<ValueType> variadicParameters;
+  variadicParameters.add(i32);
+  ExternalSymbol variadic(ExternalSymbolKind::C, zc::heapString("variadic"), i32,
+                          zc::mv(variadicParameters), NarrowInteger::None, {}, true);
+  ZC_EXPECT(variadic.isVariadic());
+  ZC_REQUIRE(variadic.parameterCarriers().size() == 1);
+  ZC_EXPECT(variadic.parameterCarriers()[0] == i32);
+}
+
+ZC_TEST("LIR variadic extern call preserves narrow integer signedness annotations") {
+  zc::Vector<Operand> arguments;
+  arguments.add(Operand::localUse(1));
+  arguments.add(Operand::localUse(2));
+  arguments.add(Operand::localUse(3));
+  zc::Vector<NarrowInteger> annotations;
+  annotations.add(NarrowInteger::Signed);
+  annotations.add(NarrowInteger::Unsigned);
+  annotations.add(NarrowInteger::None);
+  const auto target = ZC_REQUIRE_NONNULL(LirBlockId::fromOrdinal(2));
+  auto terminator = Terminator::externCall(1, 2, zc::mv(arguments), target, zc::mv(annotations));
+  ZC_REQUIRE(terminator != zc::none);
+  const auto& call = ZC_REQUIRE_NONNULL(terminator);
+  const auto recorded = call.variadicIntegers();
+  ZC_REQUIRE(recorded.size() == 3);
+  ZC_EXPECT(recorded[0] == NarrowInteger::Signed);
+  ZC_EXPECT(recorded[1] == NarrowInteger::Unsigned);
+  ZC_EXPECT(recorded[2] == NarrowInteger::None);
+  ZC_EXPECT(call.callArguments().size() == 3);
+
+  zc::Vector<Operand> noArguments;
+  auto fixed = Terminator::externCall(1, 2, zc::mv(noArguments), target);
+  ZC_REQUIRE(fixed != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(fixed).variadicIntegers().size() == 0);
+  ZC_EXPECT(Terminator::returnVoid().variadicIntegers().size() == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

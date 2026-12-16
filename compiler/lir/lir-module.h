@@ -487,6 +487,9 @@ private:
   uint32_t upperBoundValue = 0;
 };
 
+/// \brief Signedness of narrow C integer carriers, before target ABI classification.
+enum class NarrowInteger : uint8_t { None, Signed, Unsigned };
+
 /// \brief Closed terminator algebra for the supported LIR subset.
 ///
 /// `ReturnInteger` returns an integer constant directly (the scalar-initializer
@@ -568,11 +571,12 @@ public:
                                                          zc::Vector<ValueType>&& parameterCarriers,
                                                          LirBlockId normalTarget) noexcept;
   /// \brief Calls the one-based external declaration and branches to normalTarget.
-  /// A zero destination represents a void return.
-  ZC_NODISCARD static zc::Maybe<Terminator> externCall(uint32_t symbolOrdinal,
-                                                       uint32_t destinationOrdinal,
-                                                       zc::Vector<Operand>&& arguments,
-                                                       LirBlockId normalTarget) noexcept;
+  /// A zero destination represents a void return. For a variadic declaration,
+  /// `variadicIntegers` records one narrow-integer signedness per variadic
+  /// argument after the fixed prefix; non-narrow positions carry None.
+  ZC_NODISCARD static zc::Maybe<Terminator> externCall(
+      uint32_t symbolOrdinal, uint32_t destinationOrdinal, zc::Vector<Operand>&& arguments,
+      LirBlockId normalTarget, zc::Vector<NarrowInteger>&& variadicIntegers = {}) noexcept;
 
   Terminator(Terminator&&) = default;
   Terminator& operator=(Terminator&&) = default;
@@ -641,6 +645,13 @@ public:
   ZC_NODISCARD uint32_t externSymbolOrdinal() const noexcept {
     return payload.get<ExternCall>().symbolOrdinal;
   }
+  /// \brief Signedness annotations for the variadic suffix of an ExternCall.
+  /// Empty for every non-variadic call and for a variadic call whose suffix
+  /// contains no narrow integer carrier.
+  ZC_NODISCARD zc::ArrayPtr<const NarrowInteger> variadicIntegers() const noexcept {
+    ZC_IF_SOME(call, payload.tryGet<ExternCall>()) { return call.variadicIntegers.asPtr(); }
+    return {};
+  }
 
 private:
   struct Goto final {
@@ -687,6 +698,7 @@ private:
   struct ExternCall final {
     CallSite site;
     uint32_t symbolOrdinal;
+    zc::Array<NarrowInteger> variadicIntegers;
   };
 
   template <typename Payload>
@@ -892,22 +904,23 @@ private:
 
 enum class ExternalSymbolKind : uint8_t { Runtime, C };
 
-/// \brief Signedness of narrow C integer carriers, before target ABI classification.
-enum class NarrowInteger : uint8_t { None, Signed, Unsigned };
-
-/// \brief A fixed-arity C ABI declaration, indexed by its one-based module ordinal.
+/// \brief A C ABI declaration, indexed by its one-based module ordinal.
+///
+/// A variadic C declaration carries at least one fixed parameter; runtime
+/// declarations are always fixed-arity.
 class ExternalSymbol final {
 public:
   ExternalSymbol(ExternalSymbolKind kind, zc::String&& symbol, ValueType result,
                  zc::Vector<ValueType>&& parameters,
                  NarrowInteger resultInteger = NarrowInteger::None,
-                 zc::Vector<NarrowInteger>&& parameterIntegers = {}) noexcept
+                 zc::Vector<NarrowInteger>&& parameterIntegers = {}, bool variadic = false) noexcept
       : kindValue(kind),
         symbolValue(zc::mv(symbol)),
         resultValue(result),
         parameterValues(parameters.releaseAsArray()),
         resultInteger(resultInteger),
-        parameterIntegers(parameterIntegers.releaseAsArray()) {}
+        parameterIntegers(parameterIntegers.releaseAsArray()),
+        variadicValue(variadic) {}
 
   ZC_NODISCARD NarrowInteger returnInteger() const noexcept { return resultInteger; }
   ZC_NODISCARD zc::ArrayPtr<const NarrowInteger> argumentIntegers() const noexcept {
@@ -922,6 +935,7 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ValueType> parameterCarriers() const noexcept {
     return parameterValues.asPtr();
   }
+  ZC_NODISCARD bool isVariadic() const noexcept { return variadicValue; }
 
 private:
   ExternalSymbolKind kindValue;
@@ -930,6 +944,7 @@ private:
   zc::Array<ValueType> parameterValues;
   NarrowInteger resultInteger;
   zc::Array<NarrowInteger> parameterIntegers;
+  bool variadicValue = false;
 };
 
 /// \brief Immutable functions, external declarations, vtables, constants, and aggregate types.

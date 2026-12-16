@@ -258,5 +258,57 @@ fn entry(value: &mut i32) -> *const i32 {
   ZC_EXPECT(records == 1);
 }
 
+ZC_TEST("Source extern C float calls lower to float carriers without narrow annotations") {
+  const auto module = lowerSource(R"zom(
+extern "C" { fn scale(value: f32, factor: f64) -> f64; }
+fn entry(value: f32, factor: f64) -> f64 {
+  return unsafe { scale(value, factor) };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.functions().size() == 1);
+  ZC_REQUIRE(module.externalSymbols().size() == 1);
+  const auto& symbol = module.externalSymbols()[0];
+  ZC_EXPECT(symbol.kind() == ExternalSymbolKind::C);
+  ZC_EXPECT(symbol.symbol() == "scale"_zc);
+  ZC_EXPECT(!symbol.isVariadic());
+  const auto f32 = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary32));
+  const auto f64 = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64));
+  ZC_EXPECT(symbol.returnCarrier() == f64);
+  ZC_EXPECT(symbol.returnInteger() == NarrowInteger::None);
+  ZC_REQUIRE(symbol.parameterCarriers().size() == 2);
+  ZC_EXPECT(symbol.parameterCarriers()[0] == f32);
+  ZC_EXPECT(symbol.parameterCarriers()[1] == f64);
+  ZC_EXPECT(symbol.argumentInteger(0) == NarrowInteger::None);
+  ZC_EXPECT(symbol.argumentInteger(1) == NarrowInteger::None);
+  size_t calls = 0;
+  for (const auto& block : module.functions()[0].blocks()) {
+    const auto& call = block.terminator();
+    if (call.kind() != TerminatorKind::ExternCall) continue;
+    ZC_EXPECT(call.externSymbolOrdinal() == 1);
+    ZC_EXPECT(call.hasCallDestination());
+    ZC_EXPECT(call.callArguments().size() == 2);
+    ZC_EXPECT(call.variadicIntegers().size() == 0);
+    ++calls;
+  }
+  ZC_EXPECT(calls == 1);
+}
+
+ZC_TEST("Source extern C boolean calls preserve the i1 carrier and no narrow annotation") {
+  const auto module = lowerSource(R"zom(
+extern "C" { fn flag(active: bool) -> bool; }
+fn entry(active: bool) -> bool {
+  return unsafe { flag(active) };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.externalSymbols().size() == 1);
+  const auto& symbol = module.externalSymbols()[0];
+  const auto boolean = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit1));
+  ZC_EXPECT(symbol.returnCarrier() == boolean);
+  ZC_EXPECT(symbol.returnInteger() == NarrowInteger::None);
+  ZC_REQUIRE(symbol.parameterCarriers().size() == 1);
+  ZC_EXPECT(symbol.parameterCarriers()[0] == boolean);
+  ZC_EXPECT(symbol.argumentInteger(0) == NarrowInteger::None);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir
