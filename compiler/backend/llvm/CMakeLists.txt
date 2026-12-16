@@ -1,6 +1,7 @@
 # RFC 0021 LLVM translation shim. The only target that links LLVM.
 
 add_library(backend_llvm STATIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/llvm-c-abi.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translator.cc
 )
 

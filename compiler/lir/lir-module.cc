@@ -276,12 +276,13 @@ zc::Maybe<Terminator> Terminator::indirectCall(uint32_t functionPointerOrdinal,
       CallSignature{returnCarrier, parameterCarriers.releaseAsArray()}, functionPointerOrdinal});
 }
 
-zc::Maybe<Terminator> Terminator::externCall(uint32_t symbolOrdinal, uint32_t destinationOrdinal,
-                                             zc::Vector<Operand>&& arguments,
-                                             LirBlockId normalTarget) noexcept {
+zc::Maybe<Terminator> Terminator::externCall(
+    uint32_t symbolOrdinal, uint32_t destinationOrdinal, zc::Vector<Operand>&& arguments,
+    LirBlockId normalTarget, zc::Vector<NarrowInteger>&& variadicIntegers) noexcept {
   if (arguments.size() > kMaxExternCallArguments) { return zc::none; }
-  return Terminator(ExternCall{
-      CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()}, symbolOrdinal});
+  return Terminator(
+      ExternCall{CallSite{destinationOrdinal, normalTarget, arguments.releaseAsArray()},
+                 symbolOrdinal, variadicIntegers.releaseAsArray()});
 }
 
 Terminator Terminator::returnString(StringConstant&& value) noexcept {

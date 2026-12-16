@@ -1,12 +1,12 @@
 # LLVM Backend and Object Emission
 
-Updated: 2026-12-05
+Updated: 2026-12-16
 
 | Field | Value |
 |---|---|
 | Authority | Non-normative compiler implementation guide |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md), [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md), [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) |
-| Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
+| Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [C ABI classifier and call emitter](../../../compiler/backend/llvm/llvm-c-abi.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
 | Native verification | `llvm-translation-test`, `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
 
 ## Production pipeline
@@ -24,9 +24,12 @@ flowchart LR
 ```
 
 The optional backend uses LLVM 22.1.8. The build verifies the provisioned
-LLVM installation and its X86 and AArch64 components. Only
-`llvm-translator.cc` includes LLVM headers. The public translator uses Pimpl
-and the backend target scopes LLVM-specific flags to itself.
+LLVM installation and its X86 and AArch64 components. LLVM headers are confined
+to the `backend_llvm` target: `llvm-translator.cc` and `llvm-c-abi.cc` share
+the internal `llvm-c-abi-internal.h` interface and `llvm-abi-support.hpp`
+include surface, and no public or frontend header exposes an LLVM type. The
+public translator uses Pimpl and the backend target scopes LLVM-specific flags
+and `-fno-rtti` to itself.
 
 `LlvmTranslator::translate` takes the module, a verified target, and an
 optimization level. The target supplies the triple, CPU, enabled and disabled
@@ -44,12 +47,44 @@ bytes through LLVM's target file-emission API.
 
 ## Calling conventions and execution
 
-LIR module declarations carry the fixed-arity C ABI used by `ExternCall`.
-The LLVM boundary admits scalar and supported integer/pointer aggregate
-carriers for SysV AMD64 and AAPCS64. It rejects unsupported C ABI shapes and
-layouts owned by another module. Module-local calls and indirect calls use
-the compiler's internal convention. An entry adapter gives
-`zom.module_init` a fixed nullary `i32` result for the runtime.
+LIR module declarations carry the C ABI used by `ExternCall`, including
+narrow-integer signedness and an explicit variadic flag. `llvm-c-abi.cc`
+implements target C ABI classification, register packing and unpacking, and
+external call emission for SysV AMD64 (`x86_64` Linux and macOS) and AAPCS64
+(`aarch64` Linux and macOS). It rejects unsupported C ABI shapes, non-zero
+address-space pointers, and layouts owned by another module.
+
+SysV AMD64 classifies natural-layout aggregates of at most 16 bytes into one or
+two eightbytes with `NO_CLASS`, `SSE`, and `INTEGER` classes; `INTEGER`
+overrides `SSE`. It tracks six general-purpose registers (one reserved by
+`sret`) and eight SSE registers. An aggregate whose required registers do not
+remain falls back as a whole to an 8-byte-aligned `byval` without consuming
+partial registers. SSE eightbytes map to `float`, `<2 x float>`, or `double`;
+integer eightbytes map to `i64` or the trailing `iN` word, with floating-point
+fields moved through bit casts and padding zero-filled. Two-eightbyte returns
+use a literal struct and argument pairs split into two physical parameters.
+
+AAPCS64 recognizes homogeneous floating-point aggregates of one to four
+identical `f32` or `f64` leaves with no internal padding, including nested
+homogeneous structs, and passes them directly as `[N x float]` or
+`[N x double]`. Other aggregates of at most 16 bytes pack into one or two `i64`
+words; larger non-HFA aggregates use `CopyPointer` arguments and `sret`
+returns.
+
+SysV AMD64 and Darwin AArch64 attach `signext` for signed narrow integers and
+`zeroext` for unsigned narrow integers and `i1` to fixed parameters and results
+at both the declaration and call site; Linux AArch64 keeps the base AAPCS64
+convention without extra extension attributes. Variadic calls use
+`isVarArg = true`, apply ISO C default argument promotions (`sext`/`zext` narrow
+integers to `i32`, `bool` to `i32`, `f32` to `double`), classify variadic
+aggregates with the target rules, and build per-position call attributes so
+variadic `byval` and alignment attributes are preserved. Runtime variadic
+declarations and declarations without a fixed parameter are rejected by the
+LIR structural verifier.
+
+Module-local calls and indirect calls use the compiler's internal convention.
+An entry adapter gives `zom.module_init` a fixed nullary `i32` result for the
+runtime.
 
 `zomc compile --emit=binary` writes the object for the selected target,
 including cross-target objects. `zomc run` requires a verified target and
@@ -68,6 +103,7 @@ installed relative to the compiler's executable directory. The CTest native
 integration invokes the installed compiler, checks AArch64 object headers with
 `llvm-readobj`, and exercises both cleanup outcomes.
 
-General entry-point selection, unrestricted source FFI and complete target ABI
-coverage remain open. Host-native test results depend on the platform on
-which the tests run.
+General entry-point selection, unrestricted source FFI, Phase F3 slice and
+fat-pointer codegen, non-zero-address-space pointers, non-64-bit little-endian
+targets, and runtime variadic declarations remain fail-closed. Host-native test
+results depend on the platform on which the tests run.

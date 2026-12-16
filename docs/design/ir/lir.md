@@ -101,6 +101,14 @@ instance.
   runtime symbol when optimization retains a reference. The `error-panic`
   test links the object with the runtime archive and checks the report
   and abort signal.
+- `ExternalSymbol` records a `variadic` flag, and `Terminator::externCall`
+  accepts one optional `NarrowInteger` annotation per variadic argument after
+  the fixed prefix. Narrow eight- and sixteen-bit variadic arguments carry
+  `Signed` or `Unsigned`; every other variadic position carries `None`. The
+  structural verifier rejects runtime variadic declarations, variadic C
+  declarations without a fixed parameter, variable arguments of unit carrier,
+  unregistered aggregate arguments, and missing or mismatched narrow-integer
+  annotations.
 - `lir-algebra-codec.{h,cc}` defines the LIR algebra registry codec and an
   `AlgebraRevision` over `zom.lir-algebra`, with a checked-in empty-registry
   oracle.
@@ -111,12 +119,32 @@ The lowerer emits typed slots, scalar and aggregate values, conditionals,
 reducible loops, projections, and explicit continuations across the admitted
 constructs. Its callable tables resolve direct source and concrete instance
 edges. Function addresses and receiver dispatch produce typed indirect calls.
-Task operations emit runtime `ExternCall` terminators that index the module's
-external declarations. Each declaration owns its C symbol, runtime or C
-namespace, fixed parameter carriers and result carrier. A void call carries
-no destination. The verifier checks one-based references, declaration
-uniqueness, ownership of aggregate layouts and agreement with the call site.
-LLVM lowers supported C ABI carrier shapes using the selected target.
+Task operations and foreign C calls emit `ExternCall` terminators that index
+the module's external declarations. Each declaration owns its C symbol,
+runtime or C namespace, fixed parameter carriers, result carrier,
+narrow-integer signedness, and variadic flag. A void call carries no
+destination. The verifier checks one-based references, declaration uniqueness,
+ownership of aggregate layouts, fixed-prefix agreement, and variadic argument
+agreement with the call site.
+
+LLVM lowers supported C ABI carrier shapes using the selected target. SysV
+AMD64 classifies natural-layout aggregates of at most 16 bytes recursively into
+one or two eightbytes (`NO_CLASS`, `SSE`, `INTEGER`, with `INTEGER` overriding
+`SSE`), tracks the six general-purpose and eight SSE argument registers, and
+falls back to an 8-byte-aligned `byval` aggregate when its registers cannot
+fit; mixed integer/floating eightbytes are packed through bit casts while
+padding contributes zero bits. AAPCS64 recognizes homogeneous floating-point
+aggregates of one to four identical `f32` or `f64` leaves, including nested
+homogeneous structs, as `[N x float]` or `[N x double]`, packs other
+aggregates of at most 16 bytes into one or two `i64` words, and passes larger
+aggregates indirectly. SysV AMD64 and Darwin AArch64 attach
+`signext`/`zeroext` to narrow fixed parameters and results at both declaration
+and call sites; Linux AArch64 keeps the AAPCS64 base convention without extra
+extension attributes. Variadic calls promote narrow integers to `i32` (sign- or
+zero-extended according to the recorded signedness), `bool` to `i32`, and
+`f32` to `double`, then classify variadic aggregates with the same target
+rules. Non-zero-address-space pointers, runtime variadic declarations, and
+unsupported aggregate layouts remain fail-closed.
 
 Integer lowering retains signedness for division, remainder, shifts, and
 comparisons. Floating-point operations retain their widths, and LLVM uses
@@ -177,12 +205,12 @@ channels.
 
 - RFC 0021 session publication and the private-constructor
   `VerifiedLirModule` capability are open.
-- General block-parameter SSA, full platform ABI classification, and
-  operation legalization beyond constant integer exponentiation and
-  zero-sized aggregate compaction remain open. The current translator realizes
-  slots as allocas.
-- Phase F2 target C ABI work (floating-point aggregates, signed narrow integer
-  contracts, and variadic calls) and Phase F3 general aggregate/fat-pointer
-  codegen (slices and full trait-object layout) stay fail-closed.
+- General block-parameter SSA, full platform ABI classification beyond the
+  admitted C ABI subset, and operation legalization beyond constant integer
+  exponentiation and zero-sized aggregate compaction remain open. The current
+  translator realizes slots as allocas.
+- Phase F3 general aggregate/fat-pointer codegen (slices and full trait-object
+  layout), non-zero-address-space pointers, non-64-bit little-endian targets,
+  and runtime variadic declarations stay fail-closed.
 - The algebra codec has a native oracle. A session-owned LIR revision and
   a canonical LIR dump are open.

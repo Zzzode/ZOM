@@ -276,6 +276,23 @@ ZC_TEST("Scalar module initializer keeps its i32 initialization and return") {
   ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
 }
 
+void expectVerifiedObject(const LlvmTranslationResult& result, const TestTarget& target) {
+  ZC_REQUIRE(result.verified(), result.diagnostic());
+  const auto object = result.objectCode();
+  ZC_REQUIRE(object.size() >= 4);
+  if (target.format == target::ObjectFormat::Elf) {
+    ZC_EXPECT(object[0] == 0x7f);
+    ZC_EXPECT(object[1] == static_cast<uint8_t>('E'));
+    ZC_EXPECT(object[2] == static_cast<uint8_t>('L'));
+    ZC_EXPECT(object[3] == static_cast<uint8_t>('F'));
+  } else {
+    ZC_EXPECT(object[0] == 0xcf);
+    ZC_EXPECT(object[1] == 0xfa);
+    ZC_EXPECT(object[2] == 0xed);
+    ZC_EXPECT(object[3] == 0xfe);
+  }
+}
+
 ZC_TEST("LLVM lowers raising calls, canonical residual switches and forced unwrap from source") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn fetch(value: i32) -> i32 raises str | bool { return value; }
@@ -3827,6 +3844,200 @@ ZC_TEST("Explicit AArch64 targets emit ELF and Mach-O relocatable objects") {
   ZC_EXPECT(rejected.objectCode().size() == 0);
 }
 
+lir::ValueType lirIntegerCarrier(lir::IntegerBitWidth width) {
+  auto value = lir::ValueType::integer(width);
+  ZC_REQUIRE(value != zc::none);
+  return ZC_REQUIRE_NONNULL(value);
+}
+
+lir::ValueType lirFloatCarrier(lir::FloatFormat format) {
+  auto value = lir::ValueType::floating(format);
+  ZC_REQUIRE(value != zc::none);
+  return ZC_REQUIRE_NONNULL(value);
+}
+
+lir::IntegerConstant lirIntegerConstant(lir::ValueType carrier, uint64_t bits) {
+  auto value = lir::IntegerConstant::from(carrier, bits);
+  ZC_REQUIRE(value != zc::none);
+  return ZC_REQUIRE_NONNULL(value);
+}
+
+lir::Operand lirIntegerOperand(lir::ValueType carrier, uint64_t bits) {
+  return lir::Operand::constant(lirIntegerConstant(carrier, bits));
+}
+
+lir::Operand lirFloatOperand(lir::ValueType carrier, uint64_t bits) {
+  auto value = lir::FloatConstant::from(carrier, bits);
+  ZC_REQUIRE(value != zc::none);
+  return lir::Operand::constant(ZC_REQUIRE_NONNULL(value));
+}
+
+uint32_t lirFloat32Bits(float value) {
+  uint32_t bits = 0;
+  __builtin_memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+uint64_t lirFloat64Bits(double value) {
+  uint64_t bits = 0;
+  __builtin_memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+lir::ValueType lirInternAggregate(lir::AggregateTypeTable& types,
+                                  zc::Vector<lir::AggregateField>&& fields) {
+  auto value = types.intern(zc::mv(fields));
+  ZC_REQUIRE(value != zc::none);
+  return ZC_REQUIRE_NONNULL(value);
+}
+
+lir::Operand lirAggregateOperand(lir::AggregateTypeTable& types, lir::ValueType carrier,
+                                 zc::Vector<lir::Operand>&& fields) {
+  auto value = lir::AggregateConstant::from(types, carrier, zc::mv(fields));
+  ZC_REQUIRE(value != zc::none);
+  return lir::Operand::constant(zc::mv(ZC_REQUIRE_NONNULL(value)));
+}
+
+uint32_t lirAddCExternal(zc::Vector<lir::ExternalSymbol>& externals, zc::String&& name,
+                         lir::ValueType result, zc::Vector<lir::ValueType>&& parameters,
+                         lir::NarrowInteger resultInteger = lir::NarrowInteger::None,
+                         zc::Vector<lir::NarrowInteger>&& parameterIntegers = {},
+                         bool variadic = false) {
+  externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::C, zc::mv(name), result,
+                                    zc::mv(parameters), resultInteger, zc::mv(parameterIntegers),
+                                    variadic));
+  return static_cast<uint32_t>(externals.size());
+}
+
+lir::Function lirReturnCallFunction(identity::DefId owner, zc::String&& name,
+                                    lir::ValueType resultCarrier, uint32_t symbolOrdinal,
+                                    zc::Vector<lir::Operand>&& arguments,
+                                    zc::Vector<lir::NarrowInteger>&& annotations = {}) {
+  const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  const bool hasResult = resultCarrier.kind() != lir::ValueTypeKind::Unit;
+  zc::Vector<lir::Local> locals;
+  if (hasResult) locals.add(lir::Local(1, resultCarrier));
+  auto call = lir::Terminator::externCall(symbolOrdinal, hasResult ? 1 : 0, zc::mv(arguments), done,
+                                          zc::mv(annotations));
+  ZC_REQUIRE(call != zc::none);
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  if (hasResult) {
+    blocks.add(
+        lir::BasicBlock(done, zc::Vector<lir::Statement>(), lir::Terminator::returnLocal(1)));
+  } else {
+    blocks.add(lir::BasicBlock(done, zc::Vector<lir::Statement>(), lir::Terminator::returnVoid()));
+  }
+  return lir::Function(owner, zc::mv(name), resultCarrier, zc::Vector<lir::Local>(), zc::mv(locals),
+                       zc::mv(blocks));
+}
+
+lir::Function lirScalarCheckFunction(identity::DefId owner, zc::String&& name,
+                                     lir::ValueType resultCarrier, uint32_t symbolOrdinal,
+                                     zc::Vector<lir::Operand>&& arguments, lir::Operand expected,
+                                     zc::Vector<lir::NarrowInteger>&& annotations = {}) {
+  const auto checkBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  const auto passBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(3));
+  const auto failBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(4));
+  const auto i32 = lirIntegerCarrier(lir::IntegerBitWidth::Bit32);
+  const auto boolean = lirIntegerCarrier(lir::IntegerBitWidth::Bit1);
+  auto call = lir::Terminator::externCall(symbolOrdinal, 1, zc::mv(arguments), checkBlock,
+                                          zc::mv(annotations));
+  ZC_REQUIRE(call != zc::none);
+  zc::Vector<lir::Statement> statements;
+  statements.add(lir::Statement::compare(2, lir::ComparisonOp::Eq, lir::Operand::localUse(1),
+                                         zc::mv(expected)));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  blocks.add(lir::BasicBlock(checkBlock, zc::mv(statements),
+                             lir::Terminator::condBranch(2, passBlock, failBlock)));
+  blocks.add(lir::BasicBlock(passBlock, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(lirIntegerConstant(i32, 1))));
+  blocks.add(lir::BasicBlock(failBlock, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(lirIntegerConstant(i32, 0))));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, resultCarrier));
+  locals.add(lir::Local(2, boolean));
+  return lir::Function(owner, zc::mv(name), i32, zc::Vector<lir::Local>(), zc::mv(locals),
+                       zc::mv(blocks));
+}
+
+struct LirExpectedAggregateField final {
+  uint32_t index = 0;
+  uint32_t subIndex = UINT32_MAX;
+  lir::ValueType parentCarrier;
+  lir::ValueType carrier;
+  lir::Operand expected;
+
+  LirExpectedAggregateField(uint32_t fieldIndex, lir::ValueType fieldCarrier,
+                            lir::Operand expectedValue)
+      : index(fieldIndex), carrier(fieldCarrier), expected(zc::mv(expectedValue)) {}
+
+  LirExpectedAggregateField(uint32_t parentIndex, uint32_t fieldIndex, lir::ValueType nestedParent,
+                            lir::ValueType fieldCarrier, lir::Operand expectedValue)
+      : index(parentIndex),
+        subIndex(fieldIndex),
+        parentCarrier(nestedParent),
+        carrier(fieldCarrier),
+        expected(zc::mv(expectedValue)) {}
+};
+
+lir::Function lirAggregateCheckFunction(identity::DefId owner, zc::String&& name,
+                                        lir::ValueType aggregateCarrier, uint32_t symbolOrdinal,
+                                        zc::Vector<lir::Operand>&& arguments,
+                                        zc::Vector<LirExpectedAggregateField>&& expectations) {
+  const auto checkBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  const auto passBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(3));
+  const auto failBlock = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(4));
+  const auto i32 = lirIntegerCarrier(lir::IntegerBitWidth::Bit32);
+  const auto boolean = lirIntegerCarrier(lir::IntegerBitWidth::Bit1);
+  auto call = lir::Terminator::externCall(symbolOrdinal, 1, zc::mv(arguments), checkBlock);
+  ZC_REQUIRE(call != zc::none);
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, aggregateCarrier));
+  zc::Vector<lir::Statement> statements;
+  uint32_t accumulator = 0;
+  for (auto& expectation : expectations) {
+    uint32_t sourceOrdinal = 1;
+    uint32_t fieldIndex = expectation.index;
+    if (expectation.subIndex != UINT32_MAX) {
+      const uint32_t parentOrdinal = static_cast<uint32_t>(locals.size()) + 1;
+      locals.add(lir::Local(parentOrdinal, expectation.parentCarrier));
+      statements.add(lir::Statement::extractField(parentOrdinal, sourceOrdinal, expectation.index));
+      sourceOrdinal = parentOrdinal;
+      fieldIndex = expectation.subIndex;
+    }
+    const uint32_t extractedOrdinal = static_cast<uint32_t>(locals.size()) + 1;
+    locals.add(lir::Local(extractedOrdinal, expectation.carrier));
+    statements.add(lir::Statement::extractField(extractedOrdinal, sourceOrdinal, fieldIndex));
+    const uint32_t conditionOrdinal = static_cast<uint32_t>(locals.size()) + 1;
+    locals.add(lir::Local(conditionOrdinal, boolean));
+    statements.add(lir::Statement::compare(conditionOrdinal, lir::ComparisonOp::Eq,
+                                           lir::Operand::localUse(extractedOrdinal),
+                                           zc::mv(expectation.expected)));
+    if (accumulator == 0) {
+      accumulator = conditionOrdinal;
+    } else {
+      const uint32_t mergedOrdinal = static_cast<uint32_t>(locals.size()) + 1;
+      locals.add(lir::Local(mergedOrdinal, boolean));
+      statements.add(lir::Statement::arithmetic(mergedOrdinal, lir::ArithmeticOp::BitAnd,
+                                                lir::Operand::localUse(accumulator),
+                                                lir::Operand::localUse(conditionOrdinal)));
+      accumulator = mergedOrdinal;
+    }
+  }
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  blocks.add(lir::BasicBlock(checkBlock, zc::mv(statements),
+                             lir::Terminator::condBranch(accumulator, passBlock, failBlock)));
+  blocks.add(lir::BasicBlock(passBlock, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(lirIntegerConstant(i32, 1))));
+  blocks.add(lir::BasicBlock(failBlock, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(lirIntegerConstant(i32, 0))));
+  return lir::Function(owner, zc::mv(name), i32, zc::Vector<lir::Local>(), zc::mv(locals),
+                       zc::mv(blocks));
+}
+
 lir::Module buildCAggregateCalls() {
   auto integer = [](lir::IntegerBitWidth width) {
     auto result = lir::ValueType::integer(width);
@@ -3836,8 +4047,13 @@ lir::Module buildCAggregateCalls() {
     auto value = lir::IntegerConstant::from(type, bits);
     return lir::Operand::constant(ZC_REQUIRE_NONNULL(value));
   };
+  const auto i8 = integer(lir::IntegerBitWidth::Bit8);
+  const auto i16 = integer(lir::IntegerBitWidth::Bit16);
   const auto i32 = integer(lir::IntegerBitWidth::Bit32);
   const auto i64 = integer(lir::IntegerBitWidth::Bit64);
+  const auto boolean = integer(lir::IntegerBitWidth::Bit1);
+  const auto f32 = lirFloatCarrier(lir::FloatFormat::Binary32);
+  const auto f64 = lirFloatCarrier(lir::FloatFormat::Binary64);
   const zc::StringPtr names[] = {"abi_registers"_zc, "abi_register_pressure"_zc, "abi_memory"_zc};
   const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
   lir::AggregateTypeTable types;
@@ -3880,6 +4096,510 @@ lir::Module buildCAggregateCalls() {
     locals.add(lir::Local(2, i32));
     functions.add(lir::Function(tests::testDefinition(i), zc::str("zom_", names[i]), i32, {},
                                 zc::mv(locals), zc::mv(blocks)));
+  }
+
+  zc::Vector<lir::AggregateField> floatPairFields;
+  floatPairFields.add(lir::AggregateField(zc::str("first"), f32));
+  floatPairFields.add(lir::AggregateField(zc::str("second"), f32));
+  const auto floatPair = lirInternAggregate(types, zc::mv(floatPairFields));
+  zc::Vector<lir::AggregateField> floatQuadFields;
+  floatQuadFields.add(lir::AggregateField(zc::str("first"), f32));
+  floatQuadFields.add(lir::AggregateField(zc::str("second"), f32));
+  floatQuadFields.add(lir::AggregateField(zc::str("third"), f32));
+  floatQuadFields.add(lir::AggregateField(zc::str("fourth"), f32));
+  const auto floatQuad = lirInternAggregate(types, zc::mv(floatQuadFields));
+  zc::Vector<lir::AggregateField> doublePairFields;
+  doublePairFields.add(lir::AggregateField(zc::str("first"), f64));
+  doublePairFields.add(lir::AggregateField(zc::str("second"), f64));
+  const auto doublePair = lirInternAggregate(types, zc::mv(doublePairFields));
+  zc::Vector<lir::AggregateField> nestedFields;
+  nestedFields.add(lir::AggregateField(zc::str("inner"), floatPair));
+  nestedFields.add(lir::AggregateField(zc::str("outer"), floatPair));
+  const auto nestedFloat = lirInternAggregate(types, zc::mv(nestedFields));
+  zc::Vector<lir::AggregateField> mixedIntFloatFields;
+  mixedIntFloatFields.add(lir::AggregateField(zc::str("integer"), i32));
+  mixedIntFloatFields.add(lir::AggregateField(zc::str("floating"), f32));
+  const auto mixedIntFloat = lirInternAggregate(types, zc::mv(mixedIntFloatFields));
+  zc::Vector<lir::AggregateField> mixedIntDoubleFields;
+  mixedIntDoubleFields.add(lir::AggregateField(zc::str("integer"), i64));
+  mixedIntDoubleFields.add(lir::AggregateField(zc::str("floating"), f64));
+  const auto mixedIntDouble = lirInternAggregate(types, zc::mv(mixedIntDoubleFields));
+  zc::Vector<lir::AggregateField> bigFloatFields;
+  const zc::StringPtr bigNames[] = {"a"_zc, "b"_zc, "c"_zc, "d"_zc, "e"_zc};
+  for (const auto name : bigNames) bigFloatFields.add(lir::AggregateField(zc::str(name), f64));
+  const auto bigFloat = lirInternAggregate(types, zc::mv(bigFloatFields));
+
+  uint32_t ownerIndex = 3;
+  auto nextOwner = [&]() { return tests::testDefinition(ownerIndex++); };
+
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(floatPair);
+    lirAddCExternal(externals, zc::str("abi_hfa_pair"), floatPair, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(1.0f)));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(2.0f)));
+    arguments.add(lirAggregateOperand(types, floatPair, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(
+        LirExpectedAggregateField(0, f32, lirFloatOperand(f32, lirFloat32Bits(11.0f))));
+    expectations.add(
+        LirExpectedAggregateField(1, f32, lirFloatOperand(f32, lirFloat32Bits(22.0f))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_hfa_pair"), floatPair, 4,
+                                            zc::mv(arguments), zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(floatQuad);
+    lirAddCExternal(externals, zc::str("abi_hfa_quad"), floatQuad, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(1.0f)));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(2.0f)));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(3.0f)));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(4.0f)));
+    arguments.add(lirAggregateOperand(types, floatQuad, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, f32, lirFloatOperand(f32, lirFloat32Bits(2.0f))));
+    expectations.add(LirExpectedAggregateField(1, f32, lirFloatOperand(f32, lirFloat32Bits(4.0f))));
+    expectations.add(LirExpectedAggregateField(2, f32, lirFloatOperand(f32, lirFloat32Bits(6.0f))));
+    expectations.add(LirExpectedAggregateField(3, f32, lirFloatOperand(f32, lirFloat32Bits(8.0f))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_hfa_quad"), floatQuad, 5,
+                                            zc::mv(arguments), zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(doublePair);
+    lirAddCExternal(externals, zc::str("abi_hfa_double_pair"), doublePair, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirFloatOperand(f64, lirFloat64Bits(1.0)));
+    fields.add(lirFloatOperand(f64, lirFloat64Bits(2.0)));
+    arguments.add(lirAggregateOperand(types, doublePair, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, f64, lirFloatOperand(f64, lirFloat64Bits(2.5))));
+    expectations.add(LirExpectedAggregateField(1, f64, lirFloatOperand(f64, lirFloat64Bits(4.5))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_hfa_double_pair"),
+                                            doublePair, 6, zc::mv(arguments),
+                                            zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(nestedFloat);
+    lirAddCExternal(externals, zc::str("abi_hfa_nested"), nestedFloat, zc::mv(parameters));
+    zc::Vector<lir::Operand> innerFields;
+    innerFields.add(lirFloatOperand(f32, lirFloat32Bits(1.0f)));
+    innerFields.add(lirFloatOperand(f32, lirFloat32Bits(2.0f)));
+    zc::Vector<lir::Operand> outerFields;
+    outerFields.add(lirFloatOperand(f32, lirFloat32Bits(3.0f)));
+    outerFields.add(lirFloatOperand(f32, lirFloat32Bits(4.0f)));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> nestedFieldsValues;
+    nestedFieldsValues.add(lirAggregateOperand(types, floatPair, zc::mv(innerFields)));
+    nestedFieldsValues.add(lirAggregateOperand(types, floatPair, zc::mv(outerFields)));
+    arguments.add(lirAggregateOperand(types, nestedFloat, zc::mv(nestedFieldsValues)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, 0, floatPair, f32,
+                                               lirFloatOperand(f32, lirFloat32Bits(2.0f))));
+    expectations.add(LirExpectedAggregateField(0, 1, floatPair, f32,
+                                               lirFloatOperand(f32, lirFloat32Bits(4.0f))));
+    expectations.add(LirExpectedAggregateField(1, 0, floatPair, f32,
+                                               lirFloatOperand(f32, lirFloat32Bits(6.0f))));
+    expectations.add(LirExpectedAggregateField(1, 1, floatPair, f32,
+                                               lirFloatOperand(f32, lirFloat32Bits(8.0f))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_hfa_nested"), nestedFloat,
+                                            7, zc::mv(arguments), zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(mixedIntFloat);
+    lirAddCExternal(externals, zc::str("abi_mixed_int_float"), mixedIntFloat, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirIntegerOperand(i32, 7));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(2.5f)));
+    arguments.add(lirAggregateOperand(types, mixedIntFloat, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, i32, lirIntegerOperand(i32, 12)));
+    expectations.add(LirExpectedAggregateField(1, f32, lirFloatOperand(f32, lirFloat32Bits(4.0f))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_mixed_int_float"),
+                                            mixedIntFloat, 8, zc::mv(arguments),
+                                            zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(mixedIntDouble);
+    lirAddCExternal(externals, zc::str("abi_mixed_int_double"), mixedIntDouble, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirIntegerOperand(i64, 7));
+    fields.add(lirFloatOperand(f64, lirFloat64Bits(2.5)));
+    arguments.add(lirAggregateOperand(types, mixedIntDouble, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, i64, lirIntegerOperand(i64, 14)));
+    expectations.add(LirExpectedAggregateField(1, f64, lirFloatOperand(f64, lirFloat64Bits(4.75))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_mixed_int_double"),
+                                            mixedIntDouble, 9, zc::mv(arguments),
+                                            zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(bigFloat);
+    lirAddCExternal(externals, zc::str("abi_big_float"), bigFloat, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    zc::Vector<lir::Operand> fields;
+    for (uint32_t index = 1; index <= 5; ++index) {
+      fields.add(lirFloatOperand(f64, lirFloat64Bits(static_cast<double>(index))));
+    }
+    arguments.add(lirAggregateOperand(types, bigFloat, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, f64, lirFloatOperand(f64, lirFloat64Bits(2.0))));
+    expectations.add(LirExpectedAggregateField(1, f64, lirFloatOperand(f64, lirFloat64Bits(4.0))));
+    expectations.add(LirExpectedAggregateField(2, f64, lirFloatOperand(f64, lirFloat64Bits(6.0))));
+    expectations.add(LirExpectedAggregateField(3, f64, lirFloatOperand(f64, lirFloat64Bits(8.0))));
+    expectations.add(LirExpectedAggregateField(4, f64, lirFloatOperand(f64, lirFloat64Bits(10.0))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_big_float"), bigFloat, 10,
+                                            zc::mv(arguments), zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    for (uint32_t index = 0; index < 7; ++index) parameters.add(f64);
+    parameters.add(doublePair);
+    lirAddCExternal(externals, zc::str("abi_sse_pressure"), doublePair, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    for (uint32_t index = 1; index <= 7; ++index) {
+      arguments.add(lirFloatOperand(f64, lirFloat64Bits(static_cast<double>(index))));
+    }
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirFloatOperand(f64, lirFloat64Bits(10.0)));
+    fields.add(lirFloatOperand(f64, lirFloat64Bits(20.0)));
+    arguments.add(lirAggregateOperand(types, doublePair, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, f64, lirFloatOperand(f64, lirFloat64Bits(18.0))));
+    expectations.add(LirExpectedAggregateField(1, f64, lirFloatOperand(f64, lirFloat64Bits(28.0))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_sse_pressure"),
+                                            doublePair, 11, zc::mv(arguments),
+                                            zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    for (uint32_t index = 0; index < 5; ++index) parameters.add(i64);
+    parameters.add(mixedIntFloat);
+    lirAddCExternal(externals, zc::str("abi_gp_pressure"), mixedIntFloat, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    for (uint64_t index = 1; index <= 5; ++index) { arguments.add(lirIntegerOperand(i64, index)); }
+    zc::Vector<lir::Operand> fields;
+    fields.add(lirIntegerOperand(i32, 100));
+    fields.add(lirFloatOperand(f32, lirFloat32Bits(1.5f)));
+    arguments.add(lirAggregateOperand(types, mixedIntFloat, zc::mv(fields)));
+    zc::Vector<LirExpectedAggregateField> expectations;
+    expectations.add(LirExpectedAggregateField(0, i32, lirIntegerOperand(i32, 115)));
+    expectations.add(LirExpectedAggregateField(1, f32, lirFloatOperand(f32, lirFloat32Bits(4.5f))));
+    functions.add(lirAggregateCheckFunction(nextOwner(), zc::str("zom_abi_gp_pressure"),
+                                            mixedIntFloat, 12, zc::mv(arguments),
+                                            zc::mv(expectations)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i8);
+    parameters.add(i8);
+    parameters.add(i16);
+    parameters.add(i16);
+    parameters.add(boolean);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::Signed);
+    parameterIntegers.add(lir::NarrowInteger::Unsigned);
+    parameterIntegers.add(lir::NarrowInteger::Signed);
+    parameterIntegers.add(lir::NarrowInteger::Unsigned);
+    parameterIntegers.add(lir::NarrowInteger::None);
+    lirAddCExternal(externals, zc::str("abi_narrow_mix"), i32, zc::mv(parameters),
+                    lir::NarrowInteger::None, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i8, 251));
+    arguments.add(lirIntegerOperand(i8, 250));
+    arguments.add(lirIntegerOperand(i16, 65236));
+    arguments.add(lirIntegerOperand(i16, 65000));
+    arguments.add(lirIntegerOperand(boolean, 1));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::str("zom_abi_narrow_mix"), i32, 13,
+                                        zc::mv(arguments)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i8);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::Signed);
+    lirAddCExternal(externals, zc::str("abi_narrow_s8"), i8, zc::mv(parameters),
+                    lir::NarrowInteger::Signed, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i8, 251));
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_narrow_s8"), i8, 14,
+                                         zc::mv(arguments), lirIntegerOperand(i8, 251)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i8);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::Unsigned);
+    lirAddCExternal(externals, zc::str("abi_narrow_u8"), i8, zc::mv(parameters),
+                    lir::NarrowInteger::Unsigned, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i8, 250));
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_narrow_u8"), i8, 15,
+                                         zc::mv(arguments), lirIntegerOperand(i8, 250)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i16);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::Signed);
+    lirAddCExternal(externals, zc::str("abi_narrow_s16"), i16, zc::mv(parameters),
+                    lir::NarrowInteger::Signed, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i16, 65236));
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_narrow_s16"), i16, 16,
+                                         zc::mv(arguments), lirIntegerOperand(i16, 65236)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i16);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::Unsigned);
+    lirAddCExternal(externals, zc::str("abi_narrow_u16"), i16, zc::mv(parameters),
+                    lir::NarrowInteger::Unsigned, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i16, 65000));
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_narrow_u16"), i16, 17,
+                                         zc::mv(arguments), lirIntegerOperand(i16, 65000)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(boolean);
+    zc::Vector<lir::NarrowInteger> parameterIntegers;
+    parameterIntegers.add(lir::NarrowInteger::None);
+    lirAddCExternal(externals, zc::str("abi_narrow_bool"), boolean, zc::mv(parameters),
+                    lir::NarrowInteger::None, zc::mv(parameterIntegers));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(boolean, 1));
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_narrow_bool"), boolean, 18,
+                                         zc::mv(arguments), lirIntegerOperand(boolean, 1)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i32);
+    lirAddCExternal(externals, zc::str("abi_variadic_mix"), i64, zc::mv(parameters),
+                    lir::NarrowInteger::None, zc::Vector<lir::NarrowInteger>(),
+                    /*variadic=*/true);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 9));
+    arguments.add(lirIntegerOperand(i8, 249));
+    arguments.add(lirIntegerOperand(i8, 251));
+    arguments.add(lirIntegerOperand(i16, 65236));
+    arguments.add(lirIntegerOperand(i16, 65000));
+    arguments.add(lirIntegerOperand(boolean, 1));
+    arguments.add(lirFloatOperand(f32, lirFloat32Bits(3.5f)));
+    arguments.add(lirFloatOperand(f64, lirFloat64Bits(4.5)));
+    arguments.add(lirIntegerOperand(i64, 1234567890123ULL));
+    zc::Vector<lir::Operand> pairFields;
+    pairFields.add(lirFloatOperand(f32, lirFloat32Bits(1.5f)));
+    pairFields.add(lirFloatOperand(f32, lirFloat32Bits(2.5f)));
+    arguments.add(lirAggregateOperand(types, floatPair, zc::mv(pairFields)));
+    zc::Vector<lir::NarrowInteger> annotations;
+    annotations.add(lir::NarrowInteger::Signed);
+    annotations.add(lir::NarrowInteger::Unsigned);
+    annotations.add(lir::NarrowInteger::Signed);
+    annotations.add(lir::NarrowInteger::Unsigned);
+    annotations.add(lir::NarrowInteger::None);
+    annotations.add(lir::NarrowInteger::None);
+    annotations.add(lir::NarrowInteger::None);
+    annotations.add(lir::NarrowInteger::None);
+    annotations.add(lir::NarrowInteger::None);
+    functions.add(lirScalarCheckFunction(nextOwner(), zc::str("zom_abi_variadic_mix"), i64, 19,
+                                         zc::mv(arguments), lirIntegerOperand(i64, 1),
+                                         zc::mv(annotations)));
+  }
+  return lir::Module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+}
+
+lir::Module buildCAbiShapeModule() {
+  const auto i32 = lirIntegerCarrier(lir::IntegerBitWidth::Bit32);
+  const auto i64 = lirIntegerCarrier(lir::IntegerBitWidth::Bit64);
+  const auto f32 = lirFloatCarrier(lir::FloatFormat::Binary32);
+  const auto f64 = lirFloatCarrier(lir::FloatFormat::Binary64);
+  const auto pointer = lir::ValueType::pointer(0);
+  lir::AggregateTypeTable types;
+  zc::Vector<lir::Function> functions;
+  zc::Vector<lir::ExternalSymbol> externals;
+  uint32_t ownerIndex = 0;
+  auto nextOwner = [&]() { return tests::testDefinition(ownerIndex++); };
+
+  const auto addAggregateShape = [&](zc::String&& symbolName, zc::String&& functionName,
+                                     zc::Vector<lir::AggregateField>&& fields,
+                                     zc::Vector<lir::Operand>&& values) {
+    const auto aggregate = lirInternAggregate(types, zc::mv(fields));
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(aggregate);
+    const uint32_t ordinal =
+        lirAddCExternal(externals, zc::mv(symbolName), aggregate, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirAggregateOperand(types, aggregate, zc::mv(values)));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::mv(functionName), aggregate, ordinal,
+                                        zc::mv(arguments)));
+  };
+
+  for (uint32_t count = 1; count <= 4; ++count) {
+    zc::Vector<lir::AggregateField> f32Fields;
+    zc::Vector<lir::Operand> f32Values;
+    zc::Vector<lir::AggregateField> f64Fields;
+    zc::Vector<lir::Operand> f64Values;
+    for (uint32_t index = 0; index < count; ++index) {
+      f32Fields.add(lir::AggregateField(zc::str("f", index), f32));
+      f32Values.add(lirFloatOperand(f32, 0));
+      f64Fields.add(lir::AggregateField(zc::str("d", index), f64));
+      f64Values.add(lirFloatOperand(f64, 0));
+    }
+    addAggregateShape(zc::str("abi_shape_f", count), zc::str("zom_abi_shape_f", count),
+                      zc::mv(f32Fields), zc::mv(f32Values));
+    addAggregateShape(zc::str("abi_shape_d", count), zc::str("zom_abi_shape_d", count),
+                      zc::mv(f64Fields), zc::mv(f64Values));
+  }
+
+  {
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("a"), f32));
+    fields.add(lir::AggregateField(zc::str("b"), f64));
+    zc::Vector<lir::Operand> values;
+    values.add(lirFloatOperand(f32, 0));
+    values.add(lirFloatOperand(f64, 0));
+    addAggregateShape(zc::str("abi_shape_f32_f64"), zc::str("zom_abi_shape_f32_f64"),
+                      zc::mv(fields), zc::mv(values));
+  }
+  {
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("a"), f64));
+    fields.add(lir::AggregateField(zc::str("b"), i64));
+    zc::Vector<lir::Operand> values;
+    values.add(lirFloatOperand(f64, 0));
+    values.add(lirIntegerOperand(i64, 0));
+    addAggregateShape(zc::str("abi_shape_f64_i64"), zc::str("zom_abi_shape_f64_i64"),
+                      zc::mv(fields), zc::mv(values));
+  }
+  {
+    zc::Vector<lir::AggregateField> fields;
+    zc::Vector<lir::Operand> values;
+    for (uint32_t index = 0; index < 5; ++index) {
+      fields.add(lir::AggregateField(zc::str("f", index), f32));
+      values.add(lirFloatOperand(f32, 0));
+    }
+    addAggregateShape(zc::str("abi_shape_f5"), zc::str("zom_abi_shape_f5"), zc::mv(fields),
+                      zc::mv(values));
+  }
+  {
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("a"), f32));
+    fields.add(lir::AggregateField(zc::str("b"), f32));
+    fields.add(lir::AggregateField(zc::str("c"), f64));
+    zc::Vector<lir::Operand> values;
+    values.add(lirFloatOperand(f32, 0));
+    values.add(lirFloatOperand(f32, 0));
+    values.add(lirFloatOperand(f64, 0));
+    addAggregateShape(zc::str("abi_shape_f32x2_f64"), zc::str("zom_abi_shape_f32x2_f64"),
+                      zc::mv(fields), zc::mv(values));
+  }
+  {
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("address"), pointer));
+    fields.add(lir::AggregateField(zc::str("tag"), i32));
+    zc::Vector<uint8_t> bytes;
+    bytes.add(static_cast<uint8_t>('p'));
+    auto stringConstant = lir::StringConstant::from(pointer, zc::mv(bytes));
+    ZC_REQUIRE(stringConstant != zc::none);
+    zc::Vector<lir::Operand> values;
+    values.add(lir::Operand::constant(zc::mv(ZC_REQUIRE_NONNULL(stringConstant))));
+    values.add(lirIntegerOperand(i32, 0));
+    addAggregateShape(zc::str("abi_shape_pointer"), zc::str("zom_abi_shape_pointer"),
+                      zc::mv(fields), zc::mv(values));
+  }
+  {
+    zc::Vector<lir::AggregateField> triFields;
+    triFields.add(lir::AggregateField(zc::str("a"), i64));
+    triFields.add(lir::AggregateField(zc::str("b"), i64));
+    triFields.add(lir::AggregateField(zc::str("c"), i64));
+    const auto tri = lirInternAggregate(types, zc::mv(triFields));
+    zc::Vector<lir::AggregateField> mixedFields;
+    mixedFields.add(lir::AggregateField(zc::str("integer"), i32));
+    mixedFields.add(lir::AggregateField(zc::str("floating"), f32));
+    const auto mixed = lirInternAggregate(types, zc::mv(mixedFields));
+    zc::Vector<lir::ValueType> parameters;
+    for (uint32_t index = 0; index < 5; ++index) parameters.add(i64);
+    parameters.add(mixed);
+    const uint32_t ordinal =
+        lirAddCExternal(externals, zc::str("abi_sret_pressure"), tri, zc::mv(parameters));
+    zc::Vector<lir::Operand> arguments;
+    for (uint32_t index = 0; index < 5; ++index) arguments.add(lirIntegerOperand(i64, 0));
+    zc::Vector<lir::Operand> mixedFieldsValues;
+    mixedFieldsValues.add(lirIntegerOperand(i32, 0));
+    mixedFieldsValues.add(lirFloatOperand(f32, 0));
+    arguments.add(lirAggregateOperand(types, mixed, zc::mv(mixedFieldsValues)));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::str("zom_abi_sret_pressure"), tri, ordinal,
+                                        zc::mv(arguments)));
+  }
+  {
+    zc::Vector<lir::AggregateField> bigFields;
+    zc::Vector<lir::Operand> bigValues;
+    for (uint32_t index = 0; index < 5; ++index) {
+      bigFields.add(lir::AggregateField(zc::str("d", index), f64));
+      bigValues.add(lirFloatOperand(f64, 0));
+    }
+    const auto big = lirInternAggregate(types, zc::mv(bigFields));
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i32);
+    const uint32_t ordinal = lirAddCExternal(externals, zc::str("abi_vsum_big"), i32,
+                                             zc::mv(parameters), lir::NarrowInteger::None,
+                                             zc::Vector<lir::NarrowInteger>(), /*variadic=*/true);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 1));
+    arguments.add(lirAggregateOperand(types, big, zc::mv(bigValues)));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::str("zom_abi_vsum_big"), i32, ordinal,
+                                        zc::mv(arguments)));
+  }
+  {
+    zc::Vector<lir::AggregateField> pairFields;
+    pairFields.add(lir::AggregateField(zc::str("first"), f64));
+    pairFields.add(lir::AggregateField(zc::str("second"), f64));
+    const auto doublePair = lirInternAggregate(types, zc::mv(pairFields));
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i32);
+    const uint32_t ordinal = lirAddCExternal(externals, zc::str("abi_vsum_pair"), i32,
+                                             zc::mv(parameters), lir::NarrowInteger::None,
+                                             zc::Vector<lir::NarrowInteger>(), /*variadic=*/true);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 1));
+    zc::Vector<lir::Operand> pairValues;
+    pairValues.add(lirFloatOperand(f64, 0));
+    pairValues.add(lirFloatOperand(f64, 0));
+    arguments.add(lirAggregateOperand(types, doublePair, zc::mv(pairValues)));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::str("zom_abi_vsum_pair"), i32, ordinal,
+                                        zc::mv(arguments)));
+  }
+  {
+    zc::Vector<lir::AggregateField> mixedFields;
+    mixedFields.add(lir::AggregateField(zc::str("integer"), i32));
+    mixedFields.add(lir::AggregateField(zc::str("floating"), f32));
+    const auto mixed = lirInternAggregate(types, zc::mv(mixedFields));
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i32);
+    const uint32_t ordinal = lirAddCExternal(externals, zc::str("abi_vsum_mixed"), i32,
+                                             zc::mv(parameters), lir::NarrowInteger::None,
+                                             zc::Vector<lir::NarrowInteger>(), /*variadic=*/true);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 1));
+    zc::Vector<lir::Operand> mixedValues;
+    mixedValues.add(lirIntegerOperand(i32, 0));
+    mixedValues.add(lirFloatOperand(f32, 0));
+    arguments.add(lirAggregateOperand(types, mixed, zc::mv(mixedValues)));
+    functions.add(lirReturnCallFunction(nextOwner(), zc::str("zom_abi_vsum_mixed"), i32, ordinal,
+                                        zc::mv(arguments)));
   }
   return lir::Module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
 }
@@ -3945,6 +4665,331 @@ ZC_TEST("C aggregate interoperability gives the same native result at O0 and O2"
   }
 }
 #endif
+
+ZC_TEST("C ABI aggregate declarations follow SysV and AAPCS64 target rules") {
+  auto module = buildCAggregateCalls();
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& target : {x86Elf, x86Mach}) {
+    auto result = translateFixture(module, target);
+    expectVerifiedObject(result, target);
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("declare <2 x float> @abi_hfa_pair(<2 x float>)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare { <2 x float>, <2 x float> } @abi_hfa_quad(<2 x float>, <2 x float>)"_zc));
+    ZC_EXPECT(ir.contains("declare { double, double } @abi_hfa_double_pair(double, double)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare { <2 x float>, <2 x float> } @abi_hfa_nested(<2 x float>, <2 x float>)"_zc));
+    ZC_EXPECT(ir.contains("declare i64 @abi_mixed_int_float(i64)"_zc));
+    ZC_EXPECT(ir.contains("declare { i64, double } @abi_mixed_int_double(i64, double)"_zc));
+    ZC_EXPECT(ir.contains(
+        "@abi_big_float(ptr sret({ double, double, double, double, double }) align 8, ptr "
+        "byval({ double, double, double, double, double }) align 8)"_zc));
+    ZC_EXPECT(
+        ir.contains("@abi_sse_pressure(double, double, double, double, double, double, double, ptr "
+                    "byval({ double, double }) align 8)"_zc));
+    ZC_EXPECT(ir.contains("declare i64 @abi_gp_pressure(i64, i64, i64, i64, i64, i64)"_zc));
+    ZC_EXPECT(ir.contains("declare signext i8 @abi_narrow_s8(i8 signext)"_zc));
+    ZC_EXPECT(ir.contains("declare zeroext i8 @abi_narrow_u8(i8 zeroext)"_zc));
+    ZC_EXPECT(ir.contains("declare signext i16 @abi_narrow_s16(i16 signext)"_zc));
+    ZC_EXPECT(ir.contains("declare zeroext i16 @abi_narrow_u16(i16 zeroext)"_zc));
+    ZC_EXPECT(ir.contains("declare zeroext i1 @abi_narrow_bool(i1 zeroext)"_zc));
+    ZC_EXPECT(ir.contains("declare i64 @abi_variadic_mix(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("call i64 (i32, ...) @abi_variadic_mix(i32 9"_zc));
+    ZC_EXPECT(ir.contains("call signext i8 @abi_narrow_s8(i8 signext"_zc));
+    ZC_EXPECT(ir.contains("call zeroext i16 @abi_narrow_u16(i16 zeroext"_zc));
+  }
+  for (const auto& target : {armElf, armMach}) {
+    auto result = translateFixture(module, target);
+    expectVerifiedObject(result, target);
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("declare [2 x float] @abi_hfa_pair([2 x float])"_zc));
+    ZC_EXPECT(ir.contains("declare [4 x float] @abi_hfa_quad([4 x float])"_zc));
+    ZC_EXPECT(ir.contains("declare [2 x double] @abi_hfa_double_pair([2 x double])"_zc));
+    ZC_EXPECT(ir.contains("declare [4 x float] @abi_hfa_nested([4 x float])"_zc));
+    ZC_EXPECT(ir.contains("declare i64 @abi_mixed_int_float(i64)"_zc));
+    ZC_EXPECT(ir.contains("declare [2 x i64] @abi_mixed_int_double([2 x i64])"_zc));
+    ZC_EXPECT(ir.contains(
+        "@abi_big_float(ptr sret({ double, double, double, double, double }) align 8, ptr)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare [2 x double] @abi_sse_pressure(double, double, double, double, double, "
+        "double, double, [2 x double])"_zc));
+    ZC_EXPECT(!ir.contains("byval("_zc));
+    ZC_EXPECT(ir.contains("declare i64 @abi_variadic_mix(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("call i64 (i32, ...) @abi_variadic_mix(i32 9"_zc));
+    if (target.os == "darwin"_zc) {
+      ZC_EXPECT(ir.contains("declare signext i8 @abi_narrow_s8(i8 signext)"_zc));
+      ZC_EXPECT(ir.contains("declare zeroext i16 @abi_narrow_u16(i16 zeroext)"_zc));
+      ZC_EXPECT(ir.contains("declare zeroext i1 @abi_narrow_bool(i1 zeroext)"_zc));
+    } else {
+      ZC_EXPECT(!ir.contains("signext"_zc));
+      ZC_EXPECT(!ir.contains("zeroext"_zc));
+    }
+  }
+}
+
+ZC_TEST("C ABI shape probes cover HFA sizes, mixed eightbytes, and register fallback") {
+  auto module = buildCAbiShapeModule();
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& target : {x86Elf, x86Mach}) {
+    auto result = translateFixture(module, target);
+    expectVerifiedObject(result, target);
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("declare float @abi_shape_f1(float)"_zc));
+    ZC_EXPECT(ir.contains("declare <2 x float> @abi_shape_f2(<2 x float>)"_zc));
+    ZC_EXPECT(ir.contains("declare { <2 x float>, float } @abi_shape_f3(<2 x float>, float)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare { <2 x float>, <2 x float> } @abi_shape_f4(<2 x float>, <2 x float>)"_zc));
+    ZC_EXPECT(ir.contains("declare double @abi_shape_d1(double)"_zc));
+    ZC_EXPECT(ir.contains("declare { double, double } @abi_shape_d2(double, double)"_zc));
+    ZC_EXPECT(
+        ir.contains("@abi_shape_d3(ptr sret({ double, double, double }) align 8, ptr "
+                    "byval({ double, double, double }) align 8)"_zc));
+    ZC_EXPECT(ir.contains("declare { float, double } @abi_shape_f32_f64(float, double)"_zc));
+    ZC_EXPECT(ir.contains("declare { double, i64 } @abi_shape_f64_i64(double, i64)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare { <2 x float>, double } @abi_shape_f32x2_f64(<2 x float>, double)"_zc));
+    ZC_EXPECT(
+        ir.contains("@abi_shape_f5(ptr sret({ float, float, float, float, float }) "
+                    "align 4, ptr byval({ float, float, float, float, float }) align 8)"_zc));
+    ZC_EXPECT(ir.contains("declare { i64, i64 } @abi_shape_pointer(i64, i64)"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare void @abi_sret_pressure(ptr sret({ i64, i64, i64 }) align 8, i64, i64, "
+        "i64, i64, i64, ptr byval({ i32, float }) align 8)"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_big(i32, ...)"_zc));
+    ZC_EXPECT(
+        ir.contains("call i32 (i32, ...) @abi_vsum_big(i32 1, ptr byval({ double, "
+                    "double, double, double, double }) align 8"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_pair(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_mixed(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("call i32 (i32, ...) @abi_vsum_pair(i32 1, double"_zc));
+  }
+  for (const auto& target : {armElf, armMach}) {
+    auto result = translateFixture(module, target);
+    expectVerifiedObject(result, target);
+    const auto ir = result.textualIr();
+    for (uint32_t count = 1; count <= 4; ++count) {
+      ZC_EXPECT(ir.contains(
+          zc::str("declare [", count, " x float] @abi_shape_f", count, "([", count, " x float])")));
+      ZC_EXPECT(ir.contains(zc::str("declare [", count, " x double] @abi_shape_d", count, "([",
+                                    count, " x double])")));
+    }
+    ZC_EXPECT(ir.contains("declare [2 x i64] @abi_shape_f32_f64([2 x i64])"_zc));
+    ZC_EXPECT(ir.contains("declare [2 x i64] @abi_shape_f64_i64([2 x i64])"_zc));
+    ZC_EXPECT(ir.contains("declare [2 x i64] @abi_shape_f32x2_f64([2 x i64])"_zc));
+    ZC_EXPECT(ir.contains(
+        "@abi_shape_f5(ptr sret({ float, float, float, float, float }) align 4, ptr)"_zc));
+    ZC_EXPECT(ir.contains("declare [2 x i64] @abi_shape_pointer([2 x i64])"_zc));
+    ZC_EXPECT(ir.contains(
+        "declare void @abi_sret_pressure(ptr sret({ i64, i64, i64 }) align 8, i64, i64, "
+        "i64, i64, i64, i64)"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_big(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_pair(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("declare i32 @abi_vsum_mixed(i32, ...)"_zc));
+    ZC_EXPECT(!ir.contains("byval("_zc));
+  }
+}
+
+ZC_TEST("Variadic C call sites apply ISO C default argument promotions") {
+  const auto i32 = lirIntegerCarrier(lir::IntegerBitWidth::Bit32);
+  const auto i64 = lirIntegerCarrier(lir::IntegerBitWidth::Bit64);
+  const auto i8 = lirIntegerCarrier(lir::IntegerBitWidth::Bit8);
+  const auto boolean = lirIntegerCarrier(lir::IntegerBitWidth::Bit1);
+  const auto f32 = lirFloatCarrier(lir::FloatFormat::Binary32);
+  const auto f64 = lirFloatCarrier(lir::FloatFormat::Binary64);
+  const auto pointer = lir::ValueType::pointer(0);
+  lir::AggregateTypeTable types;
+  zc::Vector<lir::ExternalSymbol> externals;
+  zc::Vector<lir::ValueType> fixedParameters;
+  fixedParameters.add(i32);
+  lirAddCExternal(externals, zc::str("vsum"), i32, zc::mv(fixedParameters),
+                  lir::NarrowInteger::None, zc::Vector<lir::NarrowInteger>(),
+                  /*variadic=*/true);
+  zc::Vector<lir::Local> parameters;
+  parameters.add(lir::Local(1, i32));
+  parameters.add(lir::Local(2, i8));
+  parameters.add(lir::Local(3, i8));
+  parameters.add(lir::Local(4, boolean));
+  parameters.add(lir::Local(5, f32));
+  parameters.add(lir::Local(6, f64));
+  parameters.add(lir::Local(7, i64));
+  parameters.add(lir::Local(8, pointer));
+  const uint32_t destination = 9;
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(destination, i32));
+  zc::Vector<lir::Operand> arguments;
+  for (uint32_t ordinal = 1; ordinal <= 8; ++ordinal) {
+    arguments.add(lir::Operand::localUse(ordinal));
+  }
+  zc::Vector<lir::NarrowInteger> annotations;
+  annotations.add(lir::NarrowInteger::Signed);
+  annotations.add(lir::NarrowInteger::Unsigned);
+  annotations.add(lir::NarrowInteger::None);
+  annotations.add(lir::NarrowInteger::None);
+  annotations.add(lir::NarrowInteger::None);
+  annotations.add(lir::NarrowInteger::None);
+  annotations.add(lir::NarrowInteger::None);
+  const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  auto call =
+      lir::Terminator::externCall(1, destination, zc::mv(arguments), done, zc::mv(annotations));
+  ZC_REQUIRE(call != zc::none);
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  blocks.add(lir::BasicBlock(done, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnLocal(destination)));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.variadic_promote"), i32,
+                              zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  lir::Module module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& target : {x86Elf, x86Mach, armElf, armMach}) {
+    auto result = translateFixture(module, target);
+    expectVerifiedObject(result, target);
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("declare i32 @vsum(i32, ...)"_zc));
+    ZC_EXPECT(ir.contains("sext i8"_zc));
+    ZC_EXPECT(ir.contains("zext i8"_zc));
+    ZC_EXPECT(ir.contains("zext i1"_zc));
+    ZC_EXPECT(ir.contains("fpext float"_zc));
+    ZC_EXPECT(ir.contains("call i32 (i32, ...) @vsum("_zc));
+  }
+}
+
+ZC_TEST("LLVM translator rejects unsupported C ABI shapes and malformed variadic LIR") {
+  const auto i32 = lirIntegerCarrier(lir::IntegerBitWidth::Bit32);
+  const auto buildCall = [](lir::AggregateTypeTable&& types, lir::ValueType result,
+                            lir::ValueType parameter, zc::String&& symbol, bool variadic,
+                            zc::Vector<lir::Operand>&& arguments,
+                            zc::Vector<lir::NarrowInteger>&& annotations) {
+    zc::Vector<lir::ExternalSymbol> externals;
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(parameter);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::C, zc::mv(symbol), result,
+                                      zc::mv(parameters), lir::NarrowInteger::None, {}, variadic));
+    zc::Vector<lir::Local> parameterLocals;
+    parameterLocals.add(lir::Local(1, parameter));
+    zc::Vector<lir::Local> locals;
+    locals.add(lir::Local(2, result));
+    const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+    auto call = lir::Terminator::externCall(1, 2, zc::mv(arguments), done, zc::mv(annotations));
+    ZC_REQUIRE(call != zc::none);
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+    blocks.add(
+        lir::BasicBlock(done, zc::Vector<lir::Statement>(), lir::Terminator::returnLocal(2)));
+    zc::Vector<lir::Function> functions;
+    functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.unsupported_c"), result,
+                                zc::mv(parameterLocals), zc::mv(locals), zc::mv(blocks)));
+    return lir::Module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+  };
+
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(1));
+    auto module = buildCall({}, i32, lir::ValueType::pointer(1), zc::str("unsupported_c"), false,
+                            zc::mv(arguments), zc::Vector<lir::NarrowInteger>());
+    for (const auto& target : {x86Elf, armMach}) {
+      auto result = translateFixture(module, target);
+      ZC_EXPECT(!result.verified());
+      ZC_EXPECT(result.diagnostic().contains("unsupported C ABI signature"_zc));
+      ZC_EXPECT(result.objectCode().size() == 0);
+    }
+  }
+  {
+    lir::AggregateTypeTable types;
+    zc::Vector<lir::AggregateField> fields;
+    fields.add(lir::AggregateField(zc::str("pointer"), lir::ValueType::pointer(1)));
+    auto aggregate = types.intern(zc::mv(fields));
+    ZC_REQUIRE(aggregate != zc::none);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(1));
+    auto module = buildCall(zc::mv(types), i32, ZC_REQUIRE_NONNULL(aggregate),
+                            zc::str("unsupported_aggregate"), false, zc::mv(arguments),
+                            zc::Vector<lir::NarrowInteger>());
+    for (const auto& target : {x86Elf, armMach}) {
+      auto result = translateFixture(module, target);
+      ZC_EXPECT(!result.verified());
+      ZC_EXPECT(result.diagnostic().contains("unsupported C ABI signature"_zc));
+    }
+  }
+  {
+    lir::AggregateTypeTable types;
+    auto aggregate = types.intern(zc::Vector<lir::AggregateField>());
+    ZC_REQUIRE(aggregate != zc::none);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(1));
+    auto module =
+        buildCall(zc::mv(types), i32, ZC_REQUIRE_NONNULL(aggregate), zc::str("unsupported_empty"),
+                  false, zc::mv(arguments), zc::Vector<lir::NarrowInteger>());
+    for (const auto& target : {x86Elf, armMach}) {
+      auto result = translateFixture(module, target);
+      ZC_EXPECT(!result.verified());
+      ZC_EXPECT(result.diagnostic().contains("unsupported C ABI signature"_zc));
+    }
+  }
+  {
+    lir::AggregateTypeTable types;
+    zc::Vector<lir::ExternalSymbol> externals;
+    zc::Vector<lir::ValueType> fixedParameters;
+    fixedParameters.add(i32);
+    lirAddCExternal(externals, zc::str("vsum"), i32, zc::mv(fixedParameters),
+                    lir::NarrowInteger::None, zc::Vector<lir::NarrowInteger>(),
+                    /*variadic=*/true);
+    const auto i8 = lirIntegerCarrier(lir::IntegerBitWidth::Bit8);
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 1));
+    arguments.add(lirIntegerOperand(i8, 1));
+    const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+    auto call = lir::Terminator::externCall(1, 1, zc::mv(arguments), done);
+    ZC_REQUIRE(call != zc::none);
+    zc::Vector<lir::Local> locals;
+    locals.add(lir::Local(1, i32));
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+    blocks.add(
+        lir::BasicBlock(done, zc::Vector<lir::Statement>(), lir::Terminator::returnLocal(1)));
+    zc::Vector<lir::Function> functions;
+    functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.bad_variadic"), i32, {},
+                                zc::mv(locals), zc::mv(blocks)));
+    lir::Module module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+    auto result = translateFixture(module, x86Elf);
+    ZC_EXPECT(!result.verified());
+    ZC_EXPECT(result.diagnostic().contains("invalid LIR structure"_zc));
+  }
+  {
+    lir::AggregateTypeTable types;
+    zc::Vector<lir::ExternalSymbol> externals;
+    zc::Vector<lir::ValueType> fixedParameters;
+    fixedParameters.add(i32);
+    lirAddCExternal(externals, zc::str("vsum"), i32, zc::mv(fixedParameters),
+                    lir::NarrowInteger::None, zc::Vector<lir::NarrowInteger>(),
+                    /*variadic=*/true);
+    zc::Vector<lir::Local> parameters;
+    parameters.add(lir::Local(1, lir::ValueType::pointer(1)));
+    zc::Vector<lir::Local> locals;
+    locals.add(lir::Local(2, i32));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lirIntegerOperand(i32, 1));
+    arguments.add(lir::Operand::localUse(1));
+    zc::Vector<lir::NarrowInteger> annotations;
+    annotations.add(lir::NarrowInteger::None);
+    const auto done = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+    auto call = lir::Terminator::externCall(1, 2, zc::mv(arguments), done, zc::mv(annotations));
+    ZC_REQUIRE(call != zc::none);
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), ZC_ASSERT_NONNULL(zc::mv(call))));
+    blocks.add(
+        lir::BasicBlock(done, zc::Vector<lir::Statement>(), lir::Terminator::returnLocal(2)));
+    zc::Vector<lir::Function> functions;
+    functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.bad_variadic_pointer"), i32,
+                                zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+    lir::Module module(zc::mv(types), zc::mv(functions), {}, {}, zc::mv(externals));
+    for (const auto& target : {x86Elf, armMach}) {
+      auto result = translateFixture(module, target);
+      ZC_EXPECT(!result.verified());
+      ZC_EXPECT(result.diagnostic().contains("unsupported C ABI call"_zc));
+    }
+  }
+}
 
 ZC_TEST("LLVM translator rejects an aggregate carrier from another LIR module") {
   lir::AggregateTypeTable foreignTypes;

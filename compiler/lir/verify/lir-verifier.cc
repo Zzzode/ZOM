@@ -127,6 +127,13 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     if (!matchesPanicRuntimeSignature(declaration)) {
       return fault(LirVerificationFaultKind::RuntimePanicSignatureMismatch, kFunctionLevel);
     }
+    if (declaration.kind() == ExternalSymbolKind::Runtime && declaration.isVariadic()) {
+      return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
+    }
+    if (declaration.kind() == ExternalSymbolKind::C && declaration.isVariadic() &&
+        declaration.parameterCarriers().size() < 1) {
+      return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
+    }
     if (!matchesTaskRuntimeSignature(declaration) ||
         !matchesInteger(declaration.returnCarrier(), declaration.returnInteger()) ||
         (declaration.argumentIntegers().size() != 0 &&
@@ -929,11 +936,22 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           }
           const auto arguments = terminator.callArguments();
           const auto paramCarriers = declaration.parameterCarriers();
-          if (arguments.size() != paramCarriers.size()) {
+          const auto variadicAnnotations = terminator.variadicIntegers();
+          const auto fixedCount = static_cast<uint32_t>(paramCarriers.size());
+          if (!declaration.isVariadic()) {
+            if (arguments.size() != paramCarriers.size()) {
+              return functionFault(LirVerificationFaultKind::TerminatorArity, functionIndex,
+                                   blockOrdinal);
+            }
+            if (variadicAnnotations.size() != 0) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
+            }
+          } else if (arguments.size() < fixedCount || arguments.size() > kMaxExternCallArguments) {
             return functionFault(LirVerificationFaultKind::TerminatorArity, functionIndex,
                                  blockOrdinal);
           }
-          for (uint32_t a = 0; a < arguments.size(); ++a) {
+          for (uint32_t a = 0; a < fixedCount; ++a) {
             const Operand& argument = arguments[a];
             if (!argument.isConstant()) {
               auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
@@ -947,6 +965,47 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             if (argument.constantCarrier() != paramCarriers[a]) {
               return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                                    blockOrdinal);
+            }
+          }
+          if (!declaration.isVariadic()) break;
+          const size_t variadicCount = arguments.size() - fixedCount;
+          bool requiresAnnotations = variadicAnnotations.size() != 0;
+          for (size_t a = 0; a < variadicCount; ++a) {
+            const Operand& argument = arguments[fixedCount + a];
+            const ValueType* argumentCarrier = nullptr;
+            if (argument.isConstant()) {
+              argumentCarrier = &argument.constantCarrier();
+            } else {
+              auto slotFinding = requireSlot(argument.localOrdinal(), blockOrdinal, kFunctionLevel);
+              if (slotFinding != zc::none) { return slotFinding; }
+              argumentCarrier = declaredSlotCarrier(function, argument.localOrdinal());
+            }
+            if (argumentCarrier == nullptr || argumentCarrier->kind() == ValueTypeKind::Unit ||
+                !aggregateTypes.contains(*argumentCarrier)) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
+            }
+            if (argumentCarrier->kind() == ValueTypeKind::Integer &&
+                (argumentCarrier->integerWidth() == IntegerBitWidth::Bit8 ||
+                 argumentCarrier->integerWidth() == IntegerBitWidth::Bit16)) {
+              requiresAnnotations = true;
+            }
+          }
+          if (requiresAnnotations) {
+            if (variadicAnnotations.size() != variadicCount) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal);
+            }
+            for (size_t a = 0; a < variadicCount; ++a) {
+              const Operand& argument = arguments[fixedCount + a];
+              const ValueType* argumentCarrier =
+                  argument.isConstant() ? &argument.constantCarrier()
+                                        : declaredSlotCarrier(function, argument.localOrdinal());
+              if (argumentCarrier == nullptr ||
+                  !matchesInteger(*argumentCarrier, variadicAnnotations[a])) {
+                return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                     blockOrdinal);
+              }
             }
           }
           break;
