@@ -53,40 +53,28 @@ zc::Maybe<ValueType> ModuleLowerer::errorUnionCarrierFor(SemanticTypeId valueTyp
   }
   auto carrier = aggregateCarrier(fields.asPtr(), true);
   if (carrier == zc::none) { return zc::none; }
-  ErrorUnionCarrier record{ZC_ASSERT_NONNULL(carrier), {}};
+  ErrorUnionCarrier record{ZC_ASSERT_NONNULL(carrier), {}, {}};
+  uint32_t nextField = 1;
+  const auto addPayload = [&](SemanticTypeId type) {
+    auto resolved = this->carrier(type);
+    if (resolved == zc::none) return false;
+    if (ZC_ASSERT_NONNULL(resolved).kind() == ValueTypeKind::Unit) {
+      record.payloadFields.add(kZeroSizedFieldIndex);
+    } else {
+      record.payloadFields.add(nextField++);
+    }
+    return true;
+  };
+  if (!addPayload(successType)) { return zc::none; }
   for (const auto& residual : ZC_ASSERT_NONNULL(shape).residuals) {
     record.residuals.add(residual.type);
+    if (!addPayload(residual.type)) { return zc::none; }
   }
   errorUnionCarriers.insert(role, zc::mv(record));
   auto& successes = errorUnionSuccesses.findOrCreate(
       valueType, [&]() { return decltype(errorUnionSuccesses)::Entry{valueType, {}}; });
   successes.add(successType);
   return carrier;
-}
-
-uint32_t ModuleLowerer::extractionIndex(SemanticTypeId source, SemanticTypeId success,
-                                        uint32_t field, SemanticTypeId result) const {
-  if (success.isValid()) {
-    if (field != 1) return UINT32_MAX;
-    if (result == success) return 1;
-    ZC_IF_SOME(record, errorUnionCarriers.find(ErrorUnionRole{source, success})) {
-      for (uint32_t i = 0; i < record.residuals.size(); ++i) {
-        if (record.residuals[i] == result) return i + 2;
-      }
-    }
-    return UINT32_MAX;
-  }
-  ZC_IF_SOME(recipe, recipes.find(source)) {
-    // The logical payload position names the active tagged-enum variant value.
-    if (recipe.tagged && field > 0) {
-      for (uint32_t index = 0; index < recipe.fields.size(); ++index) {
-        const auto& payload = recipe.fields[index];
-        if (payload.logicalIndex == field - 1 && payload.type == result) { return index + 1; }
-      }
-      return UINT32_MAX;
-    }
-  }
-  return field;
 }
 
 bool ModuleLowerer::discoverErrorUnionRoles() {

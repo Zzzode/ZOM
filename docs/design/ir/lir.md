@@ -1,6 +1,6 @@
 # LIR
 
-Updated: 2026-12-05
+Updated: 2026-12-16
 
 ## Authority And Status
 
@@ -66,12 +66,31 @@ instance.
 - Built MIR supplies canonical source provenance for diagnostic projection.
   Panic metadata carries the logical file name and source coordinates as
   runtime constants.
+- Aggregate carriers omit zero-sized fields from their physical layouts. A
+  non-tagged aggregate whose logical fields are all zero-sized degenerates to
+  `ValueType::unit()`; its local slot is a one-bit placeholder. Logical field
+  lookups compact to the physical ordinal while a zero-sized component maps to
+  the internal `kZeroSizedFieldIndex` sentinel; reads, writes, construction,
+  extraction, and constant folding skip that storage.
 - Each error union has a canonical union type and a success component.
   The pair identifies the role of each local, including function-value
-  call results. Field zero stores the tag and field one stores the success
-  payload for tag zero. Tags 1 through n follow unsigned `SemanticTypeKey`
-  byte order, with each payload in field `tag + 1`. Extraction uses the
-  semantic role even when two roles share a native layout.
+  call results. Field zero always stores the `i32` tag. Tags 1 through n
+  follow unsigned `SemanticTypeKey` byte order; non-zero-sized payloads follow
+  the tag in role order and zero-sized alternatives are omitted. A `{ tag }`
+  carrier represents an error union whose success and residuals are all
+  zero-sized. Role records map each tag and extraction index to its exact
+  physical payload field, including opposite roles that share one native
+  layout. Error-union construction assembles a fresh temporary slot before
+  assigning the destination, so a payload that aliases the destination cannot
+  observe zero-initialized storage.
+- Tagged enum recipes retain `variantFields` and physical `fields`. A
+  `Downcast` projection uses its variant identity with the adjacent
+  `PositionalField` index to resolve the exact physical variant payload and
+  byte offset; matching reads, writes, borrows, and drop guards share this
+  resolution.
+- `lir-function-lowerer.cc` delegates constant integer exponentiation
+  legalization and the layout/variant lookup helpers to
+  `lir-legalization.cc`.
 - The RFC 0006 forced-unwrap edge lowers to the runtime `ExternCall`
   `__zom_panic` with one pointer argument addressing a `ZomPanicInfo`
   aggregate (`kind`, file, line, column, byte start, byte end, message,
@@ -102,7 +121,20 @@ LLVM lowers supported C ABI carrier shapes using the selected target.
 Integer lowering retains signedness for division, remainder, shifts, and
 comparisons. Floating-point operations retain their widths, and LLVM uses
 unordered inequality for `Ne`, so a NaN operand compares unequal. LLVM
-allocates entry-block slots for parameters and locals.
+allocates entry-block slots for parameters and locals. Constant non-negative
+integer powers for `i8`/`i16`/`i32`/`i64`/`isize` and
+`u8`/`u16`/`u32`/`u64`/`usize` legalize to an O(log n) left-to-right binary
+exponentiation chain: exponent zero writes the multiplicative identity,
+exponent one assigns the base directly, and the base operand is lowered once
+before a fresh temporary slot holds each product. The final assignment writes
+the destination only after all products, so an aliased base/destination local
+stays intact. Dynamic exponents, negative or unrepresentable exponents, and
+non-integer (including floating-point, `bool`, and `char`) bases or exponents
+fail closed as `UnsupportedFeature`. The process entry wrapper
+`zom.module_init -> i32` also wraps unit-returning entries (`call` then return
+`0`) and raising entries whose success component is `i32` (tag zero returns the
+success payload, residuals return `1`) or zero-sized (tag zero returns `0`,
+residuals return `1`).
 
 The source construct inventory is [lowerable-constructs.md](lowerable-constructs.md).
 Backend target and execution limits are
@@ -133,6 +165,9 @@ channels.
   statements and terminators for admitted operations, carrier construction, and
   pointer address spaces;
 - `lir-algebra-codec-oracle-test.cc` pins the empty-registry framing;
+- `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
+  safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
+  and alias-safe error-union staging;
 - `lir-verifier-test.cc` exercises admitted operations and rejects structural faults;
 - `lir-verification-failure-test.cc` exercises incident projection.
 - Object-emission and native-execution tests exercise the production lowering,
@@ -143,6 +178,11 @@ channels.
 - RFC 0021 session publication and the private-constructor
   `VerifiedLirModule` capability are open.
 - General block-parameter SSA, full platform ABI classification, and
-  operation legalization remain open. The current translator realizes slots as allocas.
+  operation legalization beyond constant integer exponentiation and
+  zero-sized aggregate compaction remain open. The current translator realizes
+  slots as allocas.
+- Phase F2 target C ABI work (floating-point aggregates, signed narrow integer
+  contracts, and variadic calls) and Phase F3 general aggregate/fat-pointer
+  codegen (slices and full trait-object layout) stay fail-closed.
 - The algebra codec has a native oracle. A session-owned LIR revision and
   a canonical LIR dump are open.

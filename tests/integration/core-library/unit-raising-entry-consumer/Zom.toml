@@ -1,0 +1,8 @@
+[package]
+name = "unit_raising_entry_consumer"
+version = "0.1.0"
+edition = "2026"
+
+[[bin]]
+name = "unit_raising_entry_consumer"
+path = "src/main.zom"
