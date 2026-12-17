@@ -81,8 +81,12 @@ instance.
   `dereferenceable` only on module-defined function parameters and returns and
   never on `ExternalSymbol` C declarations; it never emits `noalias`, because
   unsafe code may hold an aliasing raw pointer alongside a safe reference.
-  The helper and the recursive FFI reference walk live in
-  `lir-pointers.cc`.
+  Body `Local` slots are allocas and must carry empty attributes; the
+  structural verifier rejects a non-empty record on any body local. The helper
+  and the recursive FFI reference walk live in `lir-pointers.cc`; the walk
+  covers references, raw pointers, tuples, objects, fixed arrays, slices,
+  dynamic arrays, nominal records (through their recipes), and function
+  signatures (parameters, result, and raises).
 - Pointer comparisons are unsigned address comparisons. `lirComparisonOpFor`
   maps ordering on reference, raw-pointer, null-primitive, and function-pointer
   operands to `ULt`/`ULe`/`UGt`/`UGe`; `Eq`/`Ne` stay sign-independent. The
@@ -111,11 +115,12 @@ instance.
   order stage-RHS, run the old value's destructor, write the new value.
 - `ModuleLowerer::declareCFunction` rejects an `extern "C"` result or parameter
   that directly or recursively contains a safe `ReferenceTypeData` (including a
-  reference behind a raw pointer or inside a pointed-to record), in addition to
-  the existing fat-pointer rejection. Raw pointers and raw-pointer chains such
-  as `*const *const T` and `*mut *mut T`, including self-referential raw-pointer
-  records, remain admitted; the recursive walk uses a visited set to break
-  layout cycles.
+  reference behind a raw pointer, inside a pointed-to record, in a dynamic
+  array element, or inside a function-pointer signature's parameters/result/
+  raises), in addition to the existing fat-pointer rejection. Raw pointers and
+  raw-pointer chains such as `*const *const T` and `*mut *mut T`, including
+  self-referential raw-pointer records and plain function pointers, remain
+  admitted; the recursive walk uses a visited set to break layout cycles.
 - External call arguments and direct aggregate return slots each have a limit of 64.
   Internal calls and structural aggregates use indexed argument and field lists.
 - `lir-store.h` defines the 16-byte `ValueType`. A scalar embeds its carrier,
