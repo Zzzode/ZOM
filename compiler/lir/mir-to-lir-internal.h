@@ -229,6 +229,13 @@ public:
   /// \brief Whether a semantic type directly or structurally contains a slice
   /// or existential fat pointer.
   bool containsFatPointer(SemanticTypeId type);
+  /// \brief Computes the sound LLVM pointer attributes for a safe reference
+  /// type. Every other type, including raw pointers, returns empty attributes.
+  PointerAttributes referenceAttributes(SemanticTypeId type);
+  /// \brief Whether a semantic type directly or recursively contains a safe
+  /// reference (`&T`/`&mut T`). Raw pointers and raw-pointer chains do not
+  /// match; a reference hidden behind one is detected through its pointee.
+  bool containsReferenceType(SemanticTypeId type);
   zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
                                  ValueType scalarCarrier);
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);

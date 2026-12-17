@@ -2632,7 +2632,7 @@ ZC_TEST("Shared-receiver method with one integer argument returns the argument")
 
     const auto ir = result.textualIr();
     ZC_EXPECT(ir.contains("call i32"_zc));
-    ZC_EXPECT(ir.contains("@zom.function.1(ptr %0, i32 %1)"_zc));
+    ZC_EXPECT(ir.contains("@zom.function.1(ptr nonnull align 4 dereferenceable(4) %0, i32 %1)"_zc));
     ZC_EXPECT(ir.contains("i32 42"_zc));
     ZC_EXPECT(ir.contains("zom.module_init"_zc));
     // The callee returns its incoming argument slot, not a literal.
@@ -2769,7 +2769,7 @@ ZC_TEST("Shared-receiver method with parameter arithmetic returns the computed r
   const auto ir = result.textualIr();
   ZC_EXPECT(ir.contains("add i32"_zc));
   ZC_EXPECT(ir.contains("call i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.function.1(ptr %0, i32 %1)"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr nonnull align 4 dereferenceable(4) %0, i32 %1)"_zc));
   ZC_EXPECT(ir.contains("i32 41"_zc));
 
   const auto object = result.objectCode();
@@ -2905,7 +2905,7 @@ ZC_TEST("Shared-receiver method with receiver-field arithmetic returns the compu
   // only the receiver pointer and there is no ordinary i32 argument.
   ZC_EXPECT(ir.contains("load i32, ptr"_zc));
   ZC_EXPECT(ir.contains("add i32"_zc));
-  ZC_EXPECT(ir.contains("@zom.function.1(ptr %0)"_zc));
+  ZC_EXPECT(ir.contains("@zom.function.1(ptr nonnull align 4 dereferenceable(4) %0)"_zc));
   ZC_EXPECT(!ir.contains("@zom.function.1(ptr %0, i32"_zc));
   ZC_EXPECT(ir.contains("i32 41"_zc));
 

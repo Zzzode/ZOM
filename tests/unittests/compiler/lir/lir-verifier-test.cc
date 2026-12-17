@@ -1370,5 +1370,158 @@ ZC_TEST("LIR structural verifier rejects an unregistered variadic aggregate cons
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
 }
 
+// --- Phase F4: pointer attributes and the comparison carrier matrix --------
+
+Operand nullPointerOperand() {
+  auto value = NullPointerConstant::from(ValueType::pointer(0));
+  ZC_REQUIRE(value != zc::none);
+  return Operand::constant(ZC_REQUIRE_NONNULL(value));
+}
+
+Operand floatOperand(FloatFormat format, uint64_t bits) {
+  const auto carrier = ZC_REQUIRE_NONNULL(ValueType::floating(format));
+  auto value = FloatConstant::from(carrier, bits);
+  ZC_REQUIRE(value != zc::none);
+  return Operand::constant(ZC_REQUIRE_NONNULL(value));
+}
+
+// One-block function whose single local is the one-bit compare result and is
+// returned directly. The compare operands are constants.
+Module compareConstantModule(ComparisonOp op, Operand left, Operand right) {
+  const auto boolean = carrier(IntegerBitWidth::Bit1);
+  zc::Vector<Statement> statements;
+  statements.add(Statement::compare(1, op, zc::mv(left), zc::mv(right)));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnLocal(1)));
+  zc::Vector<Local> locals;
+  locals.add(Local(1, boolean));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("compare.matrix"), boolean, {},
+                         zc::mv(locals), zc::mv(blocks)));
+  return Module(zc::mv(functions));
+}
+
+ZC_TEST("Verifier admits pointer equality and unsigned ordering but rejects signed ordering") {
+  for (const auto op : {ComparisonOp::Eq, ComparisonOp::Ne, ComparisonOp::ULt, ComparisonOp::ULe,
+                        ComparisonOp::UGt, ComparisonOp::UGe}) {
+    Module module = compareConstantModule(op, nullPointerOperand(), nullPointerOperand());
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  for (const auto op : {ComparisonOp::Lt, ComparisonOp::Le, ComparisonOp::Gt, ComparisonOp::Ge}) {
+    Module module = compareConstantModule(op, nullPointerOperand(), nullPointerOperand());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+}
+
+ZC_TEST("Verifier rejects unsigned ordering on float and ordering on one-bit integers") {
+  Module floatUnsigned =
+      compareConstantModule(ComparisonOp::ULt, floatOperand(FloatFormat::Binary32, 0),
+                            floatOperand(FloatFormat::Binary32, 1));
+  auto floatFinding = LirStructuralVerifier::verify(floatUnsigned);
+  ZC_REQUIRE(floatFinding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(floatFinding).fault == LirVerificationFaultKind::CarrierMismatch);
+
+  Module floatSigned =
+      compareConstantModule(ComparisonOp::Lt, floatOperand(FloatFormat::Binary32, 0),
+                            floatOperand(FloatFormat::Binary32, 1));
+  ZC_EXPECT(LirStructuralVerifier::verify(floatSigned) == zc::none);
+
+  const auto bit1 = carrier(IntegerBitWidth::Bit1);
+  Module bit1Order = compareConstantModule(ComparisonOp::Lt, Operand::constant(constant(bit1, 0)),
+                                           Operand::constant(constant(bit1, 1)));
+  auto bit1Finding = LirStructuralVerifier::verify(bit1Order);
+  ZC_REQUIRE(bit1Finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(bit1Finding).fault == LirVerificationFaultKind::CarrierMismatch);
+
+  Module bit1Equality = compareConstantModule(
+      ComparisonOp::Eq, Operand::constant(constant(bit1, 0)), Operand::constant(constant(bit1, 1)));
+  ZC_EXPECT(LirStructuralVerifier::verify(bit1Equality) == zc::none);
+}
+
+ZC_TEST("Verifier rejects comparison of aggregate carriers") {
+  AggregateTypeTable types;
+  zc::Vector<AggregateField> fields;
+  fields.add(AggregateField(zc::str("value"), carrier(IntegerBitWidth::Bit32)));
+  const auto aggregate = ZC_REQUIRE_NONNULL(types.intern(zc::mv(fields)));
+  const auto boolean = carrier(IntegerBitWidth::Bit1);
+  zc::Vector<Statement> statements;
+  statements.add(
+      Statement::compare(2, ComparisonOp::Eq, Operand::localUse(1), Operand::localUse(1)));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnLocal(2)));
+  zc::Vector<Local> locals;
+  locals.add(Local(1, aggregate));
+  locals.add(Local(2, boolean));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("compare.aggregate"), boolean, {},
+                         zc::mv(locals), zc::mv(blocks)));
+  Module module(zc::mv(types), zc::mv(functions));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+Module attributeModule(PointerAttributes parameterAttributes, ValueType parameterCarrier,
+                       PointerAttributes returnAttributes = PointerAttributes{},
+                       ValueType returnCarrier = ValueType::pointer(0)) {
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, parameterCarrier, parameterAttributes));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::Vector<Statement>(), Terminator::returnLocal(1)));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("attributes.fn"), returnCarrier,
+                         zc::mv(parameters), {}, zc::mv(blocks), returnAttributes));
+  return Module(zc::mv(functions));
+}
+
+ZC_TEST("Verifier accepts sound reference pointer attributes") {
+  PointerAttributes sound{true, 4, 4};
+  Module module = attributeModule(sound, ValueType::pointer(0), sound);
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+}
+
+ZC_TEST("Verifier rejects pointer attributes on non-pointer carriers") {
+  PointerAttributes attributes{true, 4, 4};
+  Module module = attributeModule(attributes, carrier(IntegerBitWidth::Bit32), {},
+                                  carrier(IntegerBitWidth::Bit32));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("Verifier rejects pointer attributes on a non-zero address space") {
+  PointerAttributes attributes{true, 4, 4};
+  Module module = attributeModule(attributes, ValueType::pointer(1));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("Verifier rejects non-power-of-two pointer alignment") {
+  PointerAttributes attributes{true, 3, 0};
+  Module module = attributeModule(attributes, ValueType::pointer(0));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("Verifier rejects dereferenceable bytes without non-null") {
+  PointerAttributes attributes{false, 4, 8};
+  Module module = attributeModule(attributes, ValueType::pointer(0));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+ZC_TEST("Verifier validates return pointer attributes independently of parameters") {
+  PointerAttributes badReturn{true, 6, 0};
+  Module module = attributeModule(PointerAttributes{}, ValueType::pointer(0), badReturn);
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

@@ -8,6 +8,7 @@ set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-panic-lowering.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/lir-pointers.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-store.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-to-lir.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/verify/lir-verifier.cc

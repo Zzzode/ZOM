@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and limitations under
 
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/lir/lir-function-lowerer-internal.h"
 #include "compiler/lir/mir-operand-type.h"
 #include "compiler/type/semantic-type-data.h"
@@ -23,23 +24,23 @@ using checker::signature::CanonicalConstValueTag;
 
 ComparisonOp lirComparisonOpFor(const mir::MirComparisonRvalue& comparison,
                                 const type::SemanticTypeStore& semanticTypes) {
+  // Pointer carriers are unsigned addresses: every ordering comparison uses
+  // the unsigned family. Eq/Ne are already sign-independent.
+  const bool unsignedOrdered = isUnsignedIntegerOperand(comparison.left, semanticTypes) ||
+                               isPointerOperand(comparison.left, semanticTypes);
   switch (comparison.op) {
     case mir::MirComparisonOperator::Eq:
       return ComparisonOp::Eq;
     case mir::MirComparisonOperator::Ne:
       return ComparisonOp::Ne;
     case mir::MirComparisonOperator::Lt:
-      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::ULt
-                                                                      : ComparisonOp::Lt;
+      return unsignedOrdered ? ComparisonOp::ULt : ComparisonOp::Lt;
     case mir::MirComparisonOperator::Le:
-      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::ULe
-                                                                      : ComparisonOp::Le;
+      return unsignedOrdered ? ComparisonOp::ULe : ComparisonOp::Le;
     case mir::MirComparisonOperator::Gt:
-      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::UGt
-                                                                      : ComparisonOp::Gt;
+      return unsignedOrdered ? ComparisonOp::UGt : ComparisonOp::Gt;
     case mir::MirComparisonOperator::Ge:
-      return isUnsignedIntegerOperand(comparison.left, semanticTypes) ? ComparisonOp::UGe
-                                                                      : ComparisonOp::Ge;
+      return unsignedOrdered ? ComparisonOp::UGe : ComparisonOp::Ge;
   }
   return ComparisonOp::Eq;
 }
@@ -416,13 +417,31 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
         return true;
       }
       return false;
-    case mir::MirRvalueKind::PointerCast:
+    case mir::MirRvalueKind::PointerCast: {
       // References and raw pointers share the target's opaque pointer carrier.
-      ZC_IF_SOME(lowered, operand(value.pointerCastValue().source)) {
+      // Verify both endpoints are pointer carriers and that the recorded cast
+      // classification is exactly what the checker's closed cast matrix
+      // derives, so a stale or foreign cast cannot lower to a plain assign.
+      const auto& cast = value.pointerCastValue();
+      const auto sourceCarrier = module.carrier(cast.sourceType);
+      const auto targetCarrier = module.carrier(cast.targetType);
+      if (sourceCarrier == zc::none || targetCarrier == zc::none ||
+          ZC_ASSERT_NONNULL(sourceCarrier).kind() != ValueTypeKind::Pointer ||
+          ZC_ASSERT_NONNULL(targetCarrier).kind() != ValueTypeKind::Pointer) {
+        return false;
+      }
+      const auto expectedKind =
+          checker::checked::pointerCastKind(module.types, cast.sourceType, cast.targetType);
+      if (expectedKind == zc::none || ZC_ASSERT_NONNULL(expectedKind) != cast.kind) {
+        note("pointer cast classification does not match the verified cast matrix");
+        return false;
+      }
+      ZC_IF_SOME(lowered, operand(cast.source)) {
         statements.add(Statement::assign(destination, zc::mv(lowered)));
         return true;
       }
       return false;
+    }
     case mir::MirRvalueKind::Comparison: {
       const auto& comparison = value.comparisonValue();
       const auto isDiscriminant = [&](const mir::MirOperand& candidate) {
@@ -673,7 +692,11 @@ zc::Maybe<Terminator> FunctionLowerer::returnValue(const mir::MirReturnTerminato
   if (returned.isStringConstant()) {
     return Terminator::returnString(zc::mv(returned).releaseStringConstant());
   }
-  if (!returned.isConstant() || returned.isAggregateConstant()) {
+  // A null-pointer constant is neither an integer nor an aggregate: materialize
+  // it in a pointer slot and return that local instead of reaching the integer
+  // constant accessor, which would assert.
+  if (!returned.isConstant() || returned.isAggregateConstant() ||
+      returned.isNullPointerConstant()) {
     return Terminator::returnLocal(materialize(zc::mv(returned)));
   }
   if (returned.isFloatConstant()) { return Terminator::returnFloat(returned.floatConstantValue()); }
@@ -856,16 +879,22 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   auto receiverType = module.typeData(operandType(value.receiver));
   if (receiverType == zc::none) { return zc::none; }
   using namespace type::semantic;
-  if (ZC_ASSERT_NONNULL(receiverType).is<ReferenceTypeData>()) {
+  // Unwrap every reference layer (for example `&&dyn I`): each layer loads the
+  // inner pointer from the current address. A visited set rejects a cyclic
+  // reference chain rather than looping or emitting an unbounded load chain.
+  zc::HashSet<SemanticTypeId> unwrapped;
+  while (ZC_ASSERT_NONNULL(receiverType).is<ReferenceTypeData>()) {
     const auto referent = ZC_ASSERT_NONNULL(receiverType).get<ReferenceTypeData>().referent;
+    if (unwrapped.contains(referent)) { return zc::none; }
+    unwrapped.insert(referent);
     receiverType = module.typeData(referent);
     const auto carrier = module.carrier(referent);
-    if (carrier == zc::none) { return zc::none; }
+    if (receiverType == zc::none || carrier == zc::none) { return zc::none; }
     const auto loaded = temporary(ZC_ASSERT_NONNULL(carrier));
     statements.add(Statement::loadField(loaded, base, 0));
     base = loaded;
   }
-  if (receiverType == zc::none || !ZC_ASSERT_NONNULL(receiverType).is<ExistentialTypeData>()) {
+  if (!ZC_ASSERT_NONNULL(receiverType).is<ExistentialTypeData>()) {
     note("dynamic dispatch requires an existential value or a reference to one");
     return zc::none;
   }
@@ -1127,7 +1156,11 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     const auto slot = ZC_ASSERT_NONNULL(localType).kind() == ValueTypeKind::Unit
                           ? integerType(IntegerBitWidth::Bit1)
                           : ZC_ASSERT_NONNULL(localType);
-    (parameter ? parameters : locals).add(Local(sourceLocal.id.ordinal(), slot));
+    // Only safe references carry parameter attributes; raw pointers and every
+    // other carrier keep the empty default.
+    const auto attributes =
+        parameter ? module.referenceAttributes(sourceLocal.type) : PointerAttributes{};
+    (parameter ? parameters : locals).add(Local(sourceLocal.id.ordinal(), slot, attributes));
   }
   if (source.blocks.empty()) { return InvalidMir{zc::str("MIR function has no entry block")}; }
   indexDrops();
@@ -1151,8 +1184,9 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     }
   }
   for (auto& block : cleanupBlocks) blocks.add(zc::mv(block));
+  const auto returnAttributes = module.referenceAttributes(resultType);
   auto function = Function(source.owner, zc::mv(symbol), returnCarrier, zc::mv(parameters),
-                           zc::mv(locals), zc::mv(blocks));
+                           zc::mv(locals), zc::mv(blocks), returnAttributes);
   if (instance != zc::none) {
     function =
         zc::mv(function).withInstance(ZC_ASSERT_NONNULL(instance), zc::heapArray(identityFrame));

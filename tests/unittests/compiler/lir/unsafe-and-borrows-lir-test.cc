@@ -310,5 +310,61 @@ fn entry(active: bool) -> bool {
   ZC_EXPECT(symbol.argumentInteger(0) == NarrowInteger::None);
 }
 
+ZC_TEST("Extern C double raw pointers pass the FFI reference boundary") {
+  const auto module = lowerSource(R"zom(
+extern "C" {
+  fn read_double(p: *const *const i32) -> i32;
+  fn write_double(p: *mut *mut i32);
+}
+fn entry(p: *const *const i32, q: *mut *mut i32) -> i32 {
+  return unsafe {
+    let value = read_double(p);
+    write_double(q);
+    value
+  };
+}
+)zom"_zc);
+  ZC_REQUIRE(module.externalSymbols().size() == 2);
+  const auto pointer = ValueType::pointer(0);
+  const auto i32 = ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+  for (const auto& symbol : module.externalSymbols()) {
+    ZC_REQUIRE(symbol.parameterCarriers().size() == 1);
+    ZC_EXPECT(symbol.parameterCarriers()[0] == pointer);
+    if (symbol.symbol() == "read_double"_zc) {
+      ZC_EXPECT(symbol.returnCarrier() == i32);
+    } else {
+      ZC_EXPECT(symbol.symbol() == "write_double"_zc);
+      ZC_EXPECT(symbol.returnCarrier().kind() == ValueTypeKind::Unit);
+    }
+  }
+  // Raw-pointer parameters never carry safe-reference attributes.
+  for (const auto& function : module.functions()) {
+    for (const auto& parameter : function.parameters()) {
+      ZC_EXPECT(parameter.pointerAttributes().empty());
+    }
+  }
+}
+
+ZC_TEST("Safe reference parameters expose verified pointer attributes") {
+  const auto module = lowerSource(R"zom(
+fn add_one(value: &i32) -> i32 { return *value + 1; }
+fn entry() -> i32 {
+  let source: i32 = 41;
+  return add_one(&source);
+}
+)zom"_zc);
+  bool foundReference = false;
+  for (const auto& function : module.functions()) {
+    for (const auto& parameter : function.parameters()) {
+      const auto& attributes = parameter.pointerAttributes();
+      if (!attributes.nonNull) continue;
+      ZC_EXPECT(attributes.alignBytes == 4);
+      ZC_EXPECT(attributes.dereferenceableBytes == 4);
+      foundReference = true;
+    }
+  }
+  ZC_EXPECT(foundReference);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir
