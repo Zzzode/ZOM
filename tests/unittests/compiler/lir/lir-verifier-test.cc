@@ -1523,5 +1523,23 @@ ZC_TEST("Verifier validates return pointer attributes independently of parameter
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
 }
 
+ZC_TEST("Verifier rejects pointer attributes on a function body local") {
+  // Body locals are alloca slots; PointerAttributes are only legal on
+  // parameters and the function return. A malformed non-empty record on a
+  // body local must fail closed instead of being ignored.
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::Vector<Statement>(), Terminator::returnLocal(1)));
+  zc::Vector<Local> locals;
+  locals.add(Local(1, ValueType::pointer(0), PointerAttributes{true, 4, 4}));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(0), zc::heapString("attributes.body_local"),
+                         ValueType::pointer(0), zc::Vector<Local>(), zc::mv(locals),
+                         zc::mv(blocks)));
+  Module module(zc::mv(functions));
+  auto finding = LirStructuralVerifier::verify(module);
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

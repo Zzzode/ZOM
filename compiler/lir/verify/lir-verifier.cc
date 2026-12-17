@@ -375,6 +375,12 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       if (!aggregateTypes.contains(locals[i].carrier())) {
         return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
       }
+      // Pointer attributes describe function parameters/returns only. A body
+      // local is an alloca slot and must never carry them; otherwise the
+      // translator would silently ignore a malformed attribute record.
+      if (!locals[i].pointerAttributes().empty()) {
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+      }
     }
 
     auto requireSlot = [&](uint32_t ordinal, uint32_t blockOrdinal,

@@ -236,6 +236,10 @@ public:
   /// reference (`&T`/`&mut T`). Raw pointers and raw-pointer chains do not
   /// match; a reference hidden behind one is detected through its pointee.
   bool containsReferenceType(SemanticTypeId type);
+  /// \brief Walks every reference layer (for example `&&dyn I`) and returns the
+  /// terminal non-reference type. A cyclic reference chain returns none; the
+  /// canonical type store cannot represent one, so this is defensive.
+  zc::Maybe<SemanticTypeId> unwrapReferenceChain(SemanticTypeId type) const;
   zc::Maybe<uint64_t> switchBits(const CanonicalConstValue& value, SemanticTypeId type,
                                  ValueType scalarCarrier);
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
