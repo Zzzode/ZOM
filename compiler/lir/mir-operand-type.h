@@ -36,4 +36,25 @@ inline bool isUnsignedIntegerOperand(const mir::MirOperand& operand,
   return false;
 }
 
+/// \brief Reports whether the operand's semantic type is a pointer carrier.
+///
+/// Safe references, raw pointers, the null literal type, and function pointers
+/// all compare as unsigned machine addresses: ordering comparisons must lower
+/// to `ult/ule/ugt/uge`, never signed `slt/sle/sgt/sge`.
+inline bool isPointerOperand(const mir::MirOperand& operand,
+                             const type::SemanticTypeStore& semanticTypes) noexcept {
+  const auto id = operand.kind() == mir::MirOperandKind::Constant ? operand.constantValue().type
+                                                                  : operand.place().resultType();
+  const auto lookup = semanticTypes.get(id);
+  if (!lookup.is<type::SemanticTypeLookup>()) { return false; }
+  const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+  using namespace type::semantic;
+  if (data.is<ReferenceTypeData>() || data.is<RawPointerTypeData>() ||
+      data.is<FunctionTypeData>()) {
+    return true;
+  }
+  ZC_IF_SOME(primitive, data.primitiveKind()) { return primitive == PrimitiveKind::Null; }
+  return false;
+}
+
 }  // namespace zomlang::compiler::lir

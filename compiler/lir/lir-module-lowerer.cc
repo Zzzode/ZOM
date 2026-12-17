@@ -144,7 +144,8 @@ zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
       contract.receiver != zc::none || !contract.genericParameters.empty())
     return zc::none;
   const auto name = ZC_ASSERT_NONNULL(identity).record().name();
-  if (containsFatPointer(contract.success)) return zc::none;
+  if (containsFatPointer(contract.success) || containsReferenceType(contract.success))
+    return zc::none;
   const auto result = carrier(contract.success);
   if (result == zc::none) return zc::none;
   const auto narrow = [&](SemanticTypeId type) {
@@ -162,7 +163,8 @@ zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
   zc::Vector<NarrowInteger> integers(contract.parameters.size());
   zc::Vector<ValueType> parameters(contract.parameters.size());
   for (const auto& parameter : contract.parameters) {
-    if (containsFatPointer(parameter.type)) return zc::none;
+    if (containsFatPointer(parameter.type) || containsReferenceType(parameter.type))
+      return zc::none;
     const auto type = carrier(parameter.type);
     if (type == zc::none || ZC_ASSERT_NONNULL(type).kind() == ValueTypeKind::Unit) return zc::none;
     parameters.add(ZC_ASSERT_NONNULL(type));
@@ -528,6 +530,20 @@ zc::Maybe<Operand> ModuleLowerer::constant(const CanonicalConstValue& value, Sem
   const auto resolved = carrier(type);
   if (resolved == zc::none) { return zc::none; }
   const auto valueCarrier = ZC_ASSERT_NONNULL(resolved);
+  if (value.tag() == CanonicalConstValueTag::Null) {
+    // The canonical null is only a representable null value for the null
+    // primitive or a raw pointer. Safe references and function pointers are
+    // non-null carriers, so a null constant for them fails closed instead of
+    // producing an invalid null pointer operand.
+    bool allowed = false;
+    ZC_IF_SOME(data, typeData(type)) {
+      if (data.is<type::semantic::RawPointerTypeData>()) { allowed = true; }
+      ZC_IF_SOME(primitive, data.primitiveKind()) {
+        if (primitive == PrimitiveKind::Null) { allowed = true; }
+      }
+    }
+    if (!allowed) { return zc::none; }
+  }
   ZC_IF_SOME(data, typeData(type)) {
     using namespace type::semantic;
     if (data.is<NominalTypeData>() && valueCarrier.kind() != ValueTypeKind::Integer) {
@@ -779,8 +795,18 @@ void ModuleLowerer::markReferences() {
           using namespace type::semantic;
           auto receiver = typeData(operandType(terminator.indirectCallValue().receiver));
           if (receiver == zc::none) break;
-          if (ZC_ASSERT_NONNULL(receiver).is<ReferenceTypeData>()) {
-            receiver = typeData(ZC_ASSERT_NONNULL(receiver).get<ReferenceTypeData>().referent);
+          // Unwrap every reference layer (for example `&&dyn I`) until the
+          // existential receiver is reached. A visited set bounds a malformed
+          // cyclic reference chain instead of looping forever.
+          zc::HashSet<SemanticTypeId> unwrapped;
+          while (receiver != zc::none && ZC_ASSERT_NONNULL(receiver).is<ReferenceTypeData>()) {
+            const auto referent = ZC_ASSERT_NONNULL(receiver).get<ReferenceTypeData>().referent;
+            if (unwrapped.contains(referent)) {
+              receiver = zc::none;
+              break;
+            }
+            unwrapped.insert(referent);
+            receiver = typeData(referent);
           }
           if (receiver != zc::none && ZC_ASSERT_NONNULL(receiver).is<ExistentialTypeData>()) {
             const auto key = principalKey(ZC_ASSERT_NONNULL(receiver).get<ExistentialTypeData>());

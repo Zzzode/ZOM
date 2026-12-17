@@ -48,6 +48,46 @@ bool sameDropPlace(const mir::MirPlace& left, const mir::MirPlace& right) {
   return left.projections().size() == right.projections().size() && containsDropPlace(left, right);
 }
 
+/// \brief Matches an overwrite destination against a drop place, allowing the
+/// two paths to share identical Dereference prefix chains.
+///
+/// Drop-flag tracking intentionally never crosses a Dereference (a write
+/// through a reference can alias the flag's storage), so `containsDropPlace`
+/// keeps rejecting dereference steps. Overwrite-site validation is different:
+/// the MIR drop action and the assignment destination must name the same
+/// reference/raw-pointer chain, and every Dereference step must agree on its
+/// input and result semantic types. Index and subslice paths stay rejected.
+bool containsOverwritePlace(const mir::MirPlace& outer, const mir::MirPlace& inner) {
+  if (outer.local() != inner.local() || outer.projections().size() > inner.projections().size()) {
+    return false;
+  }
+  for (size_t index = 0; index < outer.projections().size(); ++index) {
+    const auto& left = outer.projections()[index];
+    const auto& right = inner.projections()[index];
+    if (left.kind() != right.kind()) return false;
+    switch (left.kind()) {
+      case mir::MirProjectionKind::Field:
+        if (left.fieldValue().field != right.fieldValue().field) return false;
+        break;
+      case mir::MirProjectionKind::PositionalField:
+        if (left.positionalFieldValue() != right.positionalFieldValue()) return false;
+        break;
+      case mir::MirProjectionKind::Downcast:
+        if (left.downcastValue().variant != right.downcastValue().variant) return false;
+        break;
+      case mir::MirProjectionKind::Dereference:
+        if (left.inputType() != right.inputType() || left.resultType() != right.resultType()) {
+          return false;
+        }
+        break;
+      case mir::MirProjectionKind::Index:
+      case mir::MirProjectionKind::Subslice:
+        return false;
+    }
+  }
+  return true;
+}
+
 zc::Maybe<const mir::MirPlace&> callDestination(const mir::MirTerminator& term) {
   switch (term.kind()) {
     case mir::MirTerminatorKind::Call:
@@ -92,7 +132,8 @@ bool validDropSite(const mir::MirFunction& source, const NativeDropAction& drop)
     return false;
   const auto& block = source.blocks[drop.block.ordinal() - 1];
   const auto overwrites = [&](const mir::MirPlace& destination) {
-    return drop.kind == NativeDropKind::Overwrite && containsDropPlace(destination, drop.place);
+    return drop.kind == NativeDropKind::Overwrite &&
+           containsOverwritePlace(destination, drop.place);
   };
   ZC_IF_SOME(index, drop.beforeStatement) {
     if (index >= block.statements.size()) return false;

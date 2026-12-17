@@ -1,6 +1,6 @@
 # LIR
 
-Updated: 2026-12-16
+Updated: 2026-12-18
 
 ## Authority And Status
 
@@ -66,6 +66,56 @@ instance.
   continues `unreachable`, so out-of-bounds control flow cannot enter a declared
   LIR block. `NullPointerConstant` is a pointer constant restricted to
   address-space-zero carriers.
+- Phase F4 distinguishes safe references from raw pointers at the LIR/LLVM
+  boundary even though both share the opaque `ptr(0)` carrier. `PointerAttributes`
+  (`nonNull`, `alignBytes`, `dereferenceableBytes`) is an empty-by-default value
+  attached to parameter `Local` slots and to `Function` returns;
+  `withInstance`/`withLinkage` preserve the return attributes.
+  `ModuleLowerer::referenceAttributes` fills a complete sound record only for
+  `ReferenceTypeData` (`&T`/`&mut T`): `nonNull = true`, the referent layout
+  alignment, and its non-zero size as `dereferenceableBytes`. A zero-sized
+  referent emits `align 1` and zero dereferenceable bytes (the translator never
+  emits `dereferenceable(0)`). `RawPointerTypeData`, `str`, the null primitive,
+  and function pointers keep empty attributes because they may be null,
+  dangling, or underaligned. The translator emits `nonnull`/`align`/
+  `dereferenceable` only on module-defined function parameters and returns and
+  never on `ExternalSymbol` C declarations; it never emits `noalias`, because
+  unsafe code may hold an aliasing raw pointer alongside a safe reference.
+  The helper and the recursive FFI reference walk live in
+  `lir-pointers.cc`.
+- Pointer comparisons are unsigned address comparisons. `lirComparisonOpFor`
+  maps ordering on reference, raw-pointer, null-primitive, and function-pointer
+  operands to `ULt`/`ULe`/`UGt`/`UGe`; `Eq`/`Ne` stay sign-independent. The
+  structural verifier closes the `Compare` carrier matrix: wide integers admit
+  all ten predicates, one-bit integers only equality, floats equality plus
+  ordered predicates, pointers equality plus unsigned ordering, and aggregates
+  or units are rejected. The LLVM translator additionally fails closed if a
+  pointer operand reaches a signed ordering predicate.
+- A canonical `Null` constant lowers to `NullPointerConstant` only for the null
+  primitive or a `RawPointerTypeData`; a null constant for a reference or
+  function-pointer carrier fails closed. A `Return` of a null-pointer constant
+  materializes it in a pointer slot and uses `ReturnLocal`, so the return path
+  never reaches the integer-constant accessor.
+- `Dereference` projections are strictly checked in `lowerPlace`: the input
+  semantic type must be `ReferenceTypeData` whose referent, or
+  `RawPointerTypeData` whose pointee, equals the projection result type, and its
+  carrier must be a pointer. `PointerCast` rvalues require both endpoints to be
+  pointer carriers and `checker::checked::pointerCastKind` to agree with the
+  recorded `CastKind`. Nested reference chains (`&(&dyn I)` style) are unwrapped
+  by a visited-bounded loop in both dynamic-dispatch receiver resolution and
+  `markReferences`.
+- Overwrite drops through `&mut T` chains match the drop site with a dedicated
+  dereference-aware prefix matcher in `lir-drop-lowerer.cc`. Drop-flag tracking
+  still never crosses a `Dereference` projection, so a write through a reference
+  cannot pollute a local drop flag; the overwrite path keeps the alias-safe
+  order stage-RHS, run the old value's destructor, write the new value.
+- `ModuleLowerer::declareCFunction` rejects an `extern "C"` result or parameter
+  that directly or recursively contains a safe `ReferenceTypeData` (including a
+  reference behind a raw pointer or inside a pointed-to record), in addition to
+  the existing fat-pointer rejection. Raw pointers and raw-pointer chains such
+  as `*const *const T` and `*mut *mut T`, including self-referential raw-pointer
+  records, remain admitted; the recursive walk uses a visited set to break
+  layout cycles.
 - External call arguments and direct aggregate return slots each have a limit of 64.
   Internal calls and structural aggregates use indexed argument and field lists.
 - `lir-store.h` defines the 16-byte `ValueType`. A scalar embeds its carrier,
@@ -125,13 +175,15 @@ instance.
 - Direct and indirect calls erase concrete explicit arguments to existential
   parameters. `ModuleLowerer::declareCFunction` rejects C declarations whose
   parameter or result types directly or recursively contain a slice, dynamic
-  array, or existential fat pointer.
+  array, or existential fat pointer, or a safe reference (see the Phase F4
+  pointer bullet above); raw pointers and raw-pointer chains pass.
 - `lir-function-lowerer.cc` delegates constant integer exponentiation
   legalization and the layout/variant lookup helpers to
   `lir-legalization.cc`. It delegates aggregate constant helpers, place
   lowering for slice and subslice projections, checked slice element
   addressing, and zero-sized/aggregate existential erasure to
-  `lir-fat-pointers.cc`.
+  `lir-fat-pointers.cc`, and the safe-reference attribute and FFI reference
+  walk helpers to `lir-pointers.cc`.
 - The RFC 0006 forced-unwrap edge lowers to the runtime `ExternCall`
   `__zom_panic` with one pointer argument addressing a `ZomPanicInfo`
   aggregate (`kind`, file, line, column, byte start, byte end, message,
@@ -164,7 +216,12 @@ and concrete-instance calls; slice carriers support checked indexing and
 subslice construction; and trait-object carriers cover zero-sized and aggregate
 concrete erasure with explicit dynamic-dispatch argument erasure. Its callable
 tables resolve direct source and concrete instance edges. Function addresses
-and receiver dispatch produce typed indirect calls.
+and receiver dispatch produce typed indirect calls. Phase F4 makes real
+references and raw pointers distinct lowering contracts: safe references carry
+sound LLVM pointer attributes, pointer ordering is unsigned, null and
+dereference/cast endpoints are strictly checked, multi-level dereference and
+overwrite drops through `&mut` chains lower, nested reference dispatch unwraps,
+and `extern "C"` rejects safe references while admitting raw-pointer chains.
 Task operations and foreign C calls emit `ExternCall` terminators that index
 the module's external declarations. Each declaration owns its C symbol,
 runtime or C namespace, fixed parameter carriers, result carrier,
@@ -219,10 +276,14 @@ Backend target and execution limits are
 `LirStructuralVerifier` checks unique function symbols, declared slots,
 dense blocks, reachable and closed control flow, and call and return
 carriers. It covers the unsigned operations and runtime `ExternCall`
-terminators emitted by the task runtime path. A finding projects an internal
-incident before object bytes are written. LLVM independently checks its
-module with `llvm::verifyModule`. Native execution tests exercise the
-semantics of source constructs through both boundaries.
+terminators emitted by the task runtime path. Phase F4 additionally validates
+every `PointerAttributes` record (non-empty attributes require an
+address-space-zero pointer carrier, alignment is a power of two, and
+dereferenceable bytes imply non-null) and enforces the closed comparison
+carrier matrix described above. A finding projects an internal incident
+before object bytes are written. LLVM independently checks its module with
+`llvm::verifyModule`. Native execution tests exercise the semantics of source
+constructs through both boundaries.
 
 ## Identity, Lineage, And Determinism
 
@@ -247,7 +308,16 @@ channels.
   verification, nominal aggregate and enum constants, alias-safe construction,
   zero-sized and aggregate existential erasure, dynamic-dispatch argument
   erasure, code-pointer aggregate calls, and nested drop guards;
-- `lir-verifier-test.cc` exercises admitted operations and rejects structural faults;
+- `lir-pointers-test.cc` covers safe-reference versus raw-pointer attributes on
+  parameters and returns, zero-sized referents, unsigned pointer comparisons
+  through hand-built MIR, null-pointer returns, multi-level dereference,
+  alias-safe rebuild, dereference-prefix overwrite drops, and the FFI
+  reference/raw-pointer containment helpers;
+- `unsafe-and-borrows-lir-test.cc` covers raw-pointer loads/stores, pointer
+  casts, double-pointer `extern "C"` declarations, and reference attributes;
+- `lir-verifier-test.cc` exercises admitted operations and rejects structural
+  faults, including the F4 comparison carrier matrix and invalid
+  `PointerAttributes` records;
 - `lir-verification-failure-test.cc` exercises incident projection.
 - Object-emission and native-execution tests exercise the production lowering,
   both structural boundaries, and native behavior.
@@ -263,7 +333,16 @@ channels.
 - Dynamic array values (`T[]`), multi-behavior `dyn` upcasts, open generic
   `dyn` types, non-zero-address-space pointers, non-64-bit little-endian
   targets, runtime variadic declarations, and `extern "C"` declarations whose
-  parameters or result directly or recursively contain fat pointers stay
-  fail-closed.
+  parameters or result directly or recursively contain fat pointers or safe
+  references stay fail-closed. Raw-pointer chains (including double pointers
+  and self-referential records) are admitted.
+- The LIR/LLVM contract for unsigned pointer ordering and null-pointer
+  constants is complete and verified through hand-built MIR/LIR and native
+  fixtures, but the current frontend operator/coercion matrix still rejects
+  source ordering comparisons on raw pointers (`ZOM4029`) and direct `null`
+  coercion into a raw-pointer type (`ZOM4009`); source-level admission of those
+  forms is a later frontend step. Nested reference method receivers also remain
+  blocked by the existing `ZOM4125` dispatch limitation even though the LIR
+  receiver walk unwraps reference chains.
 - The algebra codec has a native oracle. A session-owned LIR revision and
   a canonical LIR dump are open.

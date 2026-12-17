@@ -67,6 +67,45 @@ uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<u
   return ::llvm::Type::getIntNTy(context, bitCountFor(width));
 }
 
+/// \brief Applies the verified safe-reference attributes to one LLVM argument.
+///
+/// Only non-empty PointerAttributes are emitted; raw pointers and other
+/// carriers have empty attributes and stay untouched. `noalias` is never emitted
+/// because unsafe code may hold an aliasing raw pointer alongside the
+/// reference.
+void applyParameterAttributes(::llvm::LLVMContext& context, ::llvm::Argument* argument,
+                              const lir::PointerAttributes& attributes) {
+  if (attributes.empty()) return;
+  if (attributes.nonNull) {
+    argument->addAttr(::llvm::Attribute::get(context, ::llvm::Attribute::NonNull));
+  }
+  if (attributes.alignBytes != 0) {
+    argument->addAttr(::llvm::Attribute::getWithAlignment(
+        context, ::llvm::Align(static_cast<uint64_t>(attributes.alignBytes))));
+  }
+  if (attributes.dereferenceableBytes > 0) {
+    argument->addAttr(::llvm::Attribute::getWithDereferenceableBytes(
+        context, static_cast<uint64_t>(attributes.dereferenceableBytes)));
+  }
+}
+
+/// \brief Applies the verified safe-reference attributes to a function result.
+void applyReturnAttributes(::llvm::LLVMContext& context, ::llvm::Function* function,
+                           const lir::PointerAttributes& attributes) {
+  if (attributes.empty()) return;
+  if (attributes.nonNull) {
+    function->addRetAttr(::llvm::Attribute::get(context, ::llvm::Attribute::NonNull));
+  }
+  if (attributes.alignBytes != 0) {
+    function->addRetAttr(::llvm::Attribute::getWithAlignment(
+        context, ::llvm::Align(static_cast<uint64_t>(attributes.alignBytes))));
+  }
+  if (attributes.dereferenceableBytes > 0) {
+    function->addRetAttr(::llvm::Attribute::getWithDereferenceableBytes(
+        context, static_cast<uint64_t>(attributes.dereferenceableBytes)));
+  }
+}
+
 // Unit maps to LLVM void and is only representable as a function result.
 // Aggregate layouts can share nested layouts, so validate each once.
 bool isStorable(const lir::AggregateTypeTable& types, lir::ValueType type,
@@ -342,8 +381,18 @@ LlvmTranslationResult LlvmTranslator::translate(
     const auto llvmLinkage = candidate.linkage() == lir::FunctionLinkage::Internal
                                  ? ::llvm::GlobalValue::InternalLinkage
                                  : ::llvm::GlobalValue::ExternalLinkage;
-    llvmFunctions.add(::llvm::Function::Create(functionType, llvmLinkage,
-                                               candidate.symbolName().cStr(), llvmModule.get()));
+    ::llvm::Function* llvmFunction = ::llvm::Function::Create(
+        functionType, llvmLinkage, candidate.symbolName().cStr(), llvmModule.get());
+    llvmFunctions.add(llvmFunction);
+    // Safe-reference attributes are attached only to module-defined functions;
+    // ExternalSymbol C declarations are built separately and never receive
+    // them. The structural verifier already validated the attribute shape.
+    for (uint32_t parameterIndex = 0; parameterIndex < candidate.parameters().size();
+         ++parameterIndex) {
+      applyParameterAttributes(*context, llvmFunction->getArg(parameterIndex),
+                               candidate.parameters()[parameterIndex].pointerAttributes());
+    }
+    applyReturnAttributes(*context, llvmFunction, candidate.returnPointerAttributes());
   }
 
   // The freestanding runtime entry calls a C function returning an i32
@@ -563,6 +612,18 @@ LlvmTranslationResult LlvmTranslator::translate(
         } else if (statement.kind() == lir::StatementKind::Compare) {
           ::llvm::Value* left = loadOperand(statement.left(), target);
           ::llvm::Value* right = loadOperand(statement.right(), target);
+          // Defense in depth: pointer carriers must only use equality or the
+          // unsigned address predicates. The LIR verifier rejects signed order
+          // compares on pointers; refuse to emit one if a malformed module
+          // reaches translation anyway.
+          if (left->getType()->isPointerTy() &&
+              (statement.comparisonOp() == lir::ComparisonOp::Lt ||
+               statement.comparisonOp() == lir::ComparisonOp::Le ||
+               statement.comparisonOp() == lir::ComparisonOp::Gt ||
+               statement.comparisonOp() == lir::ComparisonOp::Ge)) {
+            return LlvmTranslationResult::failure(zc::str(
+                "LLVM translation rejected a signed ordering comparison on pointer operands"));
+          }
           // IEEE-754 inequality is true for unordered operands, including
           // a NaN compared with itself. Other float comparisons are ordered.
           if (left->getType()->isFloatingPointTy()) {

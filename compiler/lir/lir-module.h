@@ -783,18 +783,45 @@ private:
   Terminator terminatorValue;
 };
 
+/// \brief LLVM pointer attributes for one safe-reference carrier.
+///
+/// Raw pointers (`*const T`/`*mut T`), `str`, `null`, and function pointers
+/// keep every field at its default empty value because they may be null,
+/// dangling, or underaligned. Only safe references (`&T`/`&mut T`) carry a
+/// complete, sound set: `nonNull`, the referent's ABI alignment, and its
+/// non-zero size as `dereferenceable`. The translator never emits `noalias`.
+struct PointerAttributes final {
+  bool nonNull = false;
+  uint32_t alignBytes = 0;
+  uint32_t dereferenceableBytes = 0;
+
+  /// \brief Whether any attribute is set.
+  ZC_NODISCARD bool empty() const noexcept {
+    return !nonNull && alignBytes == 0 && dereferenceableBytes == 0;
+  }
+
+  bool operator==(const PointerAttributes&) const noexcept = default;
+};
+
 /// \brief One immutable LIR local slot: a one-based ordinal and its carrier.
 class Local final {
 public:
-  Local(uint32_t ordinal, ValueType carrier) noexcept
-      : ordinalValue(ordinal), carrierValue(carrier) {}
+  Local(uint32_t ordinal, ValueType carrier,
+        PointerAttributes pointerAttributes = PointerAttributes{}) noexcept
+      : ordinalValue(ordinal), carrierValue(carrier), pointerAttributesValue(pointerAttributes) {}
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
   ZC_NODISCARD const ValueType& carrier() const noexcept { return carrierValue; }
+  /// \brief The parameter attributes for this slot, empty for body locals and
+  /// for carriers that are not safe references.
+  ZC_NODISCARD const PointerAttributes& pointerAttributes() const noexcept {
+    return pointerAttributesValue;
+  }
 
 private:
   uint32_t ordinalValue;
   ValueType carrierValue;
+  PointerAttributes pointerAttributesValue;
 };
 
 /// \brief One immutable LIR function: the MIR definition owner it was lowered
@@ -822,10 +849,12 @@ public:
         blocksValue(zc::mv(blocks)) {}
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
-           zc::Vector<BasicBlock>&& blocks) noexcept
+           zc::Vector<BasicBlock>&& blocks,
+           PointerAttributes returnAttributes = PointerAttributes{}) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
         returnCarrierValue(returnCarrier),
+        returnAttributesValue(returnAttributes),
         parametersValue(zc::mv(parameters)),
         localsValue(zc::mv(locals)),
         blocksValue(zc::mv(blocks)) {}
@@ -836,6 +865,11 @@ public:
   ZC_NODISCARD identity::DefId owner() const noexcept { return ownerValue; }
   ZC_NODISCARD zc::StringPtr symbolName() const noexcept { return symbolNameValue; }
   ZC_NODISCARD const ValueType& returnCarrier() const noexcept { return returnCarrierValue; }
+  /// \brief The return-value pointer attributes, empty unless the result is a
+  /// safe reference.
+  ZC_NODISCARD const PointerAttributes& returnPointerAttributes() const noexcept {
+    return returnAttributesValue;
+  }
   /// \brief Whether this function is emitted as an external or internal symbol.
   ZC_NODISCARD FunctionLinkage linkage() const noexcept { return linkageValue; }
   /// \brief The monomorphized instance this function was lowered from, if any.
@@ -863,8 +897,9 @@ public:
   /// All other fields, including the instance identity, move unchanged.
   ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
-                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage,
-                    zc::mv(instanceValue), zc::mv(instanceFrameValue));
+                    returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
+                    zc::mv(blocksValue), linkage, zc::mv(instanceValue),
+                    zc::mv(instanceFrameValue));
   }
 
   /// \brief Consumes this function and returns one carrying an instance identity.
@@ -872,18 +907,20 @@ public:
   ZC_NODISCARD Function withInstance(ir::InstanceId instance,
                                      zc::Array<uint8_t>&& identityFrame) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
-                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkageValue,
-                    zc::Maybe<ir::InstanceId>(instance), zc::mv(identityFrame));
+                    returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
+                    zc::mv(blocksValue), linkageValue, zc::Maybe<ir::InstanceId>(instance),
+                    zc::mv(identityFrame));
   }
 
 private:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
-           zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
-           zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage,
+           PointerAttributes returnAttributes, zc::Vector<Local>&& parameters,
+           zc::Vector<Local>&& locals, zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage,
            zc::Maybe<ir::InstanceId> instance, zc::Array<uint8_t>&& identityFrame) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
         returnCarrierValue(returnCarrier),
+        returnAttributesValue(returnAttributes),
         parametersValue(zc::mv(parameters)),
         localsValue(zc::mv(locals)),
         blocksValue(zc::mv(blocks)),
@@ -894,6 +931,7 @@ private:
   identity::DefId ownerValue;
   zc::String symbolNameValue;
   ValueType returnCarrierValue;
+  PointerAttributes returnAttributesValue;
   zc::Vector<Local> parametersValue;
   zc::Vector<Local> localsValue;
   zc::Vector<BasicBlock> blocksValue;

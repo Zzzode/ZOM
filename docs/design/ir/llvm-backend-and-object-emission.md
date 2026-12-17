@@ -1,13 +1,13 @@
 # LLVM Backend and Object Emission
 
-Updated: 2026-12-16
+Updated: 2026-12-18
 
 | Field | Value |
 |---|---|
 | Authority | Non-normative compiler implementation guide |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md), [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md), [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) |
 | Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [C ABI classifier and call emitter](../../../compiler/backend/llvm/llvm-c-abi.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
-| Native verification | `llvm-translation-test` (including `llvm-fat-pointer-test.cc`), `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
+| Native verification | `llvm-translation-test` (including `llvm-fat-pointer-test.cc` and `llvm-pointer-lowering-test.cc`), `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
 
 ## Production pipeline
 
@@ -97,6 +97,24 @@ private constant globals and pointer constants inside the verified module.
 `llvm-fat-pointer-test.cc` checks four-target verified object emission, the
 emitted check IR, and host O0/O2 linking, execution, and out-of-bounds traps.
 
+Phase F4 translates the `PointerAttributes` records on module-defined function
+parameters and returns into LLVM attributes: `nonnull`, `align N` from the
+referent ABI alignment, and `dereferenceable(size)` for a non-zero-sized
+referent. A zero-sized referent emits only `nonnull` and `align 1` (never
+`dereferenceable(0)`). Raw pointers, `str`, null, and function pointers have
+empty records and emit no pointer attributes; `noalias` is never emitted.
+Attributes are attached to the created `llvm::Function` arguments and return,
+while `ExternalSymbol` C declarations built by `llvm-c-abi.cc` never receive
+them. Pointer `Compare` statements use `icmp eq/ne` for equality and
+`icmp ult/ule/ugt/uge` for ordering; the translator rejects a signed ordering
+predicate on a pointer type as defense in depth. `llvm-pointer-lowering-test.cc`
+asserts the attribute and predicate IR across x86-64/AArch64 ELF and Mach-O and
+links `pointer-lowering-fixture.c` at O0 and O2 to execute safe-reference
+read/write/identity, raw and double-pointer dereference, a self-referential
+linked list sum and in-place rewrite, null and unsigned-greater-than-null
+judgment, alias-safe pair rebuilding, a non-null zero-sized reference address,
+and destructor-before-write overwrite ordering.
+
 `zomc compile --emit=binary` writes the object for the selected target,
 including cross-target objects. `zomc run` requires a verified target and
 matching host execution profile. It discovers the platform linker and
@@ -118,5 +136,7 @@ General entry-point selection, unrestricted source FFI, dynamic array values
 (`T[]`), multi-behavior or open generic `dyn` types, non-zero-address-space
 pointers, non-64-bit little-endian targets, runtime variadic declarations, and
 `extern "C"` declarations whose parameters or result directly or recursively
-contain slice, dynamic array, or existential fat pointers remain fail-closed.
-Host-native test results depend on the platform on which the tests run.
+contain slice, dynamic array, or existential fat pointers or safe references
+remain fail-closed. Raw pointers and raw-pointer chains, including struct
+pointers and double pointers, remain admitted. Host-native test results depend
+on the platform on which the tests run.

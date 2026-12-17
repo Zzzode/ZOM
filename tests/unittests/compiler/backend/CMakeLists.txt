@@ -8,13 +8,14 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     ${CMAKE_CURRENT_SOURCE_DIR}/llvm-translation-test.cc
     LIBRARIES backend_llvm driver
   )
-  target_sources(llvm-translation-test PRIVATE llvm-super-vtable-test.cc llvm-fat-pointer-test.cc)
+  target_sources(llvm-translation-test PRIVATE llvm-super-vtable-test.cc llvm-fat-pointer-test.cc llvm-pointer-lowering-test.cc)
   if(NOT CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND
      CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
     target_compile_definitions(
       llvm-translation-test PRIVATE
       ZOM_ABI_FIXTURE_CC="${CMAKE_C_COMPILER}"
       ZOM_ABI_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/external-aggregate-fixture.c"
-      ZOM_FAT_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/fat-pointer-fixture.c")
+      ZOM_FAT_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/fat-pointer-fixture.c"
+      ZOM_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/pointer-lowering-fixture.c")
   endif()
 endif()

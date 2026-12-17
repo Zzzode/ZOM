@@ -394,6 +394,27 @@ zc::Maybe<LoweredPlace> FunctionLowerer::lowerPlace(const mir::MirPlace& place) 
       case mir::MirProjectionKind::Dereference: {
         activeVariant = {};
         activeVariantType = {};
+        // Strictly verify the dereference endpoint before lowering: the input
+        // is a safe reference or raw pointer whose referent/pointee is exactly
+        // the projection result type, and its carrier is an opaque pointer.
+        // This rejects a malformed or aliasing projection instead of silently
+        // loading through the wrong width.
+        const auto inputData = module.typeData(projection.inputType());
+        const auto inputCarrier = module.carrier(projection.inputType());
+        if (inputData == zc::none || inputCarrier == zc::none ||
+            ZC_ASSERT_NONNULL(inputCarrier).kind() != ValueTypeKind::Pointer) {
+          return zc::none;
+        }
+        bool endpointMatches = false;
+        const auto& input = ZC_ASSERT_NONNULL(inputData);
+        if (input.is<type::semantic::ReferenceTypeData>()) {
+          endpointMatches =
+              input.get<type::semantic::ReferenceTypeData>().referent == projection.resultType();
+        } else if (input.is<type::semantic::RawPointerTypeData>()) {
+          endpointMatches =
+              input.get<type::semantic::RawPointerTypeData>().pointee == projection.resultType();
+        }
+        if (!endpointMatches) { return zc::none; }
         const uint32_t pointer = temporary(ValueType::pointer(0));
         statements.add(Statement::loadField(pointer, slot, offset));
         slot = pointer;

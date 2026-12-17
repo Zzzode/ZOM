@@ -191,8 +191,36 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     } else if (ir::isMonoInstanceSymbol(function.symbolName())) {
       return functionFault(LirVerificationFaultKind::MonoInstanceSymbolMismatch, functionIndex);
     }
+    // Pointer attributes are sound only on an address-space-zero pointer
+    // carrier. Alignment must be a power of two, and a dereferenceable range
+    // implies the pointer is non-null. Empty attributes are always valid.
+    auto checkPointerAttributes =
+        [&](const PointerAttributes& attributes, const ValueType& carrier,
+            uint32_t blockOrdinal = kFunctionLevel,
+            uint32_t statementIndex =
+                kFunctionLevel) noexcept -> zc::Maybe<LirVerificationFinding> {
+      if (attributes.empty()) { return zc::none; }
+      if (carrier.kind() != ValueTypeKind::Pointer || carrier.pointerAddressSpace() != 0) {
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
+                             statementIndex);
+      }
+      if (attributes.alignBytes != 0 &&
+          (attributes.alignBytes & (attributes.alignBytes - 1)) != 0) {
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
+                             statementIndex);
+      }
+      if (attributes.dereferenceableBytes > 0 && !attributes.nonNull) {
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex, blockOrdinal,
+                             statementIndex);
+      }
+      return zc::none;
+    };
     if (!aggregateTypes.contains(function.returnCarrier())) {
       return functionFault(LirVerificationFaultKind::ReturnCarrierMismatch, functionIndex);
+    }
+    ZC_IF_SOME(attributeFault, checkPointerAttributes(function.returnPointerAttributes(),
+                                                      function.returnCarrier())) {
+      return attributeFault;
     }
     const auto blocks = function.blocks();
 
@@ -334,6 +362,10 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       }
       if (!aggregateTypes.contains(parameters[i].carrier())) {
         return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+      }
+      ZC_IF_SOME(attributeFault, checkPointerAttributes(parameters[i].pointerAttributes(),
+                                                        parameters[i].carrier())) {
+        return attributeFault;
       }
     }
     for (uint32_t i = 0; i < locals.size(); ++i) {
@@ -490,13 +522,40 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
               rightCarrier = operandSlotCarrier(function, right);
             }
             const auto op = statement.comparisonOp();
-            const bool requiresUnsignedInteger = op == ComparisonOp::ULt ||
-                                                 op == ComparisonOp::ULe ||
-                                                 op == ComparisonOp::UGt || op == ComparisonOp::UGe;
-            if (*leftCarrier != *rightCarrier ||
-                (requiresUnsignedInteger &&
-                 (leftCarrier->kind() != ValueTypeKind::Integer ||
-                  leftCarrier->integerWidth() == IntegerBitWidth::Bit1))) {
+            if (*leftCarrier != *rightCarrier) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
+            }
+            // Closed comparison carrier matrix:
+            //  - wide integers admit all ten predicates;
+            //  - one-bit integers admit only equality;
+            //  - floats admit equality and signed/ordered predicates;
+            //  - pointers admit equality and the unsigned address predicates;
+            //  - aggregates and units admit no comparison.
+            const bool isEquality = op == ComparisonOp::Eq || op == ComparisonOp::Ne;
+            const bool isSignedOrder = op == ComparisonOp::Lt || op == ComparisonOp::Le ||
+                                       op == ComparisonOp::Gt || op == ComparisonOp::Ge;
+            const bool isUnsignedOrder = op == ComparisonOp::ULt || op == ComparisonOp::ULe ||
+                                         op == ComparisonOp::UGt || op == ComparisonOp::UGe;
+            bool comparisonAdmitted = false;
+            switch (leftCarrier->kind()) {
+              case ValueTypeKind::Integer:
+                comparisonAdmitted = leftCarrier->integerWidth() == IntegerBitWidth::Bit1
+                                         ? isEquality
+                                         : (isEquality || isSignedOrder || isUnsignedOrder);
+                break;
+              case ValueTypeKind::Float:
+                comparisonAdmitted = isEquality || isSignedOrder;
+                break;
+              case ValueTypeKind::Pointer:
+                comparisonAdmitted = isEquality || isUnsignedOrder;
+                break;
+              case ValueTypeKind::Aggregate:
+              case ValueTypeKind::Unit:
+                comparisonAdmitted = false;
+                break;
+            }
+            if (!comparisonAdmitted) {
               return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                                    blockOrdinal, statementIndex);
             }

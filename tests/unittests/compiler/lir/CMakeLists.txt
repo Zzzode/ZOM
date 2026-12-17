@@ -8,6 +8,7 @@ add_ztest_unit_test(
   lir-instance-verifier-test lir-instance-verifier-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(lir-legalization-test lir-legalization-test.cc LIBRARIES lir)
 add_ztest_unit_test(lir-module-test lir-module-test.cc LIBRARIES lir)
+add_ztest_unit_test(lir-pointers-test lir-pointers-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(
   lir-verification-failure-test lir-verification-failure-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(lir-verifier-test lir-verifier-test.cc LIBRARIES lir)
