@@ -38,6 +38,22 @@ PointerAttributes ModuleLowerer::referenceAttributes(SemanticTypeId type) {
   return {};
 }
 
+zc::Maybe<SemanticTypeId> ModuleLowerer::unwrapReferenceChain(SemanticTypeId type) const {
+  using namespace type::semantic;
+  zc::HashSet<SemanticTypeId> visited;
+  auto current = type;
+  while (true) {
+    if (visited.contains(current)) { return zc::none; }
+    visited.insert(current);
+    ZC_IF_SOME(data, typeData(current)) {
+      if (!data.is<ReferenceTypeData>()) { return current; }
+      current = data.get<ReferenceTypeData>().referent;
+    } else {
+      return zc::none;
+    }
+  }
+}
+
 bool ModuleLowerer::containsReferenceType(SemanticTypeId type) {
   using namespace type::semantic;
   zc::Vector<SemanticTypeId> pending;
@@ -67,6 +83,16 @@ bool ModuleLowerer::containsReferenceType(SemanticTypeId type) {
         }
       } else if (data.is<SliceTypeData>()) {
         pending.add(data.get<SliceTypeData>().element);
+      } else if (data.is<DynamicArrayTypeData>()) {
+        pending.add(data.get<DynamicArrayTypeData>().element);
+      } else if (data.is<FunctionTypeData>()) {
+        // A function pointer is a C pointer carrier, but its signature may
+        // mention safe references; walk parameters, result, and raises so a
+        // `fn(&T) -> ...` declaration cannot bypass the FFI boundary.
+        const auto& function = data.get<FunctionTypeData>();
+        for (const auto parameter : function.parameters) { pending.add(parameter); }
+        pending.add(function.success);
+        ZC_IF_SOME(raises, function.raises) { pending.add(raises); }
       } else if (data.is<NominalTypeData>()) {
         // Resolve the physical recipe so self-referential pointer records are
         // walked through their fields; the visited set breaks the cycle.

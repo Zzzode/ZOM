@@ -457,7 +457,58 @@ ZC_TEST("LLVM emits pointer attributes and unsigned compares on all four targets
     ZC_EXPECT(zstLine.find("dereferenceable") == std::string::npos, zstLine.c_str());
     const std::string identityLine = lineOf("@zom_f4_ref_identity(");
     ZC_EXPECT(identityLine.find("dereferenceable(4)") != std::string::npos, identityLine.c_str());
+    // Raw-pointer parameters stay attribute-free.
+    const std::string rawGetLine = lineOf("@zom_f4_raw_get(");
+    ZC_EXPECT(rawGetLine.find("nonnull") == std::string::npos, rawGetLine.c_str());
+    ZC_EXPECT(rawGetLine.find("align") == std::string::npos, rawGetLine.c_str());
+    ZC_EXPECT(rawGetLine.find("dereferenceable") == std::string::npos, rawGetLine.c_str());
+    // ExternalSymbol C declarations never receive safe-reference attributes.
+    std::string recordDeclLine;
+    size_t searchFrom = 0;
+    while (true) {
+      const auto nl = irText.find('\n', searchFrom);
+      const std::string line =
+          irText.substr(searchFrom, nl == std::string::npos ? std::string::npos : nl - searchFrom);
+      if (line.find("declare") != std::string::npos &&
+          line.find("@zom_f4_record_drop(") != std::string::npos) {
+        recordDeclLine = line;
+        break;
+      }
+      if (nl == std::string::npos) break;
+      searchFrom = nl + 1;
+    }
+    ZC_EXPECT(!recordDeclLine.empty(), irText.c_str());
+    ZC_EXPECT(recordDeclLine.find("nonnull") == std::string::npos, recordDeclLine.c_str());
+    ZC_EXPECT(recordDeclLine.find("align") == std::string::npos, recordDeclLine.c_str());
+    ZC_EXPECT(recordDeclLine.find("dereferenceable") == std::string::npos, recordDeclLine.c_str());
+    // The conservative contract never emits noalias.
+    ZC_EXPECT(irText.find("noalias") == std::string::npos);
   }
+}
+
+// A signed ordering compare on pointer carriers is rejected at the translation
+// boundary. The structural verifier runs first inside translate() and rejects
+// the closed matrix violation; the translator's own pointer-predicate guard is
+// defense in depth behind that same check.
+ZC_TEST("LLVM translation rejects a signed ordering compare on pointer operands") {
+  const auto pointerCarrier = ptr();
+  const auto boolean = i1();
+  zc::Vector<lir::Local> parameters;
+  parameters.add(lir::Local(1, pointerCarrier));
+  parameters.add(lir::Local(2, pointerCarrier));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(3, boolean));
+  zc::Vector<lir::Statement> statements;
+  statements.add(lir::Statement::compare(3, lir::ComparisonOp::Lt, lir::Operand::localUse(1),
+                                         lir::Operand::localUse(2)));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(block(1), zc::mv(statements), lir::Terminator::returnLocal(3)));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::str("zom_f4_bad_signed_ptr_cmp"),
+                              boolean, zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  lir::Module module(zc::mv(functions));
+  auto result = translateModule(module, x86Mach);
+  ZC_EXPECT(!result.verified());
 }
 
 #if defined(ZOM_ABI_FIXTURE_CC) && defined(ZOM_POINTER_FIXTURE_SOURCE)

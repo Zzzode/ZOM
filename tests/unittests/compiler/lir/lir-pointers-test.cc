@@ -10,6 +10,7 @@
 // lowerer directly.
 
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/lir/mir-to-lir-internal.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verifier.h"
@@ -136,6 +137,12 @@ mir::MirLocalId mirLocal(uint32_t ordinal) {
 
 mir::MirBlockId mirBlock(uint32_t ordinal) {
   auto id = mir::MirBlockId::fromOrdinal(ordinal);
+  ZC_REQUIRE(id != zc::none);
+  return ZC_REQUIRE_NONNULL(id);
+}
+
+LirBlockId lirBlock(uint32_t ordinal) {
+  auto id = LirBlockId::fromOrdinal(ordinal);
   ZC_REQUIRE(id != zc::none);
   return ZC_REQUIRE_NONNULL(id);
 }
@@ -491,6 +498,198 @@ ZC_TEST("Pointer attribute and FFI reference-containment helpers classify pointe
   ZC_EXPECT(lowerer.containsReferenceType(arrayWithRef));
   ZC_EXPECT(lowerer.containsReferenceType(sliceWithRef));
   ZC_EXPECT(!lowerer.containsReferenceType(tuplePlain));
+
+  // A structural object field carrying a reference is rejected.
+  zc::Vector<type::semantic::ObjectFieldData> objectFields;
+  auto fieldName = identity::SemanticIdentifier::fromCanonical("field"_zc);
+  ZC_REQUIRE(fieldName != zc::none);
+  objectFields.add(type::semantic::ObjectFieldData{zc::mv(ZC_REQUIRE_NONNULL(fieldName)), refI32,
+                                                   type::semantic::Mutability::Const,
+                                                   type::semantic::FieldPresence::Required});
+  const auto objectWithRef = context.internType(
+      type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(objectFields)}));
+  ZC_EXPECT(lowerer.containsReferenceType(objectWithRef));
+
+  // Dynamic arrays recurse into their element.
+  const auto dynArrayWithRef =
+      context.internType(type::semantic::TypeData(type::semantic::DynamicArrayTypeData{refI32}));
+  const auto dynArrayPlain =
+      context.internType(type::semantic::TypeData(type::semantic::DynamicArrayTypeData{i32}));
+  ZC_EXPECT(lowerer.containsReferenceType(dynArrayWithRef));
+  ZC_EXPECT(!lowerer.containsReferenceType(dynArrayPlain));
+
+  // Function pointers are C carriers, but their signatures are walked so a
+  // fn(&T) cannot bypass the FFI reference boundary.
+  zc::Vector<identity::SemanticTypeId> fnParams;
+  fnParams.add(refI32);
+  const auto fnWithRefParam = context.internType(
+      type::semantic::TypeData(type::semantic::FunctionTypeData{zc::mv(fnParams), i32, zc::none}));
+  ZC_EXPECT(lowerer.containsReferenceType(fnWithRefParam));
+
+  const auto fnWithRefReturn = context.internType(type::semantic::TypeData(
+      type::semantic::FunctionTypeData{zc::Vector<identity::SemanticTypeId>(), refI32, zc::none}));
+  ZC_EXPECT(lowerer.containsReferenceType(fnWithRefReturn));
+
+  const auto fnWithRefRaises = context.internType(type::semantic::TypeData(
+      type::semantic::FunctionTypeData{zc::Vector<identity::SemanticTypeId>(), i32, refI32}));
+  ZC_EXPECT(lowerer.containsReferenceType(fnWithRefRaises));
+
+  zc::Vector<identity::SemanticTypeId> plainFnParams;
+  plainFnParams.add(i32);
+  const auto plainFn = context.internType(type::semantic::TypeData(
+      type::semantic::FunctionTypeData{zc::mv(plainFnParams), i32, zc::none}));
+  ZC_EXPECT(!lowerer.containsReferenceType(plainFn));
+}
+
+ZC_TEST("ModuleLowerer::constant rejects null for reference and function carriers") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto nullPrimitive = context.internPrimitive(type::semantic::PrimitiveKind::Null);
+  const auto refI32 = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, i32}));
+  const auto mutRefI32 = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Mutable, i32}));
+  const auto rawI32 = context.internType(type::semantic::TypeData(
+      type::semantic::RawPointerTypeData{type::semantic::Mutability::Const, i32}));
+  const auto fnI32 = context.internType(type::semantic::TypeData(
+      type::semantic::FunctionTypeData{zc::Vector<identity::SemanticTypeId>(), i32, zc::none}));
+
+  detail::ModuleLowerer lowerer(context.semanticTypes(), LoweringMetadata{}, 8);
+  const auto nullValue = CanonicalConstValue::null();
+  // References and function pointers are non-null carriers: fail closed.
+  ZC_EXPECT(lowerer.constant(nullValue, refI32) == zc::none);
+  ZC_EXPECT(lowerer.constant(nullValue, mutRefI32) == zc::none);
+  ZC_EXPECT(lowerer.constant(nullValue, fnI32) == zc::none);
+  // Raw pointers and the null primitive admit a null pointer constant.
+  ZC_EXPECT(lowerer.constant(nullValue, rawI32) != zc::none);
+  ZC_EXPECT(lowerer.constant(nullValue, nullPrimitive) != zc::none);
+}
+
+ZC_TEST("Function and linkage builders preserve return pointer attributes") {
+  const auto attributes = PointerAttributes{true, 8, 16};
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(lirBlock(1), zc::Vector<Statement>(), Terminator::returnVoid()));
+  Function function(tests::testDefinition(0), zc::str("zom_f4_attr_preserve"), ValueType::unit(),
+                    zc::Vector<Local>(), zc::Vector<Local>(), zc::mv(blocks), attributes);
+  const auto linked = zc::mv(function).withLinkage(FunctionLinkage::Internal);
+  ZC_EXPECT(linked.returnPointerAttributes() == attributes);
+
+  // withInstance needs a valid instance identity; verify the move-preservation
+  // path via withLinkage on an instance-bearing function as well.
+  zc::Vector<BasicBlock> blocks2;
+  blocks2.add(BasicBlock(lirBlock(1), zc::Vector<Statement>(), Terminator::returnVoid()));
+  Function function2(tests::testDefinition(1), zc::str("zom_f4_attr_instance"), ValueType::unit(),
+                     zc::Vector<Local>(), zc::Vector<Local>(), zc::mv(blocks2), attributes);
+  auto withInstance = zc::mv(function2).withInstance(ir::InstanceId{}, zc::heapArray<uint8_t>(0));
+  ZC_EXPECT(withInstance.returnPointerAttributes() == attributes);
+  const auto linked2 = zc::mv(withInstance).withLinkage(FunctionLinkage::Internal);
+  ZC_EXPECT(linked2.returnPointerAttributes() == attributes);
+}
+
+ZC_TEST("Lowering rejects a Dereference projection whose endpoint type mismatches") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto i64 = context.internPrimitive(type::semantic::PrimitiveKind::I64);
+  const auto rawI32 = context.internType(type::semantic::TypeData(
+      type::semantic::RawPointerTypeData{type::semantic::Mutability::Const, i32}));
+
+  // The projection claims the pointee is i64 while the pointer pointee is i32.
+  zc::Vector<mir::MirProjection> projections;
+  projections.add(mir::MirProjection::dereference(rawI32, i64));
+  auto derefPlace = mir::MirPlace(mirLocal(1), rawI32, zc::mv(projections), i64);
+
+  zc::Vector<mir::MirSourceScope> scopes;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::none, testSpan()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::Parameter, rawI32,
+                                      mirScope(1), testSpan()});
+  auto terminator =
+      mir::MirTerminator::returnValue(mir::MirOperand::move(zc::mv(derefPlace)), testSpan());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::Vector<mir::MirStatement>(),
+                                zc::mv(terminator)});
+  mir::MirFunction function{tests::testDefinition(0),
+                            mir::MirFunctionKind::Function,
+                            identity::DefinitionKind::Function,
+                            i64,
+                            testSpan(),
+                            zc::mv(scopes),
+                            zc::mv(locals),
+                            zc::mv(blocks)};
+
+  zc::Vector<mir::MirFunction> functions;
+  functions.add(zc::mv(function));
+  auto result = MirToLirLowering::lowerModule(functions.asPtr(), context.semanticTypes(), zc::none);
+  ZC_EXPECT(result.is<UnsupportedFeature>() || result.is<InvalidMir>());
+}
+
+ZC_TEST("Lowering rejects a PointerCast whose recorded kind disagrees with the matrix") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto refI32 = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, i32}));
+  const auto rawConstI32 = context.internType(type::semantic::TypeData(
+      type::semantic::RawPointerTypeData{type::semantic::Mutability::Const, i32}));
+
+  zc::Vector<mir::MirSourceScope> scopes;
+  scopes.add(mir::MirSourceScope{mirScope(1), zc::none, testSpan()});
+  zc::Vector<mir::MirLocalDeclaration> locals;
+  locals.add(mir::MirLocalDeclaration{mirLocal(1), mir::MirLocalKind::Parameter, refI32,
+                                      mirScope(1), testSpan()});
+  locals.add(mir::MirLocalDeclaration{mirLocal(2), mir::MirLocalKind::FunctionResult, rawConstI32,
+                                      mirScope(1), testSpan()});
+
+  zc::Vector<mir::MirProjection> noProjections;
+  auto sourcePlace = mir::MirPlace(mirLocal(1), refI32, zc::mv(noProjections), refI32);
+  zc::Vector<mir::MirStatement> statements;
+  // The verified matrix classifies &i32 -> *const i32 as ReferenceToRawConst;
+  // recording RawMutToConst must fail the strict cast validation.
+  statements.add(mir::MirStatement::assign(
+      resultPlace(mirLocal(2), rawConstI32),
+      mir::MirRvalue::pointerCast(mir::MirOperand::move(zc::mv(sourcePlace)), refI32, rawConstI32,
+                                  checker::checked::CastKind::RawMutToConst),
+      mir::MirInitializationKind::Initialize, testSpan()));
+  auto terminator = mir::MirTerminator::returnValue(
+      mir::MirOperand::move(resultPlace(mirLocal(2), rawConstI32)), testSpan());
+  zc::Vector<mir::MirBasicBlock> blocks;
+  blocks.add(mir::MirBasicBlock{mirBlock(1), mirScope(1), zc::mv(statements), zc::mv(terminator)});
+  mir::MirFunction function{tests::testDefinition(0),
+                            mir::MirFunctionKind::Function,
+                            identity::DefinitionKind::Function,
+                            rawConstI32,
+                            testSpan(),
+                            zc::mv(scopes),
+                            zc::mv(locals),
+                            zc::mv(blocks)};
+
+  zc::Vector<mir::MirFunction> functions;
+  functions.add(zc::mv(function));
+  auto result = MirToLirLowering::lowerModule(functions.asPtr(), context.semanticTypes(), zc::none);
+  ZC_EXPECT(result.is<UnsupportedFeature>() || result.is<InvalidMir>());
+}
+
+ZC_TEST("Reference-chain unwrap handles nested dyn references") {
+  tests::TestSemanticTypeContext context;
+  const auto interfaceDef = context.declareType("Drawable"_zc, identity::DefinitionKind::Interface);
+  const auto existential =
+      context.internType(type::semantic::TypeData(type::semantic::ExistentialTypeData{
+          type::semantic::ExistentialInterfaceData{interfaceDef, {}}, {}, {}, {}}));
+  const auto refDyn = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, existential}));
+  const auto refRefDyn = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, refDyn}));
+  const auto refRefMutDyn = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Mutable, refRefDyn}));
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+
+  detail::ModuleLowerer lowerer(context.semanticTypes(), LoweringMetadata{}, 8);
+  // One, two, and three reference layers all terminate at the existential.
+  ZC_EXPECT(lowerer.unwrapReferenceChain(refDyn) == existential);
+  ZC_EXPECT(lowerer.unwrapReferenceChain(refRefDyn) == existential);
+  ZC_EXPECT(lowerer.unwrapReferenceChain(refRefMutDyn) == existential);
+  // A non-reference type is its own terminal.
+  ZC_EXPECT(lowerer.unwrapReferenceChain(i32) == i32);
+  ZC_EXPECT(lowerer.unwrapReferenceChain(existential) == existential);
 }
 
 }  // namespace

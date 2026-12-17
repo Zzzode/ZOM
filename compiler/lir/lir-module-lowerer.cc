@@ -793,24 +793,17 @@ void ModuleLowerer::markReferences() {
         }
         case mir::MirTerminatorKind::IndirectCall: {
           using namespace type::semantic;
-          auto receiver = typeData(operandType(terminator.indirectCallValue().receiver));
-          if (receiver == zc::none) break;
-          // Unwrap every reference layer (for example `&&dyn I`) until the
-          // existential receiver is reached. A visited set bounds a malformed
-          // cyclic reference chain instead of looping forever.
-          zc::HashSet<SemanticTypeId> unwrapped;
-          while (receiver != zc::none && ZC_ASSERT_NONNULL(receiver).is<ReferenceTypeData>()) {
-            const auto referent = ZC_ASSERT_NONNULL(receiver).get<ReferenceTypeData>().referent;
-            if (unwrapped.contains(referent)) {
-              receiver = zc::none;
-              break;
+          // Unwrap every reference layer (for example `&&dyn I`) via the
+          // visited-bounded chain helper until the existential receiver.
+          const auto terminalId =
+              unwrapReferenceChain(operandType(terminator.indirectCallValue().receiver));
+          if (terminalId != zc::none) {
+            ZC_IF_SOME(terminal, typeData(ZC_ASSERT_NONNULL(terminalId))) {
+              if (terminal.is<ExistentialTypeData>()) {
+                const auto key = principalKey(terminal.get<ExistentialTypeData>());
+                if (!dispatchInterfaces.contains(key)) dispatchInterfaces.insert(key);
+              }
             }
-            unwrapped.insert(referent);
-            receiver = typeData(referent);
-          }
-          if (receiver != zc::none && ZC_ASSERT_NONNULL(receiver).is<ExistentialTypeData>()) {
-            const auto key = principalKey(ZC_ASSERT_NONNULL(receiver).get<ExistentialTypeData>());
-            if (!dispatchInterfaces.contains(key)) dispatchInterfaces.insert(key);
           }
           break;
         }
