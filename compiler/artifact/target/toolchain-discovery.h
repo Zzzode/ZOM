@@ -54,9 +54,8 @@ public:
   /// \param filesystem The filesystem whose real root the canonical path is
   ///        resolved under.
   /// \param canonicalAbsolutePath A normalized absolute path (begins with '/',
-  ///        at least one segment, no '.'/'..'/empty segment, no NUL); it is both
-  ///        opened and retained as the identity every recorded input path
-  ///        derives from. The bare root `/` has no segment and is rejected.
+  ///        no '.'/'..'/empty segment, no NUL). The bare host root `/` is
+  ///        accepted for system toolchains whose inputs span `/usr` and `/lib`.
   /// \return The bound capability, or none when the path is not a normalized
   ///         absolute path, or the target does not exist, is not a directory, or
   ///         cannot otherwise be opened (every open error maps to none, never a
@@ -88,8 +87,9 @@ private:
 /// no environment probing, no implicit default sysroot, and no caller-supplied
 /// independent recorded path.
 struct ToolchainSearchInput final {
-  /// The role this file plays in the produced closure. Only `CrtObject` and
-  /// `DefaultLibrary` are accepted here; the linker driver is named separately.
+  /// The role this file plays in the produced closure. Only `CrtObject`,
+  /// `CrtFinalization`, `DefaultLibrary`, `LinkerSupport`, and `DynamicLinker`
+  /// are accepted here; the linker driver is named separately.
   LinkInputRole role;
 
   /// The file's path relative to the sysroot. It is read and digested from the
@@ -116,7 +116,8 @@ struct ToolchainSearchSpec final {
   /// path the spawn step executes is derived as `sysroot.identity() + "/" + this`.
   zc::String linkerRelativePath;
 
-  /// Ordered startup/finalization objects and default libraries to resolve.
+  /// Startup/finalization CRT objects, default libraries, linker driver
+  /// support files, and the ELF dynamic linker to resolve.
   zc::Array<ToolchainSearchInput> inputs;
 };
 
@@ -133,14 +134,16 @@ enum class ToolchainDiscoveryFailure : uint8_t {
   /// The linker driver program named by the spec was not found under the root.
   LinkerNotFound = 0x02,
 
-  /// A CRT object or default library named by the spec was not found.
+  /// A CRT, library, support, or dynamic linker input named by the spec was
+  /// not found.
   InputNotFound = 0x03,
 
   /// A resolved file was empty (zero bytes); an input must have content to be
   /// digested and linked.
   EmptyInput = 0x04,
 
-  /// A search input carried a role other than `CrtObject` or `DefaultLibrary`.
+  /// A search input carried a role other than `CrtObject`, `CrtFinalization`,
+  /// `DefaultLibrary`, `LinkerSupport`, or `DynamicLinker`.
   InvalidInputRole = 0x05,
 
   /// The digest of a resolved file could not be computed.
@@ -215,5 +218,18 @@ ZC_NODISCARD ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& s
 /// \return true when the closure's driver family matches the host format.
 ZC_NODISCARD bool verifyClosureMatchesHostFormat(const ToolchainClosureRecord& closure,
                                                  target::ObjectFormat hostObjectFormat);
+
+/// \brief Resolves the relative support dylibs a Mach-O linker driver loads
+///        through @rpath, @loader_path, or @executable_path.
+///
+/// The driver binary is inspected for LC_RPATH and LC_LOAD_DYLIB-family load
+/// commands. Every relative dependency is resolved against the driver's
+/// sysroot-relative location and returned as a normalized sysroot-relative
+/// path that can be recorded as a `LinkerSupport` input. Absolute dependencies
+/// are left to the platform loader. Returns none when the image is malformed,
+/// the driver path is not a normalized sysroot-relative path, or a relative
+/// dependency cannot be resolved inside the sysroot-relative tree.
+ZC_NODISCARD zc::Maybe<zc::Array<zc::String>> machOLinkerSupportFiles(
+    zc::ArrayPtr<const uint8_t> driverBytes, zc::StringPtr driverRelativePath);
 
 }  // namespace zomlang::compiler::artifact

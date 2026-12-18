@@ -45,8 +45,12 @@ bool isNormalizedAbsolutePath(zc::StringPtr path) {
 
 zc::Maybe<VerifiedSysroot> VerifiedSysroot::open(const zc::Filesystem& filesystem,
                                                  zc::StringPtr canonicalAbsolutePath) {
-  // The identity must be a normalized absolute path with at least one segment
-  // (the bare root "/" is rejected).
+  if (canonicalAbsolutePath == "/"_zc) {
+    try {
+      return VerifiedSysroot(zc::str("/"), filesystem.getRoot().clone());
+    } catch (const zc::Exception&) { return zc::none; }
+  }
+  // The identity must be a normalized absolute path with at least one segment.
   if (!isNormalizedAbsolutePath(canonicalAbsolutePath)) { return zc::none; }
   // Root the capability at the filesystem's TRUE root, never a caller-supplied
   // subdirectory, so the recorded canonical identity cannot be a lie relative to
@@ -134,6 +138,7 @@ zc::Maybe<LinkInputRecord> makeInputRecord(zc::StringPtr recordedPath, LinkInput
 // sysroot-relative path that has ALREADY passed isValidSysrootRelativePath, so
 // the recorded/executed path names the same object that was read and digested.
 zc::String deriveRecordedPath(zc::StringPtr sysroot, zc::StringPtr relativePath) {
+  if (sysroot == "/"_zc) { return zc::str("/", relativePath); }
   return zc::str(sysroot, "/", relativePath);
 }
 
@@ -172,13 +177,17 @@ ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& sysroot,
     return ToolchainDiscoveryResult::forFailure(ToolchainDiscoveryFailure::DigestFailed);
   }
 
-  // Resolve and digest every CRT object and default library, sorting each into
-  // its role bucket. The spec's declared order is preserved within a role. Each
-  // recorded path is derived from the same relative path that was read.
+  // Resolve and digest every CRT object, default library, and linker support
+  // file, sorting each into its role bucket. Each recorded path is derived from
+  // the same relative path that was read.
   zc::Vector<LinkInputRecord> crtObjects;
   zc::Vector<LinkInputRecord> defaultLibraries;
+  zc::Vector<LinkInputRecord> linkerSupport;
+  zc::Vector<LinkInputRecord> dynamicLinker;
   for (const ToolchainSearchInput& input : spec.inputs) {
-    if (input.role != LinkInputRole::CrtObject && input.role != LinkInputRole::DefaultLibrary) {
+    if (input.role != LinkInputRole::CrtObject && input.role != LinkInputRole::CrtFinalization &&
+        input.role != LinkInputRole::DefaultLibrary && input.role != LinkInputRole::LinkerSupport &&
+        input.role != LinkInputRole::DynamicLinker) {
       return ToolchainDiscoveryResult::forFailure(ToolchainDiscoveryFailure::InvalidInputRole);
     }
 
@@ -200,8 +209,12 @@ ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& sysroot,
     if (record == zc::none) {
       return ToolchainDiscoveryResult::forFailure(ToolchainDiscoveryFailure::DigestFailed);
     }
-    if (input.role == LinkInputRole::CrtObject) {
+    if (input.role == LinkInputRole::CrtObject || input.role == LinkInputRole::CrtFinalization) {
       crtObjects.add(ZC_REQUIRE_NONNULL(zc::mv(record)));
+    } else if (input.role == LinkInputRole::LinkerSupport) {
+      linkerSupport.add(ZC_REQUIRE_NONNULL(zc::mv(record)));
+    } else if (input.role == LinkInputRole::DynamicLinker) {
+      dynamicLinker.add(ZC_REQUIRE_NONNULL(zc::mv(record)));
     } else {
       defaultLibraries.add(ZC_REQUIRE_NONNULL(zc::mv(record)));
     }
@@ -212,7 +225,8 @@ ToolchainDiscoveryResult discoverToolchain(const VerifiedSysroot& sysroot,
   zc::Maybe<ToolchainClosureRecord> closure = ToolchainClosureRecord::make(
       spec.targetSpecificationIdentity.asPtr(), sysroot.identity(), spec.linkerKind, linkerRecorded,
       ZC_REQUIRE_NONNULL(zc::mv(linkerDigest)), linkerContent.size(), crtObjects.releaseAsArray(),
-      defaultLibraries.releaseAsArray());
+      defaultLibraries.releaseAsArray(), linkerSupport.releaseAsArray(),
+      dynamicLinker.releaseAsArray());
   if (closure == zc::none) {
     return ToolchainDiscoveryResult::forFailure(ToolchainDiscoveryFailure::ClosureRejected);
   }
@@ -235,6 +249,184 @@ bool verifyClosureMatchesHostFormat(const ToolchainClosureRecord& closure,
       return false;
   }
   return false;
+}
+
+// =======================================================================================
+// machOLinkerSupportFiles
+
+namespace {
+
+bool readU32le(zc::ArrayPtr<const uint8_t> bytes, size_t offset, uint32_t& result) {
+  if (offset > bytes.size() || bytes.size() - offset < 4) { return false; }
+  result = static_cast<uint32_t>(bytes[offset]) | (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+           (static_cast<uint32_t>(bytes[offset + 2]) << 16) |
+           (static_cast<uint32_t>(bytes[offset + 3]) << 24);
+  return true;
+}
+
+zc::Maybe<zc::String> commandString(zc::ArrayPtr<const uint8_t> bytes, size_t commandOffset,
+                                    uint32_t commandSize, uint32_t stringOffset) {
+  if (stringOffset >= commandSize) { return zc::none; }
+  const size_t begin = commandOffset + stringOffset;
+  const size_t end = commandOffset + commandSize;
+  for (size_t index = begin; index < end; ++index) {
+    if (bytes[index] == 0) {
+      return zc::heapString(reinterpret_cast<const char*>(bytes.begin() + begin), index - begin);
+    }
+  }
+  return zc::none;
+}
+
+zc::Maybe<zc::String> normalizeRelativePath(zc::StringPtr path) {
+  zc::Vector<zc::String> segments;
+  size_t start = 0;
+  for (size_t index = 0; index <= path.size(); ++index) {
+    const bool atEnd = index == path.size();
+    if (!atEnd && path[index] != '/') { continue; }
+    const auto segment = path.slice(start, index);
+    start = index + 1;
+    if (segment.size() == 0 || (segment.size() == 1 && segment[0] == '.')) { continue; }
+    if (segment.size() == 2 && segment[0] == '.' && segment[1] == '.') {
+      if (segments.empty()) { return zc::none; }
+      segments.removeLast();
+      continue;
+    }
+    segments.add(zc::heapString(segment));
+  }
+  if (segments.empty()) { return zc::none; }
+  zc::String result;
+  for (size_t index = 0; index < segments.size(); ++index) {
+    if (index != 0) { result = zc::str(result, "/"); }
+    result = zc::str(result, zc::StringPtr(segments[index]));
+  }
+  return result;
+}
+
+}  // namespace
+
+zc::Maybe<zc::Array<zc::String>> machOLinkerSupportFiles(zc::ArrayPtr<const uint8_t> driverBytes,
+                                                         zc::StringPtr driverRelativePath) {
+  if (!isValidSysrootRelativePath(driverRelativePath)) { return zc::none; }
+  size_t lastSlash = 0;
+  bool hasSlash = false;
+  for (size_t index = 0; index < driverRelativePath.size(); ++index) {
+    if (driverRelativePath[index] == '/') {
+      lastSlash = index;
+      hasSlash = true;
+    }
+  }
+  if (!hasSlash) { return zc::none; }
+  const auto driverDirectory = driverRelativePath.slice(0, lastSlash);
+
+  uint32_t magic = 0;
+  uint32_t commandCount = 0;
+  uint32_t commandBytes = 0;
+  if (!readU32le(driverBytes, 0, magic) || magic != 0xfeedfacf ||
+      !readU32le(driverBytes, 16, commandCount) || !readU32le(driverBytes, 20, commandBytes) ||
+      driverBytes.size() < 32 || commandBytes > driverBytes.size() - 32) {
+    return zc::none;
+  }
+  zc::Vector<zc::String> rpaths;
+  zc::Vector<zc::String> dependencies;
+  const size_t commandLimit = 32 + static_cast<size_t>(commandBytes);
+  size_t offset = 32;
+  for (uint32_t index = 0; index < commandCount; ++index) {
+    uint32_t command = 0;
+    uint32_t commandSize = 0;
+    if (!readU32le(driverBytes, offset, command) ||
+        !readU32le(driverBytes, offset + 4, commandSize) || commandSize < 8 ||
+        offset + commandSize > commandLimit) {
+      return zc::none;
+    }
+    switch (command) {
+      case 0x8000001cu: {  // LC_RPATH
+        if (commandSize < 12) { return zc::none; }
+        uint32_t pathOffset = 0;
+        if (!readU32le(driverBytes, offset + 8, pathOffset) || pathOffset < 12) { return zc::none; }
+        auto path = commandString(driverBytes, offset, commandSize, pathOffset);
+        if (path == zc::none) { return zc::none; }
+        rpaths.add(zc::mv(ZC_ASSERT_NONNULL(path)));
+        break;
+      }
+      case 0x0000000cu:    // LC_LOAD_DYLIB
+      case 0x80000018u:    // LC_LOAD_WEAK_DYLIB
+      case 0x8000001fu:    // LC_REEXPORT_DYLIB
+      case 0x00000020u:    // LC_LAZY_LOAD_DYLIB
+      case 0x80000023u: {  // LC_LOAD_UPWARD_DYLIB
+        if (commandSize < 24) { return zc::none; }
+        uint32_t nameOffset = 0;
+        if (!readU32le(driverBytes, offset + 8, nameOffset) || nameOffset < 24) { return zc::none; }
+        auto name = commandString(driverBytes, offset, commandSize, nameOffset);
+        if (name == zc::none) { return zc::none; }
+        dependencies.add(zc::mv(ZC_ASSERT_NONNULL(name)));
+        break;
+      }
+      default:
+        break;
+    }
+    offset += commandSize;
+  }
+  if (offset != commandLimit) { return zc::none; }
+
+  zc::Vector<zc::String> resolved;
+  for (const auto& dependency : dependencies) {
+    if (dependency.startsWith("/"_zc)) { continue; }
+    zc::Maybe<zc::String> candidate;
+    if (dependency.startsWith("@rpath/"_zc)) {
+      const auto suffix = dependency.slice(7);
+      for (const auto& rpath : rpaths) {
+        zc::String expanded;
+        if (rpath.startsWith("@executable_path"_zc)) {
+          expanded = zc::str(driverDirectory, rpath.slice(16));
+        } else if (rpath.startsWith("@loader_path"_zc)) {
+          expanded = zc::str(driverDirectory, rpath.slice(12));
+        } else {
+          continue;
+        }
+        candidate = normalizeRelativePath(zc::str(expanded, "/", suffix));
+        if (candidate != zc::none) { break; }
+      }
+      if (candidate == zc::none) { return zc::none; }
+    } else if (dependency.startsWith("@executable_path/"_zc) ||
+               dependency.startsWith("@loader_path/"_zc)) {
+      const size_t prefix = dependency.startsWith("@executable_path/"_zc) ? 16 : 12;
+      candidate = normalizeRelativePath(zc::str(driverDirectory, dependency.slice(prefix)));
+      if (candidate == zc::none) { return zc::none; }
+    } else {
+      return zc::none;
+    }
+    bool duplicate = false;
+    for (const auto& existing : resolved) {
+      if (existing == ZC_ASSERT_NONNULL(candidate)) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) { resolved.add(zc::mv(ZC_ASSERT_NONNULL(candidate))); }
+  }
+  // Deterministic order independent of load-command ordering.
+  const auto lessPath = [](zc::StringPtr left, zc::StringPtr right) {
+    const auto leftBytes = left.asBytes();
+    const auto rightBytes = right.asBytes();
+    const size_t shared =
+        leftBytes.size() < rightBytes.size() ? leftBytes.size() : rightBytes.size();
+    for (size_t index = 0; index < shared; ++index) {
+      if (leftBytes[index] != rightBytes[index]) { return leftBytes[index] < rightBytes[index]; }
+    }
+    return leftBytes.size() < rightBytes.size();
+  };
+  for (size_t i = 1; i < resolved.size(); ++i) {
+    auto value = zc::mv(resolved[i]);
+    size_t j = i;
+    while (j > 0 && lessPath(zc::StringPtr(value), zc::StringPtr(resolved[j - 1]))) {
+      resolved[j] = zc::mv(resolved[j - 1]);
+      --j;
+    }
+    resolved[j] = zc::mv(value);
+  }
+  auto result = zc::heapArrayBuilder<zc::String>(resolved.size());
+  for (auto& value : resolved) { result.add(zc::mv(value)); }
+  return result.finish();
 }
 
 }  // namespace zomlang::compiler::artifact

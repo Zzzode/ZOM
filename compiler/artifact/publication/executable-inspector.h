@@ -29,6 +29,7 @@ enum class ExecutableInspectionFailure : uint8_t {
   MissingRequiredSymbol = 0x03,
   DuplicateRequiredSymbol = 0x04,
   UnresolvedRuntimeReference = 0x05,
+  InterpreterMismatch = 0x06,
 };
 
 /// \brief Independently verifies the bounded ELF64 or Mach-O64 image contract.

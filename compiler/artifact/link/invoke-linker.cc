@@ -16,6 +16,7 @@
 //
 #include "compiler/artifact/link/invoke-linker-internal.h"
 #include "compiler/artifact/link/link-publication-internal.h"
+#include "compiler/artifact/link/snapshot-tree.h"
 #include "compiler/basic/crypto/sha256.h"
 #include "compiler/identity/diagnostics/identity-invariant.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
@@ -231,21 +232,6 @@ struct SnapshotPlan {
   bool executable;
 };
 
-// The outcome of an attempt to remove a transaction-private snapshot tree. On a
-// non-Removed result the caller records a cleanup obligation with the mapped
-// kind.
-struct TreeCleanupOutcome {
-  bool removed;
-  CleanupFailureKind failureKind;  // Valid only when !removed.
-};
-
-TreeCleanupOutcome treeRemoved() {
-  return TreeCleanupOutcome{true, CleanupFailureKind::ContentRemovalFailed};
-}
-TreeCleanupOutcome cleanupFailed(CleanupFailureKind kind) {
-  return TreeCleanupOutcome{false, kind};
-}
-
 // The production CSPRNG token source supplies 16 bytes from the OS.
 class CsprngTokenSource final : public SnapshotTokenSource {
 public:
@@ -266,118 +252,6 @@ public:
     return true;
   }
 };
-
-// Removes the transaction-private snapshot tree through an atomic claim. The
-// top-level entry is first moved without replacement to a token-derived
-// quarantine name in the held parent directory. Only an entry whose identity
-// matches the directory capability is cleaned; a competitor captured at the
-// source path is restored with another no-replace rename, or retained in
-// quarantine when restoration loses a race. Once the exact directory is
-// claimed, its contents are removed through the held capability and the private
-// quarantine name is removed. This eliminates the former fstatat-then-unlinkat
-// window for protocol-following concurrent publishers.
-TreeCleanupOutcome removeSnapshotTree(
-    const zc::Directory& parentDir, const zc::Directory& snapshotDir, zc::StringPtr leafName,
-    const zc::Maybe<StableDirectoryIdentity>& capturedIdentity) noexcept {
-  TreeCleanupOutcome outcome = cleanupFailed(CleanupFailureKind::ContentRemovalFailed);
-  bool topLevelRemovalAttempted = false;
-  auto exception = zc::runCatchingExceptions([&]() {
-    // Never sweep a fixed publication-recovery claim slot: a concurrent recovery
-    // of the same token may have renamed a competitor into it under this same
-    // root inode and not yet proved ownership. Skipping it retains that in-flight
-    // evidence; the caller then reports a retriable debt because the root is not
-    // empty. This follows the existing unified-root trust boundary (a private
-    // root plus a trusted same-UID principal), not a claim of protection against
-    // a hostile same-UID owner.
-    bool retainedFixedSlot = false;
-    auto removeContents = [&]() -> bool {
-      for (const zc::String& name : snapshotDir.listNames()) {
-        zc::StringPtr text(name);
-        if (text == detail::kExecutableQuarantineSlot || text == detail::kManifestQuarantineSlot) {
-          retainedFixedSlot = true;
-          continue;
-        }
-        if (!snapshotDir.tryRemove(zc::Path(name))) { return false; }
-      }
-      return true;
-    };
-
-    if (capturedIdentity == zc::none) {
-      if (removeContents()) { outcome = cleanupFailed(CleanupFailureKind::IdentityUnavailable); }
-      return;
-    }
-    zc::Maybe<int> parentFdMaybe = parentDir.getFd();
-    if (parentFdMaybe == zc::none) {
-      if (removeContents()) { outcome = cleanupFailed(CleanupFailureKind::IdentityUnavailable); }
-      return;
-    }
-
-    const int parentFd = ZC_REQUIRE_NONNULL(parentFdMaybe);
-    const StableDirectoryIdentity& expected = ZC_REQUIRE_NONNULL(capturedIdentity);
-    zc::String source = zc::heapString(leafName);
-    zc::String quarantine = zc::str(leafName, ".cleanup");
-
-    const int renameError = detail::renameExclusive(parentFd, source, parentFd, quarantine);
-    if (renameError != 0) {
-      if (renameError == ENOENT) {
-        // Another worker (a concurrent recovery of the same token) renamed the
-        // root away. Sweep this inode's contents through the held capability, but
-        // if a fixed claim slot remains the tree is not empty: retain it as a
-        // retriable debt so that recovery can finish rather than reporting the
-        // tree removed.
-        if (!removeContents()) {
-          outcome = cleanupFailed(CleanupFailureKind::ContentRemovalFailed);
-        } else if (retainedFixedSlot) {
-          outcome = cleanupFailed(CleanupFailureKind::TopLevelRemovalFailed);
-        } else {
-          outcome = treeRemoved();
-        }
-        return;
-      }
-      outcome = cleanupFailed(CleanupFailureKind::TopLevelRemovalFailed);
-      return;
-    }
-
-    struct stat claimed;
-    const bool identityMatches =
-        ::fstatat(parentFd, quarantine.cStr(), &claimed, AT_SYMLINK_NOFOLLOW) == 0 &&
-        S_ISDIR(claimed.st_mode) &&
-        expected.matches(static_cast<uint64_t>(claimed.st_dev),
-                         static_cast<uint64_t>(claimed.st_ino));
-    if (!identityMatches) {
-      // The claimed entry is not our exact root. Restore it and retain: this
-      // branch performs no content removal at all, so a competitor's directory is
-      // never emptied on an identity mismatch.
-      (void)detail::renameExclusive(parentFd, quarantine, parentFd, source);
-      outcome = cleanupFailed(CleanupFailureKind::IdentityMismatch);
-      return;
-    }
-
-    if (!removeContents()) {
-      outcome = cleanupFailed(CleanupFailureKind::ContentRemovalFailed);
-      return;
-    }
-    topLevelRemovalAttempted = true;
-    // A retained fixed claim slot leaves the root non-empty: report a retriable
-    // debt without attempting removal (a recursive tryRemove would delete the
-    // recovery's in-flight slot). Otherwise remove the now-empty root through the
-    // held capability, which keeps this on the fault-injectable path.
-    if (retainedFixedSlot) {
-      outcome = cleanupFailed(CleanupFailureKind::TopLevelRemovalFailed);
-      return;
-    }
-    if (!parentDir.tryRemove(zc::Path(quarantine))) {
-      outcome = cleanupFailed(CleanupFailureKind::TopLevelRemovalFailed);
-      return;
-    }
-    outcome = treeRemoved();
-  });
-  if (exception != zc::none) {
-    return cleanupFailed(topLevelRemovalAttempted ? CleanupFailureKind::TopLevelRemovalFailed
-                                                  : CleanupFailureKind::ContentRemovalFailed);
-  }
-  return outcome;
-}
 
 }  // namespace
 
@@ -631,23 +505,52 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   if (outputParentMaybe == zc::none) { return rejectComplete(ir::IrFailureKind::InvalidFact, 2); }
   zc::String outputParent = ZC_REQUIRE_NONNULL(zc::mv(outputParentMaybe));
 
-  // Enumerate every input in RFC 0043 canonical order with a snapshot name
-  // derived from its role and canonical index (never a source basename, which
-  // could collide across distinct source paths). The driver is snapshotted too;
-  // it alone is executable and is the exec target.
+  // Enumerate every input in link order with a snapshot name derived from its
+  // role and canonical index (never a source basename, which could collide
+  // across distinct source paths). The driver is snapshotted under bin/ and its
+  // @rpath support dylibs under lib/ so the driver's relative rpath resolves
+  // inside the transaction root.
   auto entry = [&](zc::StringPtr sourcePath, const identity::Sha256Digest& digest,
                    uint64_t byteCount, zc::String&& name, bool executable) {
     return SnapshotPlan{zc::str(sourcePath), digest, byteCount, zc::mv(name), executable};
   };
+  for (const LinkInputRecord& record : closure.crtObjects()) {
+    if (record.role() != LinkInputRole::CrtObject &&
+        record.role() != LinkInputRole::CrtFinalization) {
+      return rejectComplete(ir::IrFailureKind::InvalidFact, 13);
+    }
+  }
   zc::Vector<SnapshotPlan> driverPlan;
   driverPlan.add(entry(closure.linkerPath(), closure.linkerDigest(), closure.linkerByteCount(),
-                       zc::str("driver"), true));
+                       zc::str("bin/driver"), true));
+  zc::Vector<SnapshotPlan> dynamicPlan;
+  for (const LinkInputRecord& record : closure.dynamicLinker()) {
+    dynamicPlan.add(entry(record.path(), record.digest(), record.byteCount(),
+                          zc::str("dyn-", dynamicPlan.size()), false));
+  }
+  zc::Vector<SnapshotPlan> supportPlan;
+  for (const LinkInputRecord& record : closure.linkerSupport()) {
+    zc::StringPtr path = record.path();
+    size_t lastSlash = 0;
+    for (size_t i = 0; i < path.size(); ++i) {
+      if (path[i] == '/') { lastSlash = i; }
+    }
+    const auto basename = path.slice(lastSlash + 1);
+    if (basename.size() == 0 || basename == "."_zc || basename == ".."_zc) {
+      return rejectComplete(ir::IrFailureKind::InvalidFact, 14);
+    }
+    supportPlan.add(
+        entry(path, record.digest(), record.byteCount(), zc::str("lib/", basename), false));
+  }
   zc::Vector<SnapshotPlan> orderedInputs;
   {
     size_t index = 0;
     for (const LinkInputRecord& record : closure.crtObjects()) {
-      orderedInputs.add(entry(record.path(), record.digest(), record.byteCount(),
-                              zc::str("crt-", index++), false));
+      if (record.role() == LinkInputRole::CrtObject) {
+        orderedInputs.add(entry(record.path(), record.digest(), record.byteCount(),
+                                zc::str("crt-", index), false));
+      }
+      ++index;
     }
     index = 0;
     for (const LinkInputRecord& record : plan.objectRecords()) {
@@ -665,6 +568,14 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
                             record.path().endsWith(".tbd"_zc);
       orderedInputs.add(entry(record.path(), record.digest(), record.byteCount(),
                               zc::str("lib-", index++, textStub ? ".tbd" : ""), false));
+    }
+    index = 0;
+    for (const LinkInputRecord& record : closure.crtObjects()) {
+      if (record.role() == LinkInputRole::CrtFinalization) {
+        orderedInputs.add(entry(record.path(), record.digest(), record.byteCount(),
+                                zc::str("crt-", index), false));
+      }
+      ++index;
     }
   }
 
@@ -767,6 +678,17 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
   zc::Maybe<PrepareRejection> rejection;
   zc::Own<PreparedLinkInputs::Impl> preparedImpl;
   auto workException = zc::runCatchingExceptions([&]() {
+    if (snapshotDir->tryOpenSubdir(zc::Path("bin"_zc),
+                                   zc::WriteMode::CREATE | zc::WriteMode::PRIVATE) == zc::none) {
+      rejection = PrepareRejection{ir::IrFailureKind::OutputCreationFailed, 13};
+      return;
+    }
+    if (!supportPlan.empty() &&
+        snapshotDir->tryOpenSubdir(zc::Path("lib"_zc),
+                                   zc::WriteMode::CREATE | zc::WriteMode::PRIVATE) == zc::none) {
+      rejection = PrepareRejection{ir::IrFailureKind::OutputCreationFailed, 14};
+      return;
+    }
     auto snapshotOne = [&](const SnapshotPlan& item) -> bool {
       zc::Maybe<zc::Array<zc::byte>> sourceBytes = tryReadAbsolute(filesystemRoot, item.sourcePath);
       if (sourceBytes == zc::none) { return false; }
@@ -778,7 +700,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
       zc::WriteMode mode = zc::WriteMode::CREATE | zc::WriteMode::PRIVATE;
       if (item.executable) { mode = mode | zc::WriteMode::EXECUTABLE; }
       zc::Maybe<zc::Own<const zc::File>> file =
-          snapshotDir->tryOpenFile(zc::Path(item.snapshotName), mode);
+          snapshotDir->tryOpenFile(zc::Path::parse(item.snapshotName), mode);
       if (file == zc::none) { return false; }
       // The write itself may fault (a fault-injecting wrapper models a mid-write
       // failure here); the exception propagates to the outer catcher.
@@ -797,6 +719,18 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
         return;
       }
     }
+    for (const SnapshotPlan& item : supportPlan) {
+      if (!snapshotOne(item)) {
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 15};
+        return;
+      }
+    }
+    for (const SnapshotPlan& item : dynamicPlan) {
+      if (!snapshotOne(item)) {
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 17};
+        return;
+      }
+    }
 
     // Re-verify every snapshot copy from its own read handle. The write handles
     // above have been dropped, so these read-only opens hold no writable alias.
@@ -806,7 +740,7 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     bool driverVerified = false;
     auto reverifyOne = [&](const SnapshotPlan& item, bool isDriver) -> bool {
       zc::Maybe<zc::Own<const zc::ReadableFile>> file =
-          snapshotDir->tryOpenFile(zc::Path(item.snapshotName));
+          snapshotDir->tryOpenFile(zc::Path::parse(item.snapshotName));
       if (file == zc::none) { return false; }
       zc::Own<const zc::ReadableFile> handle = ZC_REQUIRE_NONNULL(zc::mv(file));
       // The read itself may fault (a fault-injecting wrapper models a pass-2 read
@@ -831,6 +765,18 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
         return;
       }
     }
+    for (const SnapshotPlan& item : supportPlan) {
+      if (!reverifyOne(item, /*isDriver=*/false)) {
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 16};
+        return;
+      }
+    }
+    for (const SnapshotPlan& item : dynamicPlan) {
+      if (!reverifyOne(item, /*isDriver=*/false)) {
+        rejection = PrepareRejection{ir::IrFailureKind::InputRevisionMismatch, 18};
+        return;
+      }
+    }
 
     // The exec target is exactly the driver handle whose bytes were re-verified.
     if (!driverVerified || driverSnapshot->getFd() == zc::none) {
@@ -849,8 +795,13 @@ CleanupAwareOutcome<PreparedLinkInputs> PreparedLinkInputs::prepareWithTokenSour
     argv.add(zc::str(driverSnapshotPath));
     switch (closure.linkerKind()) {
       case LinkerDriverKind::ElfDriver:
-        // The freestanding entry has no dynamic loader to apply relocations.
-        argv.add(zc::str(closure.defaultLibraries().size() == 0 ? "-static" : "-pie"));
+        argv.add(zc::str("-pie"));
+        if (closure.dynamicLinker().size() != 1) {
+          rejection = PrepareRejection{ir::IrFailureKind::InvalidFact, 19};
+          return;
+        }
+        argv.add(zc::str("--dynamic-linker"));
+        argv.add(zc::str(closure.dynamicLinker()[0].path()));
         break;
       case LinkerDriverKind::MachODriver:
         argv.add(zc::str("-pie"));
@@ -1233,7 +1184,7 @@ SnapshotCleanupObligation detail::LinkPublicationTransaction::abandonRootForReco
   zc::Own<LinkedOutputCandidate::Impl> owned = zc::mv(candidate.impl);
 #if ZOM_LINK_SNAPSHOT_SUPPORTED
   owned->outputHandle = nullptr;
-  return owned->tree.obligation(cleanupFailed(kind), CleanupStage::PublicationRecovery);
+  return owned->tree.obligation(TreeCleanupOutcome{false, kind}, CleanupStage::PublicationRecovery);
 #else
   (void)kind;
   ZC_IREQUIRE(false, "abandonRootForRecovery requires the snapshot machinery");
@@ -1450,6 +1401,11 @@ CleanupAwareOutcome<LinkedOutputCandidate> linkExecutableWithObserver(
     command.envPolicy(zc::SubprocessEnvPolicy::Empty);
     command.cwd(prepared.workingDirectory());
     command.executableDescriptor(prepared.driverDescriptor());
+    // On Darwin the descriptor is executed through a private clone. Place that
+    // clone next to the snapshotted driver so @executable_path/../lib/ resolves
+    // the staged LinkerSupport dylibs inside the transaction tree, not in an
+    // ambient system temporary directory.
+    command.executableClonePath(zc::str(prepared.program(), ".clone"));
     zc::ArrayPtr<const zc::String> argv = prepared.argv();
     if (argv.size() >= 1) { command.argv0(argv[0]); }
     for (size_t index = 1; index < argv.size(); ++index) { command.arg(argv[index]); }

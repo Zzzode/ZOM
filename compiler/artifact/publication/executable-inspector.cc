@@ -260,7 +260,57 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
       requirements.observe(symbolBytes);
     }
   }
-  return requirements.resolve();
+  if (auto failure = requirements.resolve(); failure != zc::none) { return failure; }
+  // Verify the ELF program interpreter (PT_INTERP) names the exact verified
+  // dynamic linker path recorded by the link plan.
+  const auto programOffset = u64le(bytes, 32);
+  const auto programEntrySize = u16le(bytes, 54);
+  const auto programCount = u16le(bytes, 56);
+  if (programOffset == zc::none || programEntrySize == zc::none || programCount == zc::none) {
+    return ExecutableInspectionFailure::MalformedImage;
+  }
+  if (ZC_REQUIRE_NONNULL(programCount) == 0) {
+    return ExecutableInspectionFailure::InterpreterMismatch;
+  }
+  if (ZC_REQUIRE_NONNULL(programEntrySize) < 56 || ZC_REQUIRE_NONNULL(programOffset) > SIZE_MAX ||
+      !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(programOffset)),
+                 static_cast<size_t>(ZC_REQUIRE_NONNULL(programEntrySize)) *
+                     static_cast<size_t>(ZC_REQUIRE_NONNULL(programCount)),
+                 bytes.size())) {
+    return ExecutableInspectionFailure::MalformedImage;
+  }
+  bool foundInterpreter = false;
+  for (uint16_t index = 0; index < ZC_REQUIRE_NONNULL(programCount); ++index) {
+    const size_t entry = static_cast<size_t>(ZC_REQUIRE_NONNULL(programOffset)) +
+                         static_cast<size_t>(index) * ZC_REQUIRE_NONNULL(programEntrySize);
+    const auto programType = u32le(bytes, entry);
+    if (programType == zc::none) { return ExecutableInspectionFailure::MalformedImage; }
+    if (ZC_REQUIRE_NONNULL(programType) != 3) { continue; }  // PT_INTERP
+    if (foundInterpreter) { return ExecutableInspectionFailure::InterpreterMismatch; }
+    foundInterpreter = true;
+    const auto interpreterOffset = u64le(bytes, entry + 8);
+    const auto interpreterSize = u64le(bytes, entry + 32);
+    if (interpreterOffset == zc::none || interpreterSize == zc::none ||
+        ZC_REQUIRE_NONNULL(interpreterOffset) > SIZE_MAX ||
+        ZC_REQUIRE_NONNULL(interpreterSize) > SIZE_MAX ||
+        !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset)),
+                   static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterSize)), bytes.size())) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const auto expected = profile.requiredInterpreterPath();
+    if (ZC_REQUIRE_NONNULL(interpreterSize) != expected.size() + 1) {
+      return ExecutableInspectionFailure::InterpreterMismatch;
+    }
+    const auto interpreter = bytes.slice(static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset)),
+                                         static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset) +
+                                                             ZC_REQUIRE_NONNULL(interpreterSize)));
+    if (interpreter[expected.size()] != 0 ||
+        !bytesEqual(interpreter.first(expected.size()), expected.asBytes())) {
+      return ExecutableInspectionFailure::InterpreterMismatch;
+    }
+  }
+  if (!foundInterpreter) { return ExecutableInspectionFailure::InterpreterMismatch; }
+  return zc::none;
 }
 
 zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> bytes,

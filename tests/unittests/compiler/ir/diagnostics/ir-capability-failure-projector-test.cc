@@ -96,7 +96,7 @@ artifact::ExecutableInspectionProfile linkInspectionProfile() {
   symbols.add(zc::str("__zom_runtime"));
   return ZC_REQUIRE_NONNULL(artifact::ExecutableInspectionProfile::make(
       target::ObjectFormat::Elf, artifact::ExecutableMachine::X86_64, 64, symbols.finish(),
-      zc::str("__zom_")));
+      zc::str("__zom_"), zc::str("/sysroot/lib/ld.so")));
 }
 
 artifact::ToolchainClosureRecord linkMinimalClosure() {
@@ -105,10 +105,12 @@ artifact::ToolchainClosureRecord linkMinimalClosure() {
       linkInput("/sysroot/lib/crt1.o", artifact::LinkInputRole::CrtObject, "crt1", 1024));
   auto defaultLibraries = oneLinkInput(
       linkInput("/sysroot/lib/libc.so", artifact::LinkInputRole::DefaultLibrary, "libc", 2048));
+  auto dynamicLinker = oneLinkInput(
+      linkInput("/sysroot/lib/ld.so", artifact::LinkInputRole::DynamicLinker, "ld", 4096));
   return ZC_REQUIRE_NONNULL(artifact::ToolchainClosureRecord::make(
       zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, artifact::LinkerDriverKind::ElfDriver,
-      "/sysroot/bin/cc"_zc, linkDigestOf("cc"), 4096, zc::mv(crtObjects),
-      zc::mv(defaultLibraries)));
+      "/sysroot/bin/cc"_zc, linkDigestOf("cc"), 4096, zc::mv(crtObjects), zc::mv(defaultLibraries),
+      zc::Array<artifact::LinkInputRecord>(), zc::mv(dynamicLinker)));
 }
 
 template <typename VerifiedValue>

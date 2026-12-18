@@ -66,15 +66,17 @@ zc::Maybe<ToolchainClosureRecord> closureWith(zc::Array<LinkInputRecord>&& crtOb
   const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};  // "tgt"
   return ToolchainClosureRecord::make(
       zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::ElfDriver,
-      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::mv(crtObjects), zc::mv(defaultLibraries));
+      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::mv(crtObjects), zc::mv(defaultLibraries),
+      zc::Array<LinkInputRecord>(),
+      oneInput(input("/sysroot/lib/ld.so", LinkInputRole::DynamicLinker, "ld", 4096)));
 }
 
 ExecutableInspectionProfile inspectionProfile() {
   auto symbols = zc::heapArrayBuilder<zc::String>(1);
   symbols.add(zc::str("__zom_runtime"));
-  auto profile =
-      ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                        symbols.finish(), zc::str("__zom_"));
+  auto profile = ExecutableInspectionProfile::make(
+      target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64, symbols.finish(), zc::str("__zom_"),
+      zc::str("/sysroot/lib/ld.so"));
   ZC_REQUIRE(profile != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(profile));
 }
@@ -84,9 +86,12 @@ ToolchainClosureRecord minimalClosure() {
   auto crtObjects = oneInput(input("/sysroot/lib/crt1.o", LinkInputRole::CrtObject, "crt1", 1024));
   auto defaultLibraries =
       oneInput(input("/sysroot/lib/libc.so", LinkInputRole::DefaultLibrary, "libc", 2048));
+  auto dynamicLinker =
+      oneInput(input("/sysroot/lib/ld.so", LinkInputRole::DynamicLinker, "ld", 4096));
   auto closure = ToolchainClosureRecord::make(
       zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::ElfDriver,
-      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::mv(crtObjects), zc::mv(defaultLibraries));
+      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::mv(crtObjects), zc::mv(defaultLibraries),
+      zc::Array<LinkInputRecord>(), zc::mv(dynamicLinker));
   ZC_REQUIRE(closure != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(closure));
 }
@@ -124,28 +129,41 @@ ZC_TEST("Link plan codec reproduces the minimal-plan oracle") {
   auto plan = verifiedPlan();
   auto bytes = LinkPlanCodec::encode(plan);
 
-  ZC_EXPECT(bytes.size() == 518);
+  ZC_EXPECT(bytes.size() == 635);
   ZC_EXPECT(hex(bytes.asPtr()) ==
-            "7a6f6d2e6c696e6b2d706c616e0000000000000000037467740100000000000000082f737973726f6f74"
-            "000000000000000f2f737973726f6f742f62696e2f63630000000000000020355b1bbfc96725cdce8f4a"
-            "2708fda310a80e6d13315aec4e5eed2a75fe8032ce000000000000100000000000000000010000000000"
-            "0000132f737973726f6f742f6c69622f637274312e6f02000000000000002032c45a9e8888c079df3868"
-            "7b7146a1c55a56fe052f8715f1dc6d18143362ac6c000000000000040000000000000000010000000000"
-            "0000142f737973726f6f742f6c69622f6c6962632e736f03000000000000002016c8c6eb85e05438f5d6"
-            "c60ff9869072a3a3b1618aa1481ac7a0cb049f06f51d000000000000080001010000004000000000000000"
-            "01000000000000000d5f5f7a6f6d5f72756e74696d6500000000000000065f5f7a6f6d5f00000000000000"
-            "037a6f6d00"
-            "00000000000001000000000000000a2f6f75742f6170702e6f010000000000000020772a5fb04f9bad38"
-            "681a2f56ddfdbd6a15185753df8dcc029788d02bf3b6825b000000000000020000000000000000010000"
-            "0000000000142f737973726f6f742f6c69622f7a6f6d72742e6f040000000000000020cdffd5dd8ca812"
-            "6c0482ba994814b9014cc9e973435d399f1cf1f69479e6b907000000000000010000000000000000082f"
-            "6f75742f617070");
+            "7a6f6d2e6c696e6b2d706c616e0000000000000000037467740100000000000000082f737973726f6f7400"
+            "0000000000"
+            "000f2f737973726f6f742f62696e2f63630000000000000020355b1bbfc96725cdce8f4a2708fda310a80e"
+            "6d13315aec"
+            "4e5eed2a75fe8032ce0000000000001000000000000000000100000000000000132f737973726f6f742f6c"
+            "69622f6372"
+            "74312e6f02000000000000002032c45a9e8888c079df38687b7146a1c55a56fe052f8715f1dc6d18143362"
+            "ac6c000000"
+            "0000000400000000000000000100000000000000142f737973726f6f742f6c69622f6c6962632e736f0300"
+            "0000000000"
+            "002016c8c6eb85e05438f5d6c60ff9869072a3a3b1618aa1481ac7a0cb049f06f51d000000000000080000"
+            "0000000000"
+            "0000000000000000000100000000000000122f737973726f6f742f6c69622f6c642e736f07000000000000"
+            "0020e5a08f"
+            "fd3d7509c66e79642edbdcd8ed889269a7164c718afca541304188423d0000000000001000010100000040"
+            "0000000000"
+            "000001000000000000000d5f5f7a6f6d5f72756e74696d6500000000000000065f5f7a6f6d5f0000000000"
+            "0000122f73"
+            "7973726f6f742f6c69622f6c642e736f00000000000000037a6f6d0000000000000001000000000000000a"
+            "2f6f75742f"
+            "6170702e6f010000000000000020772a5fb04f9bad38681a2f56ddfdbd6a15185753df8dcc029788d02bf3"
+            "b6825b0000"
+            "000000000200000000000000000100000000000000142f737973726f6f742f6c69622f7a6f6d72742e6f04"
+            "0000000000"
+            "000020cdffd5dd8ca8126c0482ba994814b9014cc9e973435d399f1cf1f69479e6b9070000000000000100"
+            "0000000000"
+            "0000082f6f75742f617070");
 
   auto expected = identity::sha256(bytes.asPtr());
   ZC_REQUIRE(expected != zc::none);
   ZC_IF_SOME(value, expected) { ZC_EXPECT(plan.id().digest() == value); }
   ZC_EXPECT(zc::encodeHex(plan.id().digest().bytes()) ==
-            "54e60703e2ea42b6f0b45f616f41f3b417b298345edf5e8d6a79b5d5817c8dfd"_zc);
+            "ba8a2025d9f23dd1bd9db6f9091713d2486fac2a7b3cf77621f1deae86e01f34"_zc);
 }
 
 // Re-encoding an equal plan yields identical bytes beginning with the domain tag
@@ -183,9 +201,9 @@ ZC_TEST("Link plan id is field sensitive") {
     auto request = minimalRequest();
     auto symbols = zc::heapArrayBuilder<zc::String>(1);
     symbols.add(zc::str("__zom_runtime2"));
-    request.inspectionProfile = ZC_REQUIRE_NONNULL(
-        ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64,
-                                          symbols.finish(), zc::str("__zom_")));
+    request.inspectionProfile = ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
+        target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64, symbols.finish(),
+        zc::str("__zom_"), zc::str("/sysroot/lib/ld.so")));
     auto result = LinkPlanVerifier::verify(zc::mv(request));
     ZC_REQUIRE(result.isVerified());
     ZC_EXPECT(result.verifiedValue().id() != baseline);
@@ -248,42 +266,43 @@ ZC_TEST("Link plan verifier rejects a missing entry symbol") {
 ZC_TEST("Executable inspection profile rejects invalid target and symbol shapes") {
   zc::Array<zc::String> empty;
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Coff, ExecutableMachine::X86_64,
-                                              64, zc::mv(empty), zc::str("__zom_")) == zc::none);
+                                              64, zc::mv(empty), zc::str("__zom_"),
+                                              zc::str("/lib/ld.so")) == zc::none);
   zc::Array<zc::String> emptyWidth;
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
-                                              32, zc::mv(emptyWidth),
-                                              zc::str("__zom_")) == zc::none);
+                                              32, zc::mv(emptyWidth), zc::str("__zom_"),
+                                              zc::str("/lib/ld.so")) == zc::none);
   zc::Array<zc::String> invalidMachine;
   ZC_EXPECT(ExecutableInspectionProfile::make(
                 target::ObjectFormat::Elf, static_cast<ExecutableMachine>(0xff), 64,
-                zc::mv(invalidMachine), zc::str("__zom_")) == zc::none);
+                zc::mv(invalidMachine), zc::str("__zom_"), zc::str("/lib/ld.so")) == zc::none);
   auto duplicate = zc::heapArrayBuilder<zc::String>(2);
   duplicate.add(zc::str("__zom_runtime"));
   duplicate.add(zc::str("__zom_runtime"));
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
-                                              64, duplicate.finish(),
-                                              zc::str("__zom_")) == zc::none);
+                                              64, duplicate.finish(), zc::str("__zom_"),
+                                              zc::str("/lib/ld.so")) == zc::none);
   // The runtime-reference domain is the canonical raw prefix derived from the
   // object format; an empty or off-canonical domain (which would silently disable
   // or misdirect the unresolved-runtime check) is rejected.
   zc::Array<zc::String> emptyDomainSyms;
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
-                                              64, zc::mv(emptyDomainSyms),
-                                              zc::str("")) == zc::none);
+                                              64, zc::mv(emptyDomainSyms), zc::str(""),
+                                              zc::str("/lib/ld.so")) == zc::none);
   zc::Array<zc::String> wrongDomainSyms;
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
-                                              64, zc::mv(wrongDomainSyms),
-                                              zc::str("x.")) == zc::none);
+                                              64, zc::mv(wrongDomainSyms), zc::str("x."),
+                                              zc::str("/lib/ld.so")) == zc::none);
   // ELF requires __zom_; the Mach-O spelling ___zom_ is off-canonical for ELF.
   zc::Array<zc::String> machODomainOnElf;
   ZC_EXPECT(ExecutableInspectionProfile::make(target::ObjectFormat::Elf, ExecutableMachine::X86_64,
-                                              64, zc::mv(machODomainOnElf),
-                                              zc::str("___zom_")) == zc::none);
+                                              64, zc::mv(machODomainOnElf), zc::str("___zom_"),
+                                              zc::str("/lib/ld.so")) == zc::none);
   // Mach-O requires ___zom_; the ELF spelling __zom_ is off-canonical for Mach-O.
   zc::Array<zc::String> elfDomainOnMachO;
-  ZC_EXPECT(
-      ExecutableInspectionProfile::make(target::ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
-                                        zc::mv(elfDomainOnMachO), zc::str("__zom_")) == zc::none);
+  ZC_EXPECT(ExecutableInspectionProfile::make(
+                target::ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
+                zc::mv(elfDomainOnMachO), zc::str("__zom_"), zc::str("")) == zc::none);
 }
 
 ZC_TEST("Link plan verifier rejects a non-ASCII or NUL entry symbol") {
@@ -307,7 +326,7 @@ ZC_TEST("Link plan verifier rejects a driver and inspection format mismatch") {
   zc::Array<zc::String> symbols;
   request.inspectionProfile = ZC_REQUIRE_NONNULL(
       ExecutableInspectionProfile::make(target::ObjectFormat::MachO, ExecutableMachine::X86_64, 64,
-                                        zc::mv(symbols), zc::str("___zom_")));
+                                        zc::mv(symbols), zc::str("___zom_"), zc::str("")));
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isIrInvariantRejected());
   ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidAbi);
@@ -414,6 +433,118 @@ ZC_TEST("Toolchain closure accepts empty and in-root CRT and library sequences")
       oneInput(input("/sysroot/lib/crt1.o", LinkInputRole::CrtObject, "crt1", 1024)),
       oneInput(input("/sysroot/lib/libc.so", LinkInputRole::DefaultLibrary, "libc", 2048)));
   ZC_EXPECT(populated != zc::none);
+}
+
+ZC_TEST("Toolchain closure enforces dynamic linker and linker support invariants") {
+  const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};
+  const auto ld = input("/sysroot/lib/ld.so", LinkInputRole::DynamicLinker, "ld", 4096);
+  auto zeroDynamic = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::ElfDriver,
+      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::Array<LinkInputRecord>(),
+      zc::Array<LinkInputRecord>(), zc::Array<LinkInputRecord>(), zc::Array<LinkInputRecord>());
+  ZC_EXPECT(zeroDynamic == zc::none);
+
+  auto twoDynamic = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::ElfDriver,
+      "/sysroot/bin/cc"_zc, digestOf("cc"), 4096, zc::Array<LinkInputRecord>(),
+      zc::Array<LinkInputRecord>(), zc::Array<LinkInputRecord>(),
+      twoInputs(input("/sysroot/lib/ld.so", LinkInputRole::DynamicLinker, "ld", 4096),
+                input("/sysroot/lib/ld2.so", LinkInputRole::DynamicLinker, "ld2", 4096)));
+  ZC_EXPECT(twoDynamic == zc::none);
+
+  auto machoWithDynamic = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::MachODriver,
+      "/sysroot/bin/ld"_zc, digestOf("ld"), 4096, zc::Array<LinkInputRecord>(),
+      zc::Array<LinkInputRecord>(), zc::Array<LinkInputRecord>(),
+      oneInput(input("/sysroot/lib/ld.so", LinkInputRole::DynamicLinker, "ld", 4096)));
+  ZC_EXPECT(machoWithDynamic == zc::none);
+
+  auto wrongSupportRole = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::MachODriver,
+      "/sysroot/bin/ld"_zc, digestOf("ld"), 4096, zc::Array<LinkInputRecord>(),
+      zc::Array<LinkInputRecord>(),
+      oneInput(input("/sysroot/lib/libfoo.dylib", LinkInputRole::DefaultLibrary, "foo", 512)),
+      zc::Array<LinkInputRecord>());
+  ZC_EXPECT(wrongSupportRole == zc::none);
+
+  auto duplicateSupportBasename = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::MachODriver,
+      "/sysroot/bin/ld"_zc, digestOf("ld"), 4096, zc::Array<LinkInputRecord>(),
+      zc::Array<LinkInputRecord>(),
+      twoInputs(input("/sysroot/lib/a/libfoo.dylib", LinkInputRole::LinkerSupport, "a", 512),
+                input("/sysroot/lib/b/libfoo.dylib", LinkInputRole::LinkerSupport, "b", 512)),
+      zc::Array<LinkInputRecord>());
+  ZC_EXPECT(duplicateSupportBasename == zc::none);
+
+  auto valid = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/sysroot"_zc, LinkerDriverKind::MachODriver,
+      "/sysroot/bin/ld"_zc, digestOf("ld"), 4096,
+      twoInputs(input("/sysroot/lib/crtn.o", LinkInputRole::CrtFinalization, "crtn", 512),
+                input("/sysroot/lib/crt1.o", LinkInputRole::CrtObject, "crt1", 1024)),
+      zc::Array<LinkInputRecord>(),
+      twoInputs(input("/sysroot/lib/libb.dylib", LinkInputRole::LinkerSupport, "b", 512),
+                input("/sysroot/lib/liba.dylib", LinkInputRole::LinkerSupport, "a", 512)),
+      zc::Array<LinkInputRecord>());
+  ZC_REQUIRE(valid != zc::none);
+  ZC_IF_SOME(value, valid) {
+    ZC_REQUIRE(value.crtObjects().size() == 2u);
+    ZC_EXPECT(value.crtObjects()[0].role() == LinkInputRole::CrtObject);
+    ZC_EXPECT(value.crtObjects()[1].role() == LinkInputRole::CrtFinalization);
+    ZC_REQUIRE(value.linkerSupport().size() == 2u);
+    ZC_EXPECT(value.linkerSupport()[0].path() == "/sysroot/lib/liba.dylib"_zc);
+    ZC_EXPECT(value.linkerSupport()[1].path() == "/sysroot/lib/libb.dylib"_zc);
+  }
+}
+
+ZC_TEST("Toolchain closure accepts the bare root sysroot for system paths") {
+  const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};
+  auto closure = ToolchainClosureRecord::make(
+      zc::arrayPtr(targetIdentity, 3), "/"_zc, LinkerDriverKind::ElfDriver, "/usr/bin/ld"_zc,
+      digestOf("ld"), 4096,
+      twoInputs(input("/usr/lib/Scrt1.o", LinkInputRole::CrtObject, "crt1", 1024),
+                input("/usr/lib/crtn.o", LinkInputRole::CrtFinalization, "crtn", 512)),
+      oneInput(input("/usr/lib/libc.so.6", LinkInputRole::DefaultLibrary, "libc", 2048)),
+      zc::Array<LinkInputRecord>(),
+      oneInput(input("/usr/lib/ld-linux-x86-64.so.2", LinkInputRole::DynamicLinker, "ld", 4096)));
+  ZC_REQUIRE(closure != zc::none);
+  ZC_IF_SOME(value, closure) {
+    ZC_EXPECT(value.sysroot() == "/"_zc);
+    ZC_EXPECT(value.linkerPath() == "/usr/bin/ld"_zc);
+    ZC_REQUIRE(value.dynamicLinker().size() == 1u);
+    ZC_EXPECT(value.dynamicLinker()[0].path() == "/usr/lib/ld-linux-x86-64.so.2"_zc);
+  }
+}
+
+ZC_TEST(
+    "Executable inspection profile requires an ELF interpreter and forbids Mach-O interpreters") {
+  const auto makeProfile = [](target::ObjectFormat format, zc::StringPtr domain,
+                              zc::StringPtr interpreter) {
+    zc::Array<zc::String> symbols;
+    return ExecutableInspectionProfile::make(format, ExecutableMachine::X86_64, 64, zc::mv(symbols),
+                                             zc::heapString(domain), zc::heapString(interpreter));
+  };
+  ZC_EXPECT(makeProfile(target::ObjectFormat::Elf, "__zom_"_zc, ""_zc) == zc::none);
+  ZC_EXPECT(makeProfile(target::ObjectFormat::Elf, "__zom_"_zc, "lib/ld.so"_zc) == zc::none);
+  ZC_EXPECT(makeProfile(target::ObjectFormat::Elf, "__zom_"_zc, "/lib/../ld.so"_zc) == zc::none);
+  ZC_EXPECT(makeProfile(target::ObjectFormat::MachO, "___zom_"_zc, "/lib/ld.so"_zc) == zc::none);
+  auto macho = makeProfile(target::ObjectFormat::MachO, "___zom_"_zc, ""_zc);
+  ZC_EXPECT(macho != zc::none);
+  ZC_IF_SOME(value, macho) { ZC_EXPECT(value.requiredInterpreterPath().size() == 0u); }
+}
+
+ZC_TEST(
+    "Link plan verifier rejects an ELF interpreter that differs from the verified dynamic linker") {
+  auto request = minimalRequest();
+  auto symbols = zc::heapArrayBuilder<zc::String>(1);
+  symbols.add(zc::str("__zom_runtime"));
+  auto profile = ExecutableInspectionProfile::make(
+      target::ObjectFormat::Elf, ExecutableMachine::X86_64, 64, symbols.finish(), zc::str("__zom_"),
+      zc::str("/sysroot/lib/other-ld.so"));
+  ZC_REQUIRE(profile != zc::none);
+  request.inspectionProfile = ZC_REQUIRE_NONNULL(zc::mv(profile));
+  auto result = LinkPlanVerifier::verify(zc::mv(request));
+  ZC_REQUIRE(result.isIrInvariantRejected());
+  ZC_EXPECT(result.invariantFailures().facts()[0].kind() == ir::IrFailureKind::MissingRequiredFact);
 }
 
 }  // namespace zomlang::compiler::artifact

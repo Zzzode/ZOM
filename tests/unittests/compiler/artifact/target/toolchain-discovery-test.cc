@@ -48,12 +48,13 @@ ToolchainSearchInput input(LinkInputRole role, zc::StringPtr relativePath) {
   return ToolchainSearchInput{role, zc::str(relativePath)};
 }
 
-// A well-formed ELF search spec naming a linker driver, one CRT object, and one
-// default library, all as paths relative to the sysroot.
+// A well-formed ELF search spec naming a linker driver, one CRT object, one
+// default library, and the program interpreter, all relative to the sysroot.
 ToolchainSearchSpec elfSpec() {
-  zc::Vector<ToolchainSearchInput> inputs(2);
+  zc::Vector<ToolchainSearchInput> inputs(3);
   inputs.add(input(LinkInputRole::CrtObject, "lib/crt1.o"_zc));
   inputs.add(input(LinkInputRole::DefaultLibrary, "lib/libc.a"_zc));
+  inputs.add(input(LinkInputRole::DynamicLinker, "lib/ld.so"_zc));
   return ToolchainSearchSpec{targetIdentity(), LinkerDriverKind::ElfDriver, zc::str("bin/ld"),
                              inputs.releaseAsArray()};
 }
@@ -73,6 +74,7 @@ zc::Own<zc::Directory> completeRoot() {
   writeFile(*dir, "opt/zom/sysroot/bin/ld"_zc, "ELF-LINKER-DRIVER"_zc);
   writeFile(*dir, "opt/zom/sysroot/lib/crt1.o"_zc, "CRT1-OBJECT"_zc);
   writeFile(*dir, "opt/zom/sysroot/lib/libc.a"_zc, "LIBC-ARCHIVE"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/ld.so"_zc, "DYNAMIC-LINKER"_zc);
   return dir;
 }
 
@@ -116,9 +118,35 @@ ZC_TEST("VerifiedSysroot rejects a non-absolute canonical path") {
   ZC_EXPECT(VerifiedSysroot::open(fs, "opt/zom/sysroot"_zc) == zc::none);
 }
 
-ZC_TEST("VerifiedSysroot rejects the bare root path") {
+ZC_TEST("VerifiedSysroot accepts the bare root path for a system toolchain") {
   InMemoryFilesystem fs(completeRoot());
-  ZC_EXPECT(VerifiedSysroot::open(fs, "/"_zc) == zc::none);
+  auto sysroot = VerifiedSysroot::open(fs, "/"_zc);
+  ZC_ASSERT(sysroot != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(sysroot).identity() == "/"_zc);
+}
+
+ZC_TEST("Toolchain discovery derives root-sysroot paths without a double slash") {
+  auto dir = zc::newInMemoryDirectory(zc::nullClock());
+  writeFile(*dir, "usr/bin/ld"_zc, "ELF-LINKER-DRIVER"_zc);
+  writeFile(*dir, "usr/lib/crt1.o"_zc, "CRT1-OBJECT"_zc);
+  writeFile(*dir, "usr/lib/libc.a"_zc, "LIBC-ARCHIVE"_zc);
+  writeFile(*dir, "lib/ld.so"_zc, "DYNAMIC-LINKER"_zc);
+  InMemoryFilesystem fs(zc::mv(dir));
+  auto sysroot = VerifiedSysroot::open(fs, "/"_zc);
+  ZC_ASSERT(sysroot != zc::none);
+  zc::Vector<ToolchainSearchInput> inputs(3);
+  inputs.add(input(LinkInputRole::CrtObject, "usr/lib/crt1.o"_zc));
+  inputs.add(input(LinkInputRole::DefaultLibrary, "usr/lib/libc.a"_zc));
+  inputs.add(input(LinkInputRole::DynamicLinker, "lib/ld.so"_zc));
+  ToolchainSearchSpec spec{targetIdentity(), LinkerDriverKind::ElfDriver, zc::str("usr/bin/ld"),
+                           inputs.releaseAsArray()};
+  ToolchainDiscoveryResult result = discoverToolchain(ZC_REQUIRE_NONNULL(sysroot), spec);
+  ZC_ASSERT(result.ok());
+  ZC_EXPECT(result.closure().linkerPath() == "/usr/bin/ld"_zc);
+  ZC_ASSERT(result.closure().crtObjects().size() == 1u);
+  ZC_EXPECT(result.closure().crtObjects()[0].path() == "/usr/lib/crt1.o"_zc);
+  ZC_ASSERT(result.closure().dynamicLinker().size() == 1u);
+  ZC_EXPECT(result.closure().dynamicLinker()[0].path() == "/lib/ld.so"_zc);
 }
 
 ZC_TEST("VerifiedSysroot rejects a missing directory") {
@@ -145,8 +173,10 @@ ZC_TEST("Toolchain discovery resolves a complete spec into a validated closure")
   ZC_EXPECT(closure.linkerByteCount() == zc::StringPtr("ELF-LINKER-DRIVER"_zc).size());
   ZC_ASSERT(closure.crtObjects().size() == 1u);
   ZC_ASSERT(closure.defaultLibraries().size() == 1u);
+  ZC_ASSERT(closure.dynamicLinker().size() == 1u);
   ZC_EXPECT(closure.crtObjects()[0].role() == LinkInputRole::CrtObject);
   ZC_EXPECT(closure.defaultLibraries()[0].role() == LinkInputRole::DefaultLibrary);
+  ZC_EXPECT(closure.dynamicLinker()[0].role() == LinkInputRole::DynamicLinker);
 }
 
 ZC_TEST("Toolchain discovery records the derived sysroot-relative path") {
@@ -162,6 +192,8 @@ ZC_TEST("Toolchain discovery records the derived sysroot-relative path") {
   ZC_EXPECT(closure.crtObjects()[0].path() == "/opt/zom/sysroot/lib/crt1.o"_zc);
   ZC_ASSERT(closure.defaultLibraries().size() == 1u);
   ZC_EXPECT(closure.defaultLibraries()[0].path() == "/opt/zom/sysroot/lib/libc.a"_zc);
+  ZC_ASSERT(closure.dynamicLinker().size() == 1u);
+  ZC_EXPECT(closure.dynamicLinker()[0].path() == "/opt/zom/sysroot/lib/ld.so"_zc);
 }
 
 ZC_TEST("Toolchain discovery rejects an empty target identity as MalformedSpec") {
@@ -288,13 +320,166 @@ ZC_TEST("Toolchain discovery rejects a wrong input role as InvalidInputRole") {
   auto fixture = sysrootOf(completeRoot());
   ToolchainSearchSpec spec = elfSpec();
   zc::Vector<ToolchainSearchInput> inputs(1);
-  // ObjectArtifact is not a valid closure input role (only CrtObject /
-  // DefaultLibrary are); discovery must reject it.
+  // ObjectArtifact is not a valid closure input role; discovery must reject it.
   inputs.add(input(LinkInputRole::ObjectArtifact, "lib/crt1.o"_zc));
   spec.inputs = inputs.releaseAsArray();
   ToolchainDiscoveryResult result = discoverToolchain(fixture.sysroot, spec);
   ZC_ASSERT(!result.ok());
   ZC_EXPECT(result.failure() == ToolchainDiscoveryFailure::InvalidInputRole);
+}
+
+ZC_TEST(
+    "Toolchain discovery records startup, finalization, support, library, and interpreter roles") {
+  auto dir = zc::newInMemoryDirectory(zc::nullClock());
+  writeFile(*dir, "opt/zom/sysroot/bin/ld"_zc, "ELF-LINKER-DRIVER"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/crt1.o"_zc, "CRT1-OBJECT"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/crti.o"_zc, "CRTI-OBJECT"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/crtn.o"_zc, "CRTN-OBJECT"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/libc.a"_zc, "LIBC-ARCHIVE"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/libsupport.dylib"_zc, "LINKER-SUPPORT"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/ld.so"_zc, "DYNAMIC-LINKER"_zc);
+  auto fixture = sysrootOf(zc::mv(dir));
+  zc::Vector<ToolchainSearchInput> inputs(6);
+  inputs.add(input(LinkInputRole::CrtFinalization, "lib/crtn.o"_zc));
+  inputs.add(input(LinkInputRole::DefaultLibrary, "lib/libc.a"_zc));
+  inputs.add(input(LinkInputRole::CrtObject, "lib/crti.o"_zc));
+  inputs.add(input(LinkInputRole::DynamicLinker, "lib/ld.so"_zc));
+  inputs.add(input(LinkInputRole::LinkerSupport, "lib/libsupport.dylib"_zc));
+  inputs.add(input(LinkInputRole::CrtObject, "lib/crt1.o"_zc));
+  ToolchainSearchSpec spec{targetIdentity(), LinkerDriverKind::ElfDriver, zc::str("bin/ld"),
+                           inputs.releaseAsArray()};
+  ToolchainDiscoveryResult result = discoverToolchain(fixture.sysroot, spec);
+  ZC_ASSERT(result.ok());
+  const auto& closure = result.closure();
+  ZC_REQUIRE(closure.crtObjects().size() == 3u);
+  ZC_EXPECT(closure.crtObjects()[0].path() == "/opt/zom/sysroot/lib/crt1.o"_zc);
+  ZC_EXPECT(closure.crtObjects()[0].role() == LinkInputRole::CrtObject);
+  ZC_EXPECT(closure.crtObjects()[1].path() == "/opt/zom/sysroot/lib/crti.o"_zc);
+  ZC_EXPECT(closure.crtObjects()[1].role() == LinkInputRole::CrtObject);
+  ZC_EXPECT(closure.crtObjects()[2].path() == "/opt/zom/sysroot/lib/crtn.o"_zc);
+  ZC_EXPECT(closure.crtObjects()[2].role() == LinkInputRole::CrtFinalization);
+  ZC_REQUIRE(closure.defaultLibraries().size() == 1u);
+  ZC_EXPECT(closure.defaultLibraries()[0].path() == "/opt/zom/sysroot/lib/libc.a"_zc);
+  ZC_REQUIRE(closure.linkerSupport().size() == 1u);
+  ZC_EXPECT(closure.linkerSupport()[0].path() == "/opt/zom/sysroot/lib/libsupport.dylib"_zc);
+  ZC_REQUIRE(closure.dynamicLinker().size() == 1u);
+  ZC_EXPECT(closure.dynamicLinker()[0].path() == "/opt/zom/sysroot/lib/ld.so"_zc);
+}
+
+ZC_TEST("Toolchain discovery accepts a Mach-O closure with support files and no dynamic linker") {
+  auto dir = zc::newInMemoryDirectory(zc::nullClock());
+  writeFile(*dir, "opt/zom/sysroot/bin/ld"_zc, "APPLE-LINKER-DRIVER"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/libSystem.tbd"_zc, "TBD-STUB"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/libtapi.dylib"_zc, "TAPI-DYLIB"_zc);
+  auto fixture = sysrootOf(zc::mv(dir));
+  zc::Vector<ToolchainSearchInput> inputs(2);
+  inputs.add(input(LinkInputRole::DefaultLibrary, "lib/libSystem.tbd"_zc));
+  inputs.add(input(LinkInputRole::LinkerSupport, "lib/libtapi.dylib"_zc));
+  ToolchainSearchSpec spec{targetIdentity(), LinkerDriverKind::MachODriver, zc::str("bin/ld"),
+                           inputs.releaseAsArray()};
+  ToolchainDiscoveryResult result = discoverToolchain(fixture.sysroot, spec);
+  ZC_ASSERT(result.ok());
+  const auto& closure = result.closure();
+  ZC_EXPECT(closure.dynamicLinker().size() == 0u);
+  ZC_REQUIRE(closure.linkerSupport().size() == 1u);
+  ZC_EXPECT(closure.linkerSupport()[0].path() == "/opt/zom/sysroot/lib/libtapi.dylib"_zc);
+  ZC_REQUIRE(closure.defaultLibraries().size() == 1u);
+  ZC_EXPECT(closure.defaultLibraries()[0].path() == "/opt/zom/sysroot/lib/libSystem.tbd"_zc);
+}
+
+ZC_TEST("Toolchain discovery rejects a Mach-O closure that records a dynamic linker") {
+  auto dir = zc::newInMemoryDirectory(zc::nullClock());
+  writeFile(*dir, "opt/zom/sysroot/bin/ld"_zc, "APPLE-LINKER-DRIVER"_zc);
+  writeFile(*dir, "opt/zom/sysroot/lib/ld.so"_zc, "DYNAMIC-LINKER"_zc);
+  auto fixture = sysrootOf(zc::mv(dir));
+  zc::Vector<ToolchainSearchInput> inputs(1);
+  inputs.add(input(LinkInputRole::DynamicLinker, "lib/ld.so"_zc));
+  ToolchainSearchSpec spec{targetIdentity(), LinkerDriverKind::MachODriver, zc::str("bin/ld"),
+                           inputs.releaseAsArray()};
+  ToolchainDiscoveryResult result = discoverToolchain(fixture.sysroot, spec);
+  ZC_ASSERT(!result.ok());
+  ZC_EXPECT(result.failure() == ToolchainDiscoveryFailure::ClosureRejected);
+}
+
+void put32le(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint32_t value) {
+  for (size_t index = 0; index < 4; ++index) {
+    bytes[offset + index] = static_cast<uint8_t>(value >> static_cast<uint32_t>(index * 8));
+  }
+}
+
+struct MachOCommandSpec {
+  uint32_t command;
+  zc::StringPtr payload;
+};
+
+zc::Array<uint8_t> machOWithCommands(zc::ArrayPtr<const MachOCommandSpec> commands) {
+  size_t total = 32;
+  for (const auto& command : commands) {
+    const size_t header = command.command == 0x8000001cu ? 12u : 24u;
+    const size_t raw = header + command.payload.size() + 1;
+    total += (raw + 7) & ~size_t{7};
+  }
+  auto bytes = zc::heapArray<uint8_t>(total, uint8_t{0});
+  put32le(bytes, 0, 0xfeedfacf);
+  put32le(bytes, 16, static_cast<uint32_t>(commands.size()));
+  put32le(bytes, 20, static_cast<uint32_t>(total - 32));
+  size_t offset = 32;
+  for (const auto& command : commands) {
+    const size_t header = command.command == 0x8000001cu ? 12u : 24u;
+    const size_t raw = header + command.payload.size() + 1;
+    const size_t commandSize = (raw + 7) & ~size_t{7};
+    put32le(bytes, offset, command.command);
+    put32le(bytes, offset + 4, static_cast<uint32_t>(commandSize));
+    put32le(bytes, offset + 8, static_cast<uint32_t>(header));
+    for (size_t index = 0; index <= command.payload.size(); ++index) {
+      bytes[offset + header + index] =
+          index < command.payload.size() ? static_cast<uint8_t>(command.payload[index]) : 0;
+    }
+    offset += commandSize;
+  }
+  return bytes;
+}
+
+ZC_TEST("machOLinkerSupportFiles resolves rpath dependencies inside the sysroot tree") {
+  const MachOCommandSpec commands[] = {
+      {0x8000001cu, "@executable_path/../lib/"_zc},
+      {0x0000000cu, "@rpath/libtapi.dylib"_zc},
+      {0x0000000cu, "/usr/lib/libSystem.B.dylib"_zc},
+      {0x0000000cu, "@rpath/libcodedirectory.dylib"_zc},
+      {0x0000000cu, "@rpath/libtapi.dylib"_zc},
+  };
+  auto bytes = machOWithCommands(zc::arrayPtr(commands, 5));
+  auto support = machOLinkerSupportFiles(bytes.asPtr(), "usr/bin/ld"_zc);
+  ZC_REQUIRE(support != zc::none);
+  const auto files = ZC_REQUIRE_NONNULL(zc::mv(support));
+  ZC_REQUIRE(files.size() == 2u);
+  ZC_EXPECT(files[0] == "usr/lib/libcodedirectory.dylib"_zc);
+  ZC_EXPECT(files[1] == "usr/lib/libtapi.dylib"_zc);
+}
+
+ZC_TEST("machOLinkerSupportFiles fails closed on malformed or escaping dependencies") {
+  const MachOCommandSpec validCommands[] = {
+      {0x8000001cu, "@executable_path/../lib/"_zc},
+      {0x0000000cu, "@rpath/libtapi.dylib"_zc},
+  };
+  auto valid = machOWithCommands(zc::arrayPtr(validCommands, 2));
+  ZC_EXPECT(machOLinkerSupportFiles(valid.asPtr(), "ld"_zc) == zc::none);
+  auto malformed = machOWithCommands(zc::arrayPtr(validCommands, 2));
+  malformed[0] = 0;
+  ZC_EXPECT(machOLinkerSupportFiles(malformed.asPtr(), "usr/bin/ld"_zc) == zc::none);
+
+  const MachOCommandSpec escapingCommands[] = {
+      {0x8000001cu, "@executable_path/../../../outside/lib/"_zc},
+      {0x0000000cu, "@rpath/libtapi.dylib"_zc},
+  };
+  auto escaping = machOWithCommands(zc::arrayPtr(escapingCommands, 2));
+  ZC_EXPECT(machOLinkerSupportFiles(escaping.asPtr(), "usr/bin/ld"_zc) == zc::none);
+
+  const MachOCommandSpec unsupportedCommands[] = {
+      {0x0000000cu, "relative/libfoo.dylib"_zc},
+  };
+  auto unsupported = machOWithCommands(zc::arrayPtr(unsupportedCommands, 1));
+  ZC_EXPECT(machOLinkerSupportFiles(unsupported.asPtr(), "usr/bin/ld"_zc) == zc::none);
 }
 
 ZC_TEST("Toolchain closure format check matches ELF host and rejects others") {

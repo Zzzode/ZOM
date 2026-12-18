@@ -517,14 +517,16 @@ ir::IrOperationResult<LinkedOutputCandidate> linkExpectingRejectAfterSpawn(
 
 ExecutableInspectionProfile inspectionProfile(target::ObjectFormat format,
                                               ExecutableMachine machine,
-                                              zc::StringPtr requiredRuntimeSymbol = ""_zc) {
+                                              zc::StringPtr requiredRuntimeSymbol = ""_zc,
+                                              zc::StringPtr requiredInterpreter = ""_zc) {
   zc::Vector<zc::String> requiredRuntimeSymbols;
   if (requiredRuntimeSymbol.size() != 0) {
     requiredRuntimeSymbols.add(zc::heapString(requiredRuntimeSymbol));
   }
   auto profile = ExecutableInspectionProfile::make(
       format, machine, 64, requiredRuntimeSymbols.releaseAsArray(),
-      zc::str(format == target::ObjectFormat::MachO ? "___zom_" : "__zom_"));
+      zc::str(format == target::ObjectFormat::MachO ? "___zom_" : "__zom_"),
+      zc::heapString(requiredInterpreter));
   ZC_REQUIRE(profile != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(profile));
 }
@@ -584,6 +586,9 @@ struct Scenario {
   zc::Array<zc::byte> runtime0Bytes;
   zc::Array<zc::byte> runtime1Bytes;
   zc::Array<zc::byte> libBytes;
+  zc::Array<zc::byte> dynamicLinkerBytes;
+  zc::Array<zc::byte> finalCrtBytes;
+  zc::Array<zc::byte> supportBytes;
 };
 
 VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
@@ -591,7 +596,8 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
                                ExecutableMachine machine = kNativeMachine,
                                zc::StringPtr requiredRuntimeSymbol = ""_zc,
                                target::ObjectFormat format = kNativeFormat,
-                               zc::StringPtr libraryName = "libc.a"_zc) {
+                               zc::StringPtr libraryName = "libc.a"_zc,
+                               bool includeFinalization = false, bool includeSupport = false) {
   out.driverBytes = writeFile(dir, "ld"_zc, fixtureBytes(driverFixturePath).asPtr(),
                               /*executable=*/true);
   out.crtBytes = writeFile(dir, "crt1.o"_zc, bytesOf("CRT-OBJECT-BYTES"_zc).asPtr(), false);
@@ -605,10 +611,38 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
     libraries = oneInput(recordFor(zc::str(base, "/", libraryName), LinkInputRole::DefaultLibrary,
                                    out.libBytes.asPtr()));
   }
+  zc::Array<LinkInputRecord> crtObjects;
+  {
+    auto builder = zc::heapArrayBuilder<LinkInputRecord>(includeFinalization ? 2 : 1);
+    builder.add(
+        recordFor(zc::str(base, "/crt1.o"), LinkInputRole::CrtObject, out.crtBytes.asPtr()));
+    if (includeFinalization) {
+      out.finalCrtBytes =
+          writeFile(dir, "crtn.o"_zc, bytesOf("CRT-FINALIZATION-BYTES"_zc).asPtr(), false);
+      builder.add(recordFor(zc::str(base, "/crtn.o"), LinkInputRole::CrtFinalization,
+                            out.finalCrtBytes.asPtr()));
+    }
+    crtObjects = builder.finish();
+  }
+  zc::Array<LinkInputRecord> linkerSupport;
+  if (includeSupport) {
+    out.supportBytes =
+        writeFile(dir, "libsupport.dylib"_zc, bytesOf("LINKER-SUPPORT-BYTES"_zc).asPtr(), false);
+    linkerSupport = oneInput(recordFor(zc::str(base, "/libsupport.dylib"),
+                                       LinkInputRole::LinkerSupport, out.supportBytes.asPtr()));
+  }
+  zc::Array<LinkInputRecord> dynamicLinker;
+  zc::String interpreterPath = zc::str("");
+  if (format == target::ObjectFormat::Elf) {
+    out.dynamicLinkerBytes =
+        writeFile(dir, "ld.so"_zc, bytesOf("DYNAMIC-LINKER-BYTES"_zc).asPtr(), false);
+    interpreterPath = zc::str(base, "/ld.so");
+    dynamicLinker = oneInput(recordFor(zc::StringPtr(interpreterPath), LinkInputRole::DynamicLinker,
+                                       out.dynamicLinkerBytes.asPtr()));
+  }
 
   const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};  // "tgt"
   auto driverPath = zc::str(base, "/ld");
-  auto crtPath = zc::str(base, "/crt1.o");
   auto object0Path = zc::str(base, "/app0.o");
   auto object1Path = zc::str(base, "/app1.o");
   auto runtime0Path = zc::str(base, "/rt0.o");
@@ -618,9 +652,8 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
       zc::arrayPtr(targetIdentity, 3), base,
       format == target::ObjectFormat::MachO ? LinkerDriverKind::MachODriver
                                             : LinkerDriverKind::ElfDriver,
-      driverPath, digestOf(out.driverBytes.asPtr()), out.driverBytes.size(),
-      oneInput(recordFor(crtPath, LinkInputRole::CrtObject, out.crtBytes.asPtr())),
-      zc::mv(libraries));
+      driverPath, digestOf(out.driverBytes.asPtr()), out.driverBytes.size(), zc::mv(crtObjects),
+      zc::mv(libraries), zc::mv(linkerSupport), zc::mv(dynamicLinker));
   ZC_REQUIRE(closure != zc::none);
 
   // Feed the object and runtime records in REVERSE canonical order (app1 before
@@ -634,13 +667,14 @@ VerifiedLinkPlan buildScenario(const zc::Directory& dir, zc::StringPtr base,
   twoRuntimes.add(recordFor(runtime1Path, LinkInputRole::RuntimeObject, out.runtime1Bytes.asPtr()));
   twoRuntimes.add(recordFor(runtime0Path, LinkInputRole::RuntimeObject, out.runtime0Bytes.asPtr()));
 
-  ExecutableLinkRequest request{ZC_REQUIRE_NONNULL(zc::mv(closure)),
-                                inspectionProfile(format, machine, requiredRuntimeSymbol),
-                                zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),  // "zom"
-                                twoObjects.finish(),
-                                twoRuntimes.finish(),
-                                zc::str(base),
-                                zc::str(base, "/app")};
+  ExecutableLinkRequest request{
+      ZC_REQUIRE_NONNULL(zc::mv(closure)),
+      inspectionProfile(format, machine, requiredRuntimeSymbol, zc::StringPtr(interpreterPath)),
+      zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),  // "zom"
+      twoObjects.finish(),
+      twoRuntimes.finish(),
+      zc::str(base),
+      zc::str(base, "/app")};
   auto result = LinkPlanVerifier::verify(zc::mv(request));
   ZC_REQUIRE(result.isVerified());
   return zc::mv(result).takeVerified();
@@ -1404,13 +1438,22 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
   for (size_t i = 0; i < driverToken.size(); ++i) {
     if (driverToken[i] == '/') { lastSlash = i; }
   }
-  zc::String treePrefix = zc::heapString(driverToken.begin(), lastSlash + 1);
+  zc::String driverPrefix = zc::heapString(driverToken.begin(), lastSlash + 1);
+  constexpr size_t kDriverSubdirectoryLength = sizeof("bin/") - 1;
+  ZC_ASSERT(driverPrefix.size() > kDriverSubdirectoryLength);
+  zc::String treePrefix =
+      zc::heapString(driverPrefix.begin(), driverPrefix.size() - kDriverSubdirectoryLength);
   ZC_EXPECT(zc::StringPtr(treePrefix).find(".zomlink-"_zc) != zc::none);
   ZC_EXPECT(zc::StringPtr(treePrefix).startsWith(zc::str(base, "/")));
+  ZC_EXPECT(zc::StringPtr(treePrefix).endsWith("/"_zc));
 
   zc::Vector<zc::String> expected;
-  expected.add(zc::str(treePrefix, "driver"));
+  expected.add(zc::str(treePrefix, "bin/driver"));
   expected.add(zc::str("-pie"));
+  if (kNativeFormat == target::ObjectFormat::Elf) {
+    expected.add(zc::str("--dynamic-linker"));
+    expected.add(zc::str(base, "/ld.so"));
+  }
   if (kNativeFormat == target::ObjectFormat::MachO) {
     expected.add(zc::str("-arch"));
     expected.add(zc::str(kNativeMachine == ExecutableMachine::AArch64 ? "arm64" : "x86_64"));
@@ -1441,7 +1484,7 @@ ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for 
 }
 
 ZC_TEST(
-    "linker preparation selects ELF static and Mach-O platform arguments from the verified plan") {
+    "linker preparation selects hosted ELF and Mach-O platform arguments from the verified plan") {
   auto fs = zc::newDiskFilesystem();
   zc::String base = zc::str(tempDirPath(), "-target-arguments");
   auto dir = openDir(*fs, base);
@@ -1481,15 +1524,123 @@ ZC_TEST(
       ZC_EXPECT(args[18].endsWith("/lib-0.tbd"_zc));
       ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path("lib-0.tbd"_zc)));
     } else {
-      ZC_ASSERT(args.size() == 11u);
-      ZC_EXPECT(args[1] == "-static"_zc);
-      ZC_EXPECT(args[2] == "-o"_zc);
-      ZC_EXPECT(args[3] == prepared.outputCandidatePath());
-      ZC_EXPECT(args[4] == "-e"_zc);
-      ZC_EXPECT(args[5] == "zom"_zc);
+      ZC_ASSERT(args.size() == 13u);
+      ZC_EXPECT(args[1] == "-pie"_zc);
+      ZC_EXPECT(args[2] == "--dynamic-linker"_zc);
+      ZC_EXPECT(args[3] == zc::str(base, "/ld.so"));
+      ZC_EXPECT(args[4] == "-o"_zc);
+      ZC_EXPECT(args[5] == prepared.outputCandidatePath());
+      ZC_EXPECT(args[6] == "-e"_zc);
+      ZC_EXPECT(args[7] == "zom"_zc);
     }
     ZC_EXPECT(zc::mv(prepared).discardAndCleanup().isClean());
   }
+}
+
+ZC_TEST(
+    "linker preparation stages CRT finalization, driver support, and dynamic linker snapshots") {
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = zc::str(tempDirPath(), "-staged-roles");
+  auto dir = openDir(*fs, base);
+  ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
+
+  struct Target {
+    target::ObjectFormat format;
+    ExecutableMachine machine;
+    zc::StringPtr libraryName;
+  };
+  const Target targets[] = {
+      {target::ObjectFormat::Elf, ExecutableMachine::X86_64, "libc.so.6"_zc},
+      {target::ObjectFormat::MachO, ExecutableMachine::AArch64, "libSystem.tbd"_zc},
+  };
+  for (const auto& target : targets) {
+    const bool machO = target.format == target::ObjectFormat::MachO;
+    Scenario scenario;
+    auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario, target.machine,
+                              ""_zc, target.format, target.libraryName,
+                              /*includeFinalization=*/true, /*includeSupport=*/true);
+    auto outcome = PreparedLinkInputs::prepare(plan, *fs);
+    ZC_ASSERT(outcome.isComplete());
+    auto result = zc::mv(outcome).takeComplete();
+    ZC_ASSERT(result.isVerified());
+    auto prepared = zc::mv(result).takeVerified();
+    auto args = prepared.argv();
+    ZC_EXPECT(args.size() == (machO ? 20u : 15u));
+    ZC_EXPECT(args[args.size() - 1].endsWith("/crt-1"_zc));
+    ZC_EXPECT(args[args.size() - 2].endsWith(machO ? "/lib-0.tbd"_zc : "/lib-0"_zc));
+    if (!machO) {
+      ZC_EXPECT(args[1] == "-pie"_zc);
+      ZC_EXPECT(args[2] == "--dynamic-linker"_zc);
+      ZC_EXPECT(args[3] == zc::str(base, "/ld.so"));
+    }
+    ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path::parse("bin/driver"_zc)));
+    ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path::parse("lib/libsupport.dylib"_zc)));
+    ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path::parse("crt-0"_zc)));
+    ZC_EXPECT(prepared.snapshotDirectory().exists(zc::Path::parse("crt-1"_zc)));
+    auto supportBytes = prepared.snapshotDirectory()
+                            .openFile(zc::Path::parse("lib/libsupport.dylib"_zc))
+                            ->readAllBytes();
+    ZC_ASSERT(supportBytes.size() == scenario.supportBytes.size());
+    bool supportMatches = true;
+    for (size_t i = 0; i < supportBytes.size(); ++i) {
+      if (supportBytes[i] != scenario.supportBytes[i]) { supportMatches = false; }
+    }
+    ZC_EXPECT(supportMatches);
+    ZC_EXPECT(zc::mv(prepared).discardAndCleanup().isClean());
+  }
+}
+
+ZC_TEST("linkExecutable rejects a modified or missing ELF dynamic linker before spawning") {
+  for (bool remove : {false, true}) {
+    auto fs = zc::newDiskFilesystem();
+    zc::String base =
+        zc::str(tempDirPath(), remove ? "-dynamic-linker-missing" : "-dynamic-linker-mutated");
+    auto dir = openDir(*fs, base);
+    ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
+    Scenario scenario;
+    auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario,
+                              ExecutableMachine::X86_64, ""_zc, target::ObjectFormat::Elf, ""_zc);
+    if (remove) {
+      dir->remove(zc::Path("ld.so"_zc));
+    } else {
+      auto original = dir->openFile(zc::Path("ld.so"_zc))->readAllBytes();
+      auto mutated = zc::heapArray<zc::byte>(original.size());
+      for (size_t i = 0; i < original.size(); ++i) { mutated[i] = original[i]; }
+      ZC_REQUIRE(mutated.size() > 0);
+      mutated[0] = mutated[0] == zc::byte{0} ? zc::byte{1} : zc::byte{0};
+      dir->remove(zc::Path("ld.so"_zc));
+      writeFile(*dir, "ld.so"_zc, mutated.asPtr(), false);
+    }
+    auto result = linkExpectingRejectNoSpawn(zc::mv(plan), *fs);
+    expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::IrInvariantRejected,
+                              ir::IrFailureKind::InputRevisionMismatch);
+    ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
+    ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
+  }
+}
+
+ZC_TEST("linkExecutable rejects a modified linker support dylib before spawning") {
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = zc::str(tempDirPath(), "-support-mutated");
+  auto dir = openDir(*fs, base);
+  ZC_DEFER((void)fs->getRoot().tryRemove(zc::Path::parse(base.slice(1))));
+  Scenario scenario;
+  auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario,
+                            ExecutableMachine::AArch64, ""_zc, target::ObjectFormat::MachO,
+                            "libSystem.tbd"_zc, /*includeFinalization=*/false,
+                            /*includeSupport=*/true);
+  auto original = dir->openFile(zc::Path("libsupport.dylib"_zc))->readAllBytes();
+  auto mutated = zc::heapArray<zc::byte>(original.size());
+  for (size_t i = 0; i < original.size(); ++i) { mutated[i] = original[i]; }
+  ZC_REQUIRE(mutated.size() > 0);
+  mutated[0] = mutated[0] == zc::byte{0} ? zc::byte{1} : zc::byte{0};
+  dir->remove(zc::Path("libsupport.dylib"_zc));
+  writeFile(*dir, "libsupport.dylib"_zc, mutated.asPtr(), false);
+  auto result = linkExpectingRejectNoSpawn(zc::mv(plan), *fs);
+  expectLinkerInvocationRow(soleFailureFact(result), ir::IrRejectedBranch::IrInvariantRejected,
+                            ir::IrFailureKind::InputRevisionMismatch);
+  ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
+  ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
 }
 
 ZC_TEST("linkExecutable rejects an input whose inode is swapped after verification") {
@@ -2112,8 +2263,9 @@ ZC_TEST("prepare retries a fresh token on an exclusive-create collision without 
     if (zc::StringPtr(name).startsWith(".zomlink-"_zc)) { firstTreeName = zc::heapString(name); }
   }
   ZC_ASSERT(firstTreeName.size() > 0);
-  auto firstDriverBefore =
-      dir->openSubdir(zc::Path(firstTreeName))->openFile(zc::Path("driver"_zc))->readAllBytes();
+  auto firstDriverBefore = dir->openSubdir(zc::Path(firstTreeName))
+                               ->openFile(zc::Path::parse("bin/driver"_zc))
+                               ->readAllBytes();
   // The first tree's EXACT identity (dev,ino), so the collision is proven not to
   // have swapped the directory object, not merely to have preserved its bytes.
   DirIdentity firstIdentityBefore = subdirIdentity(*dir, firstTreeName);
@@ -2134,8 +2286,9 @@ ZC_TEST("prepare retries a fresh token on an exclusive-create collision without 
   ZC_EXPECT(countSnapshotTrees(*dir) == 2u);
   ZC_EXPECT(first.program() != second.program());
   // The first tree's content is byte-for-byte unchanged by the collision.
-  auto firstDriverAfter =
-      dir->openSubdir(zc::Path(firstTreeName))->openFile(zc::Path("driver"_zc))->readAllBytes();
+  auto firstDriverAfter = dir->openSubdir(zc::Path(firstTreeName))
+                              ->openFile(zc::Path::parse("bin/driver"_zc))
+                              ->readAllBytes();
   ZC_ASSERT(firstDriverBefore.size() == firstDriverAfter.size());
   bool unchanged = true;
   for (size_t i = 0; i < firstDriverBefore.size(); ++i) {
@@ -2238,6 +2391,7 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
   auto memRoot = zc::newInMemoryDirectory(zc::nullClock());
   auto driverBytes = bytesOf("ELF-LINKER-DRIVER-BYTES"_zc);
   auto objectBytes = bytesOf("USER-OBJECT-BYTES"_zc);
+  auto dynamicLinkerBytes = bytesOf("DYNAMIC-LINKER-BYTES"_zc);
   memRoot
       ->openFile(zc::Path::parse("mem/ld"_zc),
                  zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT | zc::WriteMode::EXECUTABLE)
@@ -2246,16 +2400,23 @@ ZC_TEST("linkExecutable fails closed on a filesystem exposing no real descriptor
       ->openFile(zc::Path::parse("mem/app.o"_zc),
                  zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
       ->writeAll(objectBytes.asPtr());
+  memRoot
+      ->openFile(zc::Path::parse("mem/ld.so"_zc),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(dynamicLinkerBytes.asPtr());
 
   const uint8_t targetIdentity[] = {0x74, 0x67, 0x74};
   auto closure = ToolchainClosureRecord::make(
       zc::arrayPtr(targetIdentity, 3), "/mem"_zc, LinkerDriverKind::ElfDriver, "/mem/ld"_zc,
       digestOf(driverBytes.asPtr()), driverBytes.size(), zc::Array<LinkInputRecord>(),
-      zc::Array<LinkInputRecord>());
+      zc::Array<LinkInputRecord>(), zc::Array<LinkInputRecord>(),
+      oneInput(
+          recordFor("/mem/ld.so"_zc, LinkInputRole::DynamicLinker, dynamicLinkerBytes.asPtr())));
   ZC_REQUIRE(closure != zc::none);
   ExecutableLinkRequest request{
       ZC_REQUIRE_NONNULL(zc::mv(closure)),
-      inspectionProfile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+      inspectionProfile(target::ObjectFormat::Elf, ExecutableMachine::X86_64, ""_zc,
+                        "/mem/ld.so"_zc),
       zc::heapArray<uint8_t>({0x7a, 0x6f, 0x6d}),
       oneInput(recordFor("/mem/app.o"_zc, LinkInputRole::ObjectArtifact, objectBytes.asPtr())),
       zc::Array<LinkInputRecord>(),

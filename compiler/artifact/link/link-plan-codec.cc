@@ -204,6 +204,14 @@ zc::Maybe<ir::IrFailureKind> normalizeInputSequence(zc::Array<LinkInputRecord>& 
   return zc::none;
 }
 
+zc::StringPtr pathBasename(zc::StringPtr path) {
+  size_t lastSlash = 0;
+  for (size_t index = 0; index < path.size(); ++index) {
+    if (path[index] == '/') { lastSlash = index; }
+  }
+  return path.slice(lastSlash + 1);
+}
+
 bool validRuntimeSymbol(zc::StringPtr symbol) {
   if (symbol.size() == 0) { return false; }
   for (const char byte : symbol) {
@@ -240,7 +248,8 @@ int compareSymbols(zc::StringPtr left, zc::StringPtr right) {
 
 zc::Maybe<ExecutableInspectionProfile> ExecutableInspectionProfile::make(
     target::ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
-    zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain) {
+    zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain,
+    zc::String&& requiredInterpreterPath) {
   if ((objectFormat != target::ObjectFormat::Elf && objectFormat != target::ObjectFormat::MachO) ||
       pointerWidthBits != 64) {
     return zc::none;
@@ -268,9 +277,14 @@ zc::Maybe<ExecutableInspectionProfile> ExecutableInspectionProfile::make(
   const zc::StringPtr canonicalDomain =
       objectFormat == target::ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
   if (runtimeReferenceDomain != canonicalDomain) { return zc::none; }
+  if (objectFormat == target::ObjectFormat::Elf) {
+    if (!isNormalizedAbsolutePath(requiredInterpreterPath)) { return zc::none; }
+  } else if (requiredInterpreterPath.size() != 0) {
+    return zc::none;
+  }
   return ExecutableInspectionProfile(objectFormat, machine, pointerWidthBits,
-                                     zc::mv(requiredRuntimeSymbols),
-                                     zc::mv(runtimeReferenceDomain));
+                                     zc::mv(requiredRuntimeSymbols), zc::mv(runtimeReferenceDomain),
+                                     zc::mv(requiredInterpreterPath));
 }
 
 // ---------------------------------------------------------------------------
@@ -307,16 +321,28 @@ zc::Maybe<ToolchainClosureRecord> ToolchainClosureRecord::make(
     zc::ArrayPtr<const uint8_t> targetSpecificationIdentity, zc::StringPtr sysroot,
     LinkerDriverKind linkerKind, zc::StringPtr linkerPath,
     const identity::Sha256Digest& linkerDigest, uint64_t linkerByteCount,
-    zc::Array<LinkInputRecord>&& crtObjects, zc::Array<LinkInputRecord>&& defaultLibraries) {
+    zc::Array<LinkInputRecord>&& crtObjects, zc::Array<LinkInputRecord>&& defaultLibraries,
+    zc::Array<LinkInputRecord>&& linkerSupport, zc::Array<LinkInputRecord>&& dynamicLinker) {
   if (targetSpecificationIdentity.size() == 0) { return zc::none; }
-  if (!isNormalizedAbsolutePath(sysroot)) { return zc::none; }
+  if (sysroot != "/"_zc && !isNormalizedAbsolutePath(sysroot)) { return zc::none; }
   if (!isNormalizedAbsolutePath(linkerPath) || linkerByteCount == 0) { return zc::none; }
   for (const auto& record : crtObjects) {
-    if (record.role() != LinkInputRole::CrtObject) { return zc::none; }
+    if (record.role() != LinkInputRole::CrtObject &&
+        record.role() != LinkInputRole::CrtFinalization) {
+      return zc::none;
+    }
   }
   for (const auto& record : defaultLibraries) {
     if (record.role() != LinkInputRole::DefaultLibrary) { return zc::none; }
   }
+  for (const auto& record : linkerSupport) {
+    if (record.role() != LinkInputRole::LinkerSupport) { return zc::none; }
+  }
+  for (const auto& record : dynamicLinker) {
+    if (record.role() != LinkInputRole::DynamicLinker) { return zc::none; }
+  }
+  const size_t requiredInterpreters = linkerKind == LinkerDriverKind::ElfDriver ? 1u : 0u;
+  if (dynamicLinker.size() != requiredInterpreters) { return zc::none; }
   // RFC 0043 "Toolchain Discovery Record": every closure path must be normalized,
   // absolute, and contained inside `sysroot`, and each role sequence must be
   // canonically sorted and duplicate-free. `make` is the sole construction entry
@@ -325,9 +351,21 @@ zc::Maybe<ToolchainClosureRecord> ToolchainClosureRecord::make(
   // out-of-root path or a duplicate canonical key.
   if (normalizeInputSequence(crtObjects, sysroot) != zc::none) { return zc::none; }
   if (normalizeInputSequence(defaultLibraries, sysroot) != zc::none) { return zc::none; }
+  if (normalizeInputSequence(linkerSupport, sysroot) != zc::none) { return zc::none; }
+  if (normalizeInputSequence(dynamicLinker, sysroot) != zc::none) { return zc::none; }
+  // Linker support files are staged under a flat lib/ directory by basename, so
+  // two distinct support paths with the same leaf name would collide.
+  for (size_t index = 0; index < linkerSupport.size(); ++index) {
+    const auto basename = pathBasename(linkerSupport[index].path());
+    if (basename.size() == 0 || basename == "."_zc || basename == ".."_zc) { return zc::none; }
+    for (size_t prior = 0; prior < index; ++prior) {
+      if (pathBasename(linkerSupport[prior].path()) == basename) { return zc::none; }
+    }
+  }
   return ToolchainClosureRecord(zc::heapArray<uint8_t>(targetSpecificationIdentity),
                                 zc::str(sysroot), linkerKind, zc::str(linkerPath), linkerDigest,
-                                linkerByteCount, zc::mv(crtObjects), zc::mv(defaultLibraries));
+                                linkerByteCount, zc::mv(crtObjects), zc::mv(defaultLibraries),
+                                zc::mv(linkerSupport), zc::mv(dynamicLinker));
 }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +385,8 @@ zc::Array<uint8_t> LinkPlanCodec::encode(const VerifiedLinkPlan& plan) {
   appendUint64(preimage, closure.linkerByteCount());
   appendInputSequence(preimage, closure.crtObjects());
   appendInputSequence(preimage, closure.defaultLibraries());
+  appendInputSequence(preimage, closure.linkerSupport());
+  appendInputSequence(preimage, closure.dynamicLinker());
   const auto& inspection = plan.inspectionProfile();
   appendUint8(preimage, static_cast<uint8_t>(inspection.objectFormat()));
   appendUint8(preimage, static_cast<uint8_t>(inspection.machine()));
@@ -354,6 +394,7 @@ zc::Array<uint8_t> LinkPlanCodec::encode(const VerifiedLinkPlan& plan) {
   appendUint64(preimage, inspection.requiredRuntimeSymbols().size());
   for (const auto& symbol : inspection.requiredRuntimeSymbols()) { appendFramed(preimage, symbol); }
   appendFramed(preimage, inspection.runtimeReferenceDomain());
+  appendFramed(preimage, inspection.requiredInterpreterPath());
   appendFramed(preimage, plan.entrySymbol());
   appendInputSequence(preimage, plan.objectRecords());
   appendInputSequence(preimage, plan.runtimeRecords());
@@ -391,6 +432,15 @@ ir::IrOperationResult<VerifiedLinkPlan> LinkPlanVerifier::verify(ExecutableLinkR
                               (profileFormat == target::ObjectFormat::MachO &&
                                request.closure.linkerKind() == LinkerDriverKind::MachODriver);
   if (!matchingDriver) { return rejectLinkPlan(ir::IrFailureKind::InvalidAbi, 8); }
+  if (profileFormat == target::ObjectFormat::Elf) {
+    if (request.closure.dynamicLinker().size() != 1 ||
+        request.closure.dynamicLinker()[0].path() !=
+            request.inspectionProfile.requiredInterpreterPath()) {
+      return rejectLinkPlan(ir::IrFailureKind::MissingRequiredFact, 9);
+    }
+  } else if (request.inspectionProfile.requiredInterpreterPath().size() != 0) {
+    return rejectLinkPlan(ir::IrFailureKind::InvalidAbi, 9);
+  }
 
   // Invariant (1): at least one object artifact must be linked.
   if (request.objectRecords.size() == 0) {
