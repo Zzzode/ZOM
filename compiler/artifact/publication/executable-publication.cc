@@ -64,6 +64,14 @@ int detail::renameExclusive(int fromDirectory, zc::StringPtr fromLeaf, int toDir
   return ENOSYS;
 #endif
 }
+
+bool detail::directoryIdentityMatchesNoFollow(int directoryFd, zc::StringPtr leafName,
+                                              const StableDirectoryIdentity& expected) noexcept {
+  struct stat st;
+  if (::fstatat(directoryFd, leafName.cStr(), &st, AT_SYMLINK_NOFOLLOW) != 0) { return false; }
+  return S_ISDIR(st.st_mode) &&
+         expected.matches(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
+}
 #endif
 
 namespace {
