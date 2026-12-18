@@ -1,0 +1,24 @@
+extern "C" {
+  fn write(fd: i32, buf: *const u8, count: u64) -> i64;
+}
+
+fn main() -> i32 {
+  let outBytes: [u8; 64] = [65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65];
+  let errBytes: [u8; 64] = [66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66];
+  let outArray = &outBytes as *const [u8; 64];
+  let errArray = &errBytes as *const [u8; 64];
+  let outPtr = unsafe { outArray as *const u8 };
+  let errPtr = unsafe { errArray as *const u8 };
+  let outFd: i32 = 1;
+  let errFd: i32 = 2;
+  let chunk: u64 = 64;
+  mut i: i32 = 0;
+  while (i < 16400) {
+    let outWritten = unsafe { write(outFd, outPtr, chunk) };
+    if (outWritten != 64) { return 2; }
+    let errWritten = unsafe { write(errFd, errPtr, chunk) };
+    if (errWritten != 64) { return 3; }
+    i = i + 1;
+  }
+  return 37;
+}

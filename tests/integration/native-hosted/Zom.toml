@@ -26,3 +26,43 @@ path = "src/bad_main_argc.zom"
 [[bin]]
 name = "bad_main_argv"
 path = "src/bad_main_argv.zom"
+
+[[bin]]
+name = "bad_main_helper_a"
+path = "src/bad_main_helper_a.zom"
+
+[[bin]]
+name = "bad_main_helper_b"
+path = "src/bad_main_helper_b.zom"
+
+[[bin]]
+name = "helper_fallback"
+path = "src/helper_fallback.zom"
+
+[[bin]]
+name = "valid_main_helper_a"
+path = "src/valid_main_helper_a.zom"
+
+[[bin]]
+name = "valid_main_helper_b"
+path = "src/valid_main_helper_b.zom"
+
+[[bin]]
+name = "entry_priority_a"
+path = "src/entry_priority_a.zom"
+
+[[bin]]
+name = "entry_priority_b"
+path = "src/entry_priority_b.zom"
+
+[[bin]]
+name = "argv_options"
+path = "src/argv_options.zom"
+
+[[bin]]
+name = "stream_probe"
+path = "src/stream_probe.zom"
+
+[[bin]]
+name = "bad_main_called"
+path = "src/bad_main_called.zom"

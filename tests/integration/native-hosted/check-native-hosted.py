@@ -20,15 +20,13 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent
 
 
-def run_case(
+def build_command(
     zomc: str,
     manifest: str,
     binary: str,
     arguments: list[str],
-    environment: dict[str, str],
-    work_directory: Path,
     optimization: str,
-) -> tuple[int, str, str]:
+) -> list[str]:
     command = [
         zomc,
         "run",
@@ -44,8 +42,20 @@ def run_case(
     if arguments:
         command.append("--")
         command.extend(arguments)
+    return command
+
+
+def run_case(
+    zomc: str,
+    manifest: str,
+    binary: str,
+    arguments: list[str],
+    environment: dict[str, str],
+    work_directory: Path,
+    optimization: str,
+) -> tuple[int, str, str]:
     result = subprocess.run(
-        command,
+        build_command(zomc, manifest, binary, arguments, optimization),
         cwd=work_directory,
         env=environment,
         stdout=subprocess.PIPE,
@@ -54,6 +64,27 @@ def run_case(
         check=False,
     )
     return result.returncode, result.stdout, result.stderr
+
+
+def run_case_bytes(
+    zomc: str,
+    manifest: str,
+    binary: str,
+    arguments: list[str],
+    environment: dict[str, str],
+    work_directory: Path,
+    optimization: str,
+    merge_stderr: bool = False,
+) -> tuple[int, bytes, bytes]:
+    result = subprocess.run(
+        build_command(zomc, manifest, binary, arguments, optimization),
+        cwd=work_directory,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+        check=False,
+    )
+    return result.returncode, result.stdout, result.stderr or b""
 
 
 def expect_success(
@@ -77,21 +108,110 @@ def expect_success(
         )
 
 
+def expect_stream_success(
+    zomc: str,
+    manifest: str,
+    binary: str,
+    expected_stdout: bytes,
+    expected_stderr: bytes,
+    expected_exit: int,
+    environment: dict[str, str],
+    work_directory: Path,
+    optimization: str,
+) -> None:
+    code, stdout, stderr = run_case_bytes(
+        zomc, manifest, binary, [], environment, work_directory, optimization
+    )
+    if (
+        code != expected_exit
+        or stdout != expected_stdout
+        or stderr != expected_stderr
+    ):
+        raise RuntimeError(
+            f"{binary} -O{optimization} stream mismatch: rc={code} "
+            f"(expected {expected_exit}), stdout={len(stdout)} bytes "
+            f"(expected {len(expected_stdout)}), stderr={len(stderr)} bytes "
+            f"(expected {len(expected_stderr)})"
+        )
+
+
+def expect_merged_stream_success(
+    zomc: str,
+    manifest: str,
+    binary: str,
+    expected_merged: bytes,
+    expected_exit: int,
+    environment: dict[str, str],
+    work_directory: Path,
+    optimization: str,
+) -> None:
+    code, merged, _ = run_case_bytes(
+        zomc, manifest, binary, [], environment, work_directory, optimization,
+        merge_stderr=True,
+    )
+    if code != expected_exit or merged != expected_merged:
+        raise RuntimeError(
+            f"{binary} -O{optimization} merged stream mismatch: rc={code} "
+            f"(expected {expected_exit}), merged={len(merged)} bytes "
+            f"(expected {len(expected_merged)})"
+        )
+
+
 def expect_reject(
     zomc: str,
     manifest: str,
     binary: str,
     environment: dict[str, str],
     work_directory: Path,
+    optimization: str = "0",
 ) -> None:
     code, stdout, stderr = run_case(
-        zomc, manifest, binary, [], environment, work_directory, "0"
+        zomc, manifest, binary, [], environment, work_directory, optimization
     )
     output = stdout + stderr
     if code == 0 or "no supported entry function lowers to the reserved" not in output:
         raise RuntimeError(
-            f"{binary} unexpectedly ran instead of failing closed: rc={code}\n{output}"
+            f"{binary} -O{optimization} unexpectedly ran instead of failing closed: "
+            f"rc={code}\n{output}"
         )
+
+
+def expect_object_emission(
+    zomc: str,
+    manifest: str,
+    binary: str,
+    environment: dict[str, str],
+    work_directory: Path,
+) -> None:
+    output = work_directory / "module.o"
+    command = [
+        zomc,
+        "compile",
+        "--manifest-path",
+        manifest,
+        "--package",
+        "native_hosted",
+        "--bin",
+        binary,
+        "--emit=binary",
+        "-o",
+        str(output),
+    ]
+    result = subprocess.run(
+        command,
+        cwd=work_directory,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+        raise RuntimeError(
+            f"{binary} object emission failed: rc={result.returncode}\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    output.unlink()
 
 
 def main() -> int:
@@ -124,6 +244,12 @@ def main() -> int:
                 ("argc_exit", [], "", 1),
                 ("argc_exit", ["", ""], "", 3),
                 ("aggregate_copy", [], "", 0),
+                ("helper_fallback", [], "", 5),
+                ("valid_main_helper_a", [], "", 11),
+                ("valid_main_helper_b", [], "", 11),
+                ("entry_priority_a", [], "", 4),
+                ("entry_priority_b", [], "", 4),
+                ("argv_options", ["--", "-n", "-x", "--", "tail"], "", 0),
             ):
                 case_work = work_directory / f"case-{case_index}"
                 case_work.mkdir()
@@ -137,6 +263,31 @@ def main() -> int:
                         ),
                     )
                 )
+            stream_work = work_directory / f"case-{case_index}"
+            stream_work.mkdir()
+            case_index += 1
+            cases.append(
+                (
+                    expect_stream_success,
+                    (
+                        zomc, manifest, "stream_probe", b"A" * (16400 * 64),
+                        b"B" * (16400 * 64), 37, environment, stream_work, optimization,
+                    ),
+                )
+            )
+            merged_work = work_directory / f"case-{case_index}"
+            merged_work.mkdir()
+            case_index += 1
+            cases.append(
+                (
+                    expect_merged_stream_success,
+                    (
+                        zomc, manifest, "stream_probe",
+                        (b"A" * 64 + b"B" * 64) * 16400, 37, environment,
+                        merged_work, optimization,
+                    ),
+                )
+            )
         for binary in ("bad_main_argc", "bad_main_argv"):
             case_work = work_directory / f"case-{case_index}"
             case_work.mkdir()
@@ -144,6 +295,38 @@ def main() -> int:
             cases.append(
                 (expect_reject, (zomc, manifest, binary, environment, case_work))
             )
+        for binary in ("bad_main_helper_a", "bad_main_helper_b", "bad_main_called"):
+            for optimization in ("0", "2"):
+                case_work = work_directory / f"case-{case_index}"
+                case_work.mkdir()
+                case_index += 1
+                cases.append(
+                    (
+                        expect_reject,
+                        (
+                            zomc, manifest, binary, environment, case_work,
+                            optimization,
+                        ),
+                    )
+                )
+        object_work = work_directory / f"case-{case_index}"
+        object_work.mkdir()
+        case_index += 1
+        cases.append(
+            (
+                expect_object_emission,
+                (zomc, manifest, "bad_main_helper_a", environment, object_work),
+            )
+        )
+        object_work = work_directory / f"case-{case_index}"
+        object_work.mkdir()
+        case_index += 1
+        cases.append(
+            (
+                expect_object_emission,
+                (zomc, manifest, "bad_main_called", environment, object_work),
+            )
+        )
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             futures = [
                 executor.submit(function, *arguments) for function, arguments in cases
@@ -157,7 +340,10 @@ def main() -> int:
                 )
         if any(run_root.iterdir()):
             raise RuntimeError("native hosted run left a temporary run directory")
-    print("native hosted programs linked, ran with forwarded args/env, and rejected invalid entries")
+    print(
+        "native hosted programs linked, ran with forwarded args/env/options/large streams, "
+        "and rejected invalid entries without artifacts"
+    )
     return 0
 
 
