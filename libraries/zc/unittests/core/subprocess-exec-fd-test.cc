@@ -103,6 +103,69 @@ TEST(SubprocessExecFd, ExecutesTheOpenedObjectNotThePathname) {
 
 #endif
 
+TEST(SubprocessExecFd, CallerClonePathExecutesOpenedObjectAndIsCleanedUp) {
+  auto trueBytes = readHostFile("/usr/bin/true"_zc);
+  auto fs = newDiskFilesystem();
+  char pattern[] = "/tmp/zom-subprocess-clone-path-XXXXXX";
+  ASSERT_TRUE(::mkdtemp(pattern) != nullptr);
+  StringPtr base(pattern);
+  auto directory = Path::parse(base.slice(1));
+  ZC_DEFER((void)fs->getRoot().tryRemove(directory));
+  auto dir = fs->getRoot().openSubdir(directory, WriteMode::MODIFY);
+  auto helperPath = str(base, "/helper");
+  Path helperRel = Path::parse("helper"_zc);
+  const auto imageMode = WriteMode::CREATE | WriteMode::EXECUTABLE | WriteMode::PRIVATE;
+  dir->openFile(helperRel, imageMode)->writeAll(trueBytes.asPtr());
+  const auto clonePath = str(base, "/driver.clone");
+
+  int fd = ::open(helperPath.cStr(), O_RDONLY | O_CLOEXEC);
+  ASSERT_TRUE(fd >= 0);
+  OwnFd openedImage(fd);
+  dir->remove(helperRel);
+
+  SubprocessCommand command(helperPath);
+  command.executableDescriptor(fd);
+  command.executableClonePath(clonePath);
+  SubprocessResult result = command.run();
+  ASSERT_TRUE(result.spawned());
+  EXPECT_TRUE(result.output().terminationKind == SubprocessTerminationKind::Exited);
+  EXPECT_EQ(result.output().code, 0);
+  EXPECT_FALSE(dir->exists(Path("driver.clone"_zc)));
+}
+
+#if defined(__APPLE__)
+TEST(SubprocessExecFd, ExistingClonePathFailsClosedWithoutRemovingIt) {
+  auto trueBytes = readHostFile("/usr/bin/true"_zc);
+  auto fs = newDiskFilesystem();
+  char pattern[] = "/tmp/zom-subprocess-clone-exists-XXXXXX";
+  ASSERT_TRUE(::mkdtemp(pattern) != nullptr);
+  StringPtr base(pattern);
+  auto directory = Path::parse(base.slice(1));
+  ZC_DEFER((void)fs->getRoot().tryRemove(directory));
+  auto dir = fs->getRoot().openSubdir(directory, WriteMode::MODIFY);
+  auto helperPath = str(base, "/helper");
+  Path helperRel = Path::parse("helper"_zc);
+  const auto imageMode = WriteMode::CREATE | WriteMode::EXECUTABLE | WriteMode::PRIVATE;
+  dir->openFile(helperRel, imageMode)->writeAll(trueBytes.asPtr());
+  const auto clonePath = str(base, "/driver.clone");
+  dir->openFile(Path("driver.clone"_zc), WriteMode::CREATE | WriteMode::PRIVATE)
+      ->writeAll("sentinel"_zc);
+
+  int fd = ::open(helperPath.cStr(), O_RDONLY | O_CLOEXEC);
+  ASSERT_TRUE(fd >= 0);
+  OwnFd openedImage(fd);
+
+  SubprocessCommand command(helperPath);
+  command.executableDescriptor(fd);
+  command.executableClonePath(clonePath);
+  SubprocessResult result = command.run();
+  ASSERT_FALSE(result.spawned());
+  EXPECT_TRUE(result.spawnFailure() == SubprocessSpawnFailure::SystemError);
+  EXPECT_EQ(result.spawnErrno(), EEXIST);
+  EXPECT_EQ(dir->openFile(Path("driver.clone"_zc))->readAllText(), "sentinel"_zc);
+}
+#endif
+
 TEST(SubprocessExecFd, InvalidDescriptorFailsClosed) {
   // A positive descriptor that is not a valid open file must fail closed as a
   // spawn SystemError (the private F_DUPFD_CLOEXEC duplication fails with EBADF),
