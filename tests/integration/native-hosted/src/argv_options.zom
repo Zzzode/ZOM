@@ -1,0 +1,44 @@
+struct Argv6 {
+  a0: *const u8,
+  a1: *const u8,
+  a2: *const u8,
+  a3: *const u8,
+  a4: *const u8,
+  a5: *const u8,
+}
+struct B2 { b0: u8, b1: u8, b2: u8 }
+struct B3 { b0: u8, b1: u8, b2: u8, b3: u8 }
+struct B5 { b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8 }
+
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
+  if (argc != 6) { return 10; }
+  let view = unsafe { argv as *const Argv6 };
+  let a1 = unsafe { (*view).a1 };
+  let a2 = unsafe { (*view).a2 };
+  let a3 = unsafe { (*view).a3 };
+  let a4 = unsafe { (*view).a4 };
+  let a5 = unsafe { (*view).a5 };
+  let v1 = unsafe { a1 as *const B2 };
+  if (unsafe { (*v1).b0 } != 45) { return 21; }
+  if (unsafe { (*v1).b1 } != 45) { return 22; }
+  if (unsafe { (*v1).b2 } != 0) { return 23; }
+  let v2 = unsafe { a2 as *const B3 };
+  if (unsafe { (*v2).b0 } != 45) { return 31; }
+  if (unsafe { (*v2).b1 } != 110) { return 32; }
+  if (unsafe { (*v2).b2 } != 0) { return 33; }
+  let v3 = unsafe { a3 as *const B3 };
+  if (unsafe { (*v3).b0 } != 45) { return 41; }
+  if (unsafe { (*v3).b1 } != 120) { return 42; }
+  if (unsafe { (*v3).b2 } != 0) { return 43; }
+  let v4 = unsafe { a4 as *const B2 };
+  if (unsafe { (*v4).b0 } != 45) { return 51; }
+  if (unsafe { (*v4).b1 } != 45) { return 52; }
+  if (unsafe { (*v4).b2 } != 0) { return 53; }
+  let v5 = unsafe { a5 as *const B5 };
+  if (unsafe { (*v5).b0 } != 116) { return 61; }
+  if (unsafe { (*v5).b1 } != 97) { return 62; }
+  if (unsafe { (*v5).b2 } != 105) { return 63; }
+  if (unsafe { (*v5).b3 } != 108) { return 64; }
+  if (unsafe { (*v5).b4 } != 0) { return 65; }
+  return 0;
+}
