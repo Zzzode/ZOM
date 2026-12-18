@@ -130,6 +130,7 @@ struct SubprocessCommand::Impl {
   // that state is an error (it never silently falls back to a pathname exec).
   bool hasExecutableDescriptor = false;
   int executableDescriptor = -1;
+  Maybe<String> executableClonePath;
 };
 
 SubprocessCommand::SubprocessCommand(StringPtr program) : impl(zc::heap<Impl>()) {
@@ -158,6 +159,11 @@ SubprocessCommand& SubprocessCommand::argv0(StringPtr value) {
 SubprocessCommand& SubprocessCommand::executableDescriptor(int fd) {
   impl->hasExecutableDescriptor = true;
   impl->executableDescriptor = fd;
+  return *this;
+}
+
+SubprocessCommand& SubprocessCommand::executableClonePath(StringPtr path) {
+  impl->executableClonePath = heapString(path);
   return *this;
 }
 
@@ -326,6 +332,11 @@ SubprocessResult SubprocessCommand::run() {
       return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, EINVAL);
     }
   }
+  ZC_IF_SOME(clonePath, impl->executableClonePath) {
+    if (clonePath.size() == 0 || containsInteriorNul(clonePath)) {
+      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, EINVAL);
+    }
+  }
 
   // When an executable descriptor was supplied, validate and privatize it before
   // creating any pipes or forking. Duplicate it to a private, close-on-exec
@@ -358,9 +369,10 @@ SubprocessResult SubprocessCommand::run() {
   char cloneDirectory[] = "/private/tmp/zom-subprocess-exec-XXXXXX";
   String clonedExecutable;
   bool cloneDirectoryCreated = false;
-  ZC_DEFER(if (cloneDirectoryCreated) {
-    if (clonedExecutable.size() != 0) { (void)::unlink(clonedExecutable.cStr()); }
-    (void)::rmdir(cloneDirectory);
+  bool cloneFileCreated = false;
+  ZC_DEFER({
+    if (cloneFileCreated) { (void)::unlink(clonedExecutable.cStr()); }
+    if (cloneDirectoryCreated) { (void)::rmdir(cloneDirectory); }
   });
   if (execFdNumber >= 0) {
     struct stat executable{};
@@ -375,14 +387,19 @@ SubprocessResult SubprocessCommand::run() {
         (executable.st_flags & unremovable) != 0 || (volume.f_flags & MNT_NOEXEC) != 0) {
       return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::PermissionDenied, EACCES);
     }
-    if (::mkdtemp(cloneDirectory) == nullptr) {
-      return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
+    ZC_IF_SOME(clonePath, impl->executableClonePath) {
+      clonedExecutable = heapString(clonePath);
+    } else {
+      if (::mkdtemp(cloneDirectory) == nullptr) {
+        return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
+      }
+      cloneDirectoryCreated = true;
+      clonedExecutable = str(cloneDirectory, "/image");
     }
-    cloneDirectoryCreated = true;
-    clonedExecutable = str(cloneDirectory, "/image");
     if (::fclonefileat(execFdNumber, AT_FDCWD, clonedExecutable.cStr(), CLONE_ACL) != 0) {
       return SubprocessResult::forSpawnFailure(SubprocessSpawnFailure::SystemError, errno);
     }
+    cloneFileCreated = true;
   }
 #endif
 

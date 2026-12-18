@@ -185,6 +185,16 @@ public:
   // one descriptor observe the same inode.
   SubprocessCommand& executableDescriptor(int fd);
 
+  // On platforms that require a pathname to execute an executable descriptor
+  // (Darwin), place the private clone at exactly `path` instead of in a system
+  // temporary directory. The parent directory must exist and be owner-private;
+  // the clone is unlinked when run() returns, and an existing destination fails
+  // closed without being removed. This lets a driver resolve `@executable_path`
+  // relative support files staged next to the clone. On platforms with
+  // exec-by-descriptor (`execveat`), the path is ignored. The path must be
+  // non-empty with no interior NUL.
+  SubprocessCommand& executableClonePath(StringPtr path);
+
   // Run the child with this working directory. Defaults to the parent's.
   SubprocessCommand& cwd(StringPtr directory);
 
