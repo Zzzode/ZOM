@@ -127,9 +127,13 @@ temporary directory, and calls `artifact::linkAndPublish`. The executable
 inspector checks the produced format, architecture, entry, runtime references,
 and ELF `PT_INTERP` against the verified interpreter path before manifest-last
 publication. Program arguments after `--` are forwarded to the published
-executable, its inherited environment is passed through unchanged, its stdout
-and stderr are forwarded, and its exit status becomes the `zomc run` status.
-Compile and link subprocesses keep the strictly empty environment.
+executable, including literal `--` and option-like tokens, its inherited
+environment is passed through unchanged, its stdout and stderr are forwarded
+directly to the compiler's descriptors without capture truncation or
+reordering (including when the caller merges stderr into stdout), and its exit
+status becomes the `zomc run` status. The program's stdin remains `/dev/null`.
+Compile and link subprocesses keep the strictly empty environment and bounded
+output capture.
 
 The runtime entry object is a real C `main(int argc, char** argv, char** envp)`
 compiled from `runtime/entry.c`. It forwards `argc`, `argv`, and `envp` to
@@ -147,9 +151,11 @@ linked against the SDK's verified `libSystem.tbd`; dyld enters the real C
 staged and installed relative to the compiler's executable directory. The
 CTest native integration invokes the installed compiler, checks AArch64 object
 headers with `llvm-readobj`, runs `native-hosted-cli` over libc calls, argument
-order, empty arguments, controlled environment values and missing values, exit
-status, and negative entry cases at `-O0` and `-O2`, and exercises both cleanup
-outcomes.
+order, empty arguments, literal `--` and option-like arguments, controlled
+environment values and missing values, dual streams larger than 1 MiB,
+merged-stream write ordering, exit status, negative entry cases in either
+function order, and object-only emission at `-O0` and `-O2`, and exercises both
+cleanup outcomes.
 
 Entry points are zero-argument functions or the exact hosted
 `main(argc: i32, argv: *const *const u8, envp: *const *const u8)` signature;
