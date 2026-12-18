@@ -826,6 +826,15 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     set_tests_properties(extern-c-${case_name}-native PROPERTIES LABELS "llvm;cli" TIMEOUT 120)
   endforeach()
   add_test(
+    NAME native-hosted-cli
+    COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/native-hosted/check-native-hosted.py"
+            --zomc "$<TARGET_FILE:zomc>")
+  set_tests_properties(native-hosted-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 600)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(native-hosted-cli)
+  endif()
+  add_test(
     NAME unsafe-and-borrows-raw-pointer-native
     COMMAND ${Python3_EXECUTABLE} "${ZOM_UNSAFE_AND_BORROWS_DIR}/check-raw-pointer.py"
             --zomc "$<TARGET_FILE:zomc>" --manifest "${ZOM_UNSAFE_AND_BORROWS_MANIFEST}"

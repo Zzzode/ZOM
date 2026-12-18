@@ -256,7 +256,7 @@ def check_package_only_cli(files: dict[Path, str], errors: list[str]) -> None:
             '.addOptionWithArg({"package"}',
             '.addOption({"lib"}',
             '.addOptionWithArg({"bin"}',
-            '.expectZeroOrMoreArgs("<source>", ZC_BIND_METHOD(*this, rejectPositionalSource))',
+            '.expectZeroOrMoreArgs(action == CompilationAction::Run ? "<program-arg>"_zc : "<source>"_zc,',
             "packageRequest.positionalArguments.add(",
             "session->addVerifiedPackageRoot(",
         ),

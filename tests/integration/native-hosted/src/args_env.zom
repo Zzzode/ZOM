@@ -1,0 +1,79 @@
+extern "C" {
+  fn getenv(name: *const u8) -> *const u8;
+  fn write(fd: i32, buf: *const u8, count: u64) -> i64;
+  fn free(value: *const u8);
+}
+
+struct ArgvView {
+  first: *const u8,
+  second: *const u8,
+  third: *const u8,
+  fourth: *const u8,
+  fifth: *const u8,
+}
+struct EnvView { first: *const u8, second: *const u8 }
+struct Bytes6 { b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8 }
+struct Bytes3 { b0: u8, b1: u8, b2: u8 }
+
+fn envValue() -> *const u8 {
+  let name: [u8; 11] = [90, 79, 77, 95, 70, 55, 95, 69, 78, 86, 0];
+  let arrayPtr = &name as *const [u8; 11];
+  let namePtr = unsafe { arrayPtr as *const u8 };
+  return unsafe { getenv(namePtr) };
+}
+
+fn emptyValue() -> *const u8 {
+  let name: [u8; 13] = [90, 79, 77, 95, 70, 55, 95, 69, 77, 80, 84, 89, 0];
+  let arrayPtr = &name as *const [u8; 13];
+  let namePtr = unsafe { arrayPtr as *const u8 };
+  return unsafe { getenv(namePtr) };
+}
+
+fn missingValue() -> *const u8 {
+  let name: [u8; 15] = [90, 79, 77, 95, 70, 55, 95, 77, 73, 83, 83, 73, 78, 71, 0];
+  let arrayPtr = &name as *const [u8; 15];
+  let namePtr = unsafe { arrayPtr as *const u8 };
+  return unsafe { getenv(namePtr) };
+}
+
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
+  let envView = unsafe { envp as *const EnvView };
+  let firstEnv = unsafe { (*envView).first };
+  if (unsafe { *firstEnv } == 0) { return 30; }
+  let value = envValue();
+  let view = unsafe { value as *const Bytes3 };
+  if (unsafe { (*view).b0 } != 111) { return 31; }
+  if (unsafe { (*view).b1 } != 107) { return 32; }
+  if (unsafe { (*view).b2 } != 0) { return 33; }
+  let empty = emptyValue();
+  if (unsafe { *empty } != 0) { return 35; }
+  let missing = missingValue();
+  let fd: i32 = 1;
+  let one: u64 = 1;
+  let written = unsafe { write(fd, missing, one) };
+  if (written >= 0) { return 34; }
+  if (argc == 1) { return 0; }
+  if (argc != 4) { return 10; }
+  let argvView = unsafe { argv as *const ArgvView };
+  let second = unsafe { (*argvView).second };
+  let third = unsafe { (*argvView).third };
+  let fourth = unsafe { (*argvView).fourth };
+  let fifth = unsafe { (*argvView).fifth };
+  let secondView = unsafe { second as *const Bytes6 };
+  if (unsafe { (*secondView).b0 } != 97) { return 11; }
+  if (unsafe { (*secondView).b1 } != 108) { return 12; }
+  if (unsafe { (*secondView).b2 } != 112) { return 13; }
+  if (unsafe { (*secondView).b3 } != 104) { return 14; }
+  if (unsafe { (*secondView).b4 } != 97) { return 15; }
+  if (unsafe { (*secondView).b5 } != 0) { return 16; }
+  if (unsafe { *third } != 0) { return 20; }
+  let fourthView = unsafe { fourth as *const Bytes6 };
+  if (unsafe { (*fourthView).b0 } != 103) { return 21; }
+  if (unsafe { (*fourthView).b1 } != 97) { return 22; }
+  if (unsafe { (*fourthView).b2 } != 109) { return 23; }
+  if (unsafe { (*fourthView).b3 } != 109) { return 24; }
+  if (unsafe { (*fourthView).b4 } != 97) { return 25; }
+  if (unsafe { (*fourthView).b5 } != 0) { return 26; }
+  unsafe { free(fifth) };
+  return 0;
+}

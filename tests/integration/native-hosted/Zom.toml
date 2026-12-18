@@ -1,0 +1,28 @@
+[package]
+name = "native_hosted"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "libc_io"
+path = "src/libc_io.zom"
+
+[[bin]]
+name = "args_env"
+path = "src/args_env.zom"
+
+[[bin]]
+name = "argc_exit"
+path = "src/argc_exit.zom"
+
+[[bin]]
+name = "aggregate_copy"
+path = "src/aggregate_copy.zom"
+
+[[bin]]
+name = "bad_main_argc"
+path = "src/bad_main_argc.zom"
+
+[[bin]]
+name = "bad_main_argv"
+path = "src/bad_main_argv.zom"

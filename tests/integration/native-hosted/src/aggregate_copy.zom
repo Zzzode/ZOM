@@ -1,0 +1,19 @@
+struct Wide {
+  a: i32,
+  b: i32,
+  c: i32,
+  d: i32,
+  e: i32,
+  f: i32,
+  g: i32,
+  h: i32,
+}
+
+fn main() -> i32 {
+  let original = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 };
+  let copy = original;
+  if (copy.a != 1) { return 1; }
+  if (copy.d != 4) { return 2; }
+  if (copy.h != 8) { return 3; }
+  return 0;
+}

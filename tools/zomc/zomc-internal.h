@@ -75,7 +75,7 @@ private:
   void addCompilationPolicyOptions(zc::MainBuilder& builder);
   void addCompileOptions(zc::MainBuilder& builder);
   void addBuildOptions(zc::MainBuilder& builder);
-  zc::MainBuilder::Validity rejectPositionalSource(zc::StringPtr value);
+  zc::MainBuilder::Validity addPositionalArgument(zc::StringPtr value);
   zc::MainBuilder::Validity setManifestPath(zc::StringPtr value);
   zc::MainBuilder::Validity addPackageSelection(zc::StringPtr value);
   zc::MainBuilder::Validity addLibraryTarget();
@@ -204,6 +204,7 @@ private:
   bool outputActionRequested = false;
   package::RawPackageCompilationRequest packageRequest;
   zc::Vector<zc::String> manifestPaths;
+  zc::Vector<zc::String> programArguments;
   basic::BoundedIncidentSet commandIncidents;
   bool diagnosticsPublished = false;
   bool fmtCheckOnly = false;
