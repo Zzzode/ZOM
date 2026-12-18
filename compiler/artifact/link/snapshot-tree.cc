@@ -11,9 +11,6 @@
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <errno.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #endif
 
 namespace zomlang::compiler::artifact {
@@ -92,13 +89,7 @@ TreeCleanupOutcome removeSnapshotTree(
       return;
     }
 
-    struct stat claimed;
-    const bool identityMatches =
-        ::fstatat(parentFd, quarantine.cStr(), &claimed, AT_SYMLINK_NOFOLLOW) == 0 &&
-        S_ISDIR(claimed.st_mode) &&
-        expected.matches(static_cast<uint64_t>(claimed.st_dev),
-                         static_cast<uint64_t>(claimed.st_ino));
-    if (!identityMatches) {
+    if (!detail::directoryIdentityMatchesNoFollow(parentFd, quarantine, expected)) {
       // The claimed entry is not our exact root. Restore it and retain: this
       // branch performs no content removal at all, so a competitor's directory is
       // never emptied on an identity mismatch.

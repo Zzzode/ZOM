@@ -2264,6 +2264,56 @@ ZC_TEST("linkExecutable cleanup does not delete a competitor tree that replaced 
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
 }
 
+ZC_TEST("linkExecutable cleanup refuses a symlink to the captured transaction tree") {
+  // Move the captured tree aside and place a symlink at the transaction path
+  // pointing at it. Following that symlink would yield the exact captured
+  // directory identity; the no-follow identity check must reject the symlink,
+  // restore it, and leave the target tree's contents untouched.
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = tempDirPath();
+  auto dir = openDir(*fs, base);
+  Scenario scenario;
+  auto plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario);
+
+  CleanupAwareOutcome<PreparedLinkInputs> preparedOutcome = PreparedLinkInputs::prepare(plan, *fs);
+  ZC_ASSERT(preparedOutcome.isComplete());
+  ir::IrOperationResult<PreparedLinkInputs> preparedResult = zc::mv(preparedOutcome).takeComplete();
+  ZC_ASSERT(preparedResult.isVerified());
+  PreparedLinkInputs prepared = zc::mv(preparedResult).takeVerified();
+
+  zc::String treeName;
+  for (const zc::String& name : dir->listNames()) {
+    if (zc::StringPtr(name).startsWith(".zomlink-"_zc)) { treeName = zc::heapString(name); }
+  }
+  ZC_ASSERT(treeName.size() > 0);
+  zc::String movedName = zc::str(treeName, "-target");
+  zc::String treePath = zc::str(base, "/", treeName);
+  zc::String movedPath = zc::str(base, "/", movedName);
+  ZC_REQUIRE(::rename(treePath.cStr(), movedPath.cStr()) == 0);
+  auto movedDir = dir->openSubdir(zc::Path(movedName), zc::WriteMode::MODIFY);
+  movedDir->openFile(zc::Path("cleanup-sentinel"_zc), zc::WriteMode::CREATE)
+      ->writeAll("untouched-sentinel-bytes"_zc);
+  const zc::Array<zc::byte> sentinelBefore =
+      movedDir->openFile(zc::Path("cleanup-sentinel"_zc))->readAllBytes();
+  ZC_REQUIRE(dir->trySymlink(zc::Path(treeName), movedName.asPtr(), zc::WriteMode::CREATE));
+
+  CleanupDisposition disposition = zc::mv(prepared).discardAndCleanup();
+  ZC_ASSERT(disposition.isObligated());
+  SnapshotCleanupObligation obligation = zc::mv(disposition).takeObligation();
+  ZC_EXPECT(obligation.cleanupFailureKind() == CleanupFailureKind::IdentityMismatch);
+  ZC_IF_SOME(link, dir->tryReadlink(zc::Path(treeName))) {
+    ZC_EXPECT(link == movedName.asPtr());
+  } else {
+    ZC_FAIL_EXPECT("the rejected symlink must be restored at the transaction path");
+  }
+  const zc::Array<zc::byte> sentinelAfter = dir->openSubdir(zc::Path(movedName))
+                                                ->openFile(zc::Path("cleanup-sentinel"_zc))
+                                                ->readAllBytes();
+  ZC_EXPECT(sentinelAfter.asPtr() == sentinelBefore.asPtr());
+
+  fs->getRoot().remove(zc::Path::parse(base.slice(1)));
+}
+
 ZC_TEST("prepare retries a fresh token on an exclusive-create collision without touching it") {
   // A scripted token source returns the SAME token twice, then a distinct one.
   // The first prepare claims the tree at token-A. The second prepare, driven by

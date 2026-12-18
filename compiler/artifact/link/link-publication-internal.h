@@ -53,6 +53,14 @@ inline constexpr zc::StringPtr kManifestQuarantineSlot = "publication-manifest-c
 int renameExclusive(int fromDirectory, zc::StringPtr fromLeaf, int toDirectory,
                     zc::StringPtr toLeaf) noexcept;
 
+/// \brief Checks a directory entry without following a symlink at the entry itself.
+/// \param directoryFd Held directory descriptor.
+/// \param leafName Entry name relative to `directoryFd`.
+/// \param expected Captured exact `(device, inode)` directory identity.
+/// \return True only when the entry is a directory whose identity matches `expected`.
+bool directoryIdentityMatchesNoFollow(int directoryFd, zc::StringPtr leafName,
+                                      const StableDirectoryIdentity& expected) noexcept;
+
 struct PublicationFileSnapshot final {
   StableFileIdentity identity;
   uint64_t byteCount;
