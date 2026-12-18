@@ -632,7 +632,8 @@ ZC_TEST("The native process entry adapts narrow and wide integer results to i32"
 
     ZC_EXPECT(result.textualIr().contains(widthCase.expectedReturn));
     ZC_EXPECT(result.textualIr().contains(widthCase.expectedConversion));
-    ZC_EXPECT(result.textualIr().contains("define i32 @zom.module_init()"_zc));
+    ZC_EXPECT(
+        result.textualIr().contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
 
     const auto object = result.objectCode();
     ZC_EXPECT(object.size() > 0);
@@ -2405,8 +2406,9 @@ ZC_TEST("Shared-receiver self-call chain lowers MIR -> LIR -> verified LLVM") {
   ZC_EXPECT(ir.contains("zom.module_init"_zc));
   ZC_EXPECT(ir.contains("zom.function.1"_zc));
   ZC_EXPECT(ir.contains("zom.function.2"_zc));
-  // Exactly two calls: module_init -> forwarder, forwarder -> leaf.
-  ZC_EXPECT(countOccurrences(ir, "call i32"_zc) == 2);
+  // Exactly three calls: the hosted entry adapter -> module_init body, then
+  // module_init -> forwarder and forwarder -> leaf.
+  ZC_EXPECT(countOccurrences(ir, "call i32"_zc) == 3);
   ZC_EXPECT(ir.contains("call i32 @zom.function.1(ptr"_zc));
   ZC_EXPECT(ir.contains("call i32 @zom.function.2(ptr"_zc));
   ZC_EXPECT(ir.contains("ret i32 42"_zc));
@@ -6184,7 +6186,7 @@ ZC_TEST("LLVM translates unit and unit-raising process entry wrappers") {
     auto result = translateFixture(module);
     if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
     const auto ir = result.textualIr();
-    ZC_EXPECT(ir.contains("define i32 @zom.module_init()"_zc));
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
     ZC_EXPECT(ir.contains("call void @"_zc));
     ZC_EXPECT(ir.contains("ret i32 0"_zc));
     ZC_EXPECT(result.objectCode().size() > 0);
@@ -6196,8 +6198,62 @@ ZC_TEST("LLVM translates unit and unit-raising process entry wrappers") {
     auto result = translateFixture(module);
     if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
     const auto ir = result.textualIr();
-    ZC_EXPECT(ir.contains("define i32 @zom.module_init()"_zc));
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
     ZC_EXPECT(ir.contains("ret i32 0"_zc));
+    ZC_EXPECT(ir.contains("ret i32 1"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
+
+ZC_TEST("LLVM emits the hosted entry ABI for integer, unit, and raising main entries") {
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 { return argc; }
+)zom"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
+    ZC_EXPECT(!ir.contains("zom.module_init.body"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i64 { return 9; }
+)zom"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define internal i64 @zom.module_init.body(i32 %0, ptr %1, ptr %2)"_zc));
+    ZC_EXPECT(ir.contains("call i64 @zom.module_init.body(i32 %0, ptr %1, ptr %2)"_zc));
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
+    ZC_EXPECT(ir.contains("trunc i64"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> () { return (); }
+)zom"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
+    ZC_EXPECT(ir.contains("call void @"_zc));
+    ZC_EXPECT(ir.contains("ret i32 0"_zc));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  {
+    const mir::MirPipelineFixture fixture(
+        "struct Failure {}\nfn main(argc: i32, argv: *const *const u8, "
+        "envp: *const *const u8) -> i32 raises Failure { return argc; }"_zc);
+    const auto module = requireSourceModule(fixture);
+    auto result = translateFixture(module);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const auto ir = result.textualIr();
+    ZC_EXPECT(ir.contains("define i32 @zom.module_init(i32 %0, ptr %1, ptr %2)"_zc));
     ZC_EXPECT(ir.contains("ret i32 1"_zc));
     ZC_EXPECT(result.objectCode().size() > 0);
   }

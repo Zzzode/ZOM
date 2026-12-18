@@ -395,19 +395,38 @@ LlvmTranslationResult LlvmTranslator::translate(
     applyReturnAttributes(*context, llvmFunction, candidate.returnPointerAttributes());
   }
 
-  // The freestanding runtime entry calls a C function returning an i32
-  // process status. Module-local calls keep the original LIR result carrier.
+  // The hosted runtime entry calls `zom.module_init(i32, ptr, ptr) -> i32`
+  // with argc, argv, and envp and consumes its process status. Adapt a
+  // zero-argument entry (ignoring the runtime arguments) or a non-i32 integer
+  // result (converting it to i32) into that fixed ABI while keeping the
+  // original LIR body internal.
   if (auto* entry = llvmModule->getFunction("zom.module_init");
-      entry != nullptr && entry->arg_empty() && entry->getReturnType()->isIntegerTy() &&
-      !entry->getReturnType()->isIntegerTy(32)) {
-    entry->setName("zom.module_init.body");
-    entry->setLinkage(::llvm::GlobalValue::InternalLinkage);
-    auto* returnType = ::llvm::Type::getInt32Ty(*context);
-    auto* functionType = ::llvm::FunctionType::get(returnType, {}, false);
-    auto* wrapper = ::llvm::Function::Create(functionType, ::llvm::GlobalValue::ExternalLinkage,
-                                             "zom.module_init", llvmModule.get());
-    ::llvm::IRBuilder<> builder(::llvm::BasicBlock::Create(*context, "entry", wrapper));
-    builder.CreateRet(builder.CreateZExtOrTrunc(builder.CreateCall(entry), returnType));
+      entry != nullptr && entry->getReturnType()->isIntegerTy()) {
+    const bool nullary = entry->arg_empty();
+    const bool argumentEntry =
+        entry->arg_size() == 3 && entry->getArg(0)->getType()->isIntegerTy(32) &&
+        entry->getArg(1)->getType()->isPointerTy() && entry->getArg(2)->getType()->isPointerTy();
+    const bool adaptResult = !entry->getReturnType()->isIntegerTy(32);
+    if (nullary || (argumentEntry && adaptResult)) {
+      entry->setName("zom.module_init.body");
+      entry->setLinkage(::llvm::GlobalValue::InternalLinkage);
+      auto* returnType = ::llvm::Type::getInt32Ty(*context);
+      auto* pointerType = ::llvm::PointerType::get(*context, 0);
+      auto* functionType = ::llvm::FunctionType::get(
+          returnType, {::llvm::Type::getInt32Ty(*context), pointerType, pointerType}, false);
+      auto* wrapper = ::llvm::Function::Create(functionType, ::llvm::GlobalValue::ExternalLinkage,
+                                               "zom.module_init", llvmModule.get());
+      ::llvm::IRBuilder<> builder(::llvm::BasicBlock::Create(*context, "entry", wrapper));
+      zc::Vector<::llvm::Value*> arguments;
+      if (argumentEntry) {
+        for (auto& argument : wrapper->args()) { arguments.add(&argument); }
+      }
+      ::llvm::ArrayRef<::llvm::Value*> argumentRef(arguments.begin(), arguments.size());
+      auto* call = builder.CreateCall(entry, argumentRef);
+      auto* result =
+          call->getType() == returnType ? call : builder.CreateZExtOrTrunc(call, returnType);
+      builder.CreateRet(result);
+    }
   }
 
   zc::Vector<ExternalFunction> externalFunctions(module.externalSymbols().size());
