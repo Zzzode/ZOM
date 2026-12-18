@@ -131,6 +131,7 @@ struct SubprocessCommand::Impl {
   bool hasExecutableDescriptor = false;
   int executableDescriptor = -1;
   Maybe<String> executableClonePath;
+  bool inheritOutput = false;
 };
 
 SubprocessCommand::SubprocessCommand(StringPtr program) : impl(zc::heap<Impl>()) {
@@ -184,6 +185,11 @@ SubprocessCommand& SubprocessCommand::env(StringPtr name, StringPtr value) {
 
 SubprocessCommand& SubprocessCommand::captureLimit(size_t bytes) {
   impl->captureLimit = bytes;
+  return *this;
+}
+
+SubprocessCommand& SubprocessCommand::inheritOutput() {
+  impl->inheritOutput = true;
   return *this;
 }
 
@@ -403,14 +409,17 @@ SubprocessResult SubprocessCommand::run() {
   }
 #endif
 
-  // Three pipes: child stdout, child stderr, and an exec-error channel the child
-  // uses to report a failed exec (write-end is close-on-exec, so a successful
-  // exec closes it silently and the parent reads EOF).
-  int outPipe[2];
-  int errPipe[2];
+  // Output pipes capture stdout/stderr unless the caller inherits them directly;
+  // the exec-error channel is always present so the child can report a failed
+  // exec (its write-end is close-on-exec, so a successful exec closes it silently
+  // and the parent reads EOF).
+  int outPipe[2] = {-1, -1};
+  int errPipe[2] = {-1, -1};
   int execPipe[2];
-  ZC_SYSCALL(pipe(outPipe));
-  ZC_SYSCALL(pipe(errPipe));
+  if (!impl->inheritOutput) {
+    ZC_SYSCALL(pipe(outPipe));
+    ZC_SYSCALL(pipe(errPipe));
+  }
   ZC_SYSCALL(pipe(execPipe));
 
   // Mark the exec-error write end close-on-exec.
@@ -439,8 +448,10 @@ SubprocessResult SubprocessCommand::run() {
 
   if (pid == 0) {
     // Child. Only async-signal-safe operations from here to exec.
-    ::close(outPipe[0]);
-    ::close(errPipe[0]);
+    if (!impl->inheritOutput) {
+      ::close(outPipe[0]);
+      ::close(errPipe[0]);
+    }
     ::close(execPipe[0]);
 
     auto reportAndDie = [&]() {
@@ -450,15 +461,18 @@ SubprocessResult SubprocessCommand::run() {
       _exit(127);
     };
 
-    // Redirect stdin from /dev/null, stdout/stderr to the pipes.
+    // Redirect stdin from /dev/null; inherited output leaves stdout/stderr
+    // untouched, while capture mode connects them to the capture pipes.
     int devNull = ::open("/dev/null", O_RDONLY);
     if (devNull < 0) { reportAndDie(); }
     if (::dup2(devNull, STDIN_FILENO) < 0) { reportAndDie(); }
-    if (::dup2(outPipe[1], STDOUT_FILENO) < 0) { reportAndDie(); }
-    if (::dup2(errPipe[1], STDERR_FILENO) < 0) { reportAndDie(); }
+    if (!impl->inheritOutput) {
+      if (::dup2(outPipe[1], STDOUT_FILENO) < 0) { reportAndDie(); }
+      if (::dup2(errPipe[1], STDERR_FILENO) < 0) { reportAndDie(); }
+      ::close(outPipe[1]);
+      ::close(errPipe[1]);
+    }
     ::close(devNull);
-    ::close(outPipe[1]);
-    ::close(errPipe[1]);
 
     if (workingDir != nullptr && ::chdir(workingDir) < 0) { reportAndDie(); }
 
@@ -486,11 +500,15 @@ SubprocessResult SubprocessCommand::run() {
   }
 
   // Parent.
-  OwnFd outRead(outPipe[0]);
-  OwnFd errRead(errPipe[0]);
+  OwnFd outRead;
+  OwnFd errRead;
   OwnFd execRead(execPipe[0]);
-  ::close(outPipe[1]);
-  ::close(errPipe[1]);
+  if (!impl->inheritOutput) {
+    outRead = OwnFd(outPipe[0]);
+    errRead = OwnFd(errPipe[0]);
+    ::close(outPipe[1]);
+    ::close(errPipe[1]);
+  }
   ::close(execPipe[1]);
 
   // Read the exec-error channel first: any bytes here mean exec failed in the
@@ -516,11 +534,12 @@ SubprocessResult SubprocessCommand::run() {
   }
 
   // Drain stdout and stderr concurrently until both hit EOF, so a child that
-  // fills one pipe while we read the other cannot deadlock us.
+  // fills one pipe while we read the other cannot deadlock us. Inherited output
+  // has no pipes to drain: the child writes directly to the inherited descriptors.
   CaptureBuffer outBuffer(impl->captureLimit);
   CaptureBuffer errBuffer(impl->captureLimit);
-  bool outOpen = true;
-  bool errOpen = true;
+  bool outOpen = !impl->inheritOutput;
+  bool errOpen = !impl->inheritOutput;
   byte scratch[4096];
 
   while (outOpen || errOpen) {

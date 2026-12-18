@@ -209,12 +209,18 @@ public:
   // drained and discarded and the corresponding truncated flag is set; the cap
   // never closes the child's pipe, so it does not change the child's exit status
   // or signal (bounding an unbounded producer's runtime is a separate concern).
-  // Defaults to 1 MiB.
+  // Defaults to 1 MiB. Ignored when inheritOutput is selected.
   SubprocessCommand& captureLimit(size_t bytes);
 
-  // Spawn the child, feed it an empty stdin, capture stdout/stderr up to the
-  // cap, wait for termination, and return the structured result. Never runs a
-  // shell and never throws for an ordinary spawn failure - that is reported via
+  // Leave the child's stdout and stderr inherited from this process instead of
+  // capturing them. This mode buffers no output, applies no capture cap, and
+  // leaves capturedStdout/capturedStderr empty with the truncated flags false.
+  // The child's stdin still reads from /dev/null. Defaults to bounded capture.
+  SubprocessCommand& inheritOutput();
+
+  // Spawn the child, feed it an empty stdin, capture or inherit stdout/stderr,
+  // wait for termination, and return the structured result. Never runs a shell
+  // and never throws for an ordinary spawn failure - that is reported via
   // SubprocessResult::spawnFailure().
   SubprocessResult run();
 

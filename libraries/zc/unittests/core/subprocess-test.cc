@@ -22,6 +22,7 @@
 #include "zc/core/subprocess.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -157,6 +158,66 @@ TEST(Subprocess, CaptureLimitTruncatesButPreservesExitStatus) {
   // The capture cap must not have signalled the child; it exited normally.
   EXPECT_TRUE(result.output().terminationKind == SubprocessTerminationKind::Exited);
   EXPECT_EQ(result.output().code, 0);
+}
+
+TEST(Subprocess, InheritOutputForwardsLargeDualStreamsWithoutCaptureLimit) {
+  char outPath[] = "/tmp/zom-subprocess-inherit-out-XXXXXX";
+  char errPath[] = "/tmp/zom-subprocess-inherit-err-XXXXXX";
+  OwnFd outFd = ZC_SYSCALL_FD(::mkstemp(outPath));
+  ZC_DEFER((void)::unlink(outPath));
+  OwnFd errFd = ZC_SYSCALL_FD(::mkstemp(errPath));
+  ZC_DEFER((void)::unlink(errPath));
+
+  OwnFd savedOut(ZC_SYSCALL_FD(::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3)));
+  OwnFd savedErr(ZC_SYSCALL_FD(::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3)));
+  auto restore = [&]() {
+    (void)::dup2(savedOut, STDOUT_FILENO);
+    (void)::dup2(savedErr, STDERR_FILENO);
+  };
+  ZC_DEFER(restore());
+  ASSERT_TRUE(::dup2(outFd, STDOUT_FILENO) >= 0);
+  ASSERT_TRUE(::dup2(errFd, STDERR_FILENO) >= 0);
+
+  SubprocessCommand command("/bin/sh");
+  command.arg("-c").arg(
+      "i=0; while [ $i -lt 16400 ]; do "
+      "printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; "
+      "printf 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB' >&2; "
+      "i=$((i+1)); done; exit 37");
+  command.captureLimit(16);
+  command.inheritOutput();
+  SubprocessResult result = command.run();
+  restore();
+
+  ASSERT_TRUE(result.spawned());
+  EXPECT_TRUE(result.output().terminationKind == SubprocessTerminationKind::Exited);
+  EXPECT_EQ(result.output().code, 37);
+  EXPECT_EQ(result.output().capturedStdout.size(), 0u);
+  EXPECT_EQ(result.output().capturedStderr.size(), 0u);
+  EXPECT_FALSE(result.output().stdoutTruncated);
+  EXPECT_FALSE(result.output().stderrTruncated);
+
+  constexpr size_t kExpected = 16400u * 64u;
+  auto verify = [](int fd, byte expected) -> bool {
+    if (::lseek(fd, 0, SEEK_SET) < 0) { return false; }
+    byte buffer[4096];
+    size_t total = 0;
+    while (true) {
+      ssize_t count = ::read(fd, buffer, sizeof(buffer));
+      if (count < 0) {
+        if (errno == EINTR) { continue; }
+        return false;
+      }
+      if (count == 0) { break; }
+      for (ssize_t i = 0; i < count; ++i) {
+        if (buffer[i] != expected) { return false; }
+      }
+      total += static_cast<size_t>(count);
+    }
+    return total == kExpected;
+  };
+  EXPECT_TRUE(verify(outFd, static_cast<byte>('A')));
+  EXPECT_TRUE(verify(errFd, static_cast<byte>('B')));
 }
 
 TEST(Subprocess, InheritEnvPolicyAppliesOverride) {

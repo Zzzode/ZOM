@@ -25,7 +25,6 @@
 #include "compiler/ir/diagnostics/ir-diagnostic-projector.h"
 #include "zc/core/exception.h"
 #include "zc/core/filesystem.h"
-#include "zc/core/io.h"
 #include "zc/core/subprocess.h"
 #include "zc/core/time.h"
 #if ZOM_ENABLE_LLVM_BACKEND
@@ -635,21 +634,17 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
 
   // The published program runs with the compiler's inherited environment and
   // the forwarded program arguments; only compile/link subprocesses use the
-  // empty environment policy.
+  // empty environment policy. Its stdout/stderr go directly to the compiler's
+  // descriptors so normal program output is never truncated by a capture cap.
   zc::SubprocessCommand command(artifact.finalDestination());
   command.envPolicy(zc::SubprocessEnvPolicy::Inherit);
+  command.inheritOutput();
   for (const auto& argument : programArguments) { command.arg(argument); }
   zc::SubprocessResult executed = command.run();
   // A spawn failure or a signal termination is a run error: the program never
   // produced an exit status to propagate.
   if (!executed.spawned()) { return zc::str("Published executable failed to start."); }
   const zc::SubprocessOutput& output = executed.output();
-  if (output.capturedStdout.size() != 0) {
-    zc::FdOutputStream(STDOUT_FILENO).write(output.capturedStdout.asPtr());
-  }
-  if (output.capturedStderr.size() != 0) {
-    zc::FdOutputStream(STDERR_FILENO).write(output.capturedStderr.asPtr());
-  }
   if (output.terminationKind != zc::SubprocessTerminationKind::Exited) {
     return zc::str("Published executable was terminated by signal ", output.signal, ".");
   }
