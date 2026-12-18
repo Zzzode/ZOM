@@ -14,14 +14,15 @@
 #include "runtime/task/task.h"
 
 #if defined(__APPLE__)
-int32_t zomModuleInit(void) __asm__("_zom.module_init");
+int32_t zomModuleInit(int32_t argc, char** argv, char** envp) __asm__("_zom.module_init");
 #else
-int32_t zomModuleInit(void) __asm__("zom.module_init");
+int32_t zomModuleInit(int32_t argc, char** argv, char** envp) __asm__("zom.module_init");
 #endif
 
 static int64_t twice(int64_t value) { return value * 2; }
 
-int32_t zomModuleInit(void) {
+int32_t zomModuleInit(int32_t argc, char** argv, char** envp) {
+  if (argc < 1 || argv == NULL || argv[0] == NULL || envp == NULL) { return 4; }
   for (int64_t value = 0; value < 512; ++value) {
     const int64_t task = __zom_task_spawn(twice, value);
     if (task == 0 || __zom_task_join(task) != value * 2) { return 1; }

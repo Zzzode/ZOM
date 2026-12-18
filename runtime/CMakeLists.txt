@@ -12,18 +12,17 @@ target_include_directories(runtime PRIVATE "${ZOM_ROOT}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
-  target_sources(runtime PRIVATE memory-linux.c task/task-linux.c task/trampoline-linux.S)
-  target_compile_definitions(runtime PRIVATE ZOM_FREESTANDING_LINUX_RUNTIME)
-  target_compile_options(
-    runtime PRIVATE "$<$<COMPILE_LANGUAGE:C>:-ffreestanding;-fno-stack-protector;-fno-builtin>")
-  add_library(zom-runtime-entry OBJECT entry-linux.S)
+  target_sources(runtime PRIVATE task/task-linux.c task/trampoline-linux.S)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   target_sources(runtime PRIVATE task/task-darwin.c)
-  add_library(zom-runtime-entry OBJECT entry-darwin.c)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  add_library(zom-runtime-entry OBJECT entry.c)
 endif()
 
 # This archive and the entry are linked directly by the target linker. They
-# must depend only on the target's freestanding or platform runtime ABI.
+# depend only on the hosted platform runtime ABI.
 if(TARGET zom-runtime-entry)
   set_target_properties(zom-runtime-entry PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(zom-runtime-entry PRIVATE "${ZOM_ROOT}")

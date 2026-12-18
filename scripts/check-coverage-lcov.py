@@ -28,7 +28,6 @@ REQUIRED = {
         "libraries/zc/zip/brotli.cc",
         "libraries/zc/zip/gzip.cc",
         "runtime/drop.c",
-        "runtime/memory-linux.c",
         "runtime/panic.c",
         "runtime/process.c",
     ),

@@ -44,6 +44,7 @@ LINK_PUBLICATION_INTERNAL_INCLUDE = 'compiler/artifact/link/link-publication-int
 LINK_PUBLICATION_INTERNAL_ALLOWED = (
     ARTIFACT_ROOT / "publication/executable-publication.cc",
     ARTIFACT_ROOT / "link/invoke-linker.cc",
+    ARTIFACT_ROOT / "link/snapshot-tree.cc",
 )
 HIR_HEADER = Path("compiler/hir/hir-module.h")
 HIR_NODE_TABLE = HIR_HEADER.with_name("hir-node-table.h")
@@ -69,8 +70,7 @@ CLI_HEADER = CLI_DIR / "zomc-internal.h"
 ZOMC_CMAKE = CLI_DIR / "CMakeLists.txt"
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
 RUNTIME_ARCHIVE_INSTALL = 'install(FILES "$<TARGET_FILE:runtime>" DESTINATION "${runtime_install_dir}")'
-RUNTIME_ENTRY = Path("runtime/entry-linux.S")
-DARWIN_RUNTIME_ENTRY = Path("runtime/entry-darwin.c")
+RUNTIME_ENTRY = Path("runtime/entry.c")
 TESTS_CMAKE = Path("tests/CMakeLists.txt")
 COMPILER_OPTIONS = Path("compiler/basic/compiler-opts.h")
 
@@ -203,7 +203,6 @@ def load_files() -> dict[Path, str]:
         ZOMC_CMAKE,
         RUNTIME_CMAKE,
         RUNTIME_ENTRY,
-        DARWIN_RUNTIME_ENTRY,
         TESTS_CMAKE,
         COMPILER_OPTIONS,
     ):
@@ -325,8 +324,7 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
     runtime_cmake = files.get(RUNTIME_CMAKE, "")
     for marker in (
         "add_library(runtime STATIC",
-        "entry-linux.S",
-        "entry-darwin.c",
+        "entry.c",
         RUNTIME_ARCHIVE_INSTALL,
         'install(FILES "${runtime_entry_object}" DESTINATION "${runtime_install_dir}")',
     ):
@@ -334,14 +332,10 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
             errors.append(f"{RUNTIME_CMAKE}: missing runtime asset marker {marker}")
     if "target_link_libraries(runtime" in runtime_cmake:
         errors.append(f"{RUNTIME_CMAKE}: runtime must have no link target dependencies")
-    for path, markers in (
-        (RUNTIME_ENTRY, (".globl _start", "call zom.module_init", "bl zom.module_init",
-                         "__zom_runtime_exit")),
-        (DARWIN_RUNTIME_ENTRY, ("int main(void)", "_zom.module_init", "__zom_runtime_exit")),
-    ):
-        for marker in markers:
-            if marker not in files.get(path, ""):
-                errors.append(f"{path}: missing runtime-entry marker {marker}")
+    for marker in ("int main(int argc, char** argv, char** envp)", "_zom.module_init",
+                   "zom.module_init", "__zom_runtime_exit"):
+        if marker not in files.get(RUNTIME_ENTRY, ""):
+            errors.append(f"{RUNTIME_ENTRY}: missing runtime-entry marker {marker}")
     for marker in ("NAME native-execution-cli", "NAME native-backend-cli"):
         if marker not in files.get(TESTS_CMAKE, ""):
             errors.append(f"{TESTS_CMAKE}: missing native execution CLI gate {marker}")
@@ -826,7 +820,7 @@ def run_self_test() -> int:
     failures += expect_rejection(
         baseline,
         "runtime entry object unwired",
-        lambda files: remove_once(files, RUNTIME_CMAKE, "entry-linux.S"),
+        lambda files: remove_once(files, RUNTIME_CMAKE, "entry.c"),
         "missing runtime asset marker",
     )
     failures += expect_rejection(
