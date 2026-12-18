@@ -26,7 +26,6 @@ GENERATED_SOURCE_TABLES = {
 # Existing ceilings follow wc -l. Lower them when shrinking a file and remove
 # the entry once the file fits within the common limit.
 LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
-    "compiler/artifact/link/invoke-linker.cc": 1543,
     "compiler/artifact/publication/executable-publication.cc": 1900,
     "compiler/binder/stable/stable-binding-codec.cc": 2507,
     "compiler/diagnostics/fact/diagnostic-fact.cc": 1787,

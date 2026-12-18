@@ -49,13 +49,18 @@ zc::StringPtr runtimeDomain(target::ObjectFormat format) {
   return format == target::ObjectFormat::Elf ? "__zom_"_zc : "___zom_"_zc;
 }
 
+zc::String requiredInterpreter(target::ObjectFormat format) {
+  return format == target::ObjectFormat::Elf ? zc::heapString("/lib/ld.so") : zc::String();
+}
+
 ExecutableInspectionProfile profile(target::ObjectFormat format, ExecutableMachine machine) {
   return ZC_REQUIRE_NONNULL(ExecutableInspectionProfile::make(
-      format, machine, 64, runtimeSymbols(format), zc::str(runtimeDomain(format))));
+      format, machine, 64, runtimeSymbols(format), zc::str(runtimeDomain(format)),
+      requiredInterpreter(format)));
 }
 
 zc::Array<uint8_t> elfFixture() {
-  auto bytes = zc::heapArray<uint8_t>(352, uint8_t{0});
+  auto bytes = zc::heapArray<uint8_t>(448, uint8_t{0});
   bytes[0] = 0x7f;
   bytes[1] = 'E';
   bytes[2] = 'L';
@@ -67,8 +72,18 @@ zc::Array<uint8_t> elfFixture() {
   put16(bytes, 18, 62);
   put64(bytes, 40, 64);
   put16(bytes, 52, 64);
+  put16(bytes, 54, 56);
+  put16(bytes, 56, 1);
   put16(bytes, 58, 64);
   put16(bytes, 60, 3);
+  put64(bytes, 32, 352);
+  put32(bytes, 352, 3);
+  put64(bytes, 352 + 8, 408);
+  put64(bytes, 352 + 32, 11);
+  constexpr char interpreter[] = "/lib/ld.so";
+  for (size_t index = 0; index < sizeof(interpreter); ++index) {
+    bytes[408 + index] = static_cast<uint8_t>(interpreter[index]);
+  }
 
   const size_t symtab = 64 + 64;
   put32(bytes, symtab + 4, 2);
@@ -143,6 +158,38 @@ ZC_TEST("Executable inspector accepts a bounded ELF64 image with required symbol
   ZC_EXPECT(result == zc::none);
 }
 
+ZC_TEST("Executable inspector rejects an ELF PT_INTERP mismatch") {
+  auto bytes = elfFixture();
+  bytes[408 + 1] = 'X';
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
+
+  bytes = elfFixture();
+  put16(bytes, 56, 0);
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
+
+  bytes = elfFixture();
+  put64(bytes, 352 + 32, 10);
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
+
+  bytes = elfFixture();
+  put64(bytes, 352 + 8, 1000);
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+
+  bytes = elfFixture();
+  put16(bytes, 54, 40);
+  ZC_EXPECT(ExecutableImageInspector::inspect(
+                bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+}
+
 ZC_TEST("Native inspection requires a defined forced-unwrap panic entry on ELF and Mach-O") {
   for (const auto format : {target::ObjectFormat::Elf, target::ObjectFormat::MachO}) {
     const bool elf = format == target::ObjectFormat::Elf;
@@ -151,7 +198,8 @@ ZC_TEST("Native inspection requires a defined forced-unwrap panic entry on ELF a
     auto required = zc::heapArrayBuilder<zc::String>(1);
     required.add(zc::str(symbol));
     auto inspection = ExecutableInspectionProfile::make(
-        format, ExecutableMachine::X86_64, 64, required.finish(), zc::str(runtimeDomain(format)));
+        format, ExecutableMachine::X86_64, 64, required.finish(), zc::str(runtimeDomain(format)),
+        requiredInterpreter(format));
     const auto inspect = [&]() {
       return ExecutableImageInspector::inspect(bytes.asPtr(), ZC_REQUIRE_NONNULL(inspection),
                                                zc::arrayPtr(entryBytes, 3));
@@ -238,7 +286,7 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
   // the runtime symbol twice, so the failure is a genuine duplicate rather than
   // strtab corruption. Symtab holds 4 nlist entries (sh_size 96) at file offset
   // 256; strtab data is relocated to 384 to clear the enlarged symbol table.
-  auto bytes = zc::heapArray<uint8_t>(416, uint8_t{0});
+  auto bytes = zc::heapArray<uint8_t>(424, uint8_t{0});
   bytes[0] = 0x7f;
   bytes[1] = 'E';
   bytes[2] = 'L';
@@ -250,8 +298,18 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
   put16(bytes, 18, 62);
   put64(bytes, 40, 64);
   put16(bytes, 52, 64);
+  put16(bytes, 54, 56);
+  put16(bytes, 56, 1);
   put16(bytes, 58, 64);
   put16(bytes, 60, 3);
+  put64(bytes, 32, 352);
+  put32(bytes, 352, 3);
+  put64(bytes, 352 + 8, 408);
+  put64(bytes, 352 + 32, 11);
+  constexpr char interpreter[] = "/lib/ld.so";
+  for (size_t index = 0; index < sizeof(interpreter); ++index) {
+    bytes[408 + index] = static_cast<uint8_t>(interpreter[index]);
+  }
 
   const size_t symtab = 64 + 64;
   put32(bytes, symtab + 4, 2);

@@ -204,45 +204,6 @@ void appendFrame(zc::Vector<uint8_t>& out, zc::StringPtr value) {
   for (char byte : value) { out.add(static_cast<uint8_t>(byte)); }
 }
 
-void appendInputRecord(zc::Vector<uint8_t>& out, const LinkInputRecord& record) {
-  appendFrame(out, record.path());
-  out.add(static_cast<uint8_t>(record.role()));
-  appendFrame(out, record.digest().bytes());
-  appendUint64(out, record.byteCount());
-}
-
-identity::Sha256Digest buildToolchainIdentity(const VerifiedLinkPlan& plan) {
-  const ToolchainClosureRecord& closure = plan.toolchainClosure();
-  zc::Vector<uint8_t> bytes;
-  for (char byte : "zom.toolchain-closure"_zc) { bytes.add(static_cast<uint8_t>(byte)); }
-  bytes.add(0);
-  appendFrame(bytes, closure.targetSpecificationIdentity());
-  appendFrame(bytes, closure.sysroot());
-  bytes.add(static_cast<uint8_t>(closure.linkerKind()));
-  appendFrame(bytes, closure.linkerPath());
-  appendFrame(bytes, closure.linkerDigest().bytes());
-  appendUint64(bytes, closure.linkerByteCount());
-  appendUint64(bytes, closure.crtObjects().size());
-  for (const LinkInputRecord& record : closure.crtObjects()) { appendInputRecord(bytes, record); }
-  appendUint64(bytes, closure.defaultLibraries().size());
-  for (const LinkInputRecord& record : closure.defaultLibraries()) {
-    appendInputRecord(bytes, record);
-  }
-  return requireDigest(bytes.asPtr());
-}
-
-zc::Array<identity::Sha256Digest> buildInputDigests(const VerifiedLinkPlan& plan) {
-  zc::Vector<identity::Sha256Digest> values;
-  auto add = [&](zc::ArrayPtr<const LinkInputRecord> records) {
-    for (const LinkInputRecord& record : records) { values.add(record.digest()); }
-  };
-  add(plan.toolchainClosure().crtObjects());
-  add(plan.objectRecords());
-  add(plan.runtimeRecords());
-  add(plan.toolchainClosure().defaultLibraries());
-  return values.releaseAsArray();
-}
-
 bool manifestMatches(const VerifiedExecutableManifest& manifest,
                      const LinkedOutputCandidate& candidate,
                      const detail::PublicationFileSnapshot& snapshot) {
@@ -984,16 +945,6 @@ bool inspectExecutableFormat(zc::ArrayPtr<const uint8_t> executableBytes,
   return false;
 }
 
-zc::Array<identity::Sha256Digest> ExecutablePublicationManifestBinding::inputArtifactDigests(
-    const VerifiedLinkPlan& plan) {
-  return buildInputDigests(plan);
-}
-
-identity::Sha256Digest ExecutablePublicationManifestBinding::toolchainIdentity(
-    const VerifiedLinkPlan& plan) {
-  return buildToolchainIdentity(plan);
-}
-
 LinkRecoveryRequired LinkRecoveryRequired::snapshot(PublicationRejection&& primary,
                                                     SnapshotCleanupObligation&& obligation) {
   ZC_IREQUIRE(!primary.isVerified(), "snapshot recovery primary must be a rejection");
@@ -1538,8 +1489,10 @@ PublicationOutcome linkAndPublish(VerifiedLinkPlan plan, const zc::Filesystem& f
   zc::Maybe<ExecutableInspectionFailure> inspection = ExecutableImageInspector::inspect(
       bytes.asPtr(), candidatePlan.inspectionProfile(), candidatePlan.entrySymbol());
   if (inspection != zc::none) {
+    const auto failure = ZC_REQUIRE_NONNULL(inspection);
     const ir::IrFailureKind kind =
-        ZC_REQUIRE_NONNULL(inspection) == ExecutableInspectionFailure::AbiMismatch
+        failure == ExecutableInspectionFailure::AbiMismatch ||
+                failure == ExecutableInspectionFailure::InterpreterMismatch
             ? ir::IrFailureKind::InvalidAbi
             : ir::IrFailureKind::InvalidFact;
     return rejectCandidate(rejectPublication(kind, 32));

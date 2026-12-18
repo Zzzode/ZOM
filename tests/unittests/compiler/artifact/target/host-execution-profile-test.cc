@@ -157,8 +157,11 @@ ZC_TEST("Current host profile describes the test process") {
 // The artifact profile uses the inspected object and the declared target triple.
 ExecutableInspectionProfile inspectionOf(target::ObjectFormat format, ExecutableMachine machine,
                                          uint32_t pointerWidth) {
-  auto value = ExecutableInspectionProfile::make(format, machine, pointerWidth,
-                                                 zc::Array<zc::String>(), zc::str("__zom_"));
+  auto interpreter =
+      format == target::ObjectFormat::Elf ? zc::heapString("/lib/ld.so") : zc::String();
+  auto value =
+      ExecutableInspectionProfile::make(format, machine, pointerWidth, zc::Array<zc::String>(),
+                                        zc::str("__zom_"), zc::mv(interpreter));
   ZC_REQUIRE(value != zc::none);
   return ZC_REQUIRE_NONNULL(zc::mv(value));
 }

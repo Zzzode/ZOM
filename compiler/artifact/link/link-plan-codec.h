@@ -51,7 +51,8 @@ public:
 
   ZC_NODISCARD static zc::Maybe<ExecutableInspectionProfile> make(
       target::ObjectFormat objectFormat, ExecutableMachine machine, uint32_t pointerWidthBits,
-      zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain);
+      zc::Array<zc::String>&& requiredRuntimeSymbols, zc::String&& runtimeReferenceDomain,
+      zc::String&& requiredInterpreterPath);
 
   ZC_NODISCARD target::ObjectFormat objectFormat() const noexcept { return objectFormatValue; }
   ZC_NODISCARD ExecutableMachine machine() const noexcept { return machineValue; }
@@ -67,23 +68,31 @@ public:
   ZC_NODISCARD zc::StringPtr runtimeReferenceDomain() const noexcept {
     return runtimeReferenceDomainValue;
   }
+  /// \return The required ELF program interpreter path recorded as PT_INTERP
+  ///         (empty for Mach-O, whose platform loader supplies the entry).
+  ZC_NODISCARD zc::StringPtr requiredInterpreterPath() const noexcept {
+    return requiredInterpreterPathValue;
+  }
 
 private:
   ExecutableInspectionProfile(target::ObjectFormat objectFormat, ExecutableMachine machine,
                               uint32_t pointerWidthBits,
                               zc::Array<zc::String>&& requiredRuntimeSymbols,
-                              zc::String&& runtimeReferenceDomain) noexcept
+                              zc::String&& runtimeReferenceDomain,
+                              zc::String&& requiredInterpreterPath) noexcept
       : objectFormatValue(objectFormat),
         machineValue(machine),
         pointerWidthValue(pointerWidthBits),
         requiredRuntimeSymbolValues(zc::mv(requiredRuntimeSymbols)),
-        runtimeReferenceDomainValue(zc::mv(runtimeReferenceDomain)) {}
+        runtimeReferenceDomainValue(zc::mv(runtimeReferenceDomain)),
+        requiredInterpreterPathValue(zc::mv(requiredInterpreterPath)) {}
 
   target::ObjectFormat objectFormatValue;
   ExecutableMachine machineValue;
   uint32_t pointerWidthValue;
   zc::Array<zc::String> requiredRuntimeSymbolValues;
   zc::String runtimeReferenceDomainValue;
+  zc::String requiredInterpreterPathValue;
 };
 
 /// \brief The role a link input plays in the plan.
@@ -95,6 +104,9 @@ enum class LinkInputRole : uint8_t {
   CrtObject = 0x02,
   DefaultLibrary = 0x03,
   RuntimeObject = 0x04,
+  CrtFinalization = 0x05,
+  LinkerSupport = 0x06,
+  DynamicLinker = 0x07,
 };
 
 /// \brief One immutable, digest-recorded file input to the link plan.
@@ -161,13 +173,20 @@ public:
   /// \param linkerByteCount The driver program's recorded byte count.
   /// \param crtObjects Ordered, deduplicated startup/finalization objects.
   /// \param defaultLibraries Ordered, deduplicated default system libraries.
+  /// \param linkerSupport Ordered, deduplicated driver runtime dependencies
+  ///        staged beside the driver for @rpath resolution.
+  /// \param dynamicLinker The ELF program interpreter record (exactly one for
+  ///        `ElfDriver`, none for `MachODriver`).
   /// \return none when any required field is empty, non-absolute, or zero, or
-  ///         when a CRT/library record does not carry its stated role.
+  ///         when a CRT/library/support record does not carry its stated role,
+  ///         two support records share a basename, or the dynamic-linker count
+  ///         disagrees with the linker driver kind.
   ZC_NODISCARD static zc::Maybe<ToolchainClosureRecord> make(
       zc::ArrayPtr<const uint8_t> targetSpecificationIdentity, zc::StringPtr sysroot,
       LinkerDriverKind linkerKind, zc::StringPtr linkerPath,
       const identity::Sha256Digest& linkerDigest, uint64_t linkerByteCount,
-      zc::Array<LinkInputRecord>&& crtObjects, zc::Array<LinkInputRecord>&& defaultLibraries);
+      zc::Array<LinkInputRecord>&& crtObjects, zc::Array<LinkInputRecord>&& defaultLibraries,
+      zc::Array<LinkInputRecord>&& linkerSupport, zc::Array<LinkInputRecord>&& dynamicLinker);
 
   ZC_NODISCARD zc::ArrayPtr<const uint8_t> targetSpecificationIdentity() const noexcept {
     return targetIdentityValue.asPtr();
@@ -185,13 +204,21 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const LinkInputRecord> defaultLibraries() const noexcept {
     return defaultLibraryRecords.asPtr();
   }
+  ZC_NODISCARD zc::ArrayPtr<const LinkInputRecord> linkerSupport() const noexcept {
+    return linkerSupportRecords.asPtr();
+  }
+  ZC_NODISCARD zc::ArrayPtr<const LinkInputRecord> dynamicLinker() const noexcept {
+    return dynamicLinkerRecords.asPtr();
+  }
 
 private:
   ToolchainClosureRecord(zc::Array<uint8_t>&& targetIdentity, zc::String&& sysroot,
                          LinkerDriverKind linkerKind, zc::String&& linkerPath,
                          const identity::Sha256Digest& linkerDigest, uint64_t linkerByteCount,
                          zc::Array<LinkInputRecord>&& crtObjects,
-                         zc::Array<LinkInputRecord>&& defaultLibraries) noexcept
+                         zc::Array<LinkInputRecord>&& defaultLibraries,
+                         zc::Array<LinkInputRecord>&& linkerSupport,
+                         zc::Array<LinkInputRecord>&& dynamicLinker) noexcept
       : targetIdentityValue(zc::mv(targetIdentity)),
         sysrootValue(zc::mv(sysroot)),
         linkerKindValue(linkerKind),
@@ -199,7 +226,9 @@ private:
         linkerDigestValue(linkerDigest),
         linkerByteCountValue(linkerByteCount),
         crtObjectRecords(zc::mv(crtObjects)),
-        defaultLibraryRecords(zc::mv(defaultLibraries)) {}
+        defaultLibraryRecords(zc::mv(defaultLibraries)),
+        linkerSupportRecords(zc::mv(linkerSupport)),
+        dynamicLinkerRecords(zc::mv(dynamicLinker)) {}
 
   zc::Array<uint8_t> targetIdentityValue;
   zc::String sysrootValue;
@@ -209,6 +238,8 @@ private:
   uint64_t linkerByteCountValue;
   zc::Array<LinkInputRecord> crtObjectRecords;
   zc::Array<LinkInputRecord> defaultLibraryRecords;
+  zc::Array<LinkInputRecord> linkerSupportRecords;
+  zc::Array<LinkInputRecord> dynamicLinkerRecords;
 };
 
 /// \brief The domain-separated immutable identity of one verified link plan.
@@ -324,9 +355,12 @@ struct ExecutableLinkRequest final {
 ///     Frame(linkerDigest) uint64(linkerByteCount)
 ///   EncodeInputSequence(closure.crtObjects)
 ///   EncodeInputSequence(closure.defaultLibraries)
+///   EncodeInputSequence(closure.linkerSupport)
+///   EncodeInputSequence(closure.dynamicLinker)
 ///   uint8(objectFormat) uint8(machine) uint32(pointerWidthBits)
 ///   uint64(requiredRuntimeSymbolCount) [Frame(symbol)...]
 ///   Frame(runtimeReferenceDomain)
+///   Frame(requiredInterpreterPath)
 ///   Frame(entrySymbol)
 ///   EncodeInputSequence(objectRecords)
 ///   EncodeInputSequence(runtimeRecords)

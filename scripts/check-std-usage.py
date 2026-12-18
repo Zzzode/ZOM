@@ -61,6 +61,9 @@ FILE_ALLOWLIST: dict[str, tuple[str, str]] = {
     "compiler/artifact/link/invoke-linker.cc": (
         "fcntl.h sys/random.h sys/stat.h unistd.h", ""
     ),
+    "compiler/artifact/link/snapshot-tree.cc": (
+        "fcntl.h sys/stat.h unistd.h", ""
+    ),
     "compiler/artifact/publication/executable-publication.cc": (
         "fcntl.h linux/fs.h sys/stat.h sys/syscall.h unistd.h", ""
     ),
