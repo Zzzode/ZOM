@@ -1,11 +1,13 @@
 # Link Publication Transaction and Capability Shapes (RFC 0043 refinement)
 
 Status: D1 through D5 are implemented. The CLI resolves a verified toolchain,
-stages runtime assets in the transaction root, and links ELF or Mach-O
+stages runtime assets in the transaction root, and links hosted ELF or Mach-O
 executables on a matching host. Linux commits each destination with
 `renameat2(RENAME_NOREPLACE)`. macOS uses the directory-relative
 `renameatx_np(RENAME_EXCL)`. Both use the durable manifest as the commit
-marker. General entry-point selection remains open.
+marker. Hosted C `main` entry selection, system startup and libc linking,
+explicit verified ELF `PT_INTERP`, and program argument and environment
+forwarding are implemented.
 
 Owner: ir-backend
 
@@ -434,10 +436,18 @@ Shape (landed):
 - `VerifiedSysroot::open(filesystem, canonicalAbsolutePath) -> Maybe<VerifiedSysroot>`
   opens the directory at the canonical path and retains both the open directory
   capability and the canonical identity. A non-absolute or non-normalized path,
-  or a directory that cannot be opened, fails closed.
+  or a directory that cannot be opened, fails closed. The bare root `/` is
+  accepted as the normalized host sysroot so system toolchains can record
+  `/usr` and `/lib` inputs; path derivation special-cases `/` to avoid a double
+  slash.
 - Discovery reads inputs through the capability's directory and records
   `capability.identity() + "/" + relativePath`; the two can no longer diverge
   because there is no independent recorded path.
+- The closure carries sorted, deduplicated role sequences: startup CRT objects
+  (`CrtObject`), default libraries (`DefaultLibrary`), linker driver support
+  dylibs (`LinkerSupport`), the ELF dynamic linker (`DynamicLinker`, exactly one
+  for `ElfDriver` and none for `MachODriver`), and finalization CRT objects
+  (`CrtFinalization`). Linker support records must have distinct basenames.
 
 ### D3. Stable input and executable handles
 
@@ -450,30 +460,40 @@ snapshots. An input mismatch yields `InputRevisionMismatch` under
 
 The driver runs from the read-only snapshot descriptor in an empty environment.
 Linux invokes `execveat(AT_EMPTY_PATH)` on that descriptor. Darwin clones the
-open image with `fclonefileat` into an owner-only directory under `/private/tmp`,
-executes the clone, and removes it after the subprocess ends. The clone requires
-a clone-capable filesystem on the same volume as the snapshot. A Darwin driver
-that needs executable-relative libraries must be loadable from this private
-location through its system or toolchain runpaths. A clone or spawn error fails
-closed. The caller-supplied driver pathname provides `argv[0]`.
+open image with `fclonefileat`, executes the clone, and removes it after the
+subprocess ends. The clone requires a clone-capable filesystem on the same
+volume as the snapshot. The snapshot tree stages the driver at
+`<root>/bin/driver` and each `LinkerSupport` dylib at `<root>/lib/<basename>`,
+so a Darwin driver whose `LC_RPATH` is `@executable_path/../lib/` resolves its
+verified support libraries inside the transaction root; the Apple linker's
+`@rpath` dependencies are recorded and digest-verified as closure inputs. The
+descriptor-exec clone is placed at `<root>/bin/driver.clone` through
+`SubprocessCommand::executableClonePath`, so `@executable_path` remains
+`<root>/bin` instead of an ambient temporary directory. A clone or spawn error
+fails closed. The caller-supplied driver pathname provides `argv[0]`.
 
 The transaction ID comes from Linux `getrandom` or Darwin `arc4random_buf`.
 Both platforms use a 16-byte ID and exclusive creation of the snapshot
 transaction directory. Cleanup moves an entry without replacement through
 held directory descriptors before checking its identity and deleting it.
 
-GNU-style ELF linking uses `-static` for a freestanding closure with no default
-libraries. The current runtime entry on Linux has no dynamic loader, and
-this mode lets the linker resolve addresses in position-independent inputs
-whose static data may contain code pointers. ELF closures with default
-libraries select `-pie`. The Linux CLI supplies a freestanding closure.
+GNU-style ELF linking is hosted: the driver receives `-pie`, an explicit
+`--dynamic-linker <path>` naming the verified `DynamicLinker` record, startup
+CRT objects (`CrtObject`), the plan's objects and runtime records, default
+libraries (including `libc.so.6`), and finalization CRT objects
+(`CrtFinalization`) last. The dynamic linker record is also snapshot-verified,
+though its original absolute path is recorded as `PT_INTERP`. The Linux CLI
+supplies the system CRT/libc closure under the root sysroot and the entry
+symbol is the CRT `_start`.
 
 Apple-style Mach-O linking uses `-pie`, `-arch`, `-platform_version macos 11.0
 11.0`, and `-Z`. It projects the plan's logical entry to the raw Mach-O spelling
 (`main` becomes `_main`). The CLI supplies the SDK's verified `libSystem.tbd`
-record. The snapshot filename preserves `.tbd` so the driver recognizes the
-text-based library interface. The executable inspector accepts native system
-imports and requires every named runtime symbol to be defined.
+record and the driver's verified `LinkerSupport` dylibs; the snapshot filename
+preserves `.tbd` so the driver recognizes the text-based library interface.
+The executable inspector accepts native system imports, requires every named
+runtime symbol to be defined, and on ELF requires the program interpreter
+(`PT_INTERP`) to equal the plan's verified `DynamicLinker` path.
 
 ### D4. Fresh transaction-owned output candidate
 
@@ -741,21 +761,21 @@ RFC 0043 records the outcome type.
    D4-captured snapshot is not the final proof. The adversarial audit and
    sanitizer/architecture/recovery gates are closed.
 5. **[landed]** `ExecutableInspectionProfile` is part of
-   `VerifiedLinkPlan` and `LinkPlanId`; the 518-byte oracle
-   (`54e60703e2ea42b6f0b45f616f41f3b417b298345edf5e8d6a79b5d5817c8dfd`) freezes
-   the current profile-bearing plan, including the runtime reference domain. The
-   bounded ELF64/Mach-O64 inspector verifies format, machine, width, entry, and
-   runtime symbols, rejects unresolved runtime references and malformed symbol
-   names, and bisects format/bitness mismatch (InvalidAbi) from structural
-   corruption (InvalidFact). `linkAndPublish` consumes the plan
-   through D3/D4, inspection, manifest verification, and D1. The native driver
-   fixtures cover publication success, malformed images, machine mismatch, and
-   missing runtime symbols. A verified-plan fixture covers Mach-O arguments for
-   x86-64 and AArch64 and ELF freestanding arguments.
+   `VerifiedLinkPlan` and `LinkPlanId`; the 635-byte oracle
+   (`ba8a2025d9f23dd1bd9db6f9091713d2486fac2a7b3cf77621f1deae86e01f34`) freezes
+   the current profile-bearing plan, including the runtime reference domain,
+   linker support records, dynamic linker record, and required interpreter path.
+   The bounded ELF64/Mach-O64 inspector verifies format, machine, width, entry,
+   runtime symbols, and the ELF `PT_INTERP` path, rejects unresolved runtime
+   references and malformed symbol names, and bisects format/bitness mismatch
+   (InvalidAbi) from structural corruption (InvalidFact). `linkAndPublish`
+   consumes the plan through D3/D4, inspection, manifest verification, and D1.
+   The native driver fixtures cover publication success, malformed images,
+   machine mismatch, missing runtime symbols, and staged CRT finalization and
+   linker support. A verified-plan fixture covers Mach-O arguments for x86-64
+   and AArch64 and hosted ELF arguments with the verified dynamic linker.
 
-Each pending step lands as its own commit with a regression test that is red
-before and green after, and is reviewed before the next. `LinkAndPublishRejection`
-is defined, before D5 code, as a closed rejection type carrying only legal
-`LinkerInvocation` / `ExecutablePublication` failure facts. `zomc run` stays
-blocked and the RFC 0043 link-driver spine stays `[~] partial` until the chain is
-complete.
+All five steps are landed. The hosted `main(argc, argv, envp)` entry, system
+startup/CRT/libc linking, explicit ELF `PT_INTERP`, transaction-local Darwin
+linker support staging, and `zomc run` argument/output/exit propagation are
+implemented; remaining scope is tracked in `docs/design/remaining-work-task-list.md`.

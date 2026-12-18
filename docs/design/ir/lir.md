@@ -270,7 +270,14 @@ fail closed as `UnsupportedFeature`. The process entry wrapper
 `zom.module_init -> i32` also wraps unit-returning entries (`call` then return
 `0`) and raising entries whose success component is `i32` (tag zero returns the
 success payload, residuals return `1`) or zero-sized (tag zero returns `0`,
-residuals return `1`).
+residuals return `1`). A source `main` or `entry` function may declare the
+hosted entry signature
+`(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32` (or the
+same three parameters with a unit, string, or raising result). Integer-returning
+hosted entries keep their three parameters and are renamed `zom.module_init`;
+unit, string, and raising entries synthesize a three-parameter
+`zom.module_init` wrapper that forwards locals 1-3 to the source function. Other
+parameterized functions remain object-emission-only and are never selected.
 
 The source construct inventory is [lowerable-constructs.md](lowerable-constructs.md).
 Backend target and execution limits are
@@ -308,6 +315,9 @@ channels.
 - `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
   and alias-safe error-union staging;
+- `mir-to-lir-test.cc` covers hosted `main(argc, argv, envp)` selection,
+  argument forwarding in unit wrappers, and rejection of unsupported
+  parameterized entry signatures;
 - `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
   fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
   verification, nominal aggregate and enum constants, alias-safe construction,

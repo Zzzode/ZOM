@@ -1,6 +1,6 @@
 # Target Registry And Toolchain Discovery
 
-Updated: 2026-12-05
+Updated: 2026-12-18
 
 ## Authority And Status
 
@@ -17,7 +17,8 @@ Updated: 2026-12-05
 Target registry verification provides the authoritative, content-revision-bound
 description of target triples, data layouts, and code-generation capability
 sets used by target-aware lowering and LLVM translation. Toolchain discovery resolves one hermetic `ToolchainClosure` (sysroot,
-linker, CRT objects, default libraries) for linking. Host
+linker, CRT startup/finalization objects, default libraries, linker support
+files, and the ELF dynamic linker record) for linking. Host
 execution profile logic decides whether a discovered artifact is runnable on
 the current host.
 
@@ -49,10 +50,20 @@ The registry, discovery, and host-profile logic have live builders,
 independent verifiers, and native tests, and package/module resolution
 queries verified host and target selections through the session. The actual
 LLVM translator reads the verified target triple, CPU, features and data layout.
-The CLI selects canonical GNU ld or LLD on Linux. On macOS it asks the system
-`xcrun` for the Apple linker and macOS SDK stub, then names both under one
-verified discovery root. Discovery hashes the selected inputs. The verified
-link plan and executable inspection use the selected format and architecture.
+The CLI selects canonical GNU ld or LLD on Linux under the host root sysroot
+(`/`), then resolves the first complete system library directory containing
+`Scrt1.o`, `crti.o`, `crtn.o`, and `libc.so.6` from standard absolute locations
+and records `crtn.o` as a `CrtFinalization` input. It canonicalizes the target
+architecture's dynamic linker path from standard locations and records it as
+the single `DynamicLinker` input; no `PATH`, environment variable, or linker
+default selects it. On macOS it asks the system `xcrun` for the Apple linker
+and macOS SDK stub, names both under one verified discovery root, and inspects
+the driver's Mach-O load commands to resolve its `@rpath` dylib dependencies as
+`LinkerSupport` inputs. `VerifiedSysroot::open` accepts the bare root `/` so
+host system toolchains can record `/usr` and `/lib` inputs under one normalized
+identity. Discovery hashes every selected input. The verified link plan and
+executable inspection use the selected format and architecture, and the ELF
+inspector requires `PT_INTERP` to match the recorded dynamic linker path.
 
 
 ## Verified Guarantees

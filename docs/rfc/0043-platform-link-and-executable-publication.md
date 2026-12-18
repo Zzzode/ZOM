@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, ir-backend, module-system, runtime-memory, error-system, verification]
 approvers: [rfc, ir-backend, module-system, runtime-memory, error-system, verification]
 created: 2026-08-15
-updated: 2026-09-01
+updated: 2026-12-18
 area: compiler
 requires: [6, 10, 12, 16, 21]
 supersedes: []
@@ -74,8 +74,11 @@ its dependencies and review gates are satisfied.
   verification; RFC 0021 owns those stages.
 - Adding Windows, COFF, WebAssembly, shared libraries, static libraries,
   dynamic loading, universal binaries, or remote execution.
-- Discovering system libraries, accepting caller-provided raw linker flags,
-  inheriting linker search paths, or supporting arbitrary linker scripts.
+- Ambient discovery through `PATH` or environment variables, accepting
+  caller-provided raw linker flags, inheriting linker search paths, or
+  supporting arbitrary linker scripts. The CLI resolves a fixed candidate host
+  toolchain specification and records every selected file in the verified
+  closure.
 - Replacing the target authority, package resolver, runtime ABI, or diagnostic
   failure algebra owned by existing RFCs.
 - Claiming that an executable can be emitted before the required verified
@@ -230,15 +233,26 @@ exactly the following fields:
 3. `linker`: one `LinkerDriver` alternative (`ElfDriver` or `MachODriver`), the
    normalized absolute path of the driver program, and that program's recorded
    executable digest and byte count.
-4. `crtObjects`: the ordered, deduplicated set of startup and finalization
-   objects the platform requires (for example the ELF `crt1`/`crti`/`crtn`
-   family or the Mach-O equivalent), each as a normalized absolute path plus its
-   recorded digest and byte count.
+4. `crtObjects`: the ordered, deduplicated set of startup (`CrtObject`) and
+   finalization (`CrtFinalization`) objects the platform requires (for example
+   the ELF `Scrt1.o`/`crti.o`/`crtn.o` family), each as a normalized absolute
+   path plus its recorded digest and byte count. Startup objects are linked
+   before the plan objects and finalization objects after the default libraries.
 5. `defaultLibraries`: the ordered, deduplicated set of default system libraries
    the target link mode requires (for example the platform C runtime library),
    each recorded as a normalized absolute path inside `sysroot` plus its digest
    and byte count. A bare linker name (such as `-lc`) is not representable; every
    default library is a digest-pinned in-sysroot path.
+6. `linkerSupport`: the ordered, deduplicated set of linker-driver support
+   libraries (`LinkerSupport`), such as Mach-O `@rpath` dylib dependencies, each
+   as a normalized absolute path inside `sysroot` plus its digest and byte
+   count. Support files have distinct basenames so they can be staged under one
+   flat `lib/` directory.
+7. `dynamicLinker`: the ordered, deduplicated program-interpreter records
+   (`DynamicLinker`) for the target link mode: exactly one normalized absolute
+   path inside `sysroot` for `ElfDriver`, and none for `MachODriver`. The
+   recorded path is passed to the linker as the ELF program interpreter and
+   inspected as `PT_INTERP`.
 
 The record carries no environment field. The link runs under a strictly empty
 process environment (see "Linker Driver Invocation"), so there is no target-owned
@@ -253,19 +267,22 @@ sorted by its complete canonical keys, contains no duplicate path, role, or
 symbol, and is folded into `LinkPlanId` through the same domain-separated,
 length-framed encoding as the object and runtime records.
 
-The closure is *supplied*, not *ambient*. It is provided explicitly through the
-package compilation configuration (an explicit target-toolchain configuration
-key), mirroring RFC 0016's `LLVM_DIR` discipline: RFC 0016 rejects an unset root
-and forbids any `PATH`, `CMAKE_PREFIX_PATH`, environment-hint, package-registry,
-or sibling-install fallback for the build-host LLVM package (RFC 0016 "LLVM
-build and CI contract"). RFC 0043 applies the identical fail-closed rule to the
-*target* toolchain: an unset or non-existent `sysroot`, an absent or
-digest-mismatched `linker`, a missing required CRT object, or any attempt to
-resolve an input through `PATH`, `SDKROOT`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`,
-`DYLD_LIBRARY_PATH`, or a linker search variable rejects closure construction
-before any tool runs. There is no host-default probe and no ambient search;
-discovery of the concrete root is a configuration responsibility outside the
-verified compiler, exactly as CMake supplies `LLVM_DIR` today.
+The closure is *supplied*, not *ambient*: every path is named up front with its
+role, then read, digested, and validated through the `VerifiedSysroot`
+capability. An unset or non-existent `sysroot`, an absent or digest-mismatched
+`linker`, a missing required input, or any attempt to resolve an input through
+`PATH`, `SDKROOT`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or a
+linker search variable rejects closure construction before any tool runs.
+`VerifiedSysroot::open` accepts the bare root `/` so a Linux host system
+toolchain can record `/usr` and `/lib` inputs under one normalized identity.
+The production CLI resolves a fixed candidate specification for the host: on
+Linux it selects canonical GNU ld or LLD and the first complete standard
+library directory holding `Scrt1.o`, `crti.o`, `crtn.o`, and `libc.so.6`, plus
+the canonical dynamic linker path for the target architecture; on macOS it
+asks `xcrun` (under the empty environment) for the Apple linker and SDK stub and
+inspects the driver's Mach-O load commands to resolve its relative `@rpath`
+dylib dependencies as `LinkerSupport` inputs. No ambient `PATH` or inherited
+environment variable selects a toolchain input.
 
 ### Linker Driver Invocation
 
@@ -286,13 +303,21 @@ specific environment variable, that target-owned set would be introduced with
 its own configuration source, toolchain discovery, and `LinkPlanId` codec fold;
 until then the invocation environment is empty by construction.
 
-The first implementation invokes the platform linker (`ld`) directly with an
-explicit entry symbol (`-e _start`) and no platform CRT objects or default
-libraries in the closure, linking a freestanding runtime entry rather than a
-libc startup. A future slice that links against a platform CRT will record those
-startup objects and the platform-required link mode in the toolchain closure and
-may invoke the platform compiler driver instead. The plan records no raw user
-flags.
+The platform linker (`ld`) is invoked directly with an explicit entry symbol
+and the verified closure inputs; no compiler driver or raw user flags are
+involved. For `ElfDriver`, the driver receives `-pie`, an explicit
+`--dynamic-linker` naming the verified `DynamicLinker` path, the startup CRT
+objects, the plan objects and runtime records, the default libraries, and the
+finalization CRT objects last, with entry symbol `_start`. For `MachODriver`,
+the driver receives `-pie`, `-arch`, `-platform_version macos 11.0 11.0`, and
+`-Z`, with the SDK's verified `.tbd` stub and the driver's `LinkerSupport`
+dylibs staged so `@executable_path/../lib/` resolves inside the transaction
+root; the entry symbol is the hosted C `main`. The transaction snapshot places
+the driver at `<root>/bin/driver` and each support dylib at
+`<root>/lib/<basename>`, and the Darwin descriptor-exec clone is placed at
+`<root>/bin/driver.clone` so `@executable_path` remains `<root>/bin`. The
+snapshot tree also stages the verified dynamic linker for Linux, while the
+recorded absolute path is passed as `--dynamic-linker`.
 
 The link runs inside a single **unified transaction root**: the transaction-
 private snapshot tree that already holds every re-verified input copy (the
@@ -337,11 +362,13 @@ The `VerifiedLinkPlan` carries one closed `ExecutableInspectionProfile`; the
 opaque target-specification digest alone is not inspection authority. The
 profile contains the expected object format, one `ExecutableMachine`
 (`X86_64` or `AArch64`), a 64-bit pointer width for the initial matrix, a
-strictly ordered duplicate-free sequence of required runtime symbol names, and
-the ZOM runtime ABI reference domain. The plan verifier requires `ElfDriver`
-with ELF and `MachODriver` with Mach-O, and folds the complete profile into
-`LinkPlanId`. The entry symbol remains the one separate required plan field and
-is also checked as a defined symbol.
+strictly ordered duplicate-free sequence of required runtime symbol names, the
+ZOM runtime ABI reference domain, and the required program interpreter path
+(a normalized absolute path for ELF, empty for Mach-O). The plan verifier
+requires `ElfDriver` with ELF and `MachODriver` with Mach-O, requires an ELF
+profile interpreter equal to the closure's verified `DynamicLinker` path, and
+folds the complete profile into `LinkPlanId`. The entry symbol remains the one
+separate required plan field and is also checked as a defined symbol.
 
 All symbol names in the profile and plan - the required runtime symbols, the
 runtime reference domain, and the entry symbol - are recorded in the target's
@@ -357,8 +384,10 @@ disabled nor misdirected.
 
 ELF inspection requires a little-endian ELF64 `ET_EXEC` or `ET_DYN` image whose
 `e_machine` matches the profile (`EM_X86_64` or `EM_AARCH64`), whose header and
-section ranges are bounded by the candidate bytes, and whose symbol tables
-contain defined entry and required runtime symbols. Mach-O inspection requires a
+section ranges are bounded by the candidate bytes, whose symbol tables contain
+defined entry and required runtime symbols, and whose bounded program headers
+contain exactly one `PT_INTERP` naming the profile's required interpreter path
+exactly (including the terminating NUL). Mach-O inspection requires a
 64-bit `MH_EXECUTE` image with matching `cputype`, bounded load commands and
 `LC_SYMTAB`, and defined entry/runtime symbols in the bounded nlist/string-table
 inventory. Every symbol record's name offset is bounded and NUL-terminated
@@ -443,9 +472,13 @@ Otherwise `run` reports the existing target-selection diagnostic and does not
 spawn a process. It never falls back to emulation, Rosetta, QEMU, an ambient
 interpreter, or a different executable.
 
-The executed program currently inherits the host process environment
-unchanged, and `run` forwards no additional argument vector to it. The run
-command reports the child exit status without reclassifying it as compiler
+The executed program inherits the host process environment unchanged, and `run`
+forwards its positional program arguments after `--` to the program as
+`argv[1..]`. The hosted runtime entry is a real C `main(int argc, char** argv,
+char** envp)` compiled from `runtime/entry.c` that forwards `argc`, `argv`, and
+`envp` to `zom.module_init(i32, ptr, ptr) -> i32` and exits through libc
+`exit`, flushing stdio. The run command forwards captured program stdout and
+stderr and reports the child exit status without reclassifying it as compiler
 success or failure. A sanitized run environment (an explicit, package-authorized
 variable set rather than host inheritance) is a later slice, not current
 behavior.
@@ -453,13 +486,16 @@ behavior.
 ### Current CLI integration
 
 `zomc run` uses a verified host-compatible target and resolves the platform
-linker through `discoverToolchain`. The closure covers the explicit linker and
-its declared default libraries. The entry object and C runtime archive are
-object inputs from the compiler distribution, staged with the generated object
-under a private per-run directory. Linux uses direct static ELF linking for
-freestanding inputs. Apple ld uses the Mach-O architecture and platform,
-PIE, and an explicit macOS SDK stub. The Apple runtime is dynamically backed
-by libSystem.
+toolchain through `discoverToolchain`. The closure covers the explicit linker,
+startup and finalization CRT objects, default libraries, linker support files,
+and the ELF dynamic linker. The entry object and C runtime archive are object
+inputs from the compiler distribution, staged with the generated object under a
+private per-run directory. Linux links a hosted PIE ELF executable with
+`--dynamic-linker` naming the verified interpreter, system CRT, and libc; the
+hosted runtime uses libc memory primitives, `exit`, and `abort`. Apple ld uses
+the Mach-O architecture and platform, PIE, the verified macOS SDK stub, and
+transaction-local support dylibs for the driver's relative rpaths. The Apple
+runtime is dynamically backed by libSystem.
 
 Linux exclusive publication uses `renameat2(RENAME_NOREPLACE)`. macOS
 uses `renameatx_np(RENAME_EXCL)`. The manifest remains the commit marker.
@@ -564,10 +600,10 @@ documentation; it must not add a permissive fallback path.
 Invoking `cc` with host-default arguments is rejected because it silently uses
 host startup objects, libraries, and search paths for a cross target.
 
-The first implementation instead invokes `ld` directly with an explicit
-`-e _start` entry and an empty CRT and default-library closure, so there are no
-unverified implicit startup inputs. A future slice that needs platform startup
-objects will record them in the toolchain closure before invoking any driver.
+The implementation invokes `ld` directly with explicit entry symbols and
+records every startup CRT object, default library, linker support dylib, and
+ELF dynamic linker in the verified toolchain closure before invoking any
+driver, so there are no unverified implicit startup inputs.
 
 Publishing a raw executable path without a manifest is rejected because later
 `run`, debugging, and distribution commands could not independently identify
@@ -711,3 +747,4 @@ None
 | 2026-08-29 | IMPLEMENTING | D1 trust boundary clarified and enforced: on Unix the output directory must be owned by the effective user and must not be writable by group or other principals. Journal checksums are corruption and chain-integrity evidence inside that principal boundary, not authentication against a malicious same-UID process, which already has authority to mutate the user's artifacts. Publication and recovery fail closed on an untrusted directory; focused tests retain every final entry. |
 | 2026-08-30 | IMPLEMENTING | D1 contract revised again (docs-only, still PROPOSED, pending re-review; no code). A second adversarial pass found five crash-consistency blockers, all addressed: (1) a crash before the first durable journal leaves a `.zomlink-<token>` root with no ownership proof - resolved by Option B (approved): such pre-`Started` roots are explicit-repair-only and NEVER auto-removed; D1's owner-safe recovery holds only from `Started` onward (INV-7 + the matrix `none` row + the future repair command's acceptance). (2) The journal stage set gains `ManifestStaged` between `Started` and `ExecCommitted`, removing the contradiction that `Started` recorded the identity of a not-yet-created manifest temp; `Started` records only the temp path formula + expected digest, and the manifest-temp exact identity plus the commit-point output identity are captured at `ManifestStaged`. (3) The journal is a chain of IMMUTABLE per-stage records `journal.<token>.<stage>` (each `PRIVATE`+`O_NOFOLLOW`+`RENAME_NOREPLACE`+dir-fsync, never overwritten) linked by a `previousJournalId` hash chain; recovery selects the highest complete, checksum-valid, chain-consistent stage and fails closed on a broken/forked chain - replacing the single-path replace, which had no identity-conditional atomicity. (4) The commit-point re-derivation moves to immediately before the executable rename (re-read from the candidate's same held handle, must still equal the `ManifestStaged` record, else abort) so drift during journal fsync never crosses the commit. (5) The crash matrix is a total function of (highest durable stage, actual final entries) with an explicit catch-all (any unlisted/identity-mismatched/broken-chain combination fails closed, retains all, explicit repair); the `app`-only rows are re-labelled definite unpublished orphans (not ambiguous), and only the `ExecCommitted`+both-entries row is publishedness-ambiguous. The previous-row description of a "ratified/approved" D1 contract was already corrected on 2026-08-29; this row records the revised PROPOSED contract, not approval. D4 landed; D1/D5 Pending; `zomc run` blocked; spine `[~] partial`. |
 | 2026-09-01 | IMPLEMENTING | D5, D1, and the host-gated `zomc run` cutover landed on `develop`, superseding this table's prior "D1/D5 Pending; `zomc run` blocked; spine `[~] partial`" tail: D5 executable inspection + consuming `linkAndPublish` (`a737dda5`), D1 manifest-last recoverable publication hardening (`89816cb3`), and the Linux x86-64 `zomc run` consumer + runtime-entry wiring (`b2310198`), plus the `zomc build` subcommand (`c7e842f0`). A subsequent KR5.3 six-owner review identified reservations; the following implementation findings were addressed: the host-compatibility gate now compares the artifact target, not the host (`4a0acddd`); `zomc run` link/publication and recovery-required failures route through the diagnostic engine (`4eef1432`, `ab15c079`); the dead empty-environment linker plumbing was deleted and the link runs under a strictly empty environment (`1450e7e9`) with the RFC text aligned (`8873a957`); toolchain-closure CRT/library paths are now sysroot-contained, canonically sorted, and deduplicated at construction (`9ce36b07`); and the Host Execution / default-library prose was aligned with the code by the preceding RFC-text alignment in this change. Two review outcomes are NOT resolved code fixes: production toolchain discovery is deferred (its configuration source is outside the verified compiler per this RFC), and owner sign-off against the current RFC text is still pending (see the tracker's Owner Review Matrix). AArch64 runtime entry, macOS/Mach-O execution, general ABI/multi-function selection, and cross-target `zomc run` rejection remain later slices. |
+| 2026-12-18 | IMPLEMENTING | F7 hosted executable slice landed on the local worktree (macOS native verification; Linux native verification pending a Linux host): `runtime/entry.c` defines the real C `main(argc, argv, envp)` forwarding to `zom.module_init(i32, ptr, ptr) -> i32` and exiting through libc `exit`; Linux hosted linking records `Scrt1.o`, `crti.o`, `crtn.o`, `libc.so.6`, and the canonical dynamic linker in the verified closure and passes explicit `-pie` and `--dynamic-linker`; the ELF inspector requires exact `PT_INTERP`; macOS stages the Apple linker's `@rpath` support dylibs inside the transaction tree and clones the descriptor-exec driver at `<root>/bin/driver.clone`; LIR and LLVM select and adapt hosted `main(argc, argv, envp)` entries; `zomc run` forwards program arguments, stdout/stderr, and exit status. The Linux freestanding runtime (`memory-linux.c`, `entry-linux.S`) is deleted. Unit tests, `native-hosted-cli` (`-O0`/`-O2`), and macOS native run pass; the RFC text above is aligned with this contract. |

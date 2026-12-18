@@ -20,13 +20,14 @@ operand use and the consuming handle. LIR lowers the operations to
 LIR independently checks the declaration, operands, result and continuation.
 LLVM emits the calls using the target C calling convention. The session owns
 the MIR publication. The CLI owns object emission, verified link and
-execution. The entry object consumes the nullary `i32` initializer and
-calls the archive's `__zom_runtime_exit`. The linker selects referenced task
-members from the same archive.
+execution. The entry object provides the hosted C `main(argc, argv, envp)`,
+forwards them to the `i32(i32, ptr, ptr)` module initializer, and calls the
+archive's `__zom_runtime_exit`. The linker selects referenced task members from
+the same archive.
 
 ## Linux x86-64 and AArch64
 
-The freestanding task implementation uses raw Linux system calls and
+The Linux task implementation uses raw Linux system calls and
 target-specific clone trampolines. Each task owns a mapping with an
 inaccessible guard at its low end and a downward-growing stack. The
 trampoline consumes a two-word startup frame, runs the thunk on the task

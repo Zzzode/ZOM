@@ -83,8 +83,11 @@ declarations and declarations without a fixed parameter are rejected by the
 LIR structural verifier.
 
 Module-local calls and indirect calls use the compiler's internal convention.
-An entry adapter gives `zom.module_init` a fixed nullary `i32` result for the
-runtime.
+An entry adapter gives `zom.module_init` the hosted runtime ABI
+`i32(i32, ptr, ptr)`: a zero-argument entry is called with no arguments and its
+integer result is extended or truncated to `i32`; a three-argument entry
+forwards `argc`, `argv`, and `envp` and converts a non-`i32` integer result. An
+already three-argument `i32` entry is left unchanged.
 
 Phase F3 slice and existential fat pointers translate as their two-word literal
 aggregate carriers, including as function parameters, returns, locals, and
@@ -117,26 +120,44 @@ and destructor-before-write overwrite ordering.
 
 `zomc compile --emit=binary` writes the object for the selected target,
 including cross-target objects. `zomc run` requires a verified target and
-matching host execution profile. It discovers the platform linker and
-declared default libraries, stages the module, entry object, and C runtime
-archive inside a private temporary directory, and calls `artifact::linkAndPublish`.
-The executable inspector checks the produced format, architecture, entry and
-runtime references before manifest-last publication. Subprocess execution
-returns the program's exit status after temporary directory cleanup.
+matching host execution profile. It discovers the platform linker, CRT
+objects, default libraries, program interpreter, and linker support files,
+stages the module, entry object, and C runtime archive inside a private
+temporary directory, and calls `artifact::linkAndPublish`. The executable
+inspector checks the produced format, architecture, entry, runtime references,
+and ELF `PT_INTERP` against the verified interpreter path before manifest-last
+publication. Program arguments after `--` are forwarded to the published
+executable, its inherited environment is passed through unchanged, its stdout
+and stderr are forwarded, and its exit status becomes the `zomc run` status.
+Compile and link subprocesses keep the strictly empty environment.
 
-Linux freestanding links use a static ELF executable with PIC input objects.
-This permits the native linker to resolve vtable pointers without a dynamic
-loader or a runtime relocation pass. Mach-O links use the system dynamic
-loader and the SDK's libSystem stub. The native runtime assets are staged and
-installed relative to the compiler's executable directory. The CTest native
-integration invokes the installed compiler, checks AArch64 object headers with
-`llvm-readobj`, and exercises both cleanup outcomes.
+The runtime entry object is a real C `main(int argc, char** argv, char** envp)`
+compiled from `runtime/entry.c`. It forwards `argc`, `argv`, and `envp` to
+`zom.module_init(i32, ptr, ptr) -> i32` and exits through the runtime exit path,
+which calls libc `exit`. On Linux the closure uses the host root sysroot with
+the platform CRT startup (`Scrt1.o`, `crti.o`), finalization (`crtn.o`), and
+`libc.so.6` records plus the canonical dynamic linker record; the ELF driver
+receives `-pie` and an explicit `--dynamic-linker` naming that verified path,
+and the entry symbol is the CRT `_start`. The Linux runtime is hosted: libc
+supplies `memcpy`/`memmove`/`memset`, `exit`, and `abort`, while task spawning
+keeps its raw clone/futex implementation. On macOS the driver is the verified
+Apple `ld` snapshot with its `@rpath` dylib dependencies staged under `lib/`,
+linked against the SDK's verified `libSystem.tbd`; dyld enters the real C
+`main` directly with `argc`, `argv`, and `envp`. The native runtime assets are
+staged and installed relative to the compiler's executable directory. The
+CTest native integration invokes the installed compiler, checks AArch64 object
+headers with `llvm-readobj`, runs `native-hosted-cli` over libc calls, argument
+order, empty arguments, controlled environment values and missing values, exit
+status, and negative entry cases at `-O0` and `-O2`, and exercises both cleanup
+outcomes.
 
-General entry-point selection, unrestricted source FFI, dynamic array values
-(`T[]`), multi-behavior or open generic `dyn` types, non-zero-address-space
-pointers, non-64-bit little-endian targets, runtime variadic declarations, and
-`extern "C"` declarations whose parameters or result directly or recursively
-contain slice, dynamic array, or existential fat pointers or safe references
-remain fail-closed. Raw pointers and raw-pointer chains, including struct
-pointers and double pointers, remain admitted. Host-native test results depend
-on the platform on which the tests run.
+Entry points are zero-argument functions or the exact hosted
+`main(argc: i32, argv: *const *const u8, envp: *const *const u8)` signature;
+other parameterized entries remain object-emission-only. Unrestricted source
+FFI, dynamic array values (`T[]`), multi-behavior or open generic `dyn` types,
+non-zero-address-space pointers, non-64-bit little-endian targets, runtime
+variadic declarations, and `extern "C"` declarations whose parameters or result
+directly or recursively contain slice, dynamic array, or existential fat
+pointers or safe references remain fail-closed. Raw pointers and raw-pointer
+chains, including struct pointers and double pointers, remain admitted.
+Host-native test results depend on the platform on which the tests run.
