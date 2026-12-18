@@ -276,8 +276,12 @@ hosted entry signature
 same three parameters with a unit, string, or raising result). Integer-returning
 hosted entries keep their three parameters and are renamed `zom.module_init`;
 unit, string, and raising entries synthesize a three-parameter
-`zom.module_init` wrapper that forwards locals 1-3 to the source function. Other
-parameterized functions remain object-emission-only and are never selected.
+`zom.module_init` wrapper that forwards locals 1-3 to the source function. An
+explicit `main` or `entry` function with an unsupported signature blocks
+fallback to an unrelated zero-argument function; a module with no explicit
+named entry retains the zero-argument fallback, and object-only modules still
+lower without `zom.module_init`. Other parameterized functions remain
+object-emission-only and are never selected.
 
 The source construct inventory is [lowerable-constructs.md](lowerable-constructs.md).
 Backend target and execution limits are
@@ -316,8 +320,9 @@ channels.
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
   and alias-safe error-union staging;
 - `mir-to-lir-test.cc` covers hosted `main(argc, argv, envp)` selection,
-  argument forwarding in unit wrappers, and rejection of unsupported
-  parameterized entry signatures;
+  argument forwarding in unit wrappers, rejection of unsupported parameterized
+  entry signatures, invalid named-entry fallback blocking in either function
+  order, zero-argument helper fallback, and `entry`/`main` priority;
 - `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
   fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
   verification, nominal aggregate and enum constants, alias-safe construction,
