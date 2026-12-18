@@ -1,0 +1,14 @@
+extern "C" {
+  fn write(fd: i32, buf: *const u8, count: u64) -> i64;
+}
+
+fn main() -> i32 {
+  let bytes: [u8; 6] = [104, 101, 108, 108, 111, 10];
+  let arrayPtr = &bytes as *const [u8; 6];
+  let pointer = unsafe { arrayPtr as *const u8 };
+  let fd: i32 = 1;
+  let count: u64 = 6;
+  let written = unsafe { write(fd, pointer, count) };
+  if (written == 6) { return 0; }
+  return 3;
+}

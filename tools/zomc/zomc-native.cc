@@ -307,6 +307,7 @@ zc::String CompilerMain::commonDirectory(zc::StringPtr first, zc::StringPtr seco
     if (first[index] != second[index]) break;
     if (first[index] == '/') slash = index;
   }
+  if (slash == 0) { return zc::str("/"); }
   return zc::heapString(first.slice(0, slash));
 }
 
@@ -337,27 +338,108 @@ zc::Maybe<artifact::ToolchainClosureRecord> CompilerMain::discoverNativeToolchai
   ZC_IF_SOME(sdk, queryAppleToolchain("--show-sdk-path"_zc, ""_zc)) {
     systemLibrary = canonicalAbsolutePath(zc::str(sdk, "/usr/lib/libSystem.tbd"));
   }
-  if (systemLibrary == zc::none) return zc::none;
+  if (systemLibrary == zc::none) { return zc::none; }
 #elif defined(__linux__)
   linker = canonicalAbsolutePath("/usr/bin/ld"_zc);
-  if (linker == zc::none) linker = canonicalAbsolutePath("/usr/bin/ld.lld"_zc);
+  if (linker == zc::none) { linker = canonicalAbsolutePath("/usr/bin/ld.lld"_zc); }
 #endif
-  if (linker == zc::none) return zc::none;
+  if (linker == zc::none) { return zc::none; }
   const zc::StringPtr linkerPath = ZC_ASSERT_NONNULL(linker);
   const auto kind = target.objectFormat() == target::ObjectFormat::MachO
                         ? artifact::LinkerDriverKind::MachODriver
                         : artifact::LinkerDriverKind::ElfDriver;
-  auto root = commonDirectory(linkerPath, linkerPath);
-  ZC_IF_SOME(path, systemLibrary) { root = commonDirectory(linkerPath, path); }
-  const auto sysroot = artifact::VerifiedSysroot::open(filesystem, root);
-  if (sysroot == zc::none) return zc::none;
   zc::Vector<artifact::ToolchainSearchInput> inputs;
-  ZC_IF_SOME(path, systemLibrary) {
-    inputs.add(artifact::ToolchainSearchInput{artifact::LinkInputRole::DefaultLibrary,
-                                              zc::heapString(path.slice(root.size() + 1))});
+#if defined(__APPLE__)
+  auto root = commonDirectory(linkerPath, ZC_ASSERT_NONNULL(systemLibrary));
+  const bool rootIsSlash = root == "/"_zc;
+  if (!rootIsSlash && (linkerPath.size() <= root.size() || linkerPath[root.size()] != '/')) {
+    return zc::none;
   }
+  const auto linkerRelative = rootIsSlash ? linkerPath.slice(1) : linkerPath.slice(root.size() + 1);
+  const auto systemLibraryRelative = rootIsSlash
+                                         ? ZC_ASSERT_NONNULL(systemLibrary).slice(1)
+                                         : ZC_ASSERT_NONNULL(systemLibrary).slice(root.size() + 1);
+  inputs.add(artifact::ToolchainSearchInput{artifact::LinkInputRole::DefaultLibrary,
+                                            zc::heapString(systemLibraryRelative)});
+  zc::Maybe<zc::Array<zc::byte>> linkerBytes;
+  auto readException = zc::runCatchingExceptions([&]() {
+    ZC_IF_SOME(file, filesystem.getRoot().tryOpenFile(zc::Path::parse(linkerPath.slice(1)))) {
+      linkerBytes = file->readAllBytes();
+    }
+  });
+  if (readException != zc::none || linkerBytes == zc::none) { return zc::none; }
+  auto support =
+      artifact::machOLinkerSupportFiles(ZC_REQUIRE_NONNULL(linkerBytes).asPtr(), linkerRelative);
+  if (support == zc::none) { return zc::none; }
+  for (auto& relative : ZC_ASSERT_NONNULL(support)) {
+    inputs.add(
+        artifact::ToolchainSearchInput{artifact::LinkInputRole::LinkerSupport, zc::mv(relative)});
+  }
+  const auto sysroot = artifact::VerifiedSysroot::open(filesystem, root);
+  if (sysroot == zc::none) { return zc::none; }
   const artifact::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
-                                           zc::heapString(linkerPath.slice(root.size() + 1)),
+                                           zc::heapString(linkerRelative), inputs.releaseAsArray()};
+  auto discovered = artifact::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
+  if (!discovered.ok() ||
+      !artifact::verifyClosureMatchesHostFormat(discovered.closure(), target.objectFormat())) {
+    return zc::none;
+  }
+  return zc::mv(discovered).takeClosure();
+#elif defined(__linux__)
+  const zc::StringPtr root = "/"_zc;
+  const bool arm = target.triple().startsWith("aarch64"_zc);
+  const auto arch = arm ? "aarch64"_zc : "x86_64"_zc;
+  const zc::String dirs[] = {
+      zc::str("usr/lib/", arch, "-linux-gnu"), zc::str("usr/lib64"), zc::str("usr/lib"),
+      zc::str("lib/", arch, "-linux-gnu"),     zc::str("lib64"),     zc::str("lib")};
+  zc::Maybe<zc::String> libraryDirectory;
+  auto probeException = zc::runCatchingExceptions([&]() {
+    for (const auto& dir : dirs) {
+      bool complete = true;
+      for (const auto file : {"Scrt1.o"_zc, "crti.o"_zc, "crtn.o"_zc, "libc.so.6"_zc}) {
+        const auto relative = zc::str(dir, "/", file);
+        if (filesystem.getRoot().tryOpenFile(zc::Path::parse(relative)) == zc::none) {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) {
+        libraryDirectory = zc::heapString(dir);
+        break;
+      }
+    }
+  });
+  if (probeException != zc::none || libraryDirectory == zc::none) { return zc::none; }
+  const zc::StringPtr interpreterCandidates[] = {
+      arm ? "lib/ld-linux-aarch64.so.1"_zc : "lib64/ld-linux-x86-64.so.2"_zc,
+      arm ? "lib64/ld-linux-aarch64.so.1"_zc : "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"_zc,
+      arm ? "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"_zc : "lib/ld-linux-x86-64.so.2"_zc,
+      arm ? "usr/lib64/ld-linux-aarch64.so.1"_zc : "usr/lib64/ld-linux-x86-64.so.2"_zc,
+      arm ? "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"_zc
+          : "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"_zc,
+      arm ? "usr/lib/ld-linux-aarch64.so.1"_zc : "usr/lib/ld-linux-x86-64.so.2"_zc};
+  zc::Maybe<zc::String> interpreter;
+  for (const auto candidate : interpreterCandidates) {
+    interpreter = canonicalAbsolutePath(zc::str("/", candidate));
+    if (interpreter != zc::none) { break; }
+  }
+  if (interpreter == zc::none) { return zc::none; }
+  const auto& dir = ZC_ASSERT_NONNULL(libraryDirectory);
+  inputs.add(
+      artifact::ToolchainSearchInput{artifact::LinkInputRole::CrtObject, zc::str(dir, "/Scrt1.o")});
+  inputs.add(
+      artifact::ToolchainSearchInput{artifact::LinkInputRole::CrtObject, zc::str(dir, "/crti.o")});
+  inputs.add(artifact::ToolchainSearchInput{artifact::LinkInputRole::CrtFinalization,
+                                            zc::str(dir, "/crtn.o")});
+  inputs.add(artifact::ToolchainSearchInput{artifact::LinkInputRole::DefaultLibrary,
+                                            zc::str(dir, "/libc.so.6")});
+  inputs.add(
+      artifact::ToolchainSearchInput{artifact::LinkInputRole::DynamicLinker,
+                                     zc::heapString(ZC_ASSERT_NONNULL(interpreter).slice(1))});
+  const auto sysroot = artifact::VerifiedSysroot::open(filesystem, root);
+  if (sysroot == zc::none) { return zc::none; }
+  const artifact::ToolchainSearchSpec spec{zc::heapArray(target.targetSpecId().bytes()), kind,
+                                           zc::heapString(linkerPath.slice(1)),
                                            inputs.releaseAsArray()};
   auto discovered = artifact::discoverToolchain(ZC_ASSERT_NONNULL(sysroot), spec);
   if (!discovered.ok() ||
@@ -365,6 +447,13 @@ zc::Maybe<artifact::ToolchainClosureRecord> CompilerMain::discoverNativeToolchai
     return zc::none;
   }
   return zc::mv(discovered).takeClosure();
+#else
+  (void)filesystem;
+  (void)target;
+  (void)kind;
+  (void)inputs;
+  return zc::none;
+#endif
 }
 
 // Routes an RFC 0010 operation rejection to its public capability or internal incident rail.
@@ -400,7 +489,7 @@ zc::MainBuilder::Validity CompilerMain::runNativeExecutable() {
   if (objectResult.is<zc::String>()) { return zc::mv(objectResult).get<zc::String>(); }
   auto native = zc::mv(objectResult).get<NativeObject>();
   if (!native.hasModuleInitializer) {
-    return "This program cannot be run: no argument-less function lowers to the "
+    return "This program cannot be run: no supported entry function lowers to the "
            "reserved `zom.module_init` entry the runtime starts. Object emission "
            "(`zomc compile --emit=binary`) still supports this module.";
   }
@@ -478,9 +567,16 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
   auto runtimeSymbols = zc::heapArray<zc::String>(native.requiresPanic ? 2 : 1);
   if (native.requiresPanic) { runtimeSymbols[0] = zc::str(macho ? "___zom_panic" : "__zom_panic"); }
   runtimeSymbols.back() = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
+  zc::String requiredInterpreter;
+  if (!macho) {
+    if (ZC_ASSERT_NONNULL(closure).dynamicLinker().size() != 1) {
+      return "Native toolchain discovery failed.";
+    }
+    requiredInterpreter = zc::heapString(ZC_ASSERT_NONNULL(closure).dynamicLinker()[0].path());
+  }
   auto inspection = artifact::ExecutableInspectionProfile::make(
       target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
-      zc::str(macho ? "___zom_" : "__zom_"));
+      zc::str(macho ? "___zom_" : "__zom_"), zc::mv(requiredInterpreter));
   if (inspection == zc::none) return "Native inspection profile verification failed.";
   auto artifactProfile = artifact::artifactExecutionProfileFromInspection(
       target.triple(), ZC_ASSERT_NONNULL(inspection));
@@ -537,17 +633,24 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
     return zc::str("Published executable is not compatible with this host.");
   }
 
+  // The published program runs with the compiler's inherited environment and
+  // the forwarded program arguments; only compile/link subprocesses use the
+  // empty environment policy.
   zc::SubprocessCommand command(artifact.finalDestination());
   command.envPolicy(zc::SubprocessEnvPolicy::Inherit);
+  for (const auto& argument : programArguments) { command.arg(argument); }
   zc::SubprocessResult executed = command.run();
   // A spawn failure or a signal termination is a run error: the program never
   // produced an exit status to propagate.
   if (!executed.spawned()) { return zc::str("Published executable failed to start."); }
   const zc::SubprocessOutput& output = executed.output();
+  if (output.capturedStdout.size() != 0) {
+    zc::FdOutputStream(STDOUT_FILENO).write(output.capturedStdout.asPtr());
+  }
+  if (output.capturedStderr.size() != 0) {
+    zc::FdOutputStream(STDERR_FILENO).write(output.capturedStderr.asPtr());
+  }
   if (output.terminationKind != zc::SubprocessTerminationKind::Exited) {
-    if (output.capturedStderr.size() != 0) {
-      zc::FdOutputStream(STDERR_FILENO).write(output.capturedStderr.asPtr());
-    }
     return zc::str("Published executable was terminated by signal ", output.signal, ".");
   }
   exitStatus = output.code;

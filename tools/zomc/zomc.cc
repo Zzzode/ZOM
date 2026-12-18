@@ -102,7 +102,8 @@ void CompilerMain::addCompilationPolicyOptions(zc::MainBuilder& builder) {
                  "Accepted for compatibility. Closure captures are enabled by default")
       .addOption({"no-regex-literals"}, ZC_BIND_METHOD(*this, disableRegexLiterals),
                  "Disable regex literal syntax")
-      .expectZeroOrMoreArgs("<source>", ZC_BIND_METHOD(*this, rejectPositionalSource))
+      .expectZeroOrMoreArgs(action == CompilationAction::Run ? "<program-arg>"_zc : "<source>"_zc,
+                            ZC_BIND_METHOD(*this, addPositionalArgument))
       .callAfterParsing(ZC_BIND_METHOD(*this, emitOutput));
 }
 
@@ -136,7 +137,11 @@ void CompilerMain::addBuildOptions(zc::MainBuilder& builder) {
 // =====================================================================================
 // "compile" command
 
-zc::MainBuilder::Validity CompilerMain::rejectPositionalSource(zc::StringPtr value) {
+zc::MainBuilder::Validity CompilerMain::addPositionalArgument(zc::StringPtr value) {
+  if (action == CompilationAction::Run) {
+    programArguments.add(zc::str(value));
+    return true;
+  }
   packageRequest.positionalArguments.add(zc::str(value));
   return true;
 }

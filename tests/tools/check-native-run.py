@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """RFC 0043 O5/KR5.4: `zomc run` executes an entry-compatible native program.
 
-Run only when the LLVM backend is built. A program that supplies the reserved
-no-argument `zom.module_init` symbol links and executes using the native entry
-ABI. The process status reflects the program's result. The boolean-conditional
-diamond fixture has a parameterized function and exercises object-only rejection.
+Run only when the LLVM backend is built. A program with a supported entry
+lowers to the hosted `zom.module_init(i32, ptr, ptr) -> i32` ABI, links against
+the platform CRT and libc, and executes through the runtime entry object. The
+process status reflects the program's result. The boolean-conditional diamond
+fixture has a parameterized function and exercises object-only rejection.
 
 One or more positive programs are named with repeated
 ``--run-case manifest::package::binary::exit-code`` entries; the script asserts
@@ -38,7 +39,7 @@ from pathlib import Path
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LINK_FAILED = "Native linking or publication failed."
-ENTRY_UNAVAILABLE = "no argument-less function lowers to the reserved"
+ENTRY_UNAVAILABLE = "no supported entry function lowers to the reserved"
 TARGET_REJECT_TRIPLE = (
     "aarch64-apple-darwin"
     if sys.platform == "linux" and platform.machine() == "aarch64"
