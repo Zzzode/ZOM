@@ -284,6 +284,11 @@ private:
   void markReferenced(DefId id);
   void markReferences();
   zc::Maybe<uint32_t> selectEntry();
+  /// \brief Counts leading MIR parameter locals of a callable body.
+  uint32_t entryParameterCount(const Callable& callable) const;
+  /// \brief True when the callable is the hosted main entry signature
+  ///        `main(argc: i32, argv: *const *const u8, envp: *const *const u8)`.
+  bool isMainArgumentEntry(const Callable& callable) const;
   /// True when the callable is a raising function whose success component is
   /// `i32`. Its canonical union carrier is decoded by the process-entry
   /// wrapper: tag zero returns the success payload, any residual returns 1.

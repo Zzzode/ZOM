@@ -830,6 +830,44 @@ void ModuleLowerer::markReferences() {
   }
 }
 
+uint32_t ModuleLowerer::entryParameterCount(const Callable& callable) const {
+  uint32_t count = 0;
+  for (const auto& local : callable.body.locals) {
+    if (local.kind != mir::MirLocalKind::Parameter) { break; }
+    ++count;
+  }
+  return count;
+}
+
+bool ModuleLowerer::isMainArgumentEntry(const Callable& callable) const {
+  if (entryParameterCount(callable) != 3) { return false; }
+  const auto primitive = [&](SemanticTypeId id) -> zc::Maybe<PrimitiveKind> {
+    ZC_IF_SOME(data, typeData(id)) { return data.primitiveKind(); }
+    return zc::none;
+  };
+  const auto argc = primitive(callable.body.locals[0].type);
+  if (argc == zc::none || ZC_ASSERT_NONNULL(argc) != PrimitiveKind::I32) { return false; }
+  const auto constPointerTo = [&](SemanticTypeId id) -> zc::Maybe<SemanticTypeId> {
+    using namespace type::semantic;
+    ZC_IF_SOME(data, typeData(id)) {
+      if (!data.is<RawPointerTypeData>()) { return zc::none; }
+      const auto& pointer = data.get<RawPointerTypeData>();
+      if (pointer.mutability != Mutability::Const) { return zc::none; }
+      return pointer.pointee;
+    }
+    return zc::none;
+  };
+  const auto isBytePointer = [&](SemanticTypeId id) {
+    const auto inner = constPointerTo(id);
+    if (inner == zc::none) { return false; }
+    const auto byte = constPointerTo(ZC_ASSERT_NONNULL(inner));
+    if (byte == zc::none) { return false; }
+    const auto kind = primitive(ZC_ASSERT_NONNULL(byte));
+    return kind != zc::none && ZC_ASSERT_NONNULL(kind) == PrimitiveKind::U8;
+  };
+  return isBytePointer(callable.body.locals[1].type) && isBytePointer(callable.body.locals[2].type);
+}
+
 zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> namedEntry;
   zc::Maybe<uint32_t> freeEntry;
@@ -851,8 +889,21 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
       continue;
     }
     if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) { return i; }
-    if (candidate.referenced || (!candidate.body.locals.empty() &&
-                                 candidate.body.locals[0].kind == mir::MirLocalKind::Parameter)) {
+    if (candidate.referenced) { continue; }
+    const uint32_t parameters = entryParameterCount(candidate);
+    if (parameters != 0) {
+      if (parameters != 3 || !isMainArgumentEntry(candidate) ||
+          candidate.body.sourceDefinitionKind != identity::DefinitionKind::Function) {
+        continue;
+      }
+      ZC_IF_SOME(identities, metadata.identities) {
+        ZC_IF_SOME(definition, identities.definition(candidate.body.owner)) {
+          const auto name = definition.record().name();
+          if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) {
+            namedEntry = i;
+          }
+        }
+      }
       continue;
     }
     if (candidate.body.sourceDefinitionKind == identity::DefinitionKind::Function) {
@@ -1203,6 +1254,24 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
                           zc::mv(parameters), zc::mv(locals), zc::mv(blocks));
     lowered.add(zc::mv(thunk).withLinkage(FunctionLinkage::Internal));
   }
+  const auto entryArguments = [&](const Callable& callable) {
+    zc::Vector<Operand> arguments;
+    if (entryParameterCount(callable) == 3) {
+      arguments.add(Operand::localUse(1));
+      arguments.add(Operand::localUse(2));
+      arguments.add(Operand::localUse(3));
+    }
+    return arguments;
+  };
+  const auto entryParameters = [&](const Callable& callable) {
+    zc::Vector<Local> parameters;
+    if (entryParameterCount(callable) == 3) {
+      parameters.add(Local(1, integerType(IntegerBitWidth::Bit32)));
+      parameters.add(Local(2, ValueType::pointer(0)));
+      parameters.add(Local(3, ValueType::pointer(0)));
+    }
+    return parameters;
+  };
   ZC_IF_SOME(index, raisingEntry) {
     // Decode the canonical error-union carrier into the process exit status:
     // tag zero returns an `i32` success payload or zero for a zero-sized
@@ -1211,22 +1280,23 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     if (carrierU == zc::none || ZC_ASSERT_NONNULL(carrierU).kind() != ValueTypeKind::Aggregate) {
       return InvalidMir{zc::str("raising entry has no aggregate error-union carrier")};
     }
+    const uint32_t base = entryParameterCount(callables[index]) == 3 ? 3u : 0u;
     const auto status = integerType(IntegerBitWidth::Bit32);
     const auto boolean = integerType(IntegerBitWidth::Bit1);
     const auto success = ZC_ASSERT_NONNULL(LirBlockId::fromOrdinal(3));
     const auto error = ZC_ASSERT_NONNULL(LirBlockId::fromOrdinal(4));
-    auto call = Terminator::callFunction(index, 1, {}, done);
+    auto call = Terminator::callFunction(index, base + 1, entryArguments(callables[index]), done);
     zc::Vector<Statement> probe;
-    probe.add(Statement::extractField(2, 1, 0));
-    probe.add(
-        Statement::compare(3, ComparisonOp::Eq, Operand::localUse(2), integerOperand(status, 0)));
+    probe.add(Statement::extractField(base + 2, base + 1, 0));
+    probe.add(Statement::compare(base + 3, ComparisonOp::Eq, Operand::localUse(base + 2),
+                                 integerOperand(status, 0)));
     zc::Vector<BasicBlock> blocks;
     blocks.add(BasicBlock(body, zc::mv(ZC_ASSERT_NONNULL(call))));
-    blocks.add(BasicBlock(done, zc::mv(probe), Terminator::condBranch(3, success, error)));
+    blocks.add(BasicBlock(done, zc::mv(probe), Terminator::condBranch(base + 3, success, error)));
     zc::Vector<Local> locals;
-    locals.add(Local(1, ZC_ASSERT_NONNULL(carrierU)));
-    locals.add(Local(2, status));
-    locals.add(Local(3, boolean));
+    locals.add(Local(base + 1, ZC_ASSERT_NONNULL(carrierU)));
+    locals.add(Local(base + 2, status));
+    locals.add(Local(base + 3, boolean));
     if (isRaisingIntEntry(callables[index])) {
       const auto payloadIndex =
           errorUnionPayloadIndex(callables[index].result, callables[index].resultSuccess, 0);
@@ -1234,36 +1304,37 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
         return InvalidMir{zc::str("raising entry has no integer success payload field")};
       }
       zc::Vector<Statement> payload;
-      payload.add(Statement::extractField(4, 1, ZC_ASSERT_NONNULL(payloadIndex)));
-      blocks.add(BasicBlock(success, zc::mv(payload), Terminator::returnLocal(4)));
-      locals.add(Local(4, status));
+      payload.add(Statement::extractField(base + 4, base + 1, ZC_ASSERT_NONNULL(payloadIndex)));
+      blocks.add(BasicBlock(success, zc::mv(payload), Terminator::returnLocal(base + 4)));
+      locals.add(Local(base + 4, status));
     } else {
       blocks.add(BasicBlock(
           success, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 0)))));
     }
     blocks.add(BasicBlock(
         error, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 1)))));
-    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
-                         zc::mv(locals), zc::mv(blocks)));
+    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status,
+                         entryParameters(callables[index]), zc::mv(locals), zc::mv(blocks)));
   }
   ZC_IF_SOME(index, stringEntry) {
     // The process entry ABI consumes an exit status. Call the string producer
     // and return a stable success status independent of the string's address.
-    auto call = Terminator::callFunction(index, 1, {}, done);
+    const uint32_t base = entryParameterCount(callables[index]) == 3 ? 3u : 0u;
+    auto call = Terminator::callFunction(index, base + 1, entryArguments(callables[index]), done);
     const auto status = integerType(IntegerBitWidth::Bit32);
     zc::Vector<BasicBlock> blocks;
     blocks.add(BasicBlock(body, zc::mv(ZC_ASSERT_NONNULL(call))));
     blocks.add(BasicBlock(
         done, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 0)))));
     zc::Vector<Local> locals;
-    locals.add(Local(1, ValueType::pointer(0)));
-    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
-                         zc::mv(locals), zc::mv(blocks)));
+    locals.add(Local(base + 1, ValueType::pointer(0)));
+    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status,
+                         entryParameters(callables[index]), zc::mv(locals), zc::mv(blocks)));
   }
   ZC_IF_SOME(index, unitEntry) {
     // A unit-returning entry contributes no process status; call it and report
     // success with a stable zero exit status.
-    auto call = Terminator::callVoidFunction(index, {}, done);
+    auto call = Terminator::callVoidFunction(index, entryArguments(callables[index]), done);
     if (call == zc::none) {
       return InvalidMir{zc::str("unit entry wrapper has no void call terminator")};
     }
@@ -1273,8 +1344,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     blocks.add(BasicBlock(
         done, Terminator::returnInteger(ZC_ASSERT_NONNULL(IntegerConstant::from(status, 0)))));
     zc::Vector<Local> noLocals;
-    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status, {},
-                         zc::mv(noLocals), zc::mv(blocks)));
+    lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status,
+                         entryParameters(callables[index]), zc::mv(noLocals), zc::mv(blocks)));
   }
   return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
                 zc::mv(externalSymbols));
