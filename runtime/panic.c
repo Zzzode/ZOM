@@ -14,35 +14,25 @@
 
 #include "runtime/panic.h"
 
+#include <errno.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 #include "runtime/host-coverage.h"
-
-#if defined(ZOM_FREESTANDING_LINUX_RUNTIME)
-#include "runtime/syscall/syscall.h"
-#else
-#include <errno.h>
-#include <stdlib.h>
 #if defined(_WIN32)
 #include <io.h>
 #else
 #include <unistd.h>
 #endif
-#endif
 
 static void writeAll(const char* data, size_t size) {
   while (size != 0) {
-#if defined(ZOM_FREESTANDING_LINUX_RUNTIME)
-    const int64_t count = zomSyscall3(ZOM_SYS_WRITE, 2, (intptr_t)data, size);
-    if (count == -ZOM_EINTR) { continue; }
-#else
 #if defined(_WIN32)
     const int count = _write(2, data, (unsigned int)size);
 #else
     const ssize_t count = write(STDERR_FILENO, data, size);
 #endif
     if (count < 0 && errno == EINTR) { continue; }
-#endif
     if (count <= 0) { return; }
     data += count;
     size -= (size_t)count;
@@ -99,25 +89,6 @@ _Noreturn void __zom_panic(const ZomPanicInfo* info) { __zom_abort_panic(info); 
 
 _Noreturn void __zom_abort_panic(const ZomPanicInfo* info) {
   reportPanic(info);
-#if defined(ZOM_FREESTANDING_LINUX_RUNTIME)
-  // Unblock SIGABRT for the current task before raising it. A handler inherited
-  // by a hosted caller may return, in which case reset the disposition and
-  // raise again. The kernel's default action terminates the whole process.
-  enum { kAbortSignal = 6, kSignalUnblock = 1 };
-  const uint64_t signalMask = UINT64_C(1) << (kAbortSignal - 1);
-  const int64_t pid = zomSyscall3(ZOM_SYS_GETPID, 0, 0, 0);
-  const int64_t tid = zomSyscall3(ZOM_SYS_GETTID, 0, 0, 0);
-  const uint64_t defaultAction[4] = {0};  // handler, flags, restorer, mask.
-  zomSyscall6(ZOM_SYS_SIGPROCMASK, kSignalUnblock, (intptr_t)&signalMask, 0, sizeof(signalMask), 0,
-              0);
-  ZOM_FLUSH_HOST_COVERAGE();
-  zomSyscall3(ZOM_SYS_TGKILL, pid, tid, kAbortSignal);
-  zomSyscall6(ZOM_SYS_SIGACTION, kAbortSignal, (intptr_t)&defaultAction, 0, sizeof(signalMask), 0,
-              0);
-  zomSyscall3(ZOM_SYS_TGKILL, pid, tid, kAbortSignal);
-  zomExitGroup(128 + kAbortSignal);
-#else
   ZOM_FLUSH_HOST_COVERAGE();
   abort();
-#endif
 }

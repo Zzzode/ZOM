@@ -22,9 +22,17 @@ def main() -> None:
         imports = subprocess.check_output(["nm", "-u", obj], text=True)
         if symbol not in imports.split():
             raise RuntimeError(f"missing runtime import {symbol} in {imports}")
-        flags = [] if sys.platform == "darwin" else ["-nostdlib", "-no-pie"]
         entry = Path(archive).with_name("entry.o")
-        subprocess.run([cc, *flags, entry, obj, archive, "-o", program], cwd=directory, check=True)
+        archive_symbols = subprocess.check_output(["nm", archive], text=True)
+        for line in archive_symbols.splitlines():
+            fields = line.split()
+            if len(fields) < 2 or fields[-2] == "U":
+                continue
+            if fields[-1].lstrip("_") in ("memcpy", "memmove", "memset"):
+                raise RuntimeError(
+                    f"runtime archive defines host libc memory symbol {fields[-1]}"
+                )
+        subprocess.run([cc, entry, obj, archive, "-o", program], cwd=directory, check=True)
         definitions = subprocess.check_output(["nm", program], text=True)
         if not any(line.split()[-2:] == ["T", symbol] for line in definitions.splitlines()):
             raise RuntimeError(f"runtime archive did not resolve {symbol}")
