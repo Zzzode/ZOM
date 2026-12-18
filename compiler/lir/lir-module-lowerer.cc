@@ -872,9 +872,23 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> namedEntry;
   zc::Maybe<uint32_t> freeEntry;
   zc::Maybe<uint32_t> staticMethodEntry;
+  bool invalidNamedEntry = false;
   for (uint32_t i = 0; i < callables.size(); ++i) {
     const auto& candidate = callables[i];
     if (candidate.instance != zc::none) { continue; }
+    const bool isFunction =
+        candidate.body.sourceDefinitionKind == identity::DefinitionKind::Function;
+    zc::StringPtr name = ""_zc;
+    if (isFunction) {
+      ZC_IF_SOME(identities, metadata.identities) {
+        ZC_IF_SOME(definition, identities.definition(candidate.body.owner)) {
+          name = definition.record().name();
+        }
+      }
+    }
+    const bool namedProcessEntry = isFunction &&
+                                   candidate.body.kind == mir::MirFunctionKind::Function &&
+                                   (name == "entry"_zc || name == "main"_zc);
     const auto result = candidate.resultCarrier;
     const auto semantic = typeData(candidate.result);
     const bool stringResult =
@@ -886,35 +900,26 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
     const bool unitResult = result != zc::none && resultKind == ValueTypeKind::Unit;
     if (result == zc::none ||
         (resultKind != ValueTypeKind::Integer && !stringResult && !raisingResult && !unitResult)) {
+      if (namedProcessEntry) { invalidNamedEntry = true; }
       continue;
     }
     if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) { return i; }
-    if (candidate.referenced) { continue; }
     const uint32_t parameters = entryParameterCount(candidate);
     if (parameters != 0) {
-      if (parameters != 3 || !isMainArgumentEntry(candidate) ||
-          candidate.body.sourceDefinitionKind != identity::DefinitionKind::Function) {
+      if (parameters != 3 || !isMainArgumentEntry(candidate) || !isFunction) {
+        if (namedProcessEntry) { invalidNamedEntry = true; }
         continue;
       }
-      ZC_IF_SOME(identities, metadata.identities) {
-        ZC_IF_SOME(definition, identities.definition(candidate.body.owner)) {
-          const auto name = definition.record().name();
-          if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) {
-            namedEntry = i;
-          }
-        }
+      if (namedProcessEntry) {
+        if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) { namedEntry = i; }
       }
       continue;
     }
-    if (candidate.body.sourceDefinitionKind == identity::DefinitionKind::Function) {
-      ZC_IF_SOME(identities, metadata.identities) {
-        ZC_IF_SOME(definition, identities.definition(candidate.body.owner)) {
-          const auto name = definition.record().name();
-          if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) {
-            namedEntry = i;
-          }
-        }
-      }
+    if (isFunction && namedProcessEntry) {
+      if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) { namedEntry = i; }
+    }
+    if (candidate.referenced) { continue; }
+    if (isFunction) {
       if (freeEntry == zc::none) { freeEntry = i; }
     } else if (candidate.body.sourceDefinitionKind == identity::DefinitionKind::Method &&
                staticMethodEntry == zc::none) {
@@ -922,6 +927,7 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
     }
   }
   if (namedEntry != zc::none) { return namedEntry; }
+  if (invalidNamedEntry) { return zc::none; }
   if (freeEntry != zc::none) { return freeEntry; }
   return staticMethodEntry;
 }

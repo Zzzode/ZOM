@@ -1966,6 +1966,110 @@ fn entry(argc: i32, argv: *const *const u32, envp: *const *const u8) -> i32 { re
   ZC_EXPECT(!hasEntry);
 }
 
+ZC_TEST("Invalid named entries block zero-argument helper fallback in either function order") {
+  const char* sources[] = {
+      R"zom(
+fn helper() -> i32 { return 7; }
+fn main(argc: i64, argv: *const *const u8, envp: *const *const u8) -> i32 { return 9; }
+)zom",
+      R"zom(
+fn main(argc: i64, argv: *const *const u8, envp: *const *const u8) -> i32 { return 9; }
+fn helper() -> i32 { return 7; }
+)zom",
+  };
+  for (const char* source : sources) {
+    const zc::StringPtr sourceText(source);
+    const mir::MirPipelineFixture fixture(sourceText);
+    const auto module = requireModule(lowerSource(fixture));
+    bool hasEntry = false;
+    for (const auto& function : module.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) hasEntry = true;
+    }
+    ZC_EXPECT(!hasEntry);
+    const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+    ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+  }
+}
+
+ZC_TEST("Referenced invalid named entry blocks zero-argument helper fallback") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn helper() -> i32 { return 7; }
+fn main(n: i64) -> i32 { return 9; }
+fn probe(n: i64) -> i32 { return main(n); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  bool hasEntry = false;
+  for (const auto& function : module.functions()) {
+    if (function.symbolName() == "zom.module_init"_zc) hasEntry = true;
+  }
+  ZC_EXPECT(!hasEntry);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+  const auto& main = sourceFunction(fixture, module, "main"_zc);
+  const auto& probe = sourceFunction(fixture, module, "probe"_zc);
+  const auto& call = ending(probe, TerminatorKind::Call);
+  ZC_EXPECT(call.calleeIndex() == functionIndex(module, main.owner()));
+}
+
+ZC_TEST("Referenced valid named entry remains the selected entry") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn helper() -> i32 { return 7; }
+fn main() -> i32 { return 9; }
+fn probe() -> i32 { return main(); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& main = sourceFunction(fixture, module, "main"_zc);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(main.symbolName() == "zom.module_init"_zc);
+  ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+}
+
+ZC_TEST("Zero-argument helper remains fallback without an explicit named entry") {
+  const mir::MirPipelineFixture fixture("fn helper() -> i32 { return 5; }"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(helper.symbolName() == "zom.module_init"_zc);
+  ZC_REQUIRE(module.functions().size() == 1u);
+  const auto& returned = ending(helper, TerminatorKind::ReturnInteger);
+  ZC_EXPECT(returned.returnIntegerValue().bits() == 5);
+}
+
+ZC_TEST("Valid named main takes priority over a zero-argument helper") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn helper() -> i32 { return 7; }
+fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 { return argc; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& main = sourceFunction(fixture, module, "main"_zc);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(main.symbolName() == "zom.module_init"_zc);
+  ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+  ZC_REQUIRE(main.parameters().size() == 3u);
+}
+
+ZC_TEST("Entry takes priority over main in either function order") {
+  const char* sources[] = {
+      R"zom(
+fn main() -> i32 { return 3; }
+fn entry() -> i32 { return 4; }
+)zom",
+      R"zom(
+fn entry() -> i32 { return 4; }
+fn main() -> i32 { return 3; }
+)zom",
+  };
+  for (const char* source : sources) {
+    const zc::StringPtr sourceText(source);
+    const mir::MirPipelineFixture fixture(sourceText);
+    const auto module = requireModule(lowerSource(fixture));
+    const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+    const auto& main = sourceFunction(fixture, module, "main"_zc);
+    ZC_EXPECT(entry.symbolName() == "zom.module_init"_zc);
+    ZC_EXPECT(main.symbolName() != "zom.module_init"_zc);
+    ZC_REQUIRE(module.functions().size() == 2u);
+  }
+}
+
 ZC_TEST("Source error unions with zero-sized components lower all role mappings") {
   const mir::MirPipelineFixture fixture(R"zom(
 struct Empty {}
