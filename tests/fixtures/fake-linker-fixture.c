@@ -61,7 +61,9 @@
 #endif
 #endif
 
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 /* Modes 3/5/6 exercise the D4 output structural invariants (symlink / directory /
  * hardlink) and need POSIX calls (symlink/mkdir/link) that are not ISO C11. */
@@ -88,6 +90,7 @@
 #define ZOM_FAKE_LINKER_MODE_DIRECTORY 5
 #define ZOM_FAKE_LINKER_MODE_HARDLINK 6
 #define ZOM_FAKE_LINKER_MODE_INVALID_IMAGE 7
+#define ZOM_FAKE_LINKER_MODE_WRONG_INTERPRETER 8
 
 /* The process environment, empty under the Empty subprocess env policy. */
 extern char** environ;
@@ -103,6 +106,7 @@ enum {
   kExitOutputOpenFailed = 44,
   kExitArgsOpenFailed = 45,
   kExitStartedOpenFailed = 46,
+  kExitBadDynamicLinker = 47,
 };
 
 /* Creates the empty "<path>.started" spawn-evidence marker. Returns 0 on
@@ -119,13 +123,141 @@ static int writeStartedMarker(const char* outputPath) {
 }
 
 /* Keeps the plan's `zom` entry symbol in the success fixture's symbol table. */
-#if ZOM_FAKE_LINKER_MODE == ZOM_FAKE_LINKER_MODE_SUCCESS
+#if ZOM_FAKE_LINKER_MODE == ZOM_FAKE_LINKER_MODE_SUCCESS || \
+    ZOM_FAKE_LINKER_MODE == ZOM_FAKE_LINKER_MODE_WRONG_INTERPRETER
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((used, visibility("default")))
 #endif
 void zom(void) {
 }
 
+#if defined(__linux__)
+static void put16le(unsigned char* image, size_t offset, unsigned int value) {
+  image[offset] = (unsigned char)(value & 0xffu);
+  image[offset + 1] = (unsigned char)((value >> 8) & 0xffu);
+}
+
+static void put32le(unsigned char* image, size_t offset, uint32_t value) {
+  for (size_t index = 0; index < 4; ++index) {
+    image[offset + index] = (unsigned char)((value >> (index * 8)) & 0xffu);
+  }
+}
+
+static void put64le(unsigned char* image, size_t offset, uint64_t value) {
+  for (size_t index = 0; index < 8; ++index) {
+    image[offset + index] = (unsigned char)((value >> (index * 8)) & 0xffu);
+  }
+}
+
+/* Reads the host machine word from an ELF64 little-endian header so the
+ * synthetic success image matches the host architecture without hardcoding it. */
+static int readOwnMachine(const char* selfPath, uint16_t* machine) {
+  FILE* in = fopen(selfPath, "rb");
+  if (in == NULL) { return -1; }
+  unsigned char header[64];
+  size_t got = fread(header, 1, sizeof(header), in);
+  fclose(in);
+  if (got != sizeof(header)) { return -1; }
+  if (header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' || header[3] != 'F') { return -1; }
+  if (header[4] != 2 || header[5] != 1) { return -1; }
+  *machine = (uint16_t)((unsigned int)header[18] | ((unsigned int)header[19] << 8));
+  return 0;
+}
+
+/* Builds a bounded ELF64 success image with the requested entry symbol, the
+ * actual --dynamic-linker path as PT_INTERP, and the host machine word. */
+static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
+                                const char* interpreterPath, uint16_t machine) {
+  const size_t entryLength = strlen(entrySymbol) + 1;
+  const size_t interpreterLength = strlen(interpreterPath) + 1;
+  const size_t headerSize = 64;
+  const size_t programHeaderSize = 56;
+  const size_t programHeaderOffset = headerSize;
+  const size_t interpreterOffset = programHeaderOffset + programHeaderSize + 8;
+  const size_t symtabOffset = (interpreterOffset + interpreterLength + 7u) & ~(size_t)7u;
+  const size_t symbolEntrySize = 24;
+  const size_t symbolCount = 2;
+  const size_t symtabSize = symbolEntrySize * symbolCount;
+  const size_t strtabOffset = symtabOffset + symtabSize;
+  const size_t strtabSize = 1 + entryLength;
+  const size_t sectionHeaderOffset = (strtabOffset + strtabSize + 7u) & ~(size_t)7u;
+  const size_t sectionHeaderSize = 64;
+  const size_t sectionCount = 3;
+  const size_t totalSize = sectionHeaderOffset + sectionHeaderSize * sectionCount;
+
+  unsigned char* image = (unsigned char*)calloc(1, totalSize);
+  if (image == NULL) { return -1; }
+
+  image[0] = 0x7f;
+  image[1] = 'E';
+  image[2] = 'L';
+  image[3] = 'F';
+  image[4] = 2;          /* ELFCLASS64 */
+  image[5] = 1;          /* ELFDATA2LSB */
+  image[6] = 1;          /* EV_CURRENT */
+  put16le(image, 16, 2); /* ET_EXEC */
+  put16le(image, 18, machine);
+  put32le(image, 20, 1); /* EV_CURRENT */
+  put64le(image, 24, 0); /* e_entry */
+  put64le(image, 32, programHeaderOffset);
+  put64le(image, 40, sectionHeaderOffset);
+  put32le(image, 48, 0);
+  put16le(image, 52, headerSize);
+  put16le(image, 54, programHeaderSize);
+  put16le(image, 56, 1); /* e_phnum: one PT_INTERP */
+  put16le(image, 58, sectionHeaderSize);
+  put16le(image, 60, sectionCount);
+  put16le(image, 62, 0); /* e_shstrndx */
+
+  put32le(image, programHeaderOffset + 0, 3); /* PT_INTERP */
+  put32le(image, programHeaderOffset + 4, 4); /* PF_R */
+  put64le(image, programHeaderOffset + 8, interpreterOffset);
+  put64le(image, programHeaderOffset + 16, 0);
+  put64le(image, programHeaderOffset + 24, 0);
+  put64le(image, programHeaderOffset + 32, interpreterLength);
+  put64le(image, programHeaderOffset + 40, interpreterLength);
+  put64le(image, programHeaderOffset + 48, 1);
+  memcpy(image + interpreterOffset, interpreterPath, interpreterLength);
+
+  /* Symbol 0 is the reserved null symbol; symbol 1 is the defined global entry
+   * symbol named by the actual -e argument. */
+  const size_t entrySymbolOffset = symtabOffset + symbolEntrySize;
+  put32le(image, entrySymbolOffset + 0, 1);
+  image[entrySymbolOffset + 4] = 0x10; /* STB_GLOBAL | STT_NOTYPE */
+  image[entrySymbolOffset + 5] = 0;
+  put16le(image, entrySymbolOffset + 6, 1);
+  put64le(image, entrySymbolOffset + 8, 0);
+  put64le(image, entrySymbolOffset + 16, 0);
+  memcpy(image + strtabOffset + 1, entrySymbol, entryLength - 1);
+
+  /* Section 1: SYMTAB linked to section 2 (STRTAB). */
+  const size_t symtabSection = sectionHeaderOffset + sectionHeaderSize;
+  put32le(image, symtabSection + 4, 2);
+  put64le(image, symtabSection + 24, symtabOffset);
+  put64le(image, symtabSection + 32, symtabSize);
+  put32le(image, symtabSection + 40, 2);
+  put32le(image, symtabSection + 44, 1);
+  put64le(image, symtabSection + 48, 8);
+  put64le(image, symtabSection + 56, symbolEntrySize);
+
+  /* Section 2: STRTAB. */
+  const size_t strtabSection = sectionHeaderOffset + sectionHeaderSize * 2;
+  put32le(image, strtabSection + 4, 3);
+  put64le(image, strtabSection + 24, strtabOffset);
+  put64le(image, strtabSection + 32, strtabSize);
+  put64le(image, strtabSection + 48, 1);
+
+  FILE* out = fopen(outputPath, "wb");
+  if (out == NULL) {
+    free(image);
+    return -1;
+  }
+  const int result = fwrite(image, 1, totalSize, out) == totalSize ? 0 : -1;
+  fclose(out);
+  free(image);
+  return result;
+}
+#else
 /* Copies the verified driver snapshot to `path`, producing a real
  * bounded executable image whose machine and symbol tables D5 can inspect. */
 static int copyDriver(const char* driver, const char* path) {
@@ -153,6 +285,7 @@ static int copyDriver(const char* driver, const char* path) {
   fclose(in);
   return result;
 }
+#endif
 #endif
 
 /* Writes the four-byte ELF magic used by the D4 hardlink-only rejection case. */
@@ -225,6 +358,11 @@ int main(int argc, char** argv) {
   if (strcmp(argv[outputFlag + 2], "-e") != 0) { return kExitBadEntryFlag; }
 
   const char* entrySymbol = argv[outputFlag + 3];
+  const char* dynamicLinkerPath = NULL;
+  for (int i = 1; i + 1 < argc; ++i) {
+    if (strcmp(argv[i], "--dynamic-linker") == 0) { dynamicLinkerPath = argv[i + 1]; }
+  }
+  (void)dynamicLinkerPath;
 
   /* Record the full invocation the driver saw, for the test to verify the exact
    * argv. Every token is recorded by index (arg[0]..arg[argc-1]); the input path
@@ -296,9 +434,39 @@ int main(int argc, char** argv) {
     if (link(outputPath, linkPath) != 0) { return kExitOutputOpenFailed; }
     return kExitOk;
   }
+#elif ZOM_FAKE_LINKER_MODE == ZOM_FAKE_LINKER_MODE_WRONG_INTERPRETER
+  /* Success-like output whose ELF PT_INTERP deliberately disagrees with the
+   * plan's verified --dynamic-linker path, so publication must reject it without
+   * publishing either final artifact. */
+#if defined(__linux__)
+  {
+    uint16_t machine = 0;
+    if (readOwnMachine(argv[0], &machine) != 0 && readOwnMachine("/proc/self/exe", &machine) != 0) {
+      return kExitOutputOpenFailed;
+    }
+    if (writeElfSuccessImage(outputPath, entrySymbol, "/wrong/ld.so", machine) != 0) {
+      return kExitOutputOpenFailed;
+    }
+  }
 #else
-  /* Default success: copy the native driver image, including its `zom` symbol. */
   if (copyDriver(argv[0], outputPath) != 0) { return kExitOutputOpenFailed; }
+#endif
+  return kExitOk;
+#else
+  /* Default success: produce a bounded executable image carrying the planned
+   * entry symbol and program interpreter. */
+#if defined(__linux__)
+  if (dynamicLinkerPath == NULL) { return kExitBadDynamicLinker; }
+  uint16_t machine = 0;
+  if (readOwnMachine(argv[0], &machine) != 0 && readOwnMachine("/proc/self/exe", &machine) != 0) {
+    return kExitOutputOpenFailed;
+  }
+  if (writeElfSuccessImage(outputPath, entrySymbol, dynamicLinkerPath, machine) != 0) {
+    return kExitOutputOpenFailed;
+  }
+#else
+  if (copyDriver(argv[0], outputPath) != 0) { return kExitOutputOpenFailed; }
+#endif
   return kExitOk;
 #endif
 }

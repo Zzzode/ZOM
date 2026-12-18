@@ -49,6 +49,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   zom_add_fake_linker_variant(zom-fake-linker-directory 5 ZOM_FAKE_LINKER_DIRECTORY)
   zom_add_fake_linker_variant(zom-fake-linker-hardlink 6 ZOM_FAKE_LINKER_HARDLINK)
   zom_add_fake_linker_variant(zom-fake-linker-invalid-image 7 ZOM_FAKE_LINKER_INVALID_IMAGE)
+  zom_add_fake_linker_variant(
+    zom-fake-linker-wrong-interpreter 8 ZOM_FAKE_LINKER_WRONG_INTERPRETER)
 
   # The concurrent-recovery cases fork a child and block on a readiness pipe
   # before releasing it. Under the default eight-way parallel sanitizer run the

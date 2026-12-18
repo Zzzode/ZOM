@@ -1070,6 +1070,7 @@ ZC_TEST("publishLinkedOutput commits the executable first and the manifest as vi
   Scenario scenario;
   VerifiedLinkPlan plan = buildScenario(*dir, base, ZOM_FAKE_LINKER_SUCCESS ""_zc, scenario);
   LinkedOutputCandidate candidate = linkExpectingCandidate(zc::mv(plan), *fs);
+  zc::Array<uint8_t> expectedExecutable = candidate.readOutput();
   VerifiedExecutableManifest manifest = buildManifest(candidate, base);
   zc::Array<uint8_t> expectedManifest = ExecutableManifestCodec::encode(manifest);
 
@@ -1077,9 +1078,8 @@ ZC_TEST("publishLinkedOutput commits the executable first and the manifest as vi
   ZC_ASSERT(outcome.isPublished());
   PublishedExecutableArtifact artifact = zc::mv(outcome).takePublished();
   ZC_EXPECT(artifact.finalDestination() == zc::str(base, "/app"));
-  // The fixture copies its native executable with the `zom` entry symbol.
   const zc::Array<zc::byte> committedExecutable = dir->openFile(zc::Path("app"_zc))->readAllBytes();
-  ZC_EXPECT(committedExecutable.asPtr() == scenario.driverBytes.asPtr());
+  ZC_EXPECT(committedExecutable.asPtr() == expectedExecutable.asPtr());
   // Bind the manifest read to a named local: comparing `readAllBytes().asPtr()`
   // against another `.asPtr()` would leave both views dangling once the full
   // expression's temporaries are destroyed.
@@ -1198,7 +1198,13 @@ ZC_TEST(
 
   // The candidate reads back the fixture's executable bytes through its own held handle.
   zc::Array<uint8_t> bytes = candidate.readOutput();
-  ZC_EXPECT(bytes.asPtr() == scenario.driverBytes.asPtr());
+  ZC_EXPECT(bytes.size() > 64u);
+  if (kNativeFormat == target::ObjectFormat::Elf) {
+    ZC_EXPECT(bytes[0] == 0x7f && bytes[1] == static_cast<uint8_t>('E') &&
+              bytes[2] == static_cast<uint8_t>('L') && bytes[3] == static_cast<uint8_t>('F'));
+  } else {
+    ZC_EXPECT(bytes[0] == 0xcf && bytes[1] == 0xfa && bytes[2] == 0xed && bytes[3] == 0xfe);
+  }
   // The candidate's captured size matches the bytes it holds, and its exact
   // identity records a sole hard link (st_nlink == 1).
   ZC_EXPECT(candidate.outputSize() == bytes.size());
@@ -1396,6 +1402,31 @@ ZC_TEST("linkAndPublish rejects a missing required runtime symbol") {
 
   fs->getRoot().remove(zc::Path::parse(base.slice(1)));
 }
+
+#if defined(__linux__)
+ZC_TEST("linkAndPublish rejects an ELF interpreter mismatch without publication") {
+  auto fs = zc::newDiskFilesystem();
+  zc::String base = zc::str(tempDirPath(), "-link-and-publish-interpreter-mismatch");
+  auto dir = openDir(*fs, base);
+  Scenario scenario;
+  VerifiedLinkPlan plan =
+      buildScenario(*dir, base, ZOM_FAKE_LINKER_WRONG_INTERPRETER ""_zc, scenario);
+
+  PublicationOutcome outcome = linkAndPublish(zc::mv(plan), *fs);
+  ZC_ASSERT(outcome.isRejected());
+  PublicationRejection rejection = zc::mv(outcome).takeRejected();
+  ZC_REQUIRE(rejection.isIrInvariantRejected());
+  ZC_REQUIRE(rejection.invariantFailures().facts().size() == 1);
+  ZC_EXPECT(rejection.invariantFailures().facts()[0].phase() ==
+            ir::IrFailurePhase::ExecutablePublication);
+  ZC_EXPECT(rejection.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidAbi);
+  ZC_EXPECT(!dir->exists(zc::Path("app"_zc)));
+  ZC_EXPECT(!dir->exists(zc::Path("app.zom-artifact"_zc)));
+  ZC_EXPECT(countSnapshotTrees(*dir) == 0u);
+
+  fs->getRoot().remove(zc::Path::parse(base.slice(1)));
+}
+#endif
 
 ZC_TEST("linkExecutable rewrites argv to the exact canonical snapshot order for every role") {
   // Two authorities are locked separately:
@@ -2036,7 +2067,7 @@ ZC_TEST(
   // The verified output is readable through the candidate before any cleanup.
   zc::Array<uint8_t> bytes = candidate.readOutput();
   ZC_ASSERT(bytes.size() > 64u);
-  ZC_EXPECT(bytes.asPtr() == scenario.driverBytes.asPtr());
+  ZC_EXPECT(candidate.outputDigest() == digestOf(bytes.asPtr()));
 
   CleanupDisposition disposition = zc::mv(candidate).discardAndCleanup();
   ZC_ASSERT(disposition.isObligated());
