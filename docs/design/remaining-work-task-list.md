@@ -1,8 +1,12 @@
 # ZOM Remaining Work Task List
 
-Updated: 2026-12-08. The backend emits ELF and Mach-O objects for x86-64
-and AArch64. Native runtime assets enable execution on compatible Linux and
-macOS hosts. General legalization and ABI coverage remain open.
+Updated: 2026-12-22. The backend emits ELF and Mach-O objects for x86-64
+and AArch64 and links hosted executables against the system C runtime and
+libc on compatible Linux and macOS hosts. Recursive middle-end lowering,
+general-CFG ownership analysis, error-union lowering, scalar generic
+monomorphization, and the F1-F4 backend slices have landed. General
+legalization, full C ABI coverage, and cross-module generic and
+dynamic-interface linking remain open.
 
 Tasks are ordered by dependency. Each line names the work, the owning RFC (if
 any), and the rough layer. "ICE" entries are compiler crashes observed on
@@ -203,75 +207,229 @@ in-repo corpus that must become source diagnostics.
 
 ## Phase B -- Finish the middle end (RFC 0048 recursive builder)
 
-- B1. Migrate remaining statement families off the legacy shape rail:
+- [x] B1. Migrate remaining statement families off the legacy shape rail:
   full if/else (not only 4-block diamonds), arbitrary while/loop nesting,
   for/iteration, match/SwitchValue, unreachable/break/continue,
-  expression statements.
-- B2. Unsafe blocks and unsafe expressions (RFC 0007).
-- B3. Borrow expressions: references (`&T`/`&mut T`), reborrows, deref;
-  function arguments that are references.
-- B4. Composite rvalues: tuples, tuple structs, full enums (not just field
-  folds), closures/lambdas, fn pointers.
-- B5. Enum construction and pattern matching lowering (scrutinee + arms);
-  bind/move/copy arm semantics.
-- B6. Empty-family and module-statement bodies (ZOM4095 body stage; the
+  expression statements. DONE 2026-12-10 (PR #70, PR #73, PR #75): general
+  statement-level control flow and composed expressions lower through the
+  recursive HIR builder and reachable Built MIR CFG with lexical cleanup.
+  Full if/else, nested while/do-while/for/for-in loops, match/SwitchValue,
+  break/continue/return, expression statements, and unreachable paths are
+  covered.
+- [x] B2. Unsafe blocks and unsafe expressions (RFC 0007). DONE 2026-12-11
+  (PR #71): recursive unsafe blocks and unsafe expressions are admitted.
+  Unsafe acknowledgements are verified across Built MIR control-flow edges,
+  and raw-pointer acknowledgements report at the dereference.
+- [x] B3. Borrow expressions: references (`&T`/`&mut T`), reborrows, deref;
+  function arguments that are references. DONE 2026-12-11 (PR #71):
+  reference borrows and reborrows, checked dereference loads and writes, and
+  reference arguments and returns lower recursively. Borrow origins survive
+  call results and branches; expired, moved, or conflicting reference use is
+  rejected.
+- [x] B4. Composite rvalues: tuples, tuple structs, full enums (not just field
+  folds), closures/lambdas, fn pointers. DONE 2026-12-11 (PR #72, PR #73,
+  PR #74): structural tuples and positional projections, runtime enum
+  construction, fixed-size arrays, closures/lambdas, and function addresses
+  with typed indirect calls lower through the native pipeline.
+- [x] B5. Enum construction and pattern matching lowering (scrutinee + arms);
+  bind/move/copy arm semantics. DONE 2026-12-11 (PR #73): recursive enum,
+  tuple, struct, literal, wildcard, and binding patterns lower in match
+  statements and expressions; guards evaluate in the arm scope and matched
+  values use scoped Copy or Move operations.
+- [x] B6. Empty-family and module-statement bodies (ZOM4095 body stage; the
   BodyFactRequirementInventory 3rd OneOf alternative + 2 session call sites).
-- B7. Closures: capture analysis, closure environment lowering.
-- B8. Phase 3-5 of RFC 0048: generalize structural lowering for control,
-  unsafe, borrow, and composite constructs.
+  DONE 2026-12-12 (PR #75): empty blocks, implicit Unit completion, statement
+  sequences, discarded values, and statement-temporary cleanup lower
+  recursively. The whole-function shape collector and its materializers are
+  retired.
+- [x] B7. Closures: capture analysis, closure environment lowering. DONE
+  2026-12-11 (PR #74): annotated block and expression closures are enabled by
+  default; non-capturing closures carry as typed function values. Non-escaping
+  Copy, shared-borrow, mutable-borrow, and Move captures lower to stack tuples
+  with a leading environment pointer and per-field cleanup. Closure escape and
+  invalid capture or call operations are rejected at their source.
+- [x] B8. Phase 3-5 of RFC 0048: generalize structural lowering for control,
+  unsafe, borrow, and composite constructs. DONE 2026-12-12 (PR #75):
+  ordinary and generic callables route through one recursive builder; task
+  operations, dynamic interface operations, and error returns use dedicated
+  checked facts and the same Built MIR pipeline. Both expired large-source
+  exemptions are removed.
 
 ## Phase C -- Ownership / borrow / lifetime (RFC 0007, the big one)
 
-- C1. General region liveness beyond the 4-block/5-block fixed shapes
-  (already partial: move-source facts, reducible while).
-- C2. Move-out / move-in / return-of-loan enforcement end to end.
-- C3. Loan conflicts (shared vs mutable) wired to ZOM4056-4062 in production.
-- C4. Linear resource consumption and the Linear marker boundary;
-  ZOM4063 on unconsumed Linear values.
-- C5. DONE 2026-12-08. Marker proofs for existentials use explicit marker
+- [x] C1. General region liveness beyond the 4-block/5-block fixed shapes
+  (already partial: move-source facts, reducible while). DONE 2026-12-12
+  (PR #78): region liveness runs over verified MIR event points, follows
+  transitive reference carriers, joins per carrier, and propagates use demand
+  only along paths the carrier can traverse. Closed reachable CFGs with
+  supported terminators, including irreducible cycles, are admitted, and
+  initialization joins apply to back edges returning to the entry block.
+- [x] C2. Move-out / move-in / return-of-loan enforcement end to end. DONE
+  2026-12-12 (PR #79): reads, writes, borrows, and moves are checked at live
+  loan events in all analyzed bodies. References are traced through
+  aggregates, copies, overwrite paths, and calls; local loans returned,
+  stored into caller-owned slots, or used after storage ends are rejected.
+- [x] C3. Loan conflicts (shared vs mutable) wired to ZOM4056-4062 in
+  production. DONE 2026-12-12 (PR #79): shared and mutable loan conflicts are
+  enforced at live events and projected with their source witnesses,
+  preserving independent causes and removing cascades from blocked moves and
+  failed borrows.
+- [x] C4. Linear resource consumption and the Linear marker boundary;
+  ZOM4063 on unconsumed Linear values. DONE 2026-12-13 (PR #80): owned
+  linear resources are checked on every normal path before ownership facts
+  are published. Entry plans cover owned parameters and nested linear
+  components; ZOM4063-ZOM4066 report unconsumed, repeated, and first-consumed
+  obligations with source witnesses.
+- [x] C5. DONE 2026-12-08. Marker proofs for existentials use explicit marker
   bounds and transitive parents of the principal, markers, and additional
   interfaces through authorized signature lookup. Explicit marker impls keep
   precedence. Reference, tuple, array, and nominal-field proofs recurse into
   existential components and fail when a required marker is absent.
   Built MIR transfers an owned existential carrier by move. Copy lowering
   for that carrier remains open.
-- C6. Destructor/drop elaboration for arbitrary types (runtime `__zom_drop`
-  landed but consumer is fixed-shape); integrate with general CFG.
-- C7. Unsafe marker/safety boundary (ZOM4091/4092) and extern raw pointer
-  boundary.
-- C8. NLL-style region inference at general CFG (not just reducible shapes).
+- [x] C6. Destructor/drop elaboration for arbitrary types (runtime `__zom_drop`
+  landed but consumer is fixed-shape); integrate with general CFG. DONE
+  2026-12-13 (PR #81): drop elaboration projects owned parameters, locals,
+  and aggregate components across the CFG and selects unconditional cleanup,
+  conditional cleanup, or no action from initialization facts at scope
+  boundaries, returns, and replacements. Native lowering stages the RHS
+  before cleanup, tracks component moves and writes, and guards payload
+  access with the active enum tag. A dynamic index that could alias a moved
+  non-Copy element is rejected.
+- [x] C7. Unsafe marker/safety boundary (ZOM4091/4092) and extern raw pointer
+  boundary. DONE 2026-12-13 (PR #82): unsafe marker overrides are checked
+  against the selected policy and canonical Copy identity, unsafe negative
+  implementations report ZOM2103, and pointer casts are classified with
+  ZOM4013 plus reinterpretation acknowledgement. Direct C and Cdecl calls
+  with scalar and pointer carriers lower as ExternCall; references remain
+  behind ZOM4084 and unsupported foreign declarations or exported extern
+  blocks report ZOM4127.
+- [x] C8. NLL-style region inference at general CFG (not just reducible
+  shapes). DONE 2026-12-12 (PR #78): loan liveness runs over general verified
+  MIR control flow, including irreducible cycles, and feeds region
+  membership, borrow conflicts, and move conflicts.
 
 ## Phase D -- Error handling ABI (RFC 0006 + RFC 0046)
 
-- D1. Error union semantic type (`error` / `T!`) and raises-carrying
-  function signatures (currently raises is rejected before a type exists).
-- D2. `?` propagation, `!` unwrap, forced error operators with real facts
-  (not capability stubs).
-- D3. try/catch surface and panic boundaries.
+- [x] D1. Error union semantic type (`error` / `T!`) and raises-carrying
+  function signatures. DONE 2026-12-15 (PR #92; canonical error-union value
+  type in PR #93): Chapter 11.2 error-union role flow covers BindingFlow,
+  ControlFlowJoin, and Coercion origins with control-flow-sound joins and
+  loop clearing. Returns in raises callables accept success values, residual
+  error values or one residual-union branch, and matching role-bearing error
+  unions. Raising concrete inherent methods and raising function-value calls
+  publish RaisingCall shape facts.
+- [x] D2. `?` propagation, `!` unwrap, forced error operators with real facts
+  (not capability stubs). DONE 2026-12-15 (PR #93; raising function pointers
+  in PR #94): general recursive HIR/MIR lowering replaces the single-statement
+  error-return stub. Raising callables carry the canonical success | raises
+  error-union value type with flattened, deduplicated residuals tagged in
+  canonical key order. `?!` lowers to discriminant checks with early-return
+  cleanup and residual re-tagging; `!!` lowers to the forced-unwrap panic
+  edge. Raising destructors, closures, dyn dispatch, and C ABI calls remain
+  fail-closed.
+- D3. try/catch surface and panic boundaries. PARTIAL 2026-12-15 (PR #94):
+  the abort-only panic boundary is implemented. Forced unwraps call
+  `__zom_panic` with the verified logical filename, line, column, and byte
+  range, the surviving runtime import is checked in the native inspection
+  profile, and signal termination relays the child error report. Unwinding is
+  rejected and no try/catch surface exists yet.
 - D4. Error lowering: landing pads / return-code ABI choice across MIR/LIR;
-  forced-error panic/abort ABI (RFC 0046, DRAFT).
+  forced-error panic/abort ABI (RFC 0046, DRAFT). PARTIAL 2026-12-15
+  (PR #93, PR #94, PR #95): the error-union return-code carrier is implemented
+  across MIR, LIR, and LLVM for single- and multi-residual unions with
+  canonical tag order, physical payload field mapping, and alias-safe
+  construction. Forced-unwrap panics use the abort-only `__zom_panic` path.
+  Unwinding, landing pads, and forced-cast panic parity remain open, and
+  RFC 0046 remains DRAFT.
 - D5. Error-region output relationships in borrow.
 
 ## Phase E -- Generics / monomorphization (gate to general codegen)
 
 - E1. Generic function and generic type instantiation pipeline
-  (substitution + witness args -> InstanceId).
+  (substitution + witness args -> InstanceId). PARTIAL 2026-12-14 (PR #86,
+  PR #88, PR #89): the scalar free-function slice of RFC 0056 lands. Call
+  sites keep ordered parameter keys and resolved types, freeze canonical
+  substitutions and witness arguments, and publish per-instance InstanceId
+  identities through the monomorphization fixpoint. Generic type
+  instantiation and non-scalar carriers remain open.
 - E2. Trait bound solving / coherence checks in the body (beyond signature
   admission): positive + negative coherence, orphan rule at impl bodies.
-- E3. Monomorphization pass producing per-instance LIR; makes InstanceId
-  exist so per-instance LIR verification faults become representable.
-- E4. Generic trait methods / associated types in codegen.
+  PARTIAL 2026-12-14 (PR #88): duplicate ordinary and marker impl heads are
+  rejected on the later source declaration with ZOM4017 and a ZOM4071
+  PreviousImplHere note; the Chapter 22 marker locality orphan rule runs in
+  both the signature rail and global coherence. Bounded free generic calls
+  solve interface and marker bounds against the frozen coherence view and
+  publish ordered witness rows verified by MonoInstanceSetVerifier. Generic
+  or conditional impls, cross-module impls, unresolved bound arguments,
+  non-scalar carriers, and builtin or structural marker proofs still drain
+  to ZOM4099. Cross-module and cross-package coherence remains proposal-only
+  under RFC 0008 and RFC 0012.
+- [x] E3. Monomorphization pass producing per-instance LIR; makes InstanceId
+  exist so per-instance LIR verification faults become representable. DONE
+  2026-12-14 (PR #89): monomorphized instances carry their InstanceId and
+  canonical identity frame into `lir::Function`. The LIR verifier rejects
+  invalid or duplicate identities and `zom.mono.` symbol or owner
+  disagreement, and instance-owned LirVerification findings project through
+  the Lir producer.
+- E4. Generic trait methods / associated types in codegen. PARTIAL
+  2026-12-15 (PR #91): generic trait and impl methods on closed concrete
+  nominal receivers (`&S` and `&mut S`) resolve with implicit or explicit
+  type arguments, solve bounds with selected-impl associated bindings, and
+  flow through monomorphization to native code. Inherent methods take
+  precedence over same-named trait-impl methods. Abstract and parameterized
+  associated-type projections (`Self::Assoc` and `<T as Trait>::Assoc`)
+  remain fail-closed with ZOM4136 and are deferred to E4b.
 
 ## Phase F -- Backend generalization (RFC 0010/0021)
 
-- F1. General MIR-to-LIR legalization beyond admitted constructs.
+- F1. General MIR-to-LIR legalization beyond admitted constructs. PARTIAL
+  2026-12-16 (PR #95): constant non-negative integer powers lower across
+  every integer width, zero-sized aggregate and error-union layouts compact,
+  error-union role carriers map physical payload fields and stage
+  construction in a temporary slot, tagged enum downcast payload offsets
+  resolve, and process-entry wrappers cover unit and raising entries.
+  Dynamic exponents, block-parameter SSA, and other operation legalization
+  remain open and fail closed.
 - F2. Complete the target C ABI, including floating-point aggregates,
-  signed narrow integer contracts, and variadic calls.
-- F3. General aggregate codegen: full structs/enums by value, fat pointers
-  for slices/trait objects.
-- F4. Real reference/raw-pointer lowering.
-- F7. Full linked executable beyond the bundled start entry: libc interop,
-  real `main`, args/env.
+  signed narrow integer contracts, and variadic calls. PARTIAL 2026-12-16
+  (PR #96): SysV AMD64 and AAPCS64 support covers recursive eightbyte
+  classification, register budgets and byval/sret fallback, homogeneous
+  floating-point aggregates, narrow-integer signext/zeroext contracts, and
+  variadic calls with ISO C promotions. Full platform ABI coverage beyond
+  the admitted subset, runtime variadic declarations, and unwinding remain
+  fail-closed.
+- [x] F3. General aggregate codegen: full structs/enums by value, fat pointers
+  for slices/trait objects. DONE 2026-12-17 (PR #97): full nominal struct
+  and multi-variant enum by-value lowering, alias-safe aggregate
+  construction, nominal constant folding, nested aggregate and enum flows,
+  slice fat-pointer carriers with bounds checks and subslices, and
+  trait-object fat-pointer codegen for zero-sized and aggregate erasure with
+  dynamic-dispatch argument erasure land. Dynamic arrays, multi-behavior
+  dyn upcasts, open generic dyn types, and extern "C" fat pointers remain
+  fail-closed.
+- [x] F4. Real reference/raw-pointer lowering. DONE 2026-12-18 (PR #98):
+  safe references and raw pointers have distinct verified LIR and LLVM
+  contracts over the shared ptr(0) carrier. Safe references carry nonnull,
+  alignment, and dereferenceable attributes on parameters and returns;
+  pointer ordering uses unsigned predicates; null-pointer constants
+  materialize safely; dereference and pointer-cast endpoints are strictly
+  validated; nested reference chains unwrap; overwrite drops through `&mut`
+  chains lower; and extern "C" rejects safe references while admitting
+  raw-pointer chains. Frontend pointer ordering (ZOM4029) and direct
+  null-to-raw coercion (ZOM4009) remain rejected at source.
+- [x] F7. Full linked executable beyond the bundled start entry: libc interop,
+  real `main`, args/env. DONE 2026-12-19 (commit 48d25d5b): hosted executable
+  linking replaces the freestanding Linux entry with a C
+  `main(argc, argv, envp)` runtime entry that forwards to `zom.module_init`
+  and exits through libc. Linux links the verified CRT objects, `libc.so.6`,
+  and an explicit `PT_INTERP` with `-pie`; macOS stages Apple linker support
+  dylibs inside the transaction tree. LIR and LLVM select hosted `main`
+  signatures and wrap zero-argument or unit/string/raising entries; `zomc
+  run` forwards program arguments after `--`, inherits the environment,
+  streams stdout and stderr directly, and returns the program exit status.
+  Unrestricted source FFI, dynamic arrays, and non-hosted parameterized
+  entries remain fail-closed or object-only.
 
 ## Phase G -- Runtime
 
