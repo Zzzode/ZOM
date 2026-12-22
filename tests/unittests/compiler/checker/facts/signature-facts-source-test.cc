@@ -277,6 +277,23 @@ ZC_TEST("SignatureFactsBuilder source-rejects an unknown dyn binding in a parame
   ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::DynUnknownAssociatedTypeBinding);
 }
 
+ZC_TEST("SignatureFactsBuilder rejects extern declarations in the runtime symbol domain") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+extern "C" {
+  fn __zom_alloc(size: i64, alignment: i64) -> i64;
+}
+)zom"_zc);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  bool sawRuntimeRejection = false;
+  for (const auto& failure : failures) {
+    if (failure.diagnostic == SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable) {
+      sawRuntimeRejection = true;
+    }
+  }
+  ZC_EXPECT(sawRuntimeRejection);
+}
+
 // RFC 0066 D281 fail-closed component gate: the buildSignatures fixture is a
 // user (non-core) package, so an intrinsic declaration there must be rejected
 // with IntrinsicDeclarationOutsideCore rather than silently admitted. There is

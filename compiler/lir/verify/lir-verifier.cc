@@ -59,6 +59,61 @@ bool matchesTaskRuntimeSignature(const ExternalSymbol& declaration) noexcept {
   return parameters.size() == 1 && parameters[0] == i64;
 }
 
+/// \brief Recognizes the closed runtime symbol set that LIR may declare.
+///
+/// Runtime symbols live behind the `__zom_` domain and may only be emitted
+/// from an authenticated LIR declaration. An unknown runtime name fails closed
+/// instead of leaking into object emission and linker discovery.
+bool isKnownRuntimeSymbol(const ExternalSymbol& declaration) noexcept {
+  if (declaration.kind() != ExternalSymbolKind::Runtime) return true;
+  const auto symbol = declaration.symbol();
+  return symbol == "__zom_panic"_zc || symbol == "__zom_abort_panic"_zc ||
+         symbol == "__zom_task_spawn"_zc || symbol == "__zom_task_join"_zc ||
+         symbol == "__zom_alloc"_zc || symbol == "__zom_alloc_zeroed"_zc ||
+         symbol == "__zom_realloc"_zc || symbol == "__zom_dealloc"_zc ||
+         symbol == "__zom_drop"_zc || symbol == "__zom_runtime_exit"_zc;
+}
+
+/// \brief Validates the managed heap allocator ABI.
+///
+/// Allocator calls carry explicit byte sizes and alignments as i64 values and
+/// return opaque address-space-zero pointers; `__zom_dealloc` returns unit.
+bool matchesAllocatorRuntimeSignature(const ExternalSymbol& declaration) noexcept {
+  const auto symbol = declaration.symbol();
+  const auto i64 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
+  const auto pointer = ValueType::pointer(0);
+  const auto parameters = declaration.parameterCarriers();
+  if (symbol == "__zom_alloc"_zc || symbol == "__zom_alloc_zeroed"_zc) {
+    return declaration.returnCarrier() == pointer && parameters.size() == 2 &&
+           parameters[0] == i64 && parameters[1] == i64;
+  }
+  if (symbol == "__zom_realloc"_zc) {
+    return declaration.returnCarrier() == pointer && parameters.size() == 4 &&
+           parameters[0] == pointer && parameters[1] == i64 && parameters[2] == i64 &&
+           parameters[3] == i64;
+  }
+  if (symbol == "__zom_dealloc"_zc) {
+    return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 3 &&
+           parameters[0] == pointer && parameters[1] == i64 && parameters[2] == i64;
+  }
+  return true;
+}
+
+bool matchesRuntimeUtilitySignature(const ExternalSymbol& declaration) noexcept {
+  const auto symbol = declaration.symbol();
+  const auto parameters = declaration.parameterCarriers();
+  if (symbol == "__zom_drop"_zc) {
+    return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 1 &&
+           parameters[0] == ValueType::pointer(0);
+  }
+  if (symbol == "__zom_runtime_exit"_zc) {
+    const auto i32 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
+    return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 1 &&
+           parameters[0] == i32;
+  }
+  return true;
+}
+
 LirVerificationFinding fault(LirVerificationFaultKind kind, uint32_t functionIndex,
                              uint32_t blockOrdinal = kFunctionLevel,
                              uint32_t statementIndex = kFunctionLevel) noexcept {
@@ -134,7 +189,12 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         declaration.parameterCarriers().size() < 1) {
       return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
     }
+    if (!isKnownRuntimeSymbol(declaration)) {
+      return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
+    }
     if (!matchesTaskRuntimeSignature(declaration) ||
+        !matchesAllocatorRuntimeSignature(declaration) ||
+        !matchesRuntimeUtilitySignature(declaration) ||
         !matchesInteger(declaration.returnCarrier(), declaration.returnInteger()) ||
         (declaration.argumentIntegers().size() != 0 &&
          declaration.argumentIntegers().size() != declaration.parameterCarriers().size())) {

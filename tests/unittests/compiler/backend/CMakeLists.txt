@@ -16,6 +16,12 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       ZOM_ABI_FIXTURE_CC="${CMAKE_C_COMPILER}"
       ZOM_ABI_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/external-aggregate-fixture.c"
       ZOM_FAT_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/fat-pointer-fixture.c"
-      ZOM_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/pointer-lowering-fixture.c")
+      ZOM_POINTER_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/pointer-lowering-fixture.c"
+      ZOM_ALLOCATOR_FIXTURE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/allocator-fixture.c"
+      ZOM_RUNTIME_ARCHIVE_PATH="$<TARGET_FILE:runtime>")
+    if(ZOM_ENABLE_ADDRESS_SANITIZER)
+      target_compile_definitions(llvm-translation-test PRIVATE ZOM_ALLOCATOR_FIXTURE_ASAN=1)
+    endif()
+    add_dependencies(llvm-translation-test runtime)
   endif()
 endif()

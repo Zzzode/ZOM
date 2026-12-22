@@ -168,7 +168,7 @@ private:
   struct NativeObject final {
     zc::Array<uint8_t> bytes;
     bool hasModuleInitializer;
-    bool requiresPanic;
+    zc::Vector<zc::String> requiredRuntimeSymbols;
   };
   using NativeObjectResult = zc::OneOf<NativeObject, zc::String, ReportedLirIncident>;
   NativeObjectResult buildNativeObject();

@@ -1,6 +1,6 @@
 # LIR
 
-Updated: 2026-12-18
+Updated: 2026-12-22
 
 ## Authority And Status
 
@@ -199,6 +199,16 @@ instance.
   runtime symbol when optimization retains a reference. The `error-panic`
   test links the object with the runtime archive and checks the report
   and abort signal.
+- The structural verifier authenticates the closed runtime symbol set:
+  `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
+  `__zom_alloc`, `__zom_alloc_zeroed`, `__zom_realloc`, `__zom_dealloc`,
+  `__zom_drop`, and `__zom_runtime_exit`. The allocator declarations use
+  `ptr(i64, i64)` for `__zom_alloc` and `__zom_alloc_zeroed`,
+  `ptr(ptr, i64, i64, i64)` for `__zom_realloc`, and
+  `void(ptr, i64, i64)` for `__zom_dealloc`. An unknown runtime symbol fails
+  with `ExternSymbolNotInRuntimeDomain`; a malformed allocator signature fails
+  with `CarrierMismatch`. No allocator statement or terminator is added to
+  LIR; see [Managed Allocator Runtime ABI](runtime-allocator-abi.md).
 - `ExternalSymbol` records a `variadic` flag, and `Terminator::externCall`
   accepts one optional `NarrowInteger` annotation per variadic argument after
   the fixed prefix. Narrow eight- and sixteen-bit variadic arguments carry

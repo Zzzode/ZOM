@@ -56,6 +56,17 @@ zc::MainBuilder::Validity CompilerMain::emitBinary() {
 #if ZOM_ENABLE_LLVM_BACKEND
 namespace {
 
+int compareRuntimeSymbolNames(zc::StringPtr left, zc::StringPtr right) noexcept {
+  const size_t shared = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < shared; ++index) {
+    const auto leftByte = static_cast<uint8_t>(left[index]);
+    const auto rightByte = static_cast<uint8_t>(right[index]);
+    if (leftByte != rightByte) return leftByte < rightByte ? -1 : 1;
+  }
+  if (left.size() == right.size()) return 0;
+  return left.size() < right.size() ? -1 : 1;
+}
+
 zc::Maybe<zc::Vector<lir::NativeDropAction>> nativeDropActions(
     zc::ArrayPtr<const ownership::VerifiedExecutableMir> modules) {
   using ownership::DropDischargeKind;
@@ -238,8 +249,12 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto object = result.objectCode();
   auto owned = zc::heapArray<uint8_t>(object.size());
   for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
+  zc::Vector<zc::String> requiredRuntimeSymbols;
+  for (const auto& symbol : result.requiredRuntimeSymbols()) {
+    requiredRuntimeSymbols.add(zc::str(symbol.asPtr()));
+  }
   return NativeObjectResult(
-      NativeObject{zc::mv(owned), hasModuleInitializer, result.requiresPanic()});
+      NativeObject{zc::mv(owned), hasModuleInitializer, zc::mv(requiredRuntimeSymbols)});
 }
 
 // An execution request needs both an admitted target and a known host profile.
@@ -563,9 +578,25 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
                            ? artifact::ExecutableMachine::AArch64
                            : artifact::ExecutableMachine::X86_64;
   const bool macho = target.objectFormat() == target::ObjectFormat::MachO;
-  auto runtimeSymbols = zc::heapArray<zc::String>(native.requiresPanic ? 2 : 1);
-  if (native.requiresPanic) { runtimeSymbols[0] = zc::str(macho ? "___zom_panic" : "__zom_panic"); }
-  runtimeSymbols.back() = zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit");
+  zc::Vector<zc::String> runtimeSymbols;
+  bool includesRuntimeExit = false;
+  for (const auto& symbol : native.requiredRuntimeSymbols) {
+    if (symbol.asPtr() == "__zom_runtime_exit"_zc) includesRuntimeExit = true;
+    runtimeSymbols.add(zc::str(macho ? "_" : "", symbol.asPtr()));
+  }
+  if (!includesRuntimeExit) {
+    runtimeSymbols.add(zc::str(macho ? "___zom_runtime_exit" : "__zom_runtime_exit"));
+  }
+  for (size_t index = 1; index < runtimeSymbols.size(); ++index) {
+    size_t position = index;
+    while (position > 0 &&
+           compareRuntimeSymbolNames(runtimeSymbols[position - 1], runtimeSymbols[position]) > 0) {
+      zc::String previous = zc::mv(runtimeSymbols[position - 1]);
+      runtimeSymbols[position - 1] = zc::mv(runtimeSymbols[position]);
+      runtimeSymbols[position] = zc::mv(previous);
+      --position;
+    }
+  }
   zc::String requiredInterpreter;
   if (!macho) {
     if (ZC_ASSERT_NONNULL(closure).dynamicLinker().size() != 1) {
@@ -574,7 +605,7 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
     requiredInterpreter = zc::heapString(ZC_ASSERT_NONNULL(closure).dynamicLinker()[0].path());
   }
   auto inspection = artifact::ExecutableInspectionProfile::make(
-      target.objectFormat(), machine, intended.pointerWidthBits(), zc::mv(runtimeSymbols),
+      target.objectFormat(), machine, intended.pointerWidthBits(), runtimeSymbols.releaseAsArray(),
       zc::str(macho ? "___zom_" : "__zom_"), zc::mv(requiredInterpreter));
   if (inspection == zc::none) return "Native inspection profile verification failed.";
   auto artifactProfile = artifact::artifactExecutionProfileFromInspection(

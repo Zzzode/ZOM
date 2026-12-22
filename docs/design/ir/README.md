@@ -1,6 +1,6 @@
 # ZOM Compiler IR Design Notes
 
-Updated: 2026-09-19
+Updated: 2026-12-22
 
 This directory explains the intermediate representations and lowering
 boundaries that exist in the production compiler. It is a contributor guide,
@@ -113,6 +113,7 @@ The live IR pipeline enforces these rules:
 | [Lowerable Constructs](lowerable-constructs.md) | The construct-by-construct admission inventory from source to native execution |
 | [Link Publication Transaction](link-publication-transaction.md) | Recoverable publication and executable inspection |
 | [Freestanding Task Runtime ABI](task-runtime-abi.md) | The admitted spawn/join lowering chain, TCB and stack layout, trampoline, and clear-TID futex join protocol |
+| [Managed Allocator Runtime ABI](runtime-allocator-abi.md) | The C11 allocator ABI, LIR authentication, required-symbol propagation, native verification, and fail-closed source boundary |
 | [Debugging And Dumps](debugging-and-dumps.md) | Available inspection surfaces, native checks, and missing dump support |
 
 The addition criteria for a new IR note are that the repository contains a
