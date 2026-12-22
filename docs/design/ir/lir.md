@@ -319,10 +319,11 @@ channels.
 - `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
   and alias-safe error-union staging;
-- `mir-to-lir-test.cc` covers hosted `main(argc, argv, envp)` selection,
-  argument forwarding in unit wrappers, rejection of unsupported parameterized
-  entry signatures, invalid named-entry fallback blocking in either function
-  order, zero-argument helper fallback, and `entry`/`main` priority;
+- `mir-to-lir-hosted-entry-test.cc` covers hosted `main(argc, argv, envp)`
+  selection, argument forwarding in unit wrappers, rejection of unsupported
+  parameterized entry signatures, invalid named-entry fallback blocking in
+  either function order, zero-argument helper fallback, and `entry`/`main`
+  priority;
 - `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
   fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
   verification, nominal aggregate and enum constants, alias-safe construction,
