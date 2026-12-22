@@ -27,7 +27,8 @@ namespace zomlang::compiler::lir {
 /// algebra; invariants the closed factories already make unrepresentable
 /// (such as over-cap vectors) intentionally have no tag.
 enum class LirVerificationFaultKind : uint8_t {
-  /// A function symbol is empty or two module functions share one symbol.
+  /// A function symbol is empty, has a character outside the safe symbol
+  /// charset, or two module functions share one symbol.
   EmptyOrDuplicateSymbol = 0x01,
   /// A function has no block or no block with ordinal one (its entry).
   MissingEntryBlock = 0x02,

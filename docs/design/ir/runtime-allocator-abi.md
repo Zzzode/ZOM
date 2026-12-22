@@ -23,10 +23,10 @@ unit tests, and the hosted publication integration test.
 The hosted family deliberately uses the `__zom_heap_*` symbol prefix so it
 does not collide with the `__zom_alloc(size)` and `__zom_free(ptr, size)`
 entries reserved by RFC 0063 and RFC 0064 for the freestanding concurrency
-allocator. The decision is recorded as an RFC 0052 lightweight tracked change
-in
-[`docs/rfc/tracking/changes/2026-12-22-managed-heap-allocator-abi.md`](../../rfc/tracking/changes/2026-12-22-managed-heap-allocator-abi.md).
-The RFC 0063/0064 names remain unclaimed.
+allocator. The design is recorded as a formal RFC 0052 draft in
+[`docs/rfc/0068-hosted-heap-allocator-abi-and-executable-verification.md`](../../rfc/0068-hosted-heap-allocator-abi-and-executable-verification.md).
+The RFC is still `DRAFT` with no recorded approvers; the RFC 0063/0064 names
+remain unclaimed.
 
 The source language does not yet lower `new` or `delete` to this ABI. A `new`
 expression parses, but its callee currently fails closed in the checker as a
@@ -169,8 +169,12 @@ declarations with a malformed signature fail with `CarrierMismatch` (or the
 existing panic signature fault). A C-namespace declaration cannot claim the
 `__zom_` prefix, and a runtime declaration cannot omit it. The same verifier
 rejects every module-defined function symbol (external or internal linkage)
-whose name starts with `__zom_`, so a function definition cannot bypass
-runtime declaration authentication and enter object emission.
+whose name starts with `__zom_`, and restricts function symbols to an ASCII
+letter-or-underscore first character followed by ASCII letters, digits,
+underscores, or dots. Control characters, NUL, whitespace, and other punctuation
+are rejected at the LIR verification boundary, so LLVM's pre-mangled `0x01`
+prefix projection cannot turn a definition into a reserved ELF or Mach-O
+runtime symbol.
 
 After LLVM optimization, the translator collects runtime declarations that
 still have uses, sorts them in ASCII order, and returns them as
@@ -179,10 +183,15 @@ the target object format (`__zom_*` on ELF, `___zom_*` on Mach-O), ensures
 `__zom_runtime_exit` is included, and records the sorted set in the executable
 inspection profile. The executable inspector requires each recorded symbol to
 be defined exactly once, rejects any undefined symbol in the runtime reference
-domain, and validates that each tracked definition is an ELF `STT_FUNC` or
-Mach-O `N_SECT` external symbol whose address (and ELF size) lies inside an
-executable code section. No hardcoded allocator list exists in the inspector
-or linker.
+domain, and validates that each tracked definition is an ELF `STT_FUNC` symbol
+in a `SHT_PROGBITS` section carrying both `SHF_ALLOC` and `SHF_EXECINSTR` whose
+address range (and ELF size) is covered by one executable `PT_LOAD` with valid
+virtual-address and file bounds and matching file-offset to virtual-address
+delta for the section and symbol, or a Mach-O `N_SECT` external symbol in an
+instruction-attributed section whose virtual and file ranges lie inside the
+image and its owning executable `LC_SEGMENT_64` segment with matching
+file-offset to virtual-address delta. No hardcoded allocator list exists in
+the inspector or linker.
 
 ## Verified Guarantees
 
@@ -194,13 +203,15 @@ The independent LIR verifier proves:
   declared arity;
 - unit-returning calls carry no destination slot and pointer-returning calls
   store into a pointer slot;
-- no module-defined function symbol occupies the reserved runtime domain.
+- no module-defined function symbol occupies the reserved runtime domain, and
+  every function symbol uses the safe ASCII symbol charset.
 
 The LLVM translator emits declarations from the verified LIR signature through
 the existing C ABI lowering and verifies the module before and after
 optimization. The executable inspector proves format, machine, entry,
-required-runtime-symbol uniqueness and code-section placement, unresolved
-runtime-reference absence, and the ELF interpreter path before publication.
+required-runtime-symbol uniqueness, executable-section and executable-segment
+mapping with file bounds, unresolved runtime-reference absence, and the ELF
+interpreter path before publication.
 
 The runtime unit tests prove:
 
@@ -258,8 +269,10 @@ allocator adds no new fault kind, statement kind, terminator kind, or codec tag.
   where the platform supports it.
 - `tests/unittests/compiler/artifact/publication/executable-inspector-test.cc`
   verifies that an allocator runtime symbol is required, accepted when defined
-  in an executable code section, and rejected when undefined, duplicated, or
-  defined outside an executable code section or its bounds on ELF and Mach-O.
+  in an executable code section mapped by a matching executable segment, and
+  rejected when undefined, duplicated, defined outside an executable code
+  section or its bounds, or mapped with a mismatched file-offset to
+  virtual-address delta on ELF and Mach-O.
 - `tests/unittests/runtime/CMakeLists.txt` and `runtime/CMakeLists.txt` wire
   the allocator into the archive and both runtime test libraries.
 

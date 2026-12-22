@@ -305,9 +305,10 @@ Backend target and execution limits are
 
 ## Verified Guarantees
 
-`LirStructuralVerifier` checks unique function symbols, declared slots,
-dense blocks, reachable and closed control flow, and call and return
-carriers. It covers the unsigned operations and runtime `ExternCall`
+`LirStructuralVerifier` checks unique function symbols with a safe ASCII
+charset (letter or underscore first, then letters, digits, underscores, or
+dots), declared slots, dense blocks, reachable and closed control flow, and
+call and return carriers. It covers the unsigned operations and runtime `ExternCall`
 terminators emitted by the task runtime path. Phase F4 additionally validates
 every `PointerAttributes` record (non-empty attributes require an
 address-space-zero pointer carrier, alignment is a power of two, and

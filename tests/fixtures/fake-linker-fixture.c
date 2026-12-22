@@ -165,7 +165,8 @@ static int readOwnMachine(const char* selfPath, uint16_t* machine) {
 }
 
 /* Builds a bounded ELF64 success image with the requested entry symbol, the
- * actual --dynamic-linker path as PT_INTERP, and the host machine word. */
+ * actual --dynamic-linker path as PT_INTERP, an executable PT_LOAD covering a
+ * SHT_PROGBITS/SHF_ALLOC/SHF_EXECINSTR .text section, and the host machine word. */
 static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
                                 const char* interpreterPath, uint16_t machine) {
   const size_t entryLength = strlen(entrySymbol) + 1;
@@ -173,16 +174,20 @@ static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
   const size_t headerSize = 64;
   const size_t programHeaderSize = 56;
   const size_t programHeaderOffset = headerSize;
-  const size_t interpreterOffset = programHeaderOffset + programHeaderSize + 8;
+  const size_t programHeaderCount = 2;
+  const size_t interpreterOffset = programHeaderOffset + programHeaderSize * programHeaderCount;
   const size_t symtabOffset = (interpreterOffset + interpreterLength + 7u) & ~(size_t)7u;
   const size_t symbolEntrySize = 24;
   const size_t symbolCount = 2;
   const size_t symtabSize = symbolEntrySize * symbolCount;
-  const size_t strtabOffset = symtabOffset + symtabSize;
+  const size_t textOffset = (symtabOffset + symtabSize + 7u) & ~(size_t)7u;
+  const size_t textSize = 16;
+  const uint64_t textAddress = 0x1000;
+  const size_t strtabOffset = (textOffset + textSize + 7u) & ~(size_t)7u;
   const size_t strtabSize = 1 + entryLength;
   const size_t sectionHeaderOffset = (strtabOffset + strtabSize + 7u) & ~(size_t)7u;
   const size_t sectionHeaderSize = 64;
-  const size_t sectionCount = 3;
+  const size_t sectionCount = 4;
   const size_t totalSize = sectionHeaderOffset + sectionHeaderSize * sectionCount;
 
   unsigned char* image = (unsigned char*)calloc(1, totalSize);
@@ -204,11 +209,12 @@ static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
   put32le(image, 48, 0);
   put16le(image, 52, headerSize);
   put16le(image, 54, programHeaderSize);
-  put16le(image, 56, 1); /* e_phnum: one PT_INTERP */
+  put16le(image, 56, (unsigned int)programHeaderCount);
   put16le(image, 58, sectionHeaderSize);
-  put16le(image, 60, sectionCount);
+  put16le(image, 60, (unsigned int)sectionCount);
   put16le(image, 62, 0); /* e_shstrndx */
 
+  /* Program header 0: PT_INTERP. */
   put32le(image, programHeaderOffset + 0, 3); /* PT_INTERP */
   put32le(image, programHeaderOffset + 4, 4); /* PF_R */
   put64le(image, programHeaderOffset + 8, interpreterOffset);
@@ -219,29 +225,49 @@ static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
   put64le(image, programHeaderOffset + 48, 1);
   memcpy(image + interpreterOffset, interpreterPath, interpreterLength);
 
+  /* Program header 1: PT_LOAD covering the executable .text section. */
+  const size_t loadHeader = programHeaderOffset + programHeaderSize;
+  put32le(image, loadHeader + 0, 1); /* PT_LOAD */
+  put32le(image, loadHeader + 4, 5); /* PF_R | PF_X */
+  put64le(image, loadHeader + 8, textOffset);
+  put64le(image, loadHeader + 16, textAddress);
+  put64le(image, loadHeader + 24, textAddress);
+  put64le(image, loadHeader + 32, textSize);
+  put64le(image, loadHeader + 40, textSize);
+  put64le(image, loadHeader + 48, 16);
+
   /* Symbol 0 is the reserved null symbol; symbol 1 is the defined global entry
-   * symbol named by the actual -e argument. */
+   * symbol named by the actual -e argument in the executable .text section. */
   const size_t entrySymbolOffset = symtabOffset + symbolEntrySize;
   put32le(image, entrySymbolOffset + 0, 1);
-  image[entrySymbolOffset + 4] = 0x10; /* STB_GLOBAL | STT_NOTYPE */
+  image[entrySymbolOffset + 4] = 0x12; /* STB_GLOBAL | STT_FUNC */
   image[entrySymbolOffset + 5] = 0;
   put16le(image, entrySymbolOffset + 6, 1);
-  put64le(image, entrySymbolOffset + 8, 0);
-  put64le(image, entrySymbolOffset + 16, 0);
+  put64le(image, entrySymbolOffset + 8, textAddress);
+  put64le(image, entrySymbolOffset + 16, textSize);
   memcpy(image + strtabOffset + 1, entrySymbol, entryLength - 1);
 
-  /* Section 1: SYMTAB linked to section 2 (STRTAB). */
-  const size_t symtabSection = sectionHeaderOffset + sectionHeaderSize;
+  /* Section 1: executable .text (SHT_PROGBITS | SHF_ALLOC | SHF_EXECINSTR). */
+  const size_t textSection = sectionHeaderOffset + sectionHeaderSize;
+  put32le(image, textSection + 4, 1);
+  put64le(image, textSection + 8, 0x6);
+  put64le(image, textSection + 16, textAddress);
+  put64le(image, textSection + 24, textOffset);
+  put64le(image, textSection + 32, textSize);
+  put64le(image, textSection + 48, 16);
+
+  /* Section 2: SYMTAB linked to section 3 (STRTAB). */
+  const size_t symtabSection = sectionHeaderOffset + sectionHeaderSize * 2;
   put32le(image, symtabSection + 4, 2);
   put64le(image, symtabSection + 24, symtabOffset);
   put64le(image, symtabSection + 32, symtabSize);
-  put32le(image, symtabSection + 40, 2);
+  put32le(image, symtabSection + 40, 3);
   put32le(image, symtabSection + 44, 1);
   put64le(image, symtabSection + 48, 8);
   put64le(image, symtabSection + 56, symbolEntrySize);
 
-  /* Section 2: STRTAB. */
-  const size_t strtabSection = sectionHeaderOffset + sectionHeaderSize * 2;
+  /* Section 3: STRTAB. */
+  const size_t strtabSection = sectionHeaderOffset + sectionHeaderSize * 3;
   put32le(image, strtabSection + 4, 3);
   put64le(image, strtabSection + 24, strtabOffset);
   put64le(image, strtabSection + 32, strtabSize);
@@ -257,6 +283,7 @@ static int writeElfSuccessImage(const char* outputPath, const char* entrySymbol,
   free(image);
   return result;
 }
+
 #else
 /* Copies the verified driver snapshot to `path`, producing a real
  * bounded executable image whose machine and symbol tables D5 can inspect. */

@@ -1261,6 +1261,39 @@ ZC_TEST("LIR structural verifier rejects a function definition in the runtime do
   }
 }
 
+ZC_TEST("LIR structural verifier rejects function symbols outside the safe symbol charset") {
+  const auto makeModule = [](zc::String name) {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1),
+                          Terminator::returnInteger(constant(carrier(IntegerBitWidth::Bit32), 0))));
+    zc::Vector<Function> functions;
+    functions.add(Function(tests::testDefinition(0), zc::mv(name), carrier(IntegerBitWidth::Bit32),
+                           zc::mv(blocks)));
+    return Module({}, zc::mv(functions), {}, {}, {});
+  };
+  for (const char* symbol :
+       {"\x01"
+        "__zom_heap_alloc",
+        "\x01"
+        "___zom_heap_alloc",
+        "bad name", "bad-name", "1bad", ".leading", "bad/name", "bad:name", "bad\nname"}) {
+    auto module = makeModule(zc::heapString(symbol));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    auto module = makeModule(zc::heapString("bad\0name", 8));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  for (const char* symbol : {"zom.module_init", "zom.function.0", "_zom.helper"}) {
+    auto module = makeModule(zc::heapString(symbol));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+}
+
 ZC_TEST("LIR structural verifier rejects the RFC 0063 allocator names as unauthenticated") {
   const auto i64 = carrier(IntegerBitWidth::Bit64);
   const auto pointer = ValueType::pointer(0);

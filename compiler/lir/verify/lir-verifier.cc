@@ -122,6 +122,27 @@ LirVerificationFinding fault(LirVerificationFaultKind kind, uint32_t functionInd
   return LirVerificationFinding{kind, functionIndex, blockOrdinal, statementIndex};
 }
 
+// Function symbols cross into LLVM and the platform object format unchanged.
+// Restrict them to a conservative ASCII identifier-plus-dot spelling so no
+// control character, NUL, whitespace, or escaping syntax can alter the final
+// ELF/Mach-O symbol projection (LLVM treats a leading 0x01 as pre-mangled and
+// strips it, which would otherwise let a name bypass the reserved domain).
+bool isSafeFunctionSymbol(zc::StringPtr name) noexcept {
+  if (name.size() == 0) return false;
+  const auto first = static_cast<unsigned char>(name[0]);
+  const bool firstValid =
+      (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_';
+  if (!firstValid) return false;
+  for (size_t index = 1; index < name.size(); ++index) {
+    const auto character = static_cast<unsigned char>(name[index]);
+    const bool valid =
+        (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+        (character >= '0' && character <= '9') || character == '_' || character == '.';
+    if (!valid) return false;
+  }
+  return true;
+}
+
 /// \brief Carrier of a declared slot, or none when the ordinal is undeclared.
 const ValueType* declaredSlotCarrier(const Function& function, uint32_t ordinal) noexcept {
   if (ordinal == 0) return nullptr;
@@ -150,11 +171,11 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
   };
   const auto externalSymbols = module.externalSymbols();
 
-  // Function symbols are non-empty and unique within the module.
+  // Function symbols are non-empty, well-formed, and unique within the module.
   zc::HashSet<zc::StringPtr> symbols;
   for (uint32_t i = 0; i < functions.size(); ++i) {
     const auto name = functions[i].symbolName();
-    if (name == ""_zc || symbols.contains(name)) {
+    if (!isSafeFunctionSymbol(name) || symbols.contains(name)) {
       return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, i);
     }
     // The runtime reference domain is reserved for authenticated runtime

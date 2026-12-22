@@ -162,11 +162,39 @@ struct ElfSection final {
   uint64_t size = 0;
 };
 
+struct ElfProgramSegment final {
+  uint32_t type = 0;
+  uint32_t flags = 0;
+  uint64_t offset = 0;
+  uint64_t virtualAddress = 0;
+  uint64_t fileSize = 0;
+  uint64_t memorySize = 0;
+};
+
 struct MachOSection final {
   uint64_t address = 0;
   uint64_t size = 0;
   uint32_t flags = 0;
+  uint32_t fileOffset = 0;
+  uint64_t segmentVirtualAddress = 0;
+  uint64_t segmentVirtualSize = 0;
+  uint64_t segmentFileOffset = 0;
+  uint64_t segmentFileSize = 0;
+  bool segmentExecutable = false;
 };
+
+bool coversVirtualRange(uint64_t segmentAddress, uint64_t segmentSize, uint64_t address,
+                        uint64_t size) {
+  if (address < segmentAddress) return false;
+  const uint64_t offset = address - segmentAddress;
+  return offset < segmentSize && size <= segmentSize - offset;
+}
+
+bool coversFileRange(uint64_t segmentOffset, uint64_t segmentSize, uint64_t offset, uint64_t size) {
+  if (offset < segmentOffset) return false;
+  const uint64_t delta = offset - segmentOffset;
+  return delta <= segmentSize && size <= segmentSize - delta;
+}
 
 zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> bytes,
                                                   const ExecutableInspectionProfile& profile,
@@ -236,13 +264,69 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
     // present in the image because the inspector proves symbol definitions
     // against this section's address range.
     if (typeValue == 1 && (flagsValue & 0x4) != 0) {
-      if (dataOffsetValue > SIZE_MAX || sizeValue > SIZE_MAX ||
+      if (addressValue > UINT64_MAX - sizeValue || dataOffsetValue > SIZE_MAX ||
+          sizeValue > SIZE_MAX ||
           !rangeFits(static_cast<size_t>(dataOffsetValue), static_cast<size_t>(sizeValue),
                      bytes.size())) {
         return ExecutableInspectionFailure::MalformedImage;
       }
     }
     sections.add(ElfSection{typeValue, flagsValue, addressValue, dataOffsetValue, sizeValue});
+  }
+
+  // Program headers are needed both for executable-segment coverage of tracked
+  // code symbols and for the PT_INTERP check below.
+  const auto programOffset = u64le(bytes, 32);
+  const auto programEntrySize = u16le(bytes, 54);
+  const auto programCount = u16le(bytes, 56);
+  if (programOffset == zc::none || programEntrySize == zc::none || programCount == zc::none) {
+    return ExecutableInspectionFailure::MalformedImage;
+  }
+  if (ZC_REQUIRE_NONNULL(programCount) == 0) {
+    return ExecutableInspectionFailure::InterpreterMismatch;
+  }
+  if (ZC_REQUIRE_NONNULL(programEntrySize) < 56 || ZC_REQUIRE_NONNULL(programOffset) > SIZE_MAX) {
+    return ExecutableInspectionFailure::MalformedImage;
+  }
+  const size_t programOffsetValue = static_cast<size_t>(ZC_REQUIRE_NONNULL(programOffset));
+  const size_t programEntrySizeValue = ZC_REQUIRE_NONNULL(programEntrySize);
+  const uint16_t programCountValue = ZC_REQUIRE_NONNULL(programCount);
+  const uint64_t programTableSize =
+      static_cast<uint64_t>(programEntrySizeValue) * programCountValue;
+  if (programTableSize > SIZE_MAX ||
+      !rangeFits(programOffsetValue, static_cast<size_t>(programTableSize), bytes.size())) {
+    return ExecutableInspectionFailure::MalformedImage;
+  }
+  zc::Vector<ElfProgramSegment> segments;
+  for (uint16_t index = 0; index < programCountValue; ++index) {
+    const size_t entry = programOffsetValue + static_cast<size_t>(index) * programEntrySizeValue;
+    const auto segmentType = u32le(bytes, entry);
+    const auto segmentFlags = u32le(bytes, entry + 4);
+    const auto segmentOffset = u64le(bytes, entry + 8);
+    const auto segmentAddress = u64le(bytes, entry + 16);
+    const auto segmentFileSize = u64le(bytes, entry + 32);
+    const auto segmentMemorySize = u64le(bytes, entry + 40);
+    if (segmentType == zc::none || segmentFlags == zc::none || segmentOffset == zc::none ||
+        segmentAddress == zc::none || segmentFileSize == zc::none ||
+        segmentMemorySize == zc::none) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint32_t typeValue = ZC_REQUIRE_NONNULL(segmentType);
+    const uint32_t flagsValue = ZC_REQUIRE_NONNULL(segmentFlags);
+    const uint64_t offsetValue = ZC_REQUIRE_NONNULL(segmentOffset);
+    const uint64_t addressValue = ZC_REQUIRE_NONNULL(segmentAddress);
+    const uint64_t fileSizeValue = ZC_REQUIRE_NONNULL(segmentFileSize);
+    const uint64_t memorySizeValue = ZC_REQUIRE_NONNULL(segmentMemorySize);
+    if (typeValue == 1 /* PT_LOAD */) {
+      if (fileSizeValue > memorySizeValue || offsetValue > SIZE_MAX || fileSizeValue > SIZE_MAX ||
+          !rangeFits(static_cast<size_t>(offsetValue), static_cast<size_t>(fileSizeValue),
+                     bytes.size()) ||
+          addressValue > UINT64_MAX - memorySizeValue) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
+    }
+    segments.add(ElfProgramSegment{typeValue, flagsValue, offsetValue, addressValue, fileSizeValue,
+                                   memorySizeValue});
   }
 
   SymbolRequirements requirements(entrySymbol, profile.requiredRuntimeSymbols());
@@ -312,64 +396,70 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
         return ExecutableInspectionFailure::MalformedImage;
       }
       const auto& targetSection = sections[sectionNumberValue];
-      if (targetSection.type != 1 || (targetSection.flags & 0x4) == 0 ||
+      if (targetSection.type != 1 || (targetSection.flags & 0x6) != 0x6 ||
           symbolType != 2 /* STT_FUNC */) {
         return ExecutableInspectionFailure::MalformedImage;
       }
       const uint64_t value = ZC_REQUIRE_NONNULL(symbolValue);
+      const uint64_t symbolSizeValue = ZC_REQUIRE_NONNULL(symbolSize);
       if (value < targetSection.address) { return ExecutableInspectionFailure::MalformedImage; }
       const uint64_t offsetInSection = value - targetSection.address;
       if (offsetInSection >= targetSection.size ||
-          ZC_REQUIRE_NONNULL(symbolSize) > targetSection.size - offsetInSection) {
+          symbolSizeValue > targetSection.size - offsetInSection) {
         return ExecutableInspectionFailure::MalformedImage;
       }
+      bool mapped = false;
+      for (const auto& segment : segments) {
+        if (segment.type != 1 || (segment.flags & 0x1) == 0) continue;
+        if (!coversVirtualRange(segment.virtualAddress, segment.memorySize, targetSection.address,
+                                targetSection.size) ||
+            !coversFileRange(segment.offset, segment.fileSize, targetSection.offset,
+                             targetSection.size)) {
+          continue;
+        }
+        const uint64_t sectionVirtualDelta = targetSection.address - segment.virtualAddress;
+        const uint64_t sectionFileDelta = targetSection.offset - segment.offset;
+        if (sectionVirtualDelta != sectionFileDelta) continue;
+        if (!coversVirtualRange(segment.virtualAddress, segment.memorySize, value,
+                                symbolSizeValue) ||
+            value < segment.virtualAddress) {
+          continue;
+        }
+        const uint64_t symbolVirtualDelta = value - segment.virtualAddress;
+        if (symbolVirtualDelta > segment.fileSize ||
+            symbolSizeValue > segment.fileSize - symbolVirtualDelta) {
+          continue;
+        }
+        const uint64_t symbolFileOffset = segment.offset + symbolVirtualDelta;
+        if (!coversFileRange(segment.offset, segment.fileSize, symbolFileOffset, symbolSizeValue)) {
+          continue;
+        }
+        mapped = true;
+        break;
+      }
+      if (!mapped) { return ExecutableInspectionFailure::MalformedImage; }
       requirements.observe(symbolBytes);
     }
   }
   if (auto failure = requirements.resolve(); failure != zc::none) { return failure; }
   // Verify the ELF program interpreter (PT_INTERP) names the exact verified
   // dynamic linker path recorded by the link plan.
-  const auto programOffset = u64le(bytes, 32);
-  const auto programEntrySize = u16le(bytes, 54);
-  const auto programCount = u16le(bytes, 56);
-  if (programOffset == zc::none || programEntrySize == zc::none || programCount == zc::none) {
-    return ExecutableInspectionFailure::MalformedImage;
-  }
-  if (ZC_REQUIRE_NONNULL(programCount) == 0) {
-    return ExecutableInspectionFailure::InterpreterMismatch;
-  }
-  if (ZC_REQUIRE_NONNULL(programEntrySize) < 56 || ZC_REQUIRE_NONNULL(programOffset) > SIZE_MAX ||
-      !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(programOffset)),
-                 static_cast<size_t>(ZC_REQUIRE_NONNULL(programEntrySize)) *
-                     static_cast<size_t>(ZC_REQUIRE_NONNULL(programCount)),
-                 bytes.size())) {
-    return ExecutableInspectionFailure::MalformedImage;
-  }
   bool foundInterpreter = false;
-  for (uint16_t index = 0; index < ZC_REQUIRE_NONNULL(programCount); ++index) {
-    const size_t entry = static_cast<size_t>(ZC_REQUIRE_NONNULL(programOffset)) +
-                         static_cast<size_t>(index) * ZC_REQUIRE_NONNULL(programEntrySize);
-    const auto programType = u32le(bytes, entry);
-    if (programType == zc::none) { return ExecutableInspectionFailure::MalformedImage; }
-    if (ZC_REQUIRE_NONNULL(programType) != 3) { continue; }  // PT_INTERP
+  for (const auto& segment : segments) {
+    if (segment.type != 3) continue;  // PT_INTERP
     if (foundInterpreter) { return ExecutableInspectionFailure::InterpreterMismatch; }
     foundInterpreter = true;
-    const auto interpreterOffset = u64le(bytes, entry + 8);
-    const auto interpreterSize = u64le(bytes, entry + 32);
-    if (interpreterOffset == zc::none || interpreterSize == zc::none ||
-        ZC_REQUIRE_NONNULL(interpreterOffset) > SIZE_MAX ||
-        ZC_REQUIRE_NONNULL(interpreterSize) > SIZE_MAX ||
-        !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset)),
-                   static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterSize)), bytes.size())) {
+    if (segment.offset > SIZE_MAX || segment.fileSize > SIZE_MAX ||
+        !rangeFits(static_cast<size_t>(segment.offset), static_cast<size_t>(segment.fileSize),
+                   bytes.size())) {
       return ExecutableInspectionFailure::MalformedImage;
     }
     const auto expected = profile.requiredInterpreterPath();
-    if (ZC_REQUIRE_NONNULL(interpreterSize) != expected.size() + 1) {
+    if (segment.fileSize != expected.size() + 1) {
       return ExecutableInspectionFailure::InterpreterMismatch;
     }
-    const auto interpreter = bytes.slice(static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset)),
-                                         static_cast<size_t>(ZC_REQUIRE_NONNULL(interpreterOffset) +
-                                                             ZC_REQUIRE_NONNULL(interpreterSize)));
+    const auto interpreter = bytes.slice(static_cast<size_t>(segment.offset),
+                                         static_cast<size_t>(segment.offset + segment.fileSize));
     if (interpreter[expected.size()] != 0 ||
         !bytesEqual(interpreter.first(expected.size()), expected.asBytes())) {
       return ExecutableInspectionFailure::InterpreterMismatch;
@@ -446,22 +536,43 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
       const uint32_t sizeValue = ZC_REQUIRE_NONNULL(commandSize);
       if (sizeValue < 72) return ExecutableInspectionFailure::MalformedImage;
       const auto sectionCount = u32le(bytes, commandOffset + 64);
-      if (sectionCount == zc::none) return ExecutableInspectionFailure::MalformedImage;
+      const auto segmentAddress = u64le(bytes, commandOffset + 24);
+      const auto segmentMemorySize = u64le(bytes, commandOffset + 32);
+      const auto segmentFileOffset = u64le(bytes, commandOffset + 40);
+      const auto segmentFileSize = u64le(bytes, commandOffset + 48);
+      const auto initialProtection = u32le(bytes, commandOffset + 60);
+      if (sectionCount == zc::none || segmentAddress == zc::none || segmentMemorySize == zc::none ||
+          segmentFileOffset == zc::none || segmentFileSize == zc::none ||
+          initialProtection == zc::none ||
+          ZC_REQUIRE_NONNULL(segmentAddress) > UINT64_MAX - ZC_REQUIRE_NONNULL(segmentMemorySize) ||
+          ZC_REQUIRE_NONNULL(segmentFileOffset) > SIZE_MAX ||
+          ZC_REQUIRE_NONNULL(segmentFileSize) > SIZE_MAX ||
+          !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(segmentFileOffset)),
+                     static_cast<size_t>(ZC_REQUIRE_NONNULL(segmentFileSize)), bytes.size())) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
       const uint64_t sectionTableBytes = 80ULL * ZC_REQUIRE_NONNULL(sectionCount);
       if (static_cast<uint64_t>(sizeValue) < 72 + sectionTableBytes) {
         return ExecutableInspectionFailure::MalformedImage;
       }
+      const bool segmentExecutable = (ZC_REQUIRE_NONNULL(initialProtection) & 0x4) != 0;
       for (uint32_t sectionIndex = 0; sectionIndex < ZC_REQUIRE_NONNULL(sectionCount);
            ++sectionIndex) {
         const size_t section = commandOffset + 72 + static_cast<size_t>(sectionIndex) * 80;
         const auto address = u64le(bytes, section + 32);
         const auto size = u64le(bytes, section + 40);
+        const auto fileOffset = u32le(bytes, section + 48);
         const auto flags = u32le(bytes, section + 64);
-        if (address == zc::none || size == zc::none || flags == zc::none) {
+        if (address == zc::none || size == zc::none || fileOffset == zc::none ||
+            flags == zc::none ||
+            ZC_REQUIRE_NONNULL(address) > UINT64_MAX - ZC_REQUIRE_NONNULL(size)) {
           return ExecutableInspectionFailure::MalformedImage;
         }
-        sections.add(MachOSection{ZC_REQUIRE_NONNULL(address), ZC_REQUIRE_NONNULL(size),
-                                  ZC_REQUIRE_NONNULL(flags)});
+        sections.add(MachOSection{
+            ZC_REQUIRE_NONNULL(address), ZC_REQUIRE_NONNULL(size), ZC_REQUIRE_NONNULL(flags),
+            ZC_REQUIRE_NONNULL(fileOffset), ZC_REQUIRE_NONNULL(segmentAddress),
+            ZC_REQUIRE_NONNULL(segmentMemorySize), ZC_REQUIRE_NONNULL(segmentFileOffset),
+            ZC_REQUIRE_NONNULL(segmentFileSize), segmentExecutable});
       }
     } else if (ZC_REQUIRE_NONNULL(command) == symbolTableCommand) {
       if (foundSymbolTable || ZC_REQUIRE_NONNULL(commandSize) < 24) {
@@ -533,6 +644,29 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
     }
     const uint64_t value = ZC_REQUIRE_NONNULL(symbolValue);
     if (value < targetSection.address || value - targetSection.address >= targetSection.size) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    if (!targetSection.segmentExecutable) { return ExecutableInspectionFailure::MalformedImage; }
+    if (!coversVirtualRange(targetSection.segmentVirtualAddress, targetSection.segmentVirtualSize,
+                            targetSection.address, targetSection.size) ||
+        !coversFileRange(targetSection.segmentFileOffset, targetSection.segmentFileSize,
+                         targetSection.fileOffset, targetSection.size)) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint64_t sectionVirtualDelta =
+        targetSection.address - targetSection.segmentVirtualAddress;
+    const uint64_t sectionFileDelta = targetSection.fileOffset - targetSection.segmentFileOffset;
+    if (sectionVirtualDelta != sectionFileDelta) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint64_t sectionFileOffset = targetSection.fileOffset;
+    if (targetSection.size > SIZE_MAX ||
+        !rangeFits(static_cast<size_t>(sectionFileOffset), static_cast<size_t>(targetSection.size),
+                   bytes.size())) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    if (value < targetSection.segmentVirtualAddress ||
+        value - targetSection.segmentVirtualAddress > targetSection.segmentFileSize) {
       return ExecutableInspectionFailure::MalformedImage;
     }
     requirements.observe(symbolBytes);
