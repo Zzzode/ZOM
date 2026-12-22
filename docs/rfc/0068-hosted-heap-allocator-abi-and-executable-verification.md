@@ -147,16 +147,18 @@ alignment. A zero `newSize` releases a live allocation and returns the
 canonical sentinel. A null pointer or sentinel with a nonzero `newSize`
 allocates fresh storage.
 
-Invalid alignment, size-arithmetic overflow, layout mismatch, pointer
-misalignment, or host allocation failure never returns null; it terminates
-through `__zom_panic` with the allocator's runtime message. The caller contract
-requires realloc and dealloc pointers to be null, the canonical sentinel for
-the requested alignment, or a live allocation produced by this ABI with the
-exact recorded size and alignment. A foreign, interior, freed, or otherwise
-non-live pointer violates the contract; the implementation validates
+Checkable argument errors (invalid alignment, size-arithmetic overflow,
+misaligned live pointer, or layout mismatch on a pointer that satisfies the
+caller precondition) and host allocation failure never return null; they
+terminate through `__zom_panic` with the allocator's runtime message. The
+caller contract requires realloc and dealloc pointers to be null, the canonical
+sentinel for the requested alignment, or a live allocation produced by this ABI
+with the exact recorded size and alignment. A foreign, interior, freed, or
+otherwise non-live pointer violates the contract; the implementation validates
 low-address, sentinel-shape, alignment, and readable metadata invariants before
 touching host storage, but it cannot prove liveness of an arbitrary address
-without dereferencing it.
+without dereferencing it, so the panic guarantee does not extend to an arbitrary
+wild or forged pointer.
 
 The compiler authenticates allocator declarations in LIR and verifies that the
 emitted object module references only the authenticated runtime domain. The
@@ -188,13 +190,19 @@ size is a no-op and a zero-size allocation must be the canonical sentinel for
 `alignment`.
 
 Alignment must be a nonzero power of two. Size and alignment arithmetic checks
-cover alignment slack, metadata header size, and address rounding before the
-host allocator is called. If a 32-bit host cannot represent a requested 64-bit
-size or alignment, the operation panics as an overflow rather than truncating.
-Any invalid argument, layout mismatch, misaligned live pointer, arithmetic
-overflow, or out-of-memory failure terminates through `__zom_panic` with a
-`ZomPanicInfo` of kind `ZOM_PANIC_RUNTIME`; the allocator never returns null
-for a nonzero request.
+for alignment slack, metadata header size, and the worst-case rounding budget
+run before the host allocator is called. For over-aligned requests, the actual
+address-alignment rounding of the returned block happens after `malloc` returns
+its base pointer; an overflow during that rounding or sentinel-shape skip frees
+the base pointer and panics. If a 32-bit host cannot represent a requested
+64-bit size or alignment, the operation panics as an overflow rather than
+truncating. Every checkable argument error (invalid alignment, arithmetic
+overflow, misaligned live pointer, or layout mismatch for a pointer satisfying
+the caller precondition) and host out-of-memory failure terminates through
+`__zom_panic` with a `ZomPanicInfo` of kind `ZOM_PANIC_RUNTIME`; the allocator
+never returns null for a nonzero request. The panic guarantee covers only these
+checkable errors and does not promise a defined panic for an arbitrary wild or
+forged pointer that violates the caller precondition.
 
 The zero-size sentinel is `(void*)(uintptr_t)(0 - alignment)`. It is non-null,
 aligned for every power-of-two alignment, distinct for each alignment, and is
