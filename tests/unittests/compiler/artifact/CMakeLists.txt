@@ -1,4 +1,5 @@
 add_ztest_unit_test(link-invoke-linker-test link/invoke-linker-test.cc LIBRARIES artifact)
+add_ztest_unit_test(link-hosted-link-plan-test link/hosted-link-plan-test.cc LIBRARIES artifact)
 add_ztest_unit_test(link-link-plan-codec-oracle-test link/link-plan-codec-oracle-test.cc LIBRARIES artifact)
 add_ztest_unit_test(
   publication-executable-inspector-test publication/executable-inspector-test.cc
