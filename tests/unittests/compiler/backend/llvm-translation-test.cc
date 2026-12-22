@@ -134,6 +134,21 @@ LlvmTranslationResult translateFixture(const lir::Module& module, const TestTarg
   return LlvmTranslator().translate(module, verifiedTarget(target), optLevel);
 }
 
+bool objectContains(zc::ArrayPtr<const uint8_t> object, zc::StringPtr text) {
+  if (text.size() == 0 || object.size() < text.size()) return false;
+  for (size_t offset = 0; offset + text.size() <= object.size(); ++offset) {
+    bool matches = true;
+    for (size_t index = 0; index < text.size(); ++index) {
+      if (object[offset + index] != static_cast<uint8_t>(text[index])) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return true;
+  }
+  return false;
+}
+
 mir::MirLocalId localId(uint32_t ordinal) {
   auto value = mir::MirLocalId::fromOrdinal(ordinal);
   ZC_REQUIRE(value != zc::none);
@@ -6549,6 +6564,41 @@ ZC_TEST("LLVM translation rejects a function definition in the runtime domain") 
   const lir::Module module({}, zc::mv(functions), {}, {}, {});
   auto result = translateFixture(module);
   ZC_EXPECT(!result.verified());
+}
+
+ZC_TEST(
+    "LLVM translation rejects function symbols that project into ELF or Mach-O reserved domains") {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto makeModule = [&i32](zc::String name) {
+    zc::Vector<lir::BasicBlock> blocks;
+    blocks.add(lir::BasicBlock(entryBlockId(), zc::Vector<lir::Statement>(),
+                               lir::Terminator::returnInteger(constantI32(0))));
+    zc::Vector<lir::Function> functions;
+    functions.add(lir::Function(tests::testDefinition(0), zc::mv(name), i32, zc::mv(blocks)));
+    return lir::Module({}, zc::mv(functions), {}, {}, {});
+  };
+  for (const auto& target : {x86Elf, x86Mach}) {
+    for (const char* symbol : {"__zom_heap_alloc",
+                               "\x01"
+                               "__zom_heap_alloc",
+                               "\x01"
+                               "___zom_heap_alloc",
+                               "bad name", "bad-name"}) {
+      auto module = makeModule(zc::heapString(symbol));
+      auto result = translateFixture(module, target);
+      ZC_EXPECT(!result.verified());
+      ZC_EXPECT(result.objectCode().size() == 0);
+    }
+  }
+  for (const auto& target : {x86Elf, x86Mach}) {
+    auto module = makeModule(zc::heapString("zom.symbol_projection"));
+    auto result = translateFixture(module, target);
+    ZC_REQUIRE(result.verified(), result.diagnostic());
+    const auto expected = target.format == target::ObjectFormat::Elf
+                              ? zc::str("zom.symbol_projection")
+                              : zc::str("_zom.symbol_projection");
+    ZC_EXPECT(objectContains(result.objectCode(), expected));
+  }
 }
 
 }  // namespace

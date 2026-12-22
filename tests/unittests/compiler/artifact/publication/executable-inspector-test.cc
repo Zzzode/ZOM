@@ -68,7 +68,7 @@ constexpr size_t kElfStrtabData = 392;
 constexpr size_t kElfStrtabSize = 32;
 constexpr size_t kElfTextData = 432;
 constexpr size_t kElfProgramHeader = 464;
-constexpr size_t kElfInterpreter = 520;
+constexpr size_t kElfInterpreter = 576;
 constexpr uint64_t kElfTextAddress = 0x1000;
 constexpr size_t kElfSymbolEntrySize = 24;
 
@@ -86,7 +86,7 @@ void writeElfHeader(zc::ArrayPtr<uint8_t> bytes, size_t sectionCount, size_t pro
   put64(bytes, 40, kElfSectionTable);
   put16(bytes, 52, 64);
   put16(bytes, 54, 56);
-  put16(bytes, 56, 1);
+  put16(bytes, 56, 2);
   put16(bytes, 58, 64);
   put16(bytes, 60, static_cast<uint16_t>(sectionCount));
 }
@@ -100,6 +100,19 @@ void writeElfTextSection(zc::ArrayPtr<uint8_t> bytes) {
   put64(bytes, kElfTextHeader + 48, 16);
 }
 
+void writeElfProgramHeader(zc::ArrayPtr<uint8_t> bytes, size_t offset, uint32_t type,
+                           uint32_t flags, uint64_t fileOffset, uint64_t virtualAddress,
+                           uint64_t fileSize, uint64_t memorySize) {
+  put32(bytes, offset, type);
+  put32(bytes, offset + 4, flags);
+  put64(bytes, offset + 8, fileOffset);
+  put64(bytes, offset + 16, virtualAddress);
+  put64(bytes, offset + 24, virtualAddress);
+  put64(bytes, offset + 32, fileSize);
+  put64(bytes, offset + 40, memorySize);
+  put64(bytes, offset + 48, 16);
+}
+
 void writeElfSymbol(zc::ArrayPtr<uint8_t> bytes, size_t symbolOffset, uint32_t name, uint8_t info,
                     uint16_t section, uint64_t value, uint64_t size) {
   put32(bytes, symbolOffset, name);
@@ -110,11 +123,10 @@ void writeElfSymbol(zc::ArrayPtr<uint8_t> bytes, size_t symbolOffset, uint32_t n
 }
 
 zc::Array<uint8_t> elfFixture() {
-  auto bytes = zc::heapArray<uint8_t>(560, uint8_t{0});
+  auto bytes = zc::heapArray<uint8_t>(608, uint8_t{0});
   writeElfHeader(bytes, 4, kElfProgramHeader);
-  put32(bytes, kElfProgramHeader, 3);
-  put64(bytes, kElfProgramHeader + 8, kElfInterpreter);
-  put64(bytes, kElfProgramHeader + 32, 11);
+  writeElfProgramHeader(bytes, kElfProgramHeader, 3, 4, kElfInterpreter, 0, 11, 11);
+  writeElfProgramHeader(bytes, kElfProgramHeader + 56, 1, 5, kElfTextData, kElfTextAddress, 32, 32);
   constexpr char interpreter[] = "/lib/ld.so";
   for (size_t index = 0; index < sizeof(interpreter); ++index) {
     bytes[kElfInterpreter + index] = static_cast<uint8_t>(interpreter[index]);
@@ -162,7 +174,7 @@ void writeMachOSegment(zc::ArrayPtr<uint8_t> bytes, uint64_t sectionAddress, uin
   for (size_t index = 0; index < sizeof(segmentName) - 1; ++index) {
     bytes[kMachOSegmentCommand + 8 + index] = static_cast<uint8_t>(segmentName[index]);
   }
-  put64(bytes, kMachOSegmentCommand + 24, sectionAddress);
+  put64(bytes, kMachOSegmentCommand + 24, sectionAddress - sectionOffset);
   put64(bytes, kMachOSegmentCommand + 32, 0x1000);
   put64(bytes, kMachOSegmentCommand + 40, 0);
   put64(bytes, kMachOSegmentCommand + 48, bytes.size());
@@ -416,12 +428,11 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
   constexpr size_t kTextData = 432;
   constexpr size_t kStrtabData = 464;
   constexpr size_t kProgramHeader = 512;
-  constexpr size_t kInterpreter = 576;
-  auto bytes = zc::heapArray<uint8_t>(608, uint8_t{0});
+  constexpr size_t kInterpreter = 624;
+  auto bytes = zc::heapArray<uint8_t>(656, uint8_t{0});
   writeElfHeader(bytes, 4, kProgramHeader);
-  put32(bytes, kProgramHeader, 3);
-  put64(bytes, kProgramHeader + 8, kInterpreter);
-  put64(bytes, kProgramHeader + 32, 11);
+  writeElfProgramHeader(bytes, kProgramHeader, 3, 4, kInterpreter, 0, 11, 11);
+  writeElfProgramHeader(bytes, kProgramHeader + 56, 1, 5, kTextData, kElfTextAddress, 32, 32);
   constexpr char interpreter[] = "/lib/ld.so";
   for (size_t index = 0; index < sizeof(interpreter); ++index) {
     bytes[kInterpreter + index] = static_cast<uint8_t>(interpreter[index]);
@@ -683,6 +694,139 @@ ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant Mach-O 
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+}
+
+ZC_TEST("Executable inspector rejects ELF symbols not mapped by an executable PT_LOAD") {
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfTextHeader + 8, 0x4);  // SHF_EXECINSTR without SHF_ALLOC
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put32(bytes, kElfProgramHeader + 56 + 4, 0x4);  // PT_LOAD without PF_X
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put32(bytes, kElfProgramHeader + 56, 4);  // PT_NOTE replaces PT_LOAD
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 40, 8);  // p_memsz excludes symbol[1]
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 16, kElfTextAddress + 16);  // p_vaddr starts late
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 8, 600);  // p_offset beyond image
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 16, UINT64_MAX - 8);
+    put64(bytes, kElfProgramHeader + 56 + 40, 16);  // p_vaddr + p_memsz overflow
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+}
+
+ZC_TEST("Executable inspector rejects section address and file offset mapping mismatches") {
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 16, kElfTextAddress - 8);
+    put64(bytes, kElfProgramHeader + 56 + 32, 64);
+    put64(bytes, kElfProgramHeader + 56 + 40, 64);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfProgramHeader + 56 + 8, kElfTextData - 8);
+    put64(bytes, kElfProgramHeader + 56 + 32, 64);
+    put64(bytes, kElfProgramHeader + 56 + 40, 64);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put64(bytes, kMachOSegmentCommand + 24, kMachOTextAddress - kMachOCodeOffset + 8);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put32(bytes, kMachOSegmentCommand + 72 + 48, kMachOCodeOffset + 8);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+}
+
+ZC_TEST("Executable inspector rejects Mach-O symbols without executable segment and file bounds") {
+  {
+    auto bytes = machOFixture();
+    put32(bytes, kMachOSegmentCommand + 60, 1);  // initprot without VM_PROT_EXECUTE
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put32(bytes, kMachOSegmentCommand + 72 + 48, 0x1000);  // section file offset beyond image
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put64(bytes, kMachOSegmentCommand + 72 + 40, 0x1000);  // section file size beyond image
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put64(bytes, kMachOSegmentCommand + 72 + 40, UINT64_MAX);  // section size overflow
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put64(bytes, kMachOSegmentCommand + 48, 0x1000);  // segment file size beyond image
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    put64(bytes, kMachOSegmentCommand + 32, UINT64_MAX);  // vmaddr + vmsize overflow
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
 }
 
 }  // namespace zomlang::compiler::artifact
