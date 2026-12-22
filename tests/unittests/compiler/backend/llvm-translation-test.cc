@@ -325,7 +325,9 @@ fn entry() -> i32 { return apply(fetch, 41)!!; }
     auto result = translateFixture(module, platform);
     if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
     const auto ir = result.textualIr();
-    ZC_EXPECT(result.requiresPanic());
+    const auto required = result.requiredRuntimeSymbols();
+    ZC_REQUIRE(required.size() == 1);
+    ZC_EXPECT(required[0].asPtr() == "__zom_panic"_zc);
     ZC_EXPECT(ir.contains("declare void @__zom_panic(ptr)"_zc));
     const auto call = ir.slice(ZC_REQUIRE_NONNULL(ir.find("call void @__zom_panic(ptr "_zc)));
     const auto next = call.slice(ZC_REQUIRE_NONNULL(call.findFirst('\n')) + 1);
@@ -6297,6 +6299,237 @@ fn entry() -> i32 {
     ZC_EXPECT(result.objectCode().size() > 0);
   }
 }
+
+// Phase G1: the managed allocator runtime ABI is exercised through the same
+// verified LIR -> LLVM -> object path as every other runtime extern. The probe
+// allocates, stores a value, allocates zeroed storage, reallocates while
+// preserving the stored value, and releases both allocations. The C fixture
+// links the emitted object against the delivered runtime archive and returns 0
+// only when the probe reports success; sanitizer builds additionally link the
+// fixture with AddressSanitizer so the exit check verifies no allocation leaks.
+lir::Module buildAllocatorProbeModule() {
+  const auto i64 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit64));
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto i1 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit1));
+  const auto pointer = lir::ValueType::pointer(0);
+  const auto i64Constant = [&](uint64_t bits) {
+    auto value = lir::IntegerConstant::from(i64, bits);
+    ZC_REQUIRE(value != zc::none);
+    return ZC_REQUIRE_NONNULL(value);
+  };
+  const auto i32Constant = [&](uint64_t bits) {
+    auto value = lir::IntegerConstant::from(i32, bits);
+    ZC_REQUIRE(value != zc::none);
+    return ZC_REQUIRE_NONNULL(value);
+  };
+  const auto block = [](uint32_t ordinal) {
+    auto id = lir::LirBlockId::fromOrdinal(ordinal);
+    ZC_REQUIRE(id != zc::none);
+    return ZC_REQUIRE_NONNULL(id);
+  };
+
+  const auto block1 = block(1);
+  const auto block2 = block(2);
+  const auto block3 = block(3);
+  const auto block4 = block(4);
+  const auto block5 = block(5);
+  const auto block6 = block(6);
+  const auto block7 = block(7);
+  const auto block8 = block(8);
+  const auto block9 = block(9);
+
+  zc::Vector<lir::ExternalSymbol> externals;
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i64);
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_alloc"), pointer, zc::mv(parameters)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i64);
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_alloc_zeroed"), pointer,
+                                      zc::mv(parameters)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(pointer);
+    parameters.add(i64);
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_dealloc"), lir::ValueType::unit(),
+                                      zc::mv(parameters)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(pointer);
+    parameters.add(i64);
+    parameters.add(i64);
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_realloc"), pointer,
+                                      zc::mv(parameters)));
+  }
+
+  zc::Vector<lir::BasicBlock> blocks;
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::constant(i64Constant(16)));
+    arguments.add(lir::Operand::constant(i64Constant(16)));
+    auto call = lir::Terminator::externCall(1, /*destinationOrdinal=*/1, zc::mv(arguments), block2);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block1, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  {
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::storeField(
+        /*basePointerOrdinal=*/1, lir::Operand::constant(i32Constant(0x11223344)), 0));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::constant(i64Constant(8)));
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    auto call = lir::Terminator::externCall(2, /*destinationOrdinal=*/3, zc::mv(arguments), block3);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(lir::BasicBlock(block2, zc::mv(statements), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  {
+    zc::Vector<lir::Statement> statements;
+    statements.add(
+        lir::Statement::loadField(/*destinationOrdinal=*/2, /*basePointerOrdinal=*/3, 0));
+    statements.add(lir::Statement::compare(4, lir::ComparisonOp::Eq, lir::Operand::localUse(2),
+                                           lir::Operand::constant(i32Constant(0))));
+    blocks.add(lir::BasicBlock(block3, zc::mv(statements),
+                               lir::Terminator::condBranch(4, block4, block9)));
+  }
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(3));
+    arguments.add(lir::Operand::constant(i64Constant(8)));
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    auto call = lir::Terminator::externCall(3, /*destinationOrdinal=*/0, zc::mv(arguments), block5);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block4, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(1));
+    arguments.add(lir::Operand::constant(i64Constant(16)));
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    arguments.add(lir::Operand::constant(i64Constant(16)));
+    auto call = lir::Terminator::externCall(4, /*destinationOrdinal=*/5, zc::mv(arguments), block6);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block5, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  {
+    zc::Vector<lir::Statement> statements;
+    statements.add(
+        lir::Statement::loadField(/*destinationOrdinal=*/2, /*basePointerOrdinal=*/5, 0));
+    statements.add(lir::Statement::compare(4, lir::ComparisonOp::Eq, lir::Operand::localUse(2),
+                                           lir::Operand::constant(i32Constant(0x11223344))));
+    blocks.add(lir::BasicBlock(block6, zc::mv(statements),
+                               lir::Terminator::condBranch(4, block7, block9)));
+  }
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(5));
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    arguments.add(lir::Operand::constant(i64Constant(16)));
+    auto call = lir::Terminator::externCall(3, /*destinationOrdinal=*/0, zc::mv(arguments), block8);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block7, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  blocks.add(lir::BasicBlock(block8, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(i32Constant(42))));
+  blocks.add(lir::BasicBlock(block9, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(i32Constant(1))));
+
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, pointer));
+  locals.add(lir::Local(2, i32));
+  locals.add(lir::Local(3, pointer));
+  locals.add(lir::Local(4, i1));
+  locals.add(lir::Local(5, pointer));
+
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::heapString("zom_allocator_probe"), i32,
+                              zc::Vector<lir::Local>(), zc::mv(locals), zc::mv(blocks)));
+  return lir::Module({}, zc::mv(functions), {}, {}, zc::mv(externals));
+}
+
+ZC_TEST("Allocator runtime extern calls declare and require the managed ABI") {
+  auto module = buildAllocatorProbeModule();
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+  auto result = translateFixture(module);
+  ZC_REQUIRE(result.verified(), result.diagnostic());
+  const auto ir = result.textualIr();
+  ZC_EXPECT(ir.contains("declare ptr @__zom_alloc(i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare ptr @__zom_alloc_zeroed(i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare ptr @__zom_realloc(ptr, i64, i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare void @__zom_dealloc(ptr, i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("call ptr @__zom_alloc(i64 16, i64 16)"_zc));
+  ZC_EXPECT(ir.contains("call ptr @__zom_realloc(ptr"_zc));
+  ZC_EXPECT(ir.contains("call void @__zom_dealloc(ptr"_zc));
+  const auto required = result.requiredRuntimeSymbols();
+  ZC_REQUIRE(required.size() == 4);
+  ZC_EXPECT(required[0].asPtr() == "__zom_alloc"_zc);
+  ZC_EXPECT(required[1].asPtr() == "__zom_alloc_zeroed"_zc);
+  ZC_EXPECT(required[2].asPtr() == "__zom_dealloc"_zc);
+  ZC_EXPECT(required[3].asPtr() == "__zom_realloc"_zc);
+}
+
+#if defined(ZOM_ABI_FIXTURE_CC) && defined(ZOM_ALLOCATOR_FIXTURE_SOURCE) && \
+    defined(ZOM_RUNTIME_ARCHIVE_PATH)
+#if defined(__x86_64__) && defined(__APPLE__)
+constexpr auto& nativeAllocatorTarget = x86Mach;
+#elif defined(__x86_64__)
+constexpr auto& nativeAllocatorTarget = x86Elf;
+#elif defined(__APPLE__)
+constexpr auto& nativeAllocatorTarget = armMach;
+#else
+constexpr auto& nativeAllocatorTarget = armElf;
+#endif
+
+ZC_TEST("Allocator runtime extern calls link and execute at O0 and O2") {
+  auto module = buildAllocatorProbeModule();
+  auto disk = zc::newDiskFilesystem();
+  char scratch[] = "/tmp/zom-llvm-g1-XXXXXX";
+  ZC_REQUIRE(mkdtemp(scratch) != nullptr);
+  const auto path = zc::Path::parse(zc::StringPtr(scratch).slice(1));
+  ZC_DEFER((void)disk->getRoot().tryRemove(path));
+  auto directory = disk->getRoot().openSubdir(path, zc::WriteMode::MODIFY);
+
+  for (const auto level : {OptLevel::O0, OptLevel::O2}) {
+    auto result = LlvmTranslator().translate(module, verifiedTarget(nativeAllocatorTarget), level);
+    ZC_REQUIRE(result.verified(), result.diagnostic());
+    directory->openFile(zc::Path::parse("zom.o"_zc), zc::WriteMode::CREATE | zc::WriteMode::MODIFY)
+        ->writeAll(result.objectCode());
+    zc::SubprocessCommand linkCommand(ZOM_ABI_FIXTURE_CC);
+    linkCommand.cwd(scratch)
+        .arg(ZOM_ALLOCATOR_FIXTURE_SOURCE)
+        .arg("zom.o"_zc)
+        .arg(ZOM_RUNTIME_ARCHIVE_PATH);
+#if defined(ZOM_ALLOCATOR_FIXTURE_ASAN)
+    linkCommand.arg("-fsanitize=address"_zc);
+#endif
+    linkCommand.arg("-o"_zc).arg("call"_zc);
+    auto link = linkCommand.run();
+    ZC_REQUIRE(link.spawned(), link.spawnErrno());
+    ZC_REQUIRE(link.output().succeeded(), link.output().capturedStderr.asChars());
+    auto execution = zc::SubprocessCommand(zc::str(scratch, "/call")).run();
+    ZC_REQUIRE(execution.spawned(), execution.spawnErrno());
+    ZC_EXPECT(execution.output().succeeded(),
+              zc::str("allocator fixture failed with code ", execution.output().code, ": ",
+                      execution.output().capturedStderr.asChars()));
+    ZC_REQUIRE(directory->tryRemove(zc::Path::parse("zom.o"_zc)));
+  }
+}
+#endif
 
 }  // namespace
 }  // namespace zomlang::compiler::backend::llvm

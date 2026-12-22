@@ -17,6 +17,7 @@
 #include "compiler/lir/lir-module.h"
 #include "zc/core/array.h"
 #include "zc/core/string.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::target {
 class VerifiedTargetSelection;
@@ -45,20 +46,23 @@ public:
   ZC_DISALLOW_COPY(LlvmTranslationResult);
 
   /// \brief Builds a success result carrying the verified IR and object bytes.
-  ZC_NODISCARD static LlvmTranslationResult success(zc::String&& textualIr,
-                                                    zc::Array<uint8_t>&& objectCode,
-                                                    bool requiresPanic) noexcept {
+  ZC_NODISCARD static LlvmTranslationResult success(
+      zc::String&& textualIr, zc::Array<uint8_t>&& objectCode,
+      zc::Vector<zc::String>&& requiredRuntimeSymbols) noexcept {
     return LlvmTranslationResult(true, zc::mv(textualIr), zc::mv(objectCode), zc::heapString(""),
-                                 requiresPanic);
+                                 zc::mv(requiredRuntimeSymbols));
   }
   /// \brief Builds a failure result carrying the diagnostic text.
   ZC_NODISCARD static LlvmTranslationResult failure(zc::String&& diagnostic) noexcept {
     return LlvmTranslationResult(false, zc::heapString(""), zc::heapArray<uint8_t>(0),
-                                 zc::mv(diagnostic), false);
+                                 zc::mv(diagnostic), zc::Vector<zc::String>());
   }
 
-  /// \brief Whether the optimized module references the runtime panic entry.
-  ZC_NODISCARD bool requiresPanic() const noexcept { return requiresPanicValue; }
+  /// \brief Runtime ABI symbols referenced by the optimized module, sorted
+  ///        ascending in target-independent spelling.
+  ZC_NODISCARD zc::ArrayPtr<const zc::String> requiredRuntimeSymbols() const noexcept {
+    return requiredRuntimeSymbolsValue.asPtr();
+  }
   ZC_NODISCARD bool verified() const noexcept { return verifiedValue; }
   ZC_NODISCARD zc::StringPtr textualIr() const noexcept { return textualIrValue; }
   /// \brief The emitted native object-file bytes; empty on failure.
@@ -69,18 +73,19 @@ public:
 
 private:
   LlvmTranslationResult(bool verified, zc::String&& textualIr, zc::Array<uint8_t>&& objectCode,
-                        zc::String&& diagnostic, bool requiresPanic) noexcept
+                        zc::String&& diagnostic,
+                        zc::Vector<zc::String>&& requiredRuntimeSymbols) noexcept
       : verifiedValue(verified),
         textualIrValue(zc::mv(textualIr)),
         objectCodeValue(zc::mv(objectCode)),
         diagnosticValue(zc::mv(diagnostic)),
-        requiresPanicValue(requiresPanic) {}
+        requiredRuntimeSymbolsValue(zc::mv(requiredRuntimeSymbols)) {}
 
   bool verifiedValue = false;
   zc::String textualIrValue;
   zc::Array<uint8_t> objectCodeValue;
   zc::String diagnosticValue;
-  bool requiresPanicValue;
+  zc::Vector<zc::String> requiredRuntimeSymbolsValue;
 };
 
 /// \brief Deterministic RFC 0021 LIR -> LLVM translator behind the isolation wall.

@@ -1,0 +1,9 @@
+// RUN: cd %corpus && ! %zomc compile --check 05-statements/return_new_local_reference_escape_neg_50.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK-LITERAL: Error [ZOM3002]: Symbol 'Box' cannot be used in value context
+// CHECK:   --> {{.*}}05-statements/return_new_local_reference_escape_neg_50.zom:5:16
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 5 |     return new Box(&value);
+// CHECK-LITERAL:   |                ^
+// CHECK: 1 error generated.

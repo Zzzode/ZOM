@@ -61,6 +61,17 @@ namespace {
 /// \brief Maps a closed LIR integer width to its bit count for LLVM iN types.
 uint32_t bitCountFor(lir::IntegerBitWidth width) noexcept { return static_cast<uint32_t>(width); }
 
+int compareRuntimeSymbolNames(zc::StringPtr left, zc::StringPtr right) noexcept {
+  const size_t shared = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < shared; ++index) {
+    const auto leftByte = static_cast<uint8_t>(left[index]);
+    const auto rightByte = static_cast<uint8_t>(right[index]);
+    if (leftByte != rightByte) return leftByte < rightByte ? -1 : 1;
+  }
+  if (left.size() == right.size()) return 0;
+  return left.size() < right.size() ? -1 : 1;
+}
+
 /// \brief Maps one LIR integer width to its LLVM iN type.
 ::llvm::IntegerType* integerType(::llvm::LLVMContext& context,
                                  lir::IntegerBitWidth width) noexcept {
@@ -1051,9 +1062,26 @@ LlvmTranslationResult LlvmTranslator::translate(
     return LlvmTranslationResult::failure(zc::mv(diagnostic));
   }
 
-  // Only require the archive member when an optimized call still uses it.
-  const auto* panic = llvmModule->getFunction("__zom_panic");
-  const bool requiresPanic = panic != nullptr && !panic->use_empty();
+  // Only require the runtime archive member when an optimized call still uses
+  // it. The declaration set is the authenticated LIR runtime domain; never
+  // discover runtime dependencies from arbitrary LLVM symbol names.
+  zc::Vector<zc::String> requiredRuntimeSymbols;
+  for (const auto& symbol : module.externalSymbols()) {
+    if (symbol.kind() != lir::ExternalSymbolKind::Runtime) continue;
+    const auto* declaration = llvmModule->getFunction(symbol.symbol().cStr());
+    if (declaration == nullptr || declaration->use_empty()) continue;
+    requiredRuntimeSymbols.add(zc::str(symbol.symbol()));
+  }
+  for (size_t index = 1; index < requiredRuntimeSymbols.size(); ++index) {
+    size_t position = index;
+    while (position > 0 && compareRuntimeSymbolNames(requiredRuntimeSymbols[position - 1],
+                                                     requiredRuntimeSymbols[position]) > 0) {
+      zc::String previous = zc::mv(requiredRuntimeSymbols[position - 1]);
+      requiredRuntimeSymbols[position - 1] = zc::mv(requiredRuntimeSymbols[position]);
+      requiredRuntimeSymbols[position] = zc::mv(previous);
+      --position;
+    }
+  }
 
   // 11. Materialize the verified IR to text for inspection and testing.
   std::string irBuffer;
@@ -1087,7 +1115,7 @@ LlvmTranslationResult LlvmTranslator::translate(
     objectCode[index] = static_cast<uint8_t>(objectBytes[index]);
   }
   return LlvmTranslationResult::success(zc::heapString(irBuffer.c_str()), zc::mv(objectCode),
-                                        requiresPanic);
+                                        zc::mv(requiredRuntimeSymbols));
 }
 
 }  // namespace zomlang::compiler::backend::llvm

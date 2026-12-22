@@ -3,6 +3,7 @@ if(ZOM_ENABLE_COVERAGE)
   # Build a hosted, instrumented copy for ztest. The native ABI test and
   # generated executables still link the delivered archive and entry object.
   add_library(runtime_coverage STATIC
+    ${ZOM_ROOT}/runtime/alloc.c
     ${ZOM_ROOT}/runtime/drop.c
     ${ZOM_ROOT}/runtime/panic.c
     ${ZOM_ROOT}/runtime/process.c)
@@ -20,7 +21,7 @@ if(ZOM_ENABLE_COVERAGE)
   endif()
 endif()
 
-foreach(test drop panic process)
+foreach(test alloc drop panic process)
   add_ztest_unit_test(${test}-test ${CMAKE_CURRENT_SOURCE_DIR}/${test}-test.cc
     LIBRARIES ${runtime_test_library})
 endforeach()

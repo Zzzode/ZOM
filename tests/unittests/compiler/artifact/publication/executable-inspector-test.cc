@@ -158,6 +158,35 @@ ZC_TEST("Executable inspector accepts a bounded ELF64 image with required symbol
   ZC_EXPECT(result == zc::none);
 }
 
+ZC_TEST("Native inspection requires a defined managed allocator entry on ELF and Mach-O") {
+  for (const auto format : {target::ObjectFormat::Elf, target::ObjectFormat::MachO}) {
+    const bool elf = format == target::ObjectFormat::Elf;
+    auto bytes = elf ? elfFixture() : machOFixture();
+    const auto symbol = elf ? "__zom_alloc"_zc : "___zom_alloc"_zc;
+    auto required = zc::heapArrayBuilder<zc::String>(1);
+    required.add(zc::str(symbol));
+    auto inspection = ExecutableInspectionProfile::make(
+        format, ExecutableMachine::X86_64, 64, required.finish(), zc::str(runtimeDomain(format)),
+        requiredInterpreter(format));
+    const auto inspect = [&]() {
+      return ExecutableImageInspector::inspect(bytes.asPtr(), ZC_REQUIRE_NONNULL(inspection),
+                                               zc::arrayPtr(entryBytes, 3));
+    };
+    ZC_EXPECT(inspect() == ExecutableInspectionFailure::MissingRequiredSymbol);
+    const size_t name = elf ? 328 + 5 : 88 + 6;
+    for (size_t i = 0; i < symbol.size(); ++i) bytes[name + i] = static_cast<uint8_t>(symbol[i]);
+    bytes[name + symbol.size()] = 0;
+    ZC_EXPECT(inspect() == zc::none);
+    if (elf) {
+      put16(bytes, 256 + 48 + 6, 0);
+    } else {
+      bytes[76] = 0x01;
+      bytes[77] = 0;
+    }
+    ZC_EXPECT(inspect() == ExecutableInspectionFailure::UnresolvedRuntimeReference);
+  }
+}
+
 ZC_TEST("Executable inspector rejects an ELF PT_INTERP mismatch") {
   auto bytes = elfFixture();
   bytes[408 + 1] = 'X';

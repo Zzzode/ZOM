@@ -1,7 +1,7 @@
 set(runtime_install_dir "${CMAKE_INSTALL_LIBDIR}/zom/runtime")
 set(runtime_build_dir "${CMAKE_BINARY_DIR}/${runtime_install_dir}")
 
-add_library(runtime STATIC drop.c panic.c process.c)
+add_library(runtime STATIC alloc.c drop.c panic.c process.c)
 set_target_properties(runtime PROPERTIES
   C_STANDARD 11
   C_STANDARD_REQUIRED ON
