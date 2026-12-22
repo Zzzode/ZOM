@@ -24,9 +24,10 @@ zomCloneTask:
   jnz .Lparent
   xorl %ebp, %ebp
   leaq 16(%rsp), %r12         /* task control block */
-  popq %rax
-  popq %rdi
-  call *%rax
+  popq %rsi                   /* user entry thunk */
+  popq %rdi                   /* argument */
+  movq %r12, %rdx             /* task control block */
+  call zomRunRawTask
   movq %rax, 8(%r12)
   mfence
   movl $ZOM_SYS_EXIT, %eax
@@ -47,7 +48,9 @@ zomCloneTask:
   mov x29, xzr
   ldp x9, x0, [sp], #16
   mov x19, sp                 /* task control block */
-  blr x9
+  mov x1, x9                  /* user entry thunk */
+  mov x2, x19                 /* task control block */
+  bl zomRunRawTask
   str x0, [x19, #8]
   dmb ish
   mov x8, #ZOM_SYS_EXIT

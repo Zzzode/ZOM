@@ -46,28 +46,28 @@ int32_t zomModuleInit(int32_t argc, char** argv, char** envp) {
     return 3;
   }
 #endif
-  void* allocated = __zom_alloc(64, 16);
+  void* allocated = __zom_heap_alloc(64, 16);
   if (allocated == NULL || ((uintptr_t)allocated % 16) != 0) { return 5; }
   for (uint64_t index = 0; index < 64; ++index) {
     ((unsigned char*)allocated)[index] = (unsigned char)(index * 3 + 1);
   }
-  void* zeroed = __zom_alloc_zeroed(64, 4096);
+  void* zeroed = __zom_heap_alloc_zeroed(64, 4096);
   if (zeroed == NULL || ((uintptr_t)zeroed % 4096) != 0) { return 6; }
   for (uint64_t index = 0; index < 64; ++index) {
     if (((unsigned char*)zeroed)[index] != 0) { return 7; }
   }
-  void* resized = __zom_realloc(allocated, 64, 256, 16);
+  void* resized = __zom_heap_realloc(allocated, 64, 256, 16);
   if (resized == NULL || ((uintptr_t)resized % 16) != 0) { return 8; }
   for (uint64_t index = 0; index < 64; ++index) {
     if (((unsigned char*)resized)[index] != (unsigned char)(index * 3 + 1)) { return 9; }
   }
-  __zom_dealloc(zeroed, 64, 4096);
-  __zom_dealloc(resized, 256, 16);
-  void* sentinel = __zom_alloc(0, 32);
+  __zom_heap_dealloc(zeroed, 64, 4096);
+  __zom_heap_dealloc(resized, 256, 16);
+  void* sentinel = __zom_heap_alloc(0, 32);
   if (sentinel == NULL || ((uintptr_t)sentinel % 32) != 0 ||
       (uintptr_t)sentinel != (uintptr_t)0 - (uintptr_t)32) {
     return 10;
   }
-  __zom_dealloc(sentinel, 0, 32);
+  __zom_heap_dealloc(sentinel, 0, 32);
   return 0;
 }

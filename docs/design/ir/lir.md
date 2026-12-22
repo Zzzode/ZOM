@@ -201,14 +201,20 @@ instance.
   and abort signal.
 - The structural verifier authenticates the closed runtime symbol set:
   `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
-  `__zom_alloc`, `__zom_alloc_zeroed`, `__zom_realloc`, `__zom_dealloc`,
-  `__zom_drop`, and `__zom_runtime_exit`. The allocator declarations use
-  `ptr(i64, i64)` for `__zom_alloc` and `__zom_alloc_zeroed`,
-  `ptr(ptr, i64, i64, i64)` for `__zom_realloc`, and
-  `void(ptr, i64, i64)` for `__zom_dealloc`. An unknown runtime symbol fails
-  with `ExternSymbolNotInRuntimeDomain`; a malformed allocator signature fails
-  with `CarrierMismatch`. No allocator statement or terminator is added to
-  LIR; see [Managed Allocator Runtime ABI](runtime-allocator-abi.md).
+  `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
+  `__zom_heap_dealloc`, `__zom_drop`, and `__zom_runtime_exit`. The allocator
+  declarations use `ptr(i64, i64)` for `__zom_heap_alloc` and
+  `__zom_heap_alloc_zeroed`, `ptr(ptr, i64, i64, i64)` for
+  `__zom_heap_realloc`, and `void(ptr, i64, i64)` for `__zom_heap_dealloc`.
+  The `__zom_heap_*` family is deliberately distinct from the RFC 0063/0064
+  freestanding `__zom_alloc(size)`/`__zom_free(ptr, size)` contract. An
+  unknown runtime symbol fails with `ExternSymbolNotInRuntimeDomain`; a
+  malformed allocator signature fails with `CarrierMismatch`. The same
+  verifier reserves the `__zom_` prefix against every module-defined function
+  symbol (external or internal linkage), so a function definition cannot
+  bypass runtime declaration authentication. No allocator statement or
+  terminator is added to LIR; see
+  [Managed Allocator Runtime ABI](runtime-allocator-abi.md).
 - `ExternalSymbol` records a `variadic` flag, and `Terminator::externCall`
   accepts one optional `NarrowInteger` annotation per variadic argument after
   the fixed prefix. Narrow eight- and sixteen-bit variadic arguments carry

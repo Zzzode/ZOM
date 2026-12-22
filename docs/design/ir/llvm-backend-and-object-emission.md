@@ -7,7 +7,7 @@ Updated: 2026-12-22
 | Authority | Non-normative compiler implementation guide |
 | Governing decisions | [RFC 0016](../../rfc/0016-context-bound-target-registry-verification.md), [RFC 0021](../../rfc/0021-target-aware-lir-and-llvm-translation.md), [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) |
 | Implementation | [LLVM translator](../../../compiler/backend/llvm/llvm-translator.cc), [C ABI classifier and call emitter](../../../compiler/backend/llvm/llvm-c-abi.cc), [CLI driver](../../../tools/zomc/zomc-native.cc), [link and publication](../../../compiler/ir/) |
-| Native verification | `llvm-translation-test` (including `llvm-fat-pointer-test.cc`, `llvm-pointer-lowering-test.cc`, and the managed allocator fixture), `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
+| Native verification | `llvm-translation-test` (including `llvm-fat-pointer-test.cc`, `llvm-pointer-lowering-test.cc`, and the managed allocator fixture), `allocator-publication-test`, `object-emission-cli`, `native-run-cli`, `native-backend-cli` |
 
 ## Production pipeline
 
@@ -120,11 +120,15 @@ and destructor-before-write overwrite ordering.
 
 The translator returns the sorted set of runtime ABI symbols referenced by the
 optimized module, derived only from the authenticated LIR runtime declarations.
-`zomc-native` records that set in the executable inspection profile, ensuring
-`__zom_runtime_exit` is included, using the target's raw spelling (`__zom_*` on ELF,
-`___zom_*` on Mach-O). The allocator runtime ABI therefore flows through the
-same declaration, required-symbol, and executable-inspection path as panic and
-task runtime entries; see [Managed Allocator Runtime ABI](runtime-allocator-abi.md).
+`makeHostedExecutableLinkRequest` in the artifact library builds the hosted link
+request and inspection profile from that set, ensuring `__zom_runtime_exit` is
+included and using the target's raw spelling (`__zom_*` on ELF, `___zom_*` on
+Mach-O). The executable inspector requires every recorded runtime symbol to be
+a function definition inside an executable code section with its value and size
+inside the section bounds. The managed heap allocator ABI therefore flows
+through the same declaration, required-symbol, and executable-inspection path as
+panic and task runtime entries; see
+[Managed Allocator Runtime ABI](runtime-allocator-abi.md).
 
 `zomc compile --emit=binary` writes the object for the selected target,
 including cross-target objects. `zomc run` requires a verified target and

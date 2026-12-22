@@ -280,7 +280,7 @@ ZC_TEST("SignatureFactsBuilder source-rejects an unknown dyn binding in a parame
 ZC_TEST("SignatureFactsBuilder rejects extern declarations in the runtime symbol domain") {
   auto result = buildSignatures(R"zom(class RecoveryOwner {}
 extern "C" {
-  fn __zom_alloc(size: i64, alignment: i64) -> i64;
+  fn __zom_heap_alloc(size: i64, alignment: i64) -> i64;
 }
 )zom"_zc);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());

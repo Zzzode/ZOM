@@ -30,12 +30,16 @@ the same archive.
 The Linux task implementation uses raw Linux system calls and
 target-specific clone trampolines. Each task owns a mapping with an
 inaccessible guard at its low end and a downward-growing stack. The
-trampoline consumes a two-word startup frame, runs the thunk on the task
-stack, publishes the result and exits the child thread. The parent joins on
-the kernel child-TID clear notification and acquires the published result
-before unmapping the stack and control block. Thread creation failure exits
-the process with status 70. Invalid handles are outside the generated ABI
-contract.
+trampoline consumes a two-word startup frame, enters a C wrapper that
+registers the task's kernel TID in an intrusive registry, runs the thunk on the
+task stack, unregisters the task, publishes the result and exits the child
+thread. The parent joins on the kernel child-TID clear notification and
+acquires the published result before unmapping the stack and control block.
+Thread creation failure exits the process with status 70. Invalid handles are
+outside the generated ABI contract. Raw-clone tasks share the creator's TLS
+pointer, so the hosted managed allocator consults this registry and rejects
+calls from a raw task before any libc allocation call; see
+[Managed Allocator Runtime ABI](runtime-allocator-abi.md).
 
 ## macOS x86-64 and arm64
 
@@ -57,5 +61,7 @@ destruction and unwind remain outside this runtime slice.
 - `runtime-c-abi` links as C and exercises the runtime archive.
 - The Linux privileged task suite verifies stack alignment, guard faults,
   consuming joins, and injected allocation failures.
+- `alloc-test` verifies that a raw Linux task calling the hosted allocator
+  terminates with the fixed raw-task abort status.
 - `native-run-cli` and `native-backend-cli` execute generated task programs.
   The latter exercises both the build and installed runtime archive.

@@ -69,30 +69,32 @@ bool isKnownRuntimeSymbol(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   return symbol == "__zom_panic"_zc || symbol == "__zom_abort_panic"_zc ||
          symbol == "__zom_task_spawn"_zc || symbol == "__zom_task_join"_zc ||
-         symbol == "__zom_alloc"_zc || symbol == "__zom_alloc_zeroed"_zc ||
-         symbol == "__zom_realloc"_zc || symbol == "__zom_dealloc"_zc ||
+         symbol == "__zom_heap_alloc"_zc || symbol == "__zom_heap_alloc_zeroed"_zc ||
+         symbol == "__zom_heap_realloc"_zc || symbol == "__zom_heap_dealloc"_zc ||
          symbol == "__zom_drop"_zc || symbol == "__zom_runtime_exit"_zc;
 }
 
 /// \brief Validates the managed heap allocator ABI.
 ///
-/// Allocator calls carry explicit byte sizes and alignments as i64 values and
-/// return opaque address-space-zero pointers; `__zom_dealloc` returns unit.
+/// Managed heap allocator calls carry explicit byte sizes and alignments as i64
+/// values and return opaque address-space-zero pointers; `__zom_heap_dealloc`
+/// returns unit. The `__zom_heap_*` family is distinct from the RFC 0063/0064
+/// freestanding `__zom_alloc`/`__zom_free` entries.
 bool matchesAllocatorRuntimeSignature(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   const auto i64 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
   const auto pointer = ValueType::pointer(0);
   const auto parameters = declaration.parameterCarriers();
-  if (symbol == "__zom_alloc"_zc || symbol == "__zom_alloc_zeroed"_zc) {
+  if (symbol == "__zom_heap_alloc"_zc || symbol == "__zom_heap_alloc_zeroed"_zc) {
     return declaration.returnCarrier() == pointer && parameters.size() == 2 &&
            parameters[0] == i64 && parameters[1] == i64;
   }
-  if (symbol == "__zom_realloc"_zc) {
+  if (symbol == "__zom_heap_realloc"_zc) {
     return declaration.returnCarrier() == pointer && parameters.size() == 4 &&
            parameters[0] == pointer && parameters[1] == i64 && parameters[2] == i64 &&
            parameters[3] == i64;
   }
-  if (symbol == "__zom_dealloc"_zc) {
+  if (symbol == "__zom_heap_dealloc"_zc) {
     return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 3 &&
            parameters[0] == pointer && parameters[1] == i64 && parameters[2] == i64;
   }
@@ -154,6 +156,12 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     const auto name = functions[i].symbolName();
     if (name == ""_zc || symbols.contains(name)) {
       return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, i);
+    }
+    // The runtime reference domain is reserved for authenticated runtime
+    // declarations; a module-defined function may not emit a symbol there
+    // under any linkage.
+    if (name.startsWith(basic::kRuntimeReferenceDomain)) {
+      return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, i);
     }
     symbols.insert(name);
   }

@@ -59,8 +59,20 @@ ExecutableInspectionProfile profile(target::ObjectFormat format, ExecutableMachi
       requiredInterpreter(format)));
 }
 
-zc::Array<uint8_t> elfFixture() {
-  auto bytes = zc::heapArray<uint8_t>(448, uint8_t{0});
+constexpr size_t kElfSectionTable = 64;
+constexpr size_t kElfTextHeader = kElfSectionTable + 64;
+constexpr size_t kElfSymtabHeader = kElfSectionTable + 128;
+constexpr size_t kElfStrtabHeader = kElfSectionTable + 192;
+constexpr size_t kElfSymtabData = 320;
+constexpr size_t kElfStrtabData = 392;
+constexpr size_t kElfStrtabSize = 32;
+constexpr size_t kElfTextData = 432;
+constexpr size_t kElfProgramHeader = 464;
+constexpr size_t kElfInterpreter = 520;
+constexpr uint64_t kElfTextAddress = 0x1000;
+constexpr size_t kElfSymbolEntrySize = 24;
+
+void writeElfHeader(zc::ArrayPtr<uint8_t> bytes, size_t sectionCount, size_t programHeaderOffset) {
   bytes[0] = 0x7f;
   bytes[1] = 'E';
   bytes[2] = 'L';
@@ -70,73 +82,160 @@ zc::Array<uint8_t> elfFixture() {
   bytes[6] = 1;
   put16(bytes, 16, 2);
   put16(bytes, 18, 62);
-  put64(bytes, 40, 64);
+  put64(bytes, 32, programHeaderOffset);
+  put64(bytes, 40, kElfSectionTable);
   put16(bytes, 52, 64);
   put16(bytes, 54, 56);
   put16(bytes, 56, 1);
   put16(bytes, 58, 64);
-  put16(bytes, 60, 3);
-  put64(bytes, 32, 352);
-  put32(bytes, 352, 3);
-  put64(bytes, 352 + 8, 408);
-  put64(bytes, 352 + 32, 11);
+  put16(bytes, 60, static_cast<uint16_t>(sectionCount));
+}
+
+void writeElfTextSection(zc::ArrayPtr<uint8_t> bytes) {
+  put32(bytes, kElfTextHeader + 4, 1);    // SHT_PROGBITS
+  put64(bytes, kElfTextHeader + 8, 0x6);  // SHF_ALLOC | SHF_EXECINSTR
+  put64(bytes, kElfTextHeader + 16, kElfTextAddress);
+  put64(bytes, kElfTextHeader + 24, kElfTextData);
+  put64(bytes, kElfTextHeader + 32, 32);
+  put64(bytes, kElfTextHeader + 48, 16);
+}
+
+void writeElfSymbol(zc::ArrayPtr<uint8_t> bytes, size_t symbolOffset, uint32_t name, uint8_t info,
+                    uint16_t section, uint64_t value, uint64_t size) {
+  put32(bytes, symbolOffset, name);
+  bytes[symbolOffset + 4] = info;
+  put16(bytes, symbolOffset + 6, section);
+  put64(bytes, symbolOffset + 8, value);
+  put64(bytes, symbolOffset + 16, size);
+}
+
+zc::Array<uint8_t> elfFixture() {
+  auto bytes = zc::heapArray<uint8_t>(560, uint8_t{0});
+  writeElfHeader(bytes, 4, kElfProgramHeader);
+  put32(bytes, kElfProgramHeader, 3);
+  put64(bytes, kElfProgramHeader + 8, kElfInterpreter);
+  put64(bytes, kElfProgramHeader + 32, 11);
   constexpr char interpreter[] = "/lib/ld.so";
   for (size_t index = 0; index < sizeof(interpreter); ++index) {
-    bytes[408 + index] = static_cast<uint8_t>(interpreter[index]);
+    bytes[kElfInterpreter + index] = static_cast<uint8_t>(interpreter[index]);
   }
+  writeElfTextSection(bytes);
 
-  const size_t symtab = 64 + 64;
-  put32(bytes, symtab + 4, 2);
-  put64(bytes, symtab + 24, 256);
-  put64(bytes, symtab + 32, 72);
-  put32(bytes, symtab + 40, 2);
-  put64(bytes, symtab + 56, 24);
+  put32(bytes, kElfSymtabHeader + 4, 2);
+  put64(bytes, kElfSymtabHeader + 24, kElfSymtabData);
+  put64(bytes, kElfSymtabHeader + 32, 72);
+  put32(bytes, kElfSymtabHeader + 40, 3);
+  put64(bytes, kElfSymtabHeader + 56, kElfSymbolEntrySize);
 
-  const size_t strtab = 64 + 128;
-  put32(bytes, strtab + 4, 3);
-  put64(bytes, strtab + 24, 328);
-  put64(bytes, strtab + 32, 19);
+  put32(bytes, kElfStrtabHeader + 4, 3);
+  put64(bytes, kElfStrtabHeader + 24, kElfStrtabData);
+  put64(bytes, kElfStrtabHeader + 32, kElfStrtabSize);
 
-  put32(bytes, 256 + 24, 1);
-  bytes[256 + 24 + 4] = 0x10;
-  put16(bytes, 256 + 24 + 6, 1);
-  put32(bytes, 256 + 48, 5);
-  bytes[256 + 48 + 4] = 0x10;
-  put16(bytes, 256 + 48 + 6, 1);
+  // Entry `zom` at name offset 1 and runtime `__zom_runtime` at offset 5, both
+  // defined STT_FUNC symbols in the executable .text section.
+  writeElfSymbol(bytes, kElfSymtabData + kElfSymbolEntrySize, 1, 0x12, 1, kElfTextAddress, 16);
+  writeElfSymbol(bytes, kElfSymtabData + 2 * kElfSymbolEntrySize, 5, 0x12, 1, kElfTextAddress + 16,
+                 16);
 
   constexpr char strings[] = "\0zom\0__zom_runtime\0";
   for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[328 + index] = static_cast<uint8_t>(strings[index]);
+    bytes[kElfStrtabData + index] = static_cast<uint8_t>(strings[index]);
   }
   return bytes;
 }
 
-zc::Array<uint8_t> machOFixture() {
-  auto bytes = zc::heapArray<uint8_t>(120, uint8_t{0});
+constexpr size_t kMachOSegmentCommand = 32;
+constexpr size_t kMachOSymtabCommand = 32 + 152;
+constexpr size_t kMachOSymbols = 208;
+constexpr size_t kMachOStrings = 240;
+constexpr size_t kMachOCodeOffset = 272;
+constexpr size_t kMachOStringTableSize = 32;
+constexpr uint64_t kMachOTextAddress = 0x1000;
+constexpr uint64_t kMachOTextSize = 0x40;
+constexpr size_t kMachOImageSize = 384;
+
+void writeMachOSegment(zc::ArrayPtr<uint8_t> bytes, uint64_t sectionAddress, uint64_t sectionSize,
+                       size_t sectionOffset) {
+  put32(bytes, kMachOSegmentCommand, 0x19);  // LC_SEGMENT_64
+  put32(bytes, kMachOSegmentCommand + 4, 152);
+  constexpr char segmentName[] = "__TEXT";
+  for (size_t index = 0; index < sizeof(segmentName) - 1; ++index) {
+    bytes[kMachOSegmentCommand + 8 + index] = static_cast<uint8_t>(segmentName[index]);
+  }
+  put64(bytes, kMachOSegmentCommand + 24, sectionAddress);
+  put64(bytes, kMachOSegmentCommand + 32, 0x1000);
+  put64(bytes, kMachOSegmentCommand + 40, 0);
+  put64(bytes, kMachOSegmentCommand + 48, bytes.size());
+  put32(bytes, kMachOSegmentCommand + 56, 5);
+  put32(bytes, kMachOSegmentCommand + 60, 5);
+  put32(bytes, kMachOSegmentCommand + 64, 1);
+  put32(bytes, kMachOSegmentCommand + 68, 0);
+  constexpr size_t section = kMachOSegmentCommand + 72;
+  constexpr char sectionName[] = "__text";
+  for (size_t index = 0; index < sizeof(sectionName) - 1; ++index) {
+    bytes[section + index] = static_cast<uint8_t>(sectionName[index]);
+  }
+  for (size_t index = 0; index < sizeof(segmentName) - 1; ++index) {
+    bytes[section + 16 + index] = static_cast<uint8_t>(segmentName[index]);
+  }
+  put64(bytes, section + 32, sectionAddress);
+  put64(bytes, section + 40, sectionSize);
+  put32(bytes, section + 48, static_cast<uint32_t>(sectionOffset));
+  put32(bytes, section + 52, 4);
+  put32(bytes, section + 64, 0x80000400u);  // S_ATTR_PURE_INSTRUCTIONS
+}
+
+void writeMachOHeader(zc::ArrayPtr<uint8_t> bytes, uint32_t symbolCount, size_t stringOffset,
+                      uint32_t stringSize, size_t codeOffset) {
   put32(bytes, 0, 0xfeedfacf);
   put32(bytes, 4, 0x01000007);
   put32(bytes, 12, 2);
-  put32(bytes, 16, 1);
-  put32(bytes, 20, 24);
-  put32(bytes, 32, 2);
-  put32(bytes, 36, 24);
-  put32(bytes, 40, 56);
-  put32(bytes, 44, 2);
-  put32(bytes, 48, 88);
-  put32(bytes, 52, 21);
+  put32(bytes, 16, 2);
+  put32(bytes, 20, 176);
+  writeMachOSegment(bytes, kMachOTextAddress, kMachOTextSize, codeOffset);
+  put32(bytes, kMachOSymtabCommand, 2);
+  put32(bytes, kMachOSymtabCommand + 4, 24);
+  put32(bytes, kMachOSymtabCommand + 8, static_cast<uint32_t>(kMachOSymbols));
+  put32(bytes, kMachOSymtabCommand + 12, symbolCount);
+  put32(bytes, kMachOSymtabCommand + 16, static_cast<uint32_t>(stringOffset));
+  put32(bytes, kMachOSymtabCommand + 20, stringSize);
+}
 
+void writeMachOSymbol(zc::ArrayPtr<uint8_t> bytes, size_t symbolOffset, uint32_t name, uint8_t type,
+                      uint8_t section, uint64_t value) {
+  put32(bytes, symbolOffset, name);
+  bytes[symbolOffset + 4] = type;
+  bytes[symbolOffset + 5] = section;
+  put64(bytes, symbolOffset + 8, value);
+}
+
+zc::Array<uint8_t> machOFixture() {
+  auto bytes = zc::heapArray<uint8_t>(kMachOImageSize, uint8_t{0});
+  writeMachOHeader(bytes, 2, kMachOStrings, kMachOStringTableSize, kMachOCodeOffset);
   // Entry `_zom` at string offset 1; runtime `___zom_runtime` at offset 6, both
-  // in the Mach-O raw (leading-underscore) spelling.
-  put32(bytes, 56, 1);
-  bytes[60] = 0x0f;
-  bytes[61] = 1;
-  put32(bytes, 72, 6);
-  bytes[76] = 0x0f;
-  bytes[77] = 1;
+  // in the Mach-O raw (leading-underscore) spelling and defined in __text.
+  writeMachOSymbol(bytes, kMachOSymbols, 1, 0x0f, 1, kMachOTextAddress);
+  writeMachOSymbol(bytes, kMachOSymbols + 16, 6, 0x0f, 1, kMachOTextAddress + 16);
 
   constexpr char strings[] = "\0_zom\0___zom_runtime\0";
   for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[88 + index] = static_cast<uint8_t>(strings[index]);
+    bytes[kMachOStrings + index] = static_cast<uint8_t>(strings[index]);
+  }
+  return bytes;
+}
+
+zc::Array<uint8_t> machOThreeSymbolFixture(const char* strings, size_t stringLength,
+                                           uint32_t thirdName, uint8_t thirdType,
+                                           uint8_t thirdSection, uint64_t thirdValue) {
+  constexpr size_t kStringOffset = kMachOSymbols + 3 * 16;
+  constexpr size_t kCodeOffset = 320;
+  auto bytes = zc::heapArray<uint8_t>(512, uint8_t{0});
+  writeMachOHeader(bytes, 3, kStringOffset, static_cast<uint32_t>(stringLength), kCodeOffset);
+  writeMachOSymbol(bytes, kMachOSymbols, 1, 0x0f, 1, kMachOTextAddress);
+  writeMachOSymbol(bytes, kMachOSymbols + 16, 6, 0x0f, 1, kMachOTextAddress + 16);
+  writeMachOSymbol(bytes, kMachOSymbols + 32, thirdName, thirdType, thirdSection, thirdValue);
+  for (size_t index = 0; index < stringLength; ++index) {
+    bytes[kStringOffset + index] = static_cast<uint8_t>(strings[index]);
   }
   return bytes;
 }
@@ -162,7 +261,7 @@ ZC_TEST("Native inspection requires a defined managed allocator entry on ELF and
   for (const auto format : {target::ObjectFormat::Elf, target::ObjectFormat::MachO}) {
     const bool elf = format == target::ObjectFormat::Elf;
     auto bytes = elf ? elfFixture() : machOFixture();
-    const auto symbol = elf ? "__zom_alloc"_zc : "___zom_alloc"_zc;
+    const auto symbol = elf ? "__zom_heap_alloc"_zc : "___zom_heap_alloc"_zc;
     auto required = zc::heapArrayBuilder<zc::String>(1);
     required.add(zc::str(symbol));
     auto inspection = ExecutableInspectionProfile::make(
@@ -173,15 +272,15 @@ ZC_TEST("Native inspection requires a defined managed allocator entry on ELF and
                                                zc::arrayPtr(entryBytes, 3));
     };
     ZC_EXPECT(inspect() == ExecutableInspectionFailure::MissingRequiredSymbol);
-    const size_t name = elf ? 328 + 5 : 88 + 6;
+    const size_t name = elf ? kElfStrtabData + 5 : kMachOStrings + 6;
     for (size_t i = 0; i < symbol.size(); ++i) bytes[name + i] = static_cast<uint8_t>(symbol[i]);
     bytes[name + symbol.size()] = 0;
     ZC_EXPECT(inspect() == zc::none);
     if (elf) {
-      put16(bytes, 256 + 48 + 6, 0);
+      put16(bytes, kElfSymtabData + 48 + 6, 0);
     } else {
-      bytes[76] = 0x01;
-      bytes[77] = 0;
+      bytes[kMachOSymbols + 16 + 4] = 0x01;
+      bytes[kMachOSymbols + 16 + 5] = 0;
     }
     ZC_EXPECT(inspect() == ExecutableInspectionFailure::UnresolvedRuntimeReference);
   }
@@ -189,7 +288,7 @@ ZC_TEST("Native inspection requires a defined managed allocator entry on ELF and
 
 ZC_TEST("Executable inspector rejects an ELF PT_INTERP mismatch") {
   auto bytes = elfFixture();
-  bytes[408 + 1] = 'X';
+  bytes[kElfInterpreter + 1] = 'X';
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
@@ -201,13 +300,13 @@ ZC_TEST("Executable inspector rejects an ELF PT_INTERP mismatch") {
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
 
   bytes = elfFixture();
-  put64(bytes, 352 + 32, 10);
+  put64(bytes, kElfProgramHeader + 32, 10);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::InterpreterMismatch);
 
   bytes = elfFixture();
-  put64(bytes, 352 + 8, 1000);
+  put64(bytes, kElfProgramHeader + 8, 1000);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
@@ -234,15 +333,15 @@ ZC_TEST("Native inspection requires a defined forced-unwrap panic entry on ELF a
                                                zc::arrayPtr(entryBytes, 3));
     };
     ZC_EXPECT(inspect() == ExecutableInspectionFailure::MissingRequiredSymbol);
-    const size_t name = elf ? 328 + 5 : 88 + 6;
+    const size_t name = elf ? kElfStrtabData + 5 : kMachOStrings + 6;
     for (size_t i = 0; i < symbol.size(); ++i) bytes[name + i] = static_cast<uint8_t>(symbol[i]);
     bytes[name + symbol.size()] = 0;
     ZC_EXPECT(inspect() == zc::none);
     if (elf) {
-      put16(bytes, 256 + 48 + 6, 0);
+      put16(bytes, kElfSymtabData + 48 + 6, 0);
     } else {
-      bytes[76] = 0x01;
-      bytes[77] = 0;
+      bytes[kMachOSymbols + 16 + 4] = 0x01;
+      bytes[kMachOSymbols + 16 + 5] = 0;
     }
     ZC_EXPECT(inspect() == ExecutableInspectionFailure::UnresolvedRuntimeReference);
   }
@@ -256,13 +355,13 @@ ZC_TEST("Executable inspector rejects ELF ABI symbol and range mismatches") {
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   bytes = elfFixture();
-  bytes[328 + 5] = 'x';
+  bytes[kElfStrtabData + 5] = 'x';
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MissingRequiredSymbol);
 
   bytes = elfFixture();
-  put64(bytes, 64 + 64 + 24, 1000);
+  put64(bytes, kElfSymtabHeader + 24, 1000);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
@@ -297,7 +396,7 @@ ZC_TEST("Executable inspector rejects Mach-O ABI symbol and command mismatches")
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::AbiMismatch);
 
   bytes = machOFixture();
-  bytes[88 + 6] = 'x';
+  bytes[kMachOStrings + 6] = 'x';
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
@@ -312,61 +411,49 @@ ZC_TEST("Executable inspector rejects Mach-O ABI symbol and command mismatches")
 
 ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
   // A self-contained ELF64 image whose symbol table defines the entry once and
-  // the runtime symbol twice, so the failure is a genuine duplicate rather than
-  // strtab corruption. Symtab holds 4 nlist entries (sh_size 96) at file offset
-  // 256; strtab data is relocated to 384 to clear the enlarged symbol table.
-  auto bytes = zc::heapArray<uint8_t>(424, uint8_t{0});
-  bytes[0] = 0x7f;
-  bytes[1] = 'E';
-  bytes[2] = 'L';
-  bytes[3] = 'F';
-  bytes[4] = 2;
-  bytes[5] = 1;
-  bytes[6] = 1;
-  put16(bytes, 16, 2);
-  put16(bytes, 18, 62);
-  put64(bytes, 40, 64);
-  put16(bytes, 52, 64);
-  put16(bytes, 54, 56);
-  put16(bytes, 56, 1);
-  put16(bytes, 58, 64);
-  put16(bytes, 60, 3);
-  put64(bytes, 32, 352);
-  put32(bytes, 352, 3);
-  put64(bytes, 352 + 8, 408);
-  put64(bytes, 352 + 32, 11);
+  // the runtime symbol twice in the executable .text section.
+  constexpr size_t kSymtabData = 320;
+  constexpr size_t kTextData = 432;
+  constexpr size_t kStrtabData = 464;
+  constexpr size_t kProgramHeader = 512;
+  constexpr size_t kInterpreter = 576;
+  auto bytes = zc::heapArray<uint8_t>(608, uint8_t{0});
+  writeElfHeader(bytes, 4, kProgramHeader);
+  put32(bytes, kProgramHeader, 3);
+  put64(bytes, kProgramHeader + 8, kInterpreter);
+  put64(bytes, kProgramHeader + 32, 11);
   constexpr char interpreter[] = "/lib/ld.so";
   for (size_t index = 0; index < sizeof(interpreter); ++index) {
-    bytes[408 + index] = static_cast<uint8_t>(interpreter[index]);
+    bytes[kInterpreter + index] = static_cast<uint8_t>(interpreter[index]);
   }
+  put32(bytes, kElfTextHeader + 4, 1);
+  put64(bytes, kElfTextHeader + 8, 0x6);
+  put64(bytes, kElfTextHeader + 16, kElfTextAddress);
+  put64(bytes, kElfTextHeader + 24, kTextData);
+  put64(bytes, kElfTextHeader + 32, 32);
+  put64(bytes, kElfTextHeader + 48, 16);
 
-  const size_t symtab = 64 + 64;
-  put32(bytes, symtab + 4, 2);
-  put64(bytes, symtab + 24, 256);
-  put64(bytes, symtab + 32, 96);
-  put32(bytes, symtab + 40, 2);
-  put64(bytes, symtab + 56, 24);
+  put32(bytes, kElfSymtabHeader + 4, 2);
+  put64(bytes, kElfSymtabHeader + 24, kSymtabData);
+  put64(bytes, kElfSymtabHeader + 32, 96);
+  put32(bytes, kElfSymtabHeader + 40, 3);
+  put64(bytes, kElfSymtabHeader + 56, kElfSymbolEntrySize);
 
-  const size_t strtab = 64 + 128;
-  put32(bytes, strtab + 4, 3);
-  put64(bytes, strtab + 24, 384);
-  put64(bytes, strtab + 32, 19);
+  put32(bytes, kElfStrtabHeader + 4, 3);
+  put64(bytes, kElfStrtabHeader + 24, kStrtabData);
+  put64(bytes, kElfStrtabHeader + 32, kElfStrtabSize);
 
   // symbol[1] = entry "zom" (name 1); symbol[2] and symbol[3] = "__zom_runtime"
   // (name 5), a defined duplicate.
-  put32(bytes, 256 + 24, 1);
-  bytes[256 + 24 + 4] = 0x10;
-  put16(bytes, 256 + 24 + 6, 1);
-  put32(bytes, 256 + 48, 5);
-  bytes[256 + 48 + 4] = 0x10;
-  put16(bytes, 256 + 48 + 6, 1);
-  put32(bytes, 256 + 72, 5);
-  bytes[256 + 72 + 4] = 0x10;
-  put16(bytes, 256 + 72 + 6, 1);
+  writeElfSymbol(bytes, kSymtabData + kElfSymbolEntrySize, 1, 0x12, 1, kElfTextAddress, 16);
+  writeElfSymbol(bytes, kSymtabData + 2 * kElfSymbolEntrySize, 5, 0x12, 1, kElfTextAddress + 16,
+                 16);
+  writeElfSymbol(bytes, kSymtabData + 3 * kElfSymbolEntrySize, 5, 0x12, 1, kElfTextAddress + 16,
+                 16);
 
   constexpr char strings[] = "\0zom\0__zom_runtime\0";
   for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[384 + index] = static_cast<uint8_t>(strings[index]);
+    bytes[kStrtabData + index] = static_cast<uint8_t>(strings[index]);
   }
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
@@ -375,36 +462,9 @@ ZC_TEST("Executable inspector rejects a duplicated required symbol in ELF") {
 }
 
 ZC_TEST("Executable inspector rejects a duplicated required symbol in Mach-O") {
-  auto bytes = machOFixture();
-  // Enlarge the symbol table to three nlist entries and add a second defined
-  // "___zom_runtime" (name offset 6), leaving the entry and runtime both present.
-  bytes = zc::heapArray<uint8_t>(128, uint8_t{0});
-  put32(bytes, 0, 0xfeedfacf);
-  put32(bytes, 4, 0x01000007);
-  put32(bytes, 12, 2);
-  put32(bytes, 16, 1);
-  put32(bytes, 20, 24);
-  put32(bytes, 32, 2);
-  put32(bytes, 36, 24);
-  put32(bytes, 40, 56);
-  put32(bytes, 44, 3);
-  put32(bytes, 48, 104);
-  put32(bytes, 52, 21);
-
-  put32(bytes, 56, 1);
-  bytes[60] = 0x0f;
-  bytes[61] = 1;
-  put32(bytes, 72, 6);
-  bytes[76] = 0x0f;
-  bytes[77] = 1;
-  put32(bytes, 88, 6);
-  bytes[92] = 0x0f;
-  bytes[93] = 1;
-
   constexpr char strings[] = "\0_zom\0___zom_runtime\0";
-  for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[104 + index] = static_cast<uint8_t>(strings[index]);
-  }
+  auto bytes =
+      machOThreeSymbolFixture(strings, sizeof(strings) - 1, 6, 0x0f, 1, kMachOTextAddress + 16);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
@@ -481,7 +541,7 @@ ZC_TEST("Executable inspector rejects an out-of-range ELF symbol name offset") {
   // offset past the string table. It must fail malformed, not be silently
   // skipped. Symbol[1] (entry "zom") gets an out-of-range st_name.
   auto bytes = elfFixture();
-  put32(bytes, 256 + 24, 4096);
+  put32(bytes, kElfSymtabData + 24, 4096);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
@@ -489,7 +549,7 @@ ZC_TEST("Executable inspector rejects an out-of-range ELF symbol name offset") {
 
 ZC_TEST("Executable inspector rejects an out-of-range Mach-O symbol name offset") {
   auto bytes = machOFixture();
-  put32(bytes, 56, 4096);
+  put32(bytes, kMachOSymbols, 4096);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
@@ -500,9 +560,9 @@ ZC_TEST("Executable inspector rejects an undefined ELF ZOM runtime reference") {
   // global whose name is in the runtime ABI domain (__zom_runtime at offset 5):
   // an unresolved runtime reference.
   auto bytes = elfFixture();
-  put32(bytes, 256 + 0, 5);
-  bytes[256 + 0 + 4] = 0x10;     // global binding
-  put16(bytes, 256 + 0 + 6, 0);  // SHN_UNDEF
+  put32(bytes, kElfSymtabData, 5);
+  bytes[kElfSymtabData + 4] = 0x10;     // global binding
+  put16(bytes, kElfSymtabData + 6, 0);  // SHN_UNDEF
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) ==
@@ -514,9 +574,9 @@ ZC_TEST("Executable inspector allows an undefined non-domain ELF import") {
   // runtime ABI domain models an ordinary C library import and is allowed; the
   // defined required symbols still resolve.
   auto bytes = elfFixture();
-  put32(bytes, 256 + 0, 1);
-  bytes[256 + 0 + 4] = 0x10;
-  put16(bytes, 256 + 0 + 6, 0);
+  put32(bytes, kElfSymtabData, 1);
+  bytes[kElfSymtabData + 4] = 0x10;
+  put16(bytes, kElfSymtabData + 6, 0);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == zc::none);
@@ -526,33 +586,8 @@ ZC_TEST("Executable inspector rejects an undefined Mach-O ZOM runtime reference"
   // A three-nlist image: defined entry `_zom` and runtime `___zom_runtime`, plus
   // an extra undefined external `___zom_missing` (offset 21) in the runtime ABI
   // domain - an unresolved runtime reference, with the required defs intact.
-  auto bytes = zc::heapArray<uint8_t>(144, uint8_t{0});
-  put32(bytes, 0, 0xfeedfacf);
-  put32(bytes, 4, 0x01000007);
-  put32(bytes, 12, 2);
-  put32(bytes, 16, 1);
-  put32(bytes, 20, 24);
-  put32(bytes, 32, 2);
-  put32(bytes, 36, 24);
-  put32(bytes, 40, 56);
-  put32(bytes, 44, 3);
-  put32(bytes, 48, 104);
-  put32(bytes, 52, 36);
-
-  put32(bytes, 56, 1);  // defined entry _zom
-  bytes[60] = 0x0f;
-  bytes[61] = 1;
-  put32(bytes, 72, 6);  // defined runtime ___zom_runtime
-  bytes[76] = 0x0f;
-  bytes[77] = 1;
-  put32(bytes, 88, 21);  // undefined ___zom_missing (domain hit)
-  bytes[92] = 0x01;
-  bytes[93] = 0;
-
   constexpr char strings[] = "\0_zom\0___zom_runtime\0___zom_missing\0";
-  for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[104 + index] = static_cast<uint8_t>(strings[index]);
-  }
+  auto bytes = machOThreeSymbolFixture(strings, sizeof(strings) - 1, 21, 0x01, 0, 0);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) ==
@@ -563,36 +598,68 @@ ZC_TEST("Executable inspector allows an undefined non-domain Mach-O import") {
   // A three-nlist image: defined entry `_zom` and runtime `___zom_runtime`, plus
   // an extra undefined external `_printf` (offset 21) that is not in the runtime
   // ABI domain - an ordinary C library import, allowed.
-  auto bytes = zc::heapArray<uint8_t>(136, uint8_t{0});
-  put32(bytes, 0, 0xfeedfacf);
-  put32(bytes, 4, 0x01000007);
-  put32(bytes, 12, 2);
-  put32(bytes, 16, 1);
-  put32(bytes, 20, 24);
-  put32(bytes, 32, 2);
-  put32(bytes, 36, 24);
-  put32(bytes, 40, 56);
-  put32(bytes, 44, 3);
-  put32(bytes, 48, 104);
-  put32(bytes, 52, 29);
-
-  put32(bytes, 56, 1);  // defined entry _zom
-  bytes[60] = 0x0f;
-  bytes[61] = 1;
-  put32(bytes, 72, 6);  // defined runtime ___zom_runtime
-  bytes[76] = 0x0f;
-  bytes[77] = 1;
-  put32(bytes, 88, 21);  // undefined _printf (non-domain import)
-  bytes[92] = 0x01;
-  bytes[93] = 0;
-
   constexpr char strings[] = "\0_zom\0___zom_runtime\0_printf\0";
-  for (size_t index = 0; index < sizeof(strings) - 1; ++index) {
-    bytes[104 + index] = static_cast<uint8_t>(strings[index]);
-  }
+  auto bytes = machOThreeSymbolFixture(strings, sizeof(strings) - 1, 21, 0x01, 0, 0);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == zc::none);
+}
+
+ZC_TEST("Executable inspector rejects required symbols outside executable code sections") {
+  // ELF: a required symbol defined in a non-executable section, or whose value
+  // or size falls outside the executable section bounds, is rejected.
+  {
+    auto bytes = elfFixture();
+    put64(bytes, kElfTextHeader + 8, 0x2);  // SHF_ALLOC without SHF_EXECINSTR
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    writeElfSymbol(bytes, kElfSymtabData + kElfSymbolEntrySize, 1, 0x12, 1, kElfTextAddress + 0x100,
+                   16);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    writeElfSymbol(bytes, kElfSymtabData + kElfSymbolEntrySize, 1, 0x12, 1, kElfTextAddress, 0x100);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = elfFixture();
+    writeElfSymbol(bytes, kElfSymtabData + kElfSymbolEntrySize, 1, 0x10, 1, kElfTextAddress, 16);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
+                  zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  // Mach-O: a required symbol whose section lacks instruction attributes, or
+  // whose address is outside the section range, is rejected.
+  {
+    auto bytes = machOFixture();
+    put32(bytes, kMachOSegmentCommand + 72 + 64, 0);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    writeMachOSymbol(bytes, kMachOSymbols, 1, 0x0f, 1, kMachOTextAddress + 0x100);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
+  {
+    auto bytes = machOFixture();
+    writeMachOSymbol(bytes, kMachOSymbols, 1, 0x0f, 2, kMachOTextAddress);
+    ZC_EXPECT(ExecutableImageInspector::inspect(
+                  bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
+                  zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
+  }
 }
 
 ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant ELF symbol") {
@@ -600,9 +667,9 @@ ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant ELF sym
   // Every record's name must be bounded and NUL-terminated regardless of role,
   // so this is a malformed image, not a skippable record.
   auto bytes = elfFixture();
-  put32(bytes, 256 + 0, 4096);
-  bytes[256 + 0 + 4] = 0x00;  // local binding, not a match candidate
-  put16(bytes, 256 + 0 + 6, 1);
+  put32(bytes, kElfSymtabData, 4096);
+  bytes[kElfSymtabData + 4] = 0x00;  // local binding, not a match candidate
+  put16(bytes, kElfSymtabData + 6, 1);
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::Elf, ExecutableMachine::X86_64),
                 zc::arrayPtr(entryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);
@@ -610,9 +677,9 @@ ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant ELF sym
 
 ZC_TEST("Executable inspector rejects a bad name offset on an irrelevant Mach-O symbol") {
   auto bytes = machOFixture();
-  put32(bytes, 56, 4096);
-  bytes[60] = 0x0e;  // not external, N_SECT: a non-candidate record
-  bytes[61] = 1;
+  put32(bytes, kMachOSymbols, 4096);
+  bytes[kMachOSymbols + 4] = 0x0e;  // not external, N_SECT: a non-candidate record
+  bytes[kMachOSymbols + 5] = 1;
   ZC_EXPECT(ExecutableImageInspector::inspect(
                 bytes.asPtr(), profile(target::ObjectFormat::MachO, ExecutableMachine::X86_64),
                 zc::arrayPtr(machOEntryBytes, 3)) == ExecutableInspectionFailure::MalformedImage);

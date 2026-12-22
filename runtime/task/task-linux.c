@@ -43,11 +43,17 @@ enum {
   kTaskTidSentinel = -1,
 };
 
+typedef struct RawTaskRecord {
+  int32_t tid;
+  struct RawTaskRecord* next;
+} RawTaskRecord;
+
 typedef struct TaskControlBlock {
   int32_t childTid;
   int64_t result;
   void* mappingBase;
   size_t mappingSize;
+  RawTaskRecord rawRecord;
 } TaskControlBlock;
 
 typedef struct TaskStartFrame {
@@ -58,6 +64,7 @@ typedef struct TaskStartFrame {
 _Static_assert(sizeof(TaskControlBlock) % 16 == 0, "TCB boundary must be 16-byte aligned");
 _Static_assert(offsetof(TaskControlBlock, childTid) == 0, "invalid clear-TID offset");
 _Static_assert(offsetof(TaskControlBlock, result) == 8, "invalid result offset");
+_Static_assert(offsetof(TaskControlBlock, rawRecord) == 32, "invalid raw-task record offset");
 _Static_assert(sizeof(TaskStartFrame) == 16 && offsetof(TaskStartFrame, argument) == 8,
                "invalid trampoline frame layout");
 
@@ -84,6 +91,81 @@ _Noreturn static void abortSpawn(void) {
 _Noreturn static void abortJoin(void) {
   static const char message[] = "zom: task join failed\n";
   abortTask(message, sizeof(message) - 1);
+}
+
+// Raw-clone tasks share the creator's TLS pointer because clone does not set
+// CLONE_SETTLS. Track their kernel TIDs in a lock-protected intrusive list so
+// the hosted allocator can reject calls that would reach libc TLS state.
+static RawTaskRecord* gRawTaskHead = NULL;
+static int gRawTaskLock = 0;
+
+static void rawTaskLockAcquire(void) {
+  while (__atomic_exchange_n(&gRawTaskLock, 1, __ATOMIC_ACQUIRE) != 0) {
+#if defined(__x86_64__)
+    __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+  }
+}
+
+static void rawTaskLockRelease(void) { __atomic_store_n(&gRawTaskLock, 0, __ATOMIC_RELEASE); }
+
+static void rawTaskRegister(RawTaskRecord* record) {
+  record->tid = (int32_t)zomSyscall3(ZOM_SYS_GETTID, 0, 0, 0);
+  rawTaskLockAcquire();
+  record->next = __atomic_load_n(&gRawTaskHead, __ATOMIC_RELAXED);
+  __atomic_store_n(&gRawTaskHead, record, __ATOMIC_RELEASE);
+  rawTaskLockRelease();
+}
+
+static void rawTaskUnregister(RawTaskRecord* record) {
+  rawTaskLockAcquire();
+  RawTaskRecord* node = __atomic_load_n(&gRawTaskHead, __ATOMIC_RELAXED);
+  RawTaskRecord* previous = NULL;
+  while (node != NULL) {
+    if (node == record) {
+      if (previous == NULL) {
+        __atomic_store_n(&gRawTaskHead, node->next, __ATOMIC_RELEASE);
+      } else {
+        previous->next = node->next;
+      }
+      break;
+    }
+    previous = node;
+    node = node->next;
+  }
+  rawTaskLockRelease();
+}
+
+int zomTaskCurrentThreadIsRaw(void) {
+  if (__atomic_load_n(&gRawTaskHead, __ATOMIC_ACQUIRE) == NULL) { return 0; }
+  const int32_t tid = (int32_t)zomSyscall3(ZOM_SYS_GETTID, 0, 0, 0);
+  rawTaskLockAcquire();
+  int found = 0;
+  for (RawTaskRecord* node = __atomic_load_n(&gRawTaskHead, __ATOMIC_RELAXED); node != NULL;
+       node = node->next) {
+    if (node->tid == tid) {
+      found = 1;
+      break;
+    }
+  }
+  rawTaskLockRelease();
+  return found;
+}
+
+_Noreturn void zomTaskRejectRawAllocation(void) {
+  static const char message[] = "zom: managed allocation is unavailable in a raw task\n";
+  abortTask(message, sizeof(message) - 1);
+}
+
+// The assembly trampoline calls this wrapper with the user entry thunk and the
+// task control block so registration happens before generated code runs.
+int64_t zomRunRawTask(int64_t argument, ZomTaskEntryThunk entry, TaskControlBlock* task) {
+  rawTaskRegister(&task->rawRecord);
+  const int64_t result = entry(argument);
+  rawTaskUnregister(&task->rawRecord);
+  return result;
 }
 
 int64_t __zom_task_spawn(ZomTaskEntryThunk entry, int64_t argument) {
