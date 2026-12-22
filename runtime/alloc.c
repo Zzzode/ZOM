@@ -20,6 +20,9 @@
 #include <string.h>
 
 #include "runtime/panic.h"
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#include "runtime/task/task.h"
+#endif
 
 #define ZOM_ALLOC_MESSAGE_ALIGNMENT "allocation alignment must be a nonzero power of two"
 #define ZOM_ALLOC_MESSAGE_OVERFLOW "allocation size overflow"
@@ -36,6 +39,14 @@ typedef struct AllocHeader {
   uint64_t alignment;
   uint64_t magic;
 } AllocHeader;
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+static void ensureHostedThread(void) {
+  if (zomTaskCurrentThreadIsRaw()) { zomTaskRejectRawAllocation(); }
+}
+#else
+static void ensureHostedThread(void) {}
+#endif
 
 static _Noreturn void panicAllocation(const char* message) {
   ZomPanicInfo info = {0};
@@ -137,6 +148,11 @@ static void* allocateStorage(size_t size, size_t alignment, int zeroed) {
   return aligned;
 }
 
+// Caller contract: `pointer` is null, the canonical sentinel, or a live
+// allocation produced by this ABI. Alignment, sentinel-shape, and low-address
+// checks run before this metadata read; the header check is limited layout
+// validation for a live allocation and cannot prove liveness of a foreign
+// address without dereferencing it.
 static AllocHeader readValidatedHeader(const void* pointer, size_t size, size_t alignment) {
   const uintptr_t address = (uintptr_t)pointer;
   if (address < ZOM_ALLOC_MIN_USER_ADDRESS + (uintptr_t)sizeof(AllocHeader)) {
@@ -174,21 +190,24 @@ static void checkLivePointer(void* pointer, size_t size, size_t alignment) {
   if ((address % alignment) != 0) { panicAllocation(ZOM_ALLOC_MESSAGE_POINTER_ALIGNMENT); }
 }
 
-void* __zom_alloc(uint64_t size, uint64_t alignment) {
+void* __zom_heap_alloc(uint64_t size, uint64_t alignment) {
+  ensureHostedThread();
   const size_t checkedAlign = checkedAlignment(alignment);
   const size_t checkedRequest = checkedSize(size);
   if (checkedRequest == 0) { return zeroSizeSentinel(checkedAlign); }
   return allocateStorage(checkedRequest, checkedAlign, 0);
 }
 
-void* __zom_alloc_zeroed(uint64_t size, uint64_t alignment) {
+void* __zom_heap_alloc_zeroed(uint64_t size, uint64_t alignment) {
+  ensureHostedThread();
   const size_t checkedAlign = checkedAlignment(alignment);
   const size_t checkedRequest = checkedSize(size);
   if (checkedRequest == 0) { return zeroSizeSentinel(checkedAlign); }
   return allocateStorage(checkedRequest, checkedAlign, 1);
 }
 
-void* __zom_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t alignment) {
+void* __zom_heap_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t alignment) {
+  ensureHostedThread();
   const size_t checkedAlign = checkedAlignment(alignment);
   const size_t checkedOldSize = checkedSize(oldSize);
   const size_t checkedNewSize = checkedSize(newSize);
@@ -214,7 +233,8 @@ void* __zom_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t 
   return resized;
 }
 
-void __zom_dealloc(void* pointer, uint64_t size, uint64_t alignment) {
+void __zom_heap_dealloc(void* pointer, uint64_t size, uint64_t alignment) {
+  ensureHostedThread();
   const size_t checkedAlign = checkedAlignment(alignment);
   const size_t checkedBytes = checkedSize(size);
   checkLivePointer(pointer, checkedBytes, checkedAlign);

@@ -1,21 +1,32 @@
 # Managed Allocator Runtime ABI
 
-This non-normative note describes the managed heap allocator ABI delivered by
-the runtime archive and the compiler boundaries that authenticate it. It records
-the implemented Phase G1 slice and the source-level boundary that remains
-fail-closed.
+This non-normative note describes the hosted managed heap allocator ABI
+delivered by the runtime archive and the compiler boundaries that authenticate
+it. It records the implemented Phase G1 slice and the source-level boundary
+that remains fail-closed.
 
 ## Authority And Status
 
 Evidence date: 2026-12-22.
 
-The implemented contract is the C11 runtime ABI in `runtime/alloc.h` and
+The implemented contract is the hosted C11 runtime ABI in `runtime/alloc.h` and
 `runtime/alloc.c`, its LIR authentication in
 `compiler/lir/verify/lir-verifier.cc`, its LLVM declaration and required-symbol
-propagation in `compiler/backend/llvm/llvm-translator.{h,cc}`, and the native
-link/publication consumer in `tools/zomc/zomc-native.cc`. The runtime archive
-contains the allocator members and is exercised by the C ABI test and the
-backend native fixture.
+propagation in `compiler/backend/llvm/llvm-translator.{h,cc}`, the hosted
+link-request construction in `compiler/artifact/link/hosted-link-plan.{h,cc}`,
+the executable-inspection boundary in
+`compiler/artifact/publication/executable-inspector.cc`, and the native
+publication consumer in `tools/zomc/zomc-native.cc`. The runtime archive
+contains the allocator members and is exercised by the C ABI test, the runtime
+unit tests, and the hosted publication integration test.
+
+The hosted family deliberately uses the `__zom_heap_*` symbol prefix so it
+does not collide with the `__zom_alloc(size)` and `__zom_free(ptr, size)`
+entries reserved by RFC 0063 and RFC 0064 for the freestanding concurrency
+allocator. The decision is recorded as an RFC 0052 lightweight tracked change
+in
+[`docs/rfc/tracking/changes/2026-12-22-managed-heap-allocator-abi.md`](../../rfc/tracking/changes/2026-12-22-managed-heap-allocator-abi.md).
+The RFC 0063/0064 names remain unclaimed.
 
 The source language does not yet lower `new` or `delete` to this ABI. A `new`
 expression parses, but its callee currently fails closed in the checker as a
@@ -35,9 +46,10 @@ flowchart LR
     L["LIR runtime ExternalSymbol"] --> V["LirStructuralVerifier"]
     V --> T["LLVM translation and object emission"]
     T --> S["Sorted required runtime symbols"]
-    S --> N["zomc-native link plan"]
-    A --> N
-    N --> I["ExecutableImageInspector"]
+    S --> H["makeHostedExecutableLinkRequest"]
+    A --> H
+    H --> P["LinkPlanVerifier"]
+    P --> I["ExecutableImageInspector"]
     I --> X["Published host executable"]
 ```
 
@@ -47,25 +59,27 @@ The allocator has two independent consumers:
   the four exported C ABI entries.
 - LIR modules declare the runtime symbols, pass the structural verifier, and
   lower through LLVM. The translator reports which runtime symbols remain
-  referenced after optimization; `zomc-native` records those symbols in the
-  executable inspection profile so the linker and inspector require each one
-  exactly once.
+  referenced after optimization; the artifact hosted-link helper projects them
+  into the executable inspection profile so the linker and inspector require
+  each one exactly once.
 
 The current production lowering does not emit allocator `ExternCall`
 terminators because no admitted source construct produces a heap allocation.
 The backend path is nevertheless live and verified: a hand-built LIR module in
-the backend test reaches LLVM, native object emission, C linking, and host
-execution at `-O0` and `-O2`.
+`llvm-translation-test` reaches LLVM, native object emission, and a direct C
+link, and `allocator-publication-test` drives the same verified LIR probe
+through the production hosted link-plan, executable-inspection, and publication
+interfaces at `-O0` and `-O2`.
 
 ## Representation
 
-`runtime/alloc.h` exports four C11 entries with explicit 64-bit unsigned sizes
-and alignments:
+`runtime/alloc.h` exports four hosted C11 entries with explicit 64-bit unsigned
+sizes and alignments:
 
-- `void* __zom_alloc(uint64_t size, uint64_t alignment)`
-- `void* __zom_alloc_zeroed(uint64_t size, uint64_t alignment)`
-- `void* __zom_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t alignment)`
-- `void __zom_dealloc(void* pointer, uint64_t size, uint64_t alignment)`
+- `void* __zom_heap_alloc(uint64_t size, uint64_t alignment)`
+- `void* __zom_heap_alloc_zeroed(uint64_t size, uint64_t alignment)`
+- `void* __zom_heap_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t alignment)`
+- `void __zom_heap_dealloc(void* pointer, uint64_t size, uint64_t alignment)`
 
 The LIR representation is the existing closed `ExternalSymbol` and
 `Terminator::ExternCall` machinery. No new statement, terminator, value type,
@@ -73,10 +87,10 @@ or MIR operation is introduced. The accepted declarations are:
 
 | Symbol | Result | Parameters |
 |---|---|---|
-| `__zom_alloc` | opaque pointer | `i64 size`, `i64 alignment` |
-| `__zom_alloc_zeroed` | opaque pointer | `i64 size`, `i64 alignment` |
-| `__zom_realloc` | opaque pointer | `ptr pointer`, `i64 oldSize`, `i64 newSize`, `i64 alignment` |
-| `__zom_dealloc` | unit | `ptr pointer`, `i64 size`, `i64 alignment` |
+| `__zom_heap_alloc` | opaque pointer | `i64 size`, `i64 alignment` |
+| `__zom_heap_alloc_zeroed` | opaque pointer | `i64 size`, `i64 alignment` |
+| `__zom_heap_realloc` | opaque pointer | `ptr pointer`, `i64 oldSize`, `i64 newSize`, `i64 alignment` |
+| `__zom_heap_dealloc` | unit | `ptr pointer`, `i64 size`, `i64 alignment` |
 
 The C11 implementation never calls `aligned_alloc`. Every nonzero allocation
 allocates `size + 2 * alignment - 1 + sizeof(AllocHeader)` bytes with `malloc`,
@@ -84,12 +98,25 @@ rounds the user address up to the requested alignment, and advances one more
 alignment when that address would be sentinel-shaped, so no live allocation
 pointer can be confused with a zero-size sentinel. It stores an `AllocHeader`
 containing the original base pointer, size, alignment, and magic immediately
-before the user address. The header makes `__zom_dealloc` and `__zom_realloc`
-reject a mismatched size or alignment before touching the host allocator;
-validation also recomputes the aligned user address from the recorded base
-pointer and rejects a pointer that does not match it. This avoids the C11
-`aligned_alloc` size-multiple requirement and the missing `aligned_alloc`
+before the user address. The header makes `__zom_heap_dealloc` and
+`__zom_heap_realloc` reject a mismatched size or alignment before touching the
+host allocator; validation also recomputes the aligned user address from the
+recorded base pointer and rejects a pointer that does not match it. This avoids
+the C11 `aligned_alloc` size-multiple requirement and the missing `aligned_alloc`
 surface on older macOS deployment targets.
+
+## Thread Boundary
+
+The hosted allocator uses libc `malloc`/`free`, whose thread caches depend on
+TLS. Linux raw-clone runtime tasks created by `__zom_task_spawn` do not set
+`CLONE_SETTLS` and share the creator's TLS pointer, so calling libc allocation
+from such a task is unsafe. The task runtime registers each raw task's kernel
+TID before the entry thunk runs and unregisters it after the thunk returns. The
+allocator calls `zomTaskCurrentThreadIsRaw` before any host allocation call;
+when the calling thread is a registered raw task, it terminates through the
+raw-syscall abort path with `ZOM_TASK_SPAWN_ABORT_EXIT_STATUS` instead of
+reaching libc. Threads initialized by the hosted C runtime (the process main
+thread, libc-created threads, and macOS pthread tasks) pass the check.
 
 ## Production Profile
 
@@ -100,44 +127,62 @@ The runtime archive exports the following behavior:
 - A zero-size request never calls the host allocator. It returns the canonical
   non-null negative sentinel `(void*)(uintptr_t)(0 - alignment)`, which is
   aligned for the requested alignment and distinct for every alignment.
-  `__zom_dealloc` and `__zom_realloc` recognize the sentinel and never pass it
-  to `free`. Any sentinel-shaped value for a different alignment fails as a
-  layout error without being dereferenced; validation checks that exact
-  negative-power-of-two shape rather than rejecting live pointers by their top
-  bit. Low addresses that cannot hold a runtime allocation fail the same way
-  before the header is read.
+  `__zom_heap_dealloc` and `__zom_heap_realloc` recognize the sentinel and
+  never pass it to `free`. Any sentinel-shaped value for a different alignment
+  fails as a layout error without being dereferenced; validation checks that
+  exact negative-power-of-two shape rather than rejecting live pointers by
+  their top bit. Low addresses that cannot hold a runtime allocation fail the
+  same way before the header is read.
 - Multiplication and rounding overflow checks cover the over-aligned layout.
   Allocation failure and overflow panic through `__zom_panic`; the ABI never
   returns null.
-- `__zom_alloc_zeroed` returns zero-filled user bytes while preserving the
-  metadata header before the aligned user address.
-- `__zom_realloc` preserves `min(oldSize, newSize)` leading bytes and the
+- `__zom_heap_alloc_zeroed` returns zero-filled user bytes while preserving
+  the metadata header before the aligned user address.
+- `__zom_heap_realloc` preserves `min(oldSize, newSize)` leading bytes and the
   requested alignment. Growing, shrinking, null-to-allocation, sentinel-to-
   allocation, and release-to-zero-size transitions are defined. A zero
   `newSize` releases the old storage and returns the canonical sentinel.
-- Null with size zero is a no-op for `__zom_dealloc`; null with a nonzero size,
-  a sentinel with a nonzero size, a live pointer with size zero, a pointer
-  whose address is not aligned to the requested alignment, and a live pointer
-  whose header size or alignment differs from the call layout panic as layout
-  errors.
+- Null with size zero is a no-op for `__zom_heap_dealloc`; null with a nonzero
+  size, a sentinel with a nonzero size, a live pointer with size zero, a
+  pointer whose address is not aligned to the requested alignment, and a live
+  pointer whose header size or alignment differs from the call layout panic as
+  layout or pointer-alignment errors.
+
+### Pointer Precondition And Limited Layout Validation
+
+`pointer` passed to `__zom_heap_realloc` or `__zom_heap_dealloc` must be null,
+the canonical sentinel for `alignment`, or a live allocation produced by this
+ABI with the exact recorded `size` and `alignment`. Passing a foreign, interior,
+freed, or otherwise non-live pointer violates the caller contract. The
+implementation validates alignment, sentinel shape, and low-address bounds
+before reading any metadata, and validates the readable metadata header for a
+live allocation; it cannot prove liveness of an arbitrary supplied address
+without dereferencing it, so it does not promise a safe panic for a non-live
+pointer.
 
 The LIR structural verifier authenticates the closed runtime symbol set:
 `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
-`__zom_alloc`, `__zom_alloc_zeroed`, `__zom_realloc`, `__zom_dealloc`,
-`__zom_drop`, and `__zom_runtime_exit`. Runtime declarations outside that set
-fail with `ExternSymbolNotInRuntimeDomain`; declarations with a malformed
-signature fail with `CarrierMismatch` (or the existing panic signature fault).
-A C-namespace declaration cannot claim the `__zom_` prefix, and a runtime
-declaration cannot omit it.
+`__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
+`__zom_heap_dealloc`, `__zom_drop`, and `__zom_runtime_exit`. Runtime
+declarations outside that set fail with `ExternSymbolNotInRuntimeDomain`;
+declarations with a malformed signature fail with `CarrierMismatch` (or the
+existing panic signature fault). A C-namespace declaration cannot claim the
+`__zom_` prefix, and a runtime declaration cannot omit it. The same verifier
+rejects every module-defined function symbol (external or internal linkage)
+whose name starts with `__zom_`, so a function definition cannot bypass
+runtime declaration authentication and enter object emission.
 
 After LLVM optimization, the translator collects runtime declarations that
 still have uses, sorts them in ASCII order, and returns them as
-`requiredRuntimeSymbols()`. `zomc-native` prefixes them for the target object
-format (`__zom_*` on ELF, `___zom_*` on Mach-O), ensures `__zom_runtime_exit`
-is included, and records the sorted set in the executable inspection profile. The executable
-inspector requires each recorded symbol to be defined exactly once and rejects
-any undefined symbol in the runtime reference domain. No hardcoded allocator
-list exists in the inspector or linker.
+`requiredRuntimeSymbols()`. `makeHostedExecutableLinkRequest` prefixes them for
+the target object format (`__zom_*` on ELF, `___zom_*` on Mach-O), ensures
+`__zom_runtime_exit` is included, and records the sorted set in the executable
+inspection profile. The executable inspector requires each recorded symbol to
+be defined exactly once, rejects any undefined symbol in the runtime reference
+domain, and validates that each tracked definition is an ELF `STT_FUNC` or
+Mach-O `N_SECT` external symbol whose address (and ELF size) lies inside an
+executable code section. No hardcoded allocator list exists in the inspector
+or linker.
 
 ## Verified Guarantees
 
@@ -148,13 +193,14 @@ The independent LIR verifier proves:
 - every call argument carrier matches its declaration and every call has the
   declared arity;
 - unit-returning calls carry no destination slot and pointer-returning calls
-  store into a pointer slot.
+  store into a pointer slot;
+- no module-defined function symbol occupies the reserved runtime domain.
 
 The LLVM translator emits declarations from the verified LIR signature through
 the existing C ABI lowering and verifies the module before and after
 optimization. The executable inspector proves format, machine, entry,
-required-runtime-symbol uniqueness, unresolved-runtime-reference absence, and
-the ELF interpreter path before publication.
+required-runtime-symbol uniqueness and code-section placement, unresolved
+runtime-reference absence, and the ELF interpreter path before publication.
 
 The runtime unit tests prove:
 
@@ -165,9 +211,11 @@ The runtime unit tests prove:
   and accept deallocation;
 - realloc preserves content and alignment when growing and shrinking, and
   handles null, sentinel, and zero-size transitions;
-- invalid alignment, invalid layout (including mismatched recorded alignment
-  or size), pointer misalignment, and size overflow abort through the runtime
-  panic path with stable messages;
+- invalid alignment, invalid layout on live allocations, pointer
+  misalignment, and size overflow abort through the runtime panic path with
+  stable messages;
+- calls from a Linux raw-clone runtime task terminate through the raw abort
+  path with the stable raw-task message;
 - out-of-memory allocation aborts through the runtime panic path in
   non-AddressSanitizer builds.
 
@@ -183,20 +231,35 @@ allocator adds no new fault kind, statement kind, terminator kind, or codec tag.
 ## Inspection And Native Verification
 
 - `tests/unittests/runtime/alloc-test.cc` exercises the C ABI directly,
-  including panic subprocesses.
+  including panic subprocesses and the raw-task rejection boundary.
 - `tests/unittests/runtime/runtime-c-abi.c` links the delivered archive and
   exercises normal, zeroed, over-aligned, resized, and sentinel paths from C.
 - `tests/unittests/compiler/lir/lir-verifier-test.cc` covers accepted and
-  malformed allocator declarations and rejects unauthenticated runtime symbols.
+  malformed allocator declarations, rejects unauthenticated runtime symbols
+  including the RFC 0063 names, and rejects module-defined functions in the
+  reserved runtime domain.
 - `tests/unittests/compiler/backend/llvm-translation-test.cc` asserts emitted
   LLVM declarations and sorted required runtime symbols, and links the emitted
   object against the runtime archive with
   `tests/unittests/compiler/backend/allocator-fixture.c` at `-O0` and `-O2`.
-  Sanitizer builds link the fixture with AddressSanitizer so leak detection
-  checks that the probe released every allocation.
+  Sanitizer builds link the fixture with AddressSanitizer and set
+  `ASAN_OPTIONS=detect_leaks=1` so leak detection checks that the probe
+  released every allocation where LeakSanitizer is supported.
+- `tests/unittests/compiler/backend/allocator-publication-test.cc` drives a
+  verified LIR allocator probe through
+  `makeHostedExecutableLinkRequest`, `LinkPlanVerifier::verify`,
+  `linkAndPublish`, the real executable inspector, and host execution at `-O0`
+  and `-O2`; a second case injects a missing required runtime symbol and
+  asserts rejection before publication. The published executable is linked
+  without sanitizer instrumentation, so leak checking belongs to the direct
+  fixture test above, where sanitizer builds link the fixture with
+  AddressSanitizer and set `ASAN_OPTIONS=detect_leaks=1`. Darwin AddressSanitizer
+  disables leak detection by default, so LeakSanitizer coverage applies only
+  where the platform supports it.
 - `tests/unittests/compiler/artifact/publication/executable-inspector-test.cc`
-  verifies that an allocator runtime symbol is required, accepted when defined,
-  and rejected when undefined on ELF and Mach-O.
+  verifies that an allocator runtime symbol is required, accepted when defined
+  in an executable code section, and rejected when undefined, duplicated, or
+  defined outside an executable code section or its bounds on ELF and Mach-O.
 - `tests/unittests/runtime/CMakeLists.txt` and `runtime/CMakeLists.txt` wire
   the allocator into the archive and both runtime test libraries.
 

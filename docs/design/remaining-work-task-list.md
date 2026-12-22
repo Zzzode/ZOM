@@ -434,11 +434,14 @@ in-repo corpus that must become source diagnostics.
 ## Phase G -- Runtime
 
 - G1. Managed allocator runtime ABI delivered: `runtime/alloc.{h,c}` exports
-  `__zom_alloc`, `__zom_alloc_zeroed`, `__zom_realloc`, and `__zom_dealloc`
-  with C11 edge handling, LIR authentication, LLVM required-symbol propagation,
-  executable inspection, and O0/O2 native execution tests. Source-level
-  `new`/`delete` lowering remains fail-closed pending an RFC 0052 contract for
-  syntax, ownership, deterministic cleanup, and any closed-enum extensions.
+  the hosted C11 `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`,
+  `__zom_heap_realloc`, and `__zom_heap_dealloc` family (distinct from the
+  RFC 0063/0064 freestanding `__zom_alloc`/`__zom_free` entries) with edge
+  handling, raw-task thread rejection, LIR authentication, LLVM
+  required-symbol propagation, code-section executable inspection, and
+  O0/O2 production hosted link/publication tests. Source-level `new`/`delete`
+  lowering remains fail-closed pending an RFC 0052 contract for syntax,
+  ownership, deterministic cleanup, and any closed-enum extensions.
 - G2. GC or ownership runtime hooks for the Copy/Linear model.
 - G3. Panic/unwind runtime ABI (currently a fixed abort shim).
 - G4. Drop glue codegen for all shapes; runtime __zom_* ABI completion.

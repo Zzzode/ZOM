@@ -15,6 +15,7 @@
 #include "compiler/artifact/publication/executable-inspector.h"
 
 #include "zc/core/debug.h"
+#include "zc/core/vector.h"
 
 namespace zomlang::compiler::artifact {
 namespace {
@@ -88,6 +89,14 @@ struct SymbolRequirements final {
     for (size_t index = 0; index < runtime.size(); ++index) runtimeCount.add(0);
   }
 
+  bool isTracked(zc::ArrayPtr<const uint8_t> name) const {
+    if (bytesEqual(name, entry)) return true;
+    for (size_t index = 0; index < runtime.size(); ++index) {
+      if (bytesEqual(name, runtime[index].asBytes())) return true;
+    }
+    return false;
+  }
+
   void observe(zc::ArrayPtr<const uint8_t> name) {
     if (bytesEqual(name, entry)) ++entryCount;
     for (size_t index = 0; index < runtime.size(); ++index) {
@@ -145,6 +154,20 @@ ExecutableInspectionFailure formatFailure(zc::ArrayPtr<const uint8_t> bytes,
              : ExecutableInspectionFailure::AbiMismatch;
 }
 
+struct ElfSection final {
+  uint32_t type = 0;
+  uint64_t flags = 0;
+  uint64_t address = 0;
+  uint64_t offset = 0;
+  uint64_t size = 0;
+};
+
+struct MachOSection final {
+  uint64_t address = 0;
+  uint64_t size = 0;
+  uint32_t flags = 0;
+};
+
 zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> bytes,
                                                   const ExecutableInspectionProfile& profile,
                                                   zc::ArrayPtr<const uint8_t> entrySymbol) {
@@ -188,52 +211,77 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
                  static_cast<size_t>(tableSize), bytes.size())) {
     return ExecutableInspectionFailure::MalformedImage;
   }
+  const size_t sectionTableOffset = static_cast<size_t>(ZC_REQUIRE_NONNULL(sectionOffset));
+  const uint16_t sectionEntrySizeValue = ZC_REQUIRE_NONNULL(sectionEntrySize);
+  const uint16_t sectionCountValue = ZC_REQUIRE_NONNULL(sectionCount);
+  zc::Vector<ElfSection> sections;
+  for (uint16_t sectionIndex = 0; sectionIndex < sectionCountValue; ++sectionIndex) {
+    const size_t section =
+        sectionTableOffset + static_cast<size_t>(sectionIndex) * sectionEntrySizeValue;
+    const auto sectionType = u32le(bytes, section + 4);
+    const auto sectionFlags = u64le(bytes, section + 8);
+    const auto sectionAddress = u64le(bytes, section + 16);
+    const auto sectionDataOffset = u64le(bytes, section + 24);
+    const auto sectionSize = u64le(bytes, section + 32);
+    if (sectionType == zc::none || sectionFlags == zc::none || sectionAddress == zc::none ||
+        sectionDataOffset == zc::none || sectionSize == zc::none) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint32_t typeValue = ZC_REQUIRE_NONNULL(sectionType);
+    const uint64_t flagsValue = ZC_REQUIRE_NONNULL(sectionFlags);
+    const uint64_t addressValue = ZC_REQUIRE_NONNULL(sectionAddress);
+    const uint64_t dataOffsetValue = ZC_REQUIRE_NONNULL(sectionDataOffset);
+    const uint64_t sizeValue = ZC_REQUIRE_NONNULL(sectionSize);
+    // SHT_PROGBITS with SHF_EXECINSTR is executable code; its bytes must be
+    // present in the image because the inspector proves symbol definitions
+    // against this section's address range.
+    if (typeValue == 1 && (flagsValue & 0x4) != 0) {
+      if (dataOffsetValue > SIZE_MAX || sizeValue > SIZE_MAX ||
+          !rangeFits(static_cast<size_t>(dataOffsetValue), static_cast<size_t>(sizeValue),
+                     bytes.size())) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
+    }
+    sections.add(ElfSection{typeValue, flagsValue, addressValue, dataOffsetValue, sizeValue});
+  }
 
   SymbolRequirements requirements(entrySymbol, profile.requiredRuntimeSymbols());
-  for (uint16_t sectionIndex = 0; sectionIndex < ZC_REQUIRE_NONNULL(sectionCount); ++sectionIndex) {
-    const size_t section = static_cast<size_t>(ZC_REQUIRE_NONNULL(sectionOffset)) +
-                           static_cast<size_t>(sectionIndex) * ZC_REQUIRE_NONNULL(sectionEntrySize);
-    const auto sectionType = u32le(bytes, section + 4);
-    if (sectionType == zc::none ||
-        (ZC_REQUIRE_NONNULL(sectionType) != 2 && ZC_REQUIRE_NONNULL(sectionType) != 11)) {
-      continue;
-    }
-    const auto symbolOffset = u64le(bytes, section + 24);
-    const auto symbolSize = u64le(bytes, section + 32);
-    const auto stringIndex = u32le(bytes, section + 40);
-    const auto symbolEntrySize = u64le(bytes, section + 56);
-    if (symbolOffset == zc::none || symbolSize == zc::none || stringIndex == zc::none ||
-        symbolEntrySize == zc::none || ZC_REQUIRE_NONNULL(symbolEntrySize) < 24 ||
-        ZC_REQUIRE_NONNULL(symbolSize) % ZC_REQUIRE_NONNULL(symbolEntrySize) != 0 ||
-        ZC_REQUIRE_NONNULL(stringIndex) >= ZC_REQUIRE_NONNULL(sectionCount) ||
-        ZC_REQUIRE_NONNULL(symbolOffset) > SIZE_MAX || ZC_REQUIRE_NONNULL(symbolSize) > SIZE_MAX ||
-        !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(symbolOffset)),
-                   static_cast<size_t>(ZC_REQUIRE_NONNULL(symbolSize)), bytes.size())) {
+  for (uint16_t sectionIndex = 0; sectionIndex < sectionCountValue; ++sectionIndex) {
+    const auto& symbolSection = sections[sectionIndex];
+    if (symbolSection.type != 2 && symbolSection.type != 11) { continue; }
+    const size_t headerOffset =
+        sectionTableOffset + static_cast<size_t>(sectionIndex) * sectionEntrySizeValue;
+    const auto stringIndex = u32le(bytes, headerOffset + 40);
+    const auto symbolEntrySize = u64le(bytes, headerOffset + 56);
+    if (stringIndex == zc::none || symbolEntrySize == zc::none ||
+        ZC_REQUIRE_NONNULL(symbolEntrySize) < 24 ||
+        symbolSection.size % ZC_REQUIRE_NONNULL(symbolEntrySize) != 0 ||
+        ZC_REQUIRE_NONNULL(stringIndex) >= sectionCountValue || symbolSection.offset > SIZE_MAX ||
+        symbolSection.size > SIZE_MAX ||
+        !rangeFits(static_cast<size_t>(symbolSection.offset),
+                   static_cast<size_t>(symbolSection.size), bytes.size())) {
       return ExecutableInspectionFailure::MalformedImage;
     }
-    const size_t stringSection =
-        static_cast<size_t>(ZC_REQUIRE_NONNULL(sectionOffset)) +
-        static_cast<size_t>(ZC_REQUIRE_NONNULL(stringIndex)) * ZC_REQUIRE_NONNULL(sectionEntrySize);
-    const auto stringType = u32le(bytes, stringSection + 4);
-    const auto stringOffset = u64le(bytes, stringSection + 24);
-    const auto stringSize = u64le(bytes, stringSection + 32);
-    if (stringType == zc::none || ZC_REQUIRE_NONNULL(stringType) != 3 || stringOffset == zc::none ||
-        stringSize == zc::none || ZC_REQUIRE_NONNULL(stringOffset) > SIZE_MAX ||
-        ZC_REQUIRE_NONNULL(stringSize) > SIZE_MAX ||
-        !rangeFits(static_cast<size_t>(ZC_REQUIRE_NONNULL(stringOffset)),
-                   static_cast<size_t>(ZC_REQUIRE_NONNULL(stringSize)), bytes.size())) {
+    const auto& stringSection = sections[ZC_REQUIRE_NONNULL(stringIndex)];
+    if (stringSection.type != 3 || stringSection.offset > SIZE_MAX ||
+        stringSection.size > SIZE_MAX ||
+        !rangeFits(static_cast<size_t>(stringSection.offset),
+                   static_cast<size_t>(stringSection.size), bytes.size())) {
       return ExecutableInspectionFailure::MalformedImage;
     }
-    const auto strings = bytes.slice(
-        static_cast<size_t>(ZC_REQUIRE_NONNULL(stringOffset)),
-        static_cast<size_t>(ZC_REQUIRE_NONNULL(stringOffset) + ZC_REQUIRE_NONNULL(stringSize)));
-    const uint64_t count = ZC_REQUIRE_NONNULL(symbolSize) / ZC_REQUIRE_NONNULL(symbolEntrySize);
+    const auto strings =
+        bytes.slice(static_cast<size_t>(stringSection.offset),
+                    static_cast<size_t>(stringSection.offset + stringSection.size));
+    const uint64_t entrySize = ZC_REQUIRE_NONNULL(symbolEntrySize);
+    const uint64_t count = symbolSection.size / entrySize;
     for (uint64_t index = 0; index < count; ++index) {
-      const size_t symbol = static_cast<size_t>(ZC_REQUIRE_NONNULL(symbolOffset) +
-                                                index * ZC_REQUIRE_NONNULL(symbolEntrySize));
+      const size_t symbol = static_cast<size_t>(symbolSection.offset + index * entrySize);
       const auto name = u32le(bytes, symbol);
       const auto sectionNumber = u16le(bytes, symbol + 6);
-      if (name == zc::none || sectionNumber == zc::none) {
+      const auto symbolValue = u64le(bytes, symbol + 8);
+      const auto symbolSize = u64le(bytes, symbol + 16);
+      if (name == zc::none || sectionNumber == zc::none || symbolValue == zc::none ||
+          symbolSize == zc::none) {
         return ExecutableInspectionFailure::MalformedImage;
       }
       // Every symbol table record's name offset is bounded and NUL-terminated
@@ -245,6 +293,7 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
       if (resolvedName == zc::none) return ExecutableInspectionFailure::MalformedImage;
       const zc::ArrayPtr<const uint8_t> symbolBytes = ZC_REQUIRE_NONNULL(resolvedName);
       const uint8_t binding = bytes[symbol + 4] >> 4;
+      const uint8_t symbolType = bytes[symbol + 4] & 0x0f;
       const bool globalOrWeak = binding == 1 || binding == 2;
       if (ZC_REQUIRE_NONNULL(sectionNumber) == 0) {
         // An undefined (SHN_UNDEF) global/weak symbol whose name is in the ZOM
@@ -257,6 +306,23 @@ zc::Maybe<ExecutableInspectionFailure> inspectElf(zc::ArrayPtr<const uint8_t> by
         continue;
       }
       if (!globalOrWeak) continue;
+      if (!requirements.isTracked(symbolBytes)) continue;
+      const uint16_t sectionNumberValue = ZC_REQUIRE_NONNULL(sectionNumber);
+      if (sectionNumberValue >= sectionCountValue) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
+      const auto& targetSection = sections[sectionNumberValue];
+      if (targetSection.type != 1 || (targetSection.flags & 0x4) == 0 ||
+          symbolType != 2 /* STT_FUNC */) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
+      const uint64_t value = ZC_REQUIRE_NONNULL(symbolValue);
+      if (value < targetSection.address) { return ExecutableInspectionFailure::MalformedImage; }
+      const uint64_t offsetInSection = value - targetSection.address;
+      if (offsetInSection >= targetSection.size ||
+          ZC_REQUIRE_NONNULL(symbolSize) > targetSection.size - offsetInSection) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
       requirements.observe(symbolBytes);
     }
   }
@@ -319,6 +385,7 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
   constexpr uint32_t magic64 = 0xfeedfacf;
   constexpr uint32_t executableType = 2;
   constexpr uint32_t symbolTableCommand = 2;
+  constexpr uint32_t segmentCommand = 0x19;
   const auto magic = u32le(bytes, 0);
   if (bytes.size() >= 4 && magic != zc::none) {
     switch (ZC_REQUIRE_NONNULL(magic)) {
@@ -361,7 +428,12 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
     projectedEntry[index + 1] = entrySymbol[index];
   }
   SymbolRequirements requirements(projectedEntry.asPtr(), profile.requiredRuntimeSymbols());
+  zc::Vector<MachOSection> sections;
   bool foundSymbolTable = false;
+  uint32_t symbolOffsetValue = 0;
+  uint32_t symbolCountValue = 0;
+  uint32_t stringOffsetValue = 0;
+  uint32_t stringSizeValue = 0;
   size_t commandOffset = 32;
   for (uint32_t index = 0; index < ZC_REQUIRE_NONNULL(commandCount); ++index) {
     const auto command = u32le(bytes, commandOffset);
@@ -370,7 +442,28 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
         !rangeFits(commandOffset, ZC_REQUIRE_NONNULL(commandSize), bytes.size())) {
       return ExecutableInspectionFailure::MalformedImage;
     }
-    if (ZC_REQUIRE_NONNULL(command) == symbolTableCommand) {
+    if (ZC_REQUIRE_NONNULL(command) == segmentCommand) {
+      const uint32_t sizeValue = ZC_REQUIRE_NONNULL(commandSize);
+      if (sizeValue < 72) return ExecutableInspectionFailure::MalformedImage;
+      const auto sectionCount = u32le(bytes, commandOffset + 64);
+      if (sectionCount == zc::none) return ExecutableInspectionFailure::MalformedImage;
+      const uint64_t sectionTableBytes = 80ULL * ZC_REQUIRE_NONNULL(sectionCount);
+      if (static_cast<uint64_t>(sizeValue) < 72 + sectionTableBytes) {
+        return ExecutableInspectionFailure::MalformedImage;
+      }
+      for (uint32_t sectionIndex = 0; sectionIndex < ZC_REQUIRE_NONNULL(sectionCount);
+           ++sectionIndex) {
+        const size_t section = commandOffset + 72 + static_cast<size_t>(sectionIndex) * 80;
+        const auto address = u64le(bytes, section + 32);
+        const auto size = u64le(bytes, section + 40);
+        const auto flags = u32le(bytes, section + 64);
+        if (address == zc::none || size == zc::none || flags == zc::none) {
+          return ExecutableInspectionFailure::MalformedImage;
+        }
+        sections.add(MachOSection{ZC_REQUIRE_NONNULL(address), ZC_REQUIRE_NONNULL(size),
+                                  ZC_REQUIRE_NONNULL(flags)});
+      }
+    } else if (ZC_REQUIRE_NONNULL(command) == symbolTableCommand) {
       if (foundSymbolTable || ZC_REQUIRE_NONNULL(commandSize) < 24) {
         return ExecutableInspectionFailure::MalformedImage;
       }
@@ -387,42 +480,62 @@ zc::Maybe<ExecutableInspectionFailure> inspectMachO(zc::ArrayPtr<const uint8_t> 
                      bytes.size())) {
         return ExecutableInspectionFailure::MalformedImage;
       }
-      const auto strings =
-          bytes.slice(ZC_REQUIRE_NONNULL(stringOffset),
-                      ZC_REQUIRE_NONNULL(stringOffset) + ZC_REQUIRE_NONNULL(stringSize));
-      for (uint32_t symbolIndex = 0; symbolIndex < ZC_REQUIRE_NONNULL(symbolCount); ++symbolIndex) {
-        const size_t symbol = ZC_REQUIRE_NONNULL(symbolOffset) + symbolIndex * 16;
-        const auto name = u32le(bytes, symbol);
-        if (name == zc::none) return ExecutableInspectionFailure::MalformedImage;
-        const uint8_t type = bytes[symbol + 4];
-        const uint8_t section = bytes[symbol + 5];
-        // Every nlist record's name offset is bounded and NUL-terminated inside
-        // the string table before any type classification; an out-of-range or
-        // unterminated n_strx is a malformed image regardless of the symbol's
-        // role (offset 0 is a valid empty name).
-        zc::Maybe<zc::ArrayPtr<const uint8_t>> resolvedName =
-            symbolName(strings, ZC_REQUIRE_NONNULL(name));
-        if (resolvedName == zc::none) return ExecutableInspectionFailure::MalformedImage;
-        const zc::ArrayPtr<const uint8_t> symbolBytes = ZC_REQUIRE_NONNULL(resolvedName);
-        if ((type & 0xe0) != 0) continue;          // STAB debug entry
-        const bool external = (type & 0x01) != 0;  // N_EXT
-        const uint8_t symbolType = type & 0x0e;    // N_TYPE
-        if (symbolType == 0) {
-          // N_UNDF: an undefined external symbol in the ZOM runtime ABI domain is
-          // an unresolved runtime reference; a plain external import is allowed.
-          if (external && bytesStartWith(symbolBytes, profile.runtimeReferenceDomain().asBytes())) {
-            return ExecutableInspectionFailure::UnresolvedRuntimeReference;
-          }
-          continue;
-        }
-        if (!external || section == 0) continue;
-        requirements.observe(symbolBytes);
-      }
+      symbolOffsetValue = ZC_REQUIRE_NONNULL(symbolOffset);
+      symbolCountValue = ZC_REQUIRE_NONNULL(symbolCount);
+      stringOffsetValue = ZC_REQUIRE_NONNULL(stringOffset);
+      stringSizeValue = ZC_REQUIRE_NONNULL(stringSize);
     }
     commandOffset += ZC_REQUIRE_NONNULL(commandSize);
   }
   if (commandOffset != 32 + ZC_REQUIRE_NONNULL(commandBytes) || !foundSymbolTable) {
     return ExecutableInspectionFailure::MalformedImage;
+  }
+  const auto strings =
+      bytes.slice(stringOffsetValue, static_cast<size_t>(stringOffsetValue) + stringSizeValue);
+  for (uint32_t symbolIndex = 0; symbolIndex < symbolCountValue; ++symbolIndex) {
+    const size_t symbol = static_cast<size_t>(symbolOffsetValue) + symbolIndex * 16;
+    const auto name = u32le(bytes, symbol);
+    const auto symbolValue = u64le(bytes, symbol + 8);
+    if (name == zc::none || symbolValue == zc::none) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint8_t type = bytes[symbol + 4];
+    const uint8_t section = bytes[symbol + 5];
+    // Every nlist record's name offset is bounded and NUL-terminated inside
+    // the string table before any type classification; an out-of-range or
+    // unterminated n_strx is a malformed image regardless of the symbol's
+    // role (offset 0 is a valid empty name).
+    zc::Maybe<zc::ArrayPtr<const uint8_t>> resolvedName =
+        symbolName(strings, ZC_REQUIRE_NONNULL(name));
+    if (resolvedName == zc::none) return ExecutableInspectionFailure::MalformedImage;
+    const zc::ArrayPtr<const uint8_t> symbolBytes = ZC_REQUIRE_NONNULL(resolvedName);
+    if ((type & 0xe0) != 0) continue;          // STAB debug entry
+    const bool external = (type & 0x01) != 0;  // N_EXT
+    const uint8_t symbolType = type & 0x0e;    // N_TYPE
+    if (symbolType == 0) {
+      // N_UNDF: an undefined external symbol in the ZOM runtime ABI domain is
+      // an unresolved runtime reference; a plain external import is allowed.
+      if (external && bytesStartWith(symbolBytes, profile.runtimeReferenceDomain().asBytes())) {
+        return ExecutableInspectionFailure::UnresolvedRuntimeReference;
+      }
+      continue;
+    }
+    if (!external || section == 0) continue;
+    if (!requirements.isTracked(symbolBytes)) continue;
+    if (symbolType != 0x0e || static_cast<size_t>(section) > sections.size()) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const auto& targetSection = sections[section - 1];
+    // S_ATTR_PURE_INSTRUCTIONS (0x80000000) and S_ATTR_SOME_INSTRUCTIONS
+    // (0x00000400) mark executable code; section type zero is S_REGULAR.
+    if ((targetSection.flags & 0x80000400u) == 0 || (targetSection.flags & 0xffu) != 0) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    const uint64_t value = ZC_REQUIRE_NONNULL(symbolValue);
+    if (value < targetSection.address || value - targetSection.address >= targetSection.size) {
+      return ExecutableInspectionFailure::MalformedImage;
+    }
+    requirements.observe(symbolBytes);
   }
   return requirements.resolve();
 }

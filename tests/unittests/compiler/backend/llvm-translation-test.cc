@@ -6344,14 +6344,15 @@ lir::Module buildAllocatorProbeModule() {
     parameters.add(i64);
     parameters.add(i64);
     externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
-                                      zc::heapString("__zom_alloc"), pointer, zc::mv(parameters)));
+                                      zc::heapString("__zom_heap_alloc"), pointer,
+                                      zc::mv(parameters)));
   }
   {
     zc::Vector<lir::ValueType> parameters;
     parameters.add(i64);
     parameters.add(i64);
     externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
-                                      zc::heapString("__zom_alloc_zeroed"), pointer,
+                                      zc::heapString("__zom_heap_alloc_zeroed"), pointer,
                                       zc::mv(parameters)));
   }
   {
@@ -6360,7 +6361,7 @@ lir::Module buildAllocatorProbeModule() {
     parameters.add(i64);
     parameters.add(i64);
     externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
-                                      zc::heapString("__zom_dealloc"), lir::ValueType::unit(),
+                                      zc::heapString("__zom_heap_dealloc"), lir::ValueType::unit(),
                                       zc::mv(parameters)));
   }
   {
@@ -6370,7 +6371,7 @@ lir::Module buildAllocatorProbeModule() {
     parameters.add(i64);
     parameters.add(i64);
     externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
-                                      zc::heapString("__zom_realloc"), pointer,
+                                      zc::heapString("__zom_heap_realloc"), pointer,
                                       zc::mv(parameters)));
   }
 
@@ -6468,19 +6469,19 @@ ZC_TEST("Allocator runtime extern calls declare and require the managed ABI") {
   auto result = translateFixture(module);
   ZC_REQUIRE(result.verified(), result.diagnostic());
   const auto ir = result.textualIr();
-  ZC_EXPECT(ir.contains("declare ptr @__zom_alloc(i64, i64)"_zc));
-  ZC_EXPECT(ir.contains("declare ptr @__zom_alloc_zeroed(i64, i64)"_zc));
-  ZC_EXPECT(ir.contains("declare ptr @__zom_realloc(ptr, i64, i64, i64)"_zc));
-  ZC_EXPECT(ir.contains("declare void @__zom_dealloc(ptr, i64, i64)"_zc));
-  ZC_EXPECT(ir.contains("call ptr @__zom_alloc(i64 16, i64 16)"_zc));
-  ZC_EXPECT(ir.contains("call ptr @__zom_realloc(ptr"_zc));
-  ZC_EXPECT(ir.contains("call void @__zom_dealloc(ptr"_zc));
+  ZC_EXPECT(ir.contains("declare ptr @__zom_heap_alloc(i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare ptr @__zom_heap_alloc_zeroed(i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare ptr @__zom_heap_realloc(ptr, i64, i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("declare void @__zom_heap_dealloc(ptr, i64, i64)"_zc));
+  ZC_EXPECT(ir.contains("call ptr @__zom_heap_alloc(i64 16, i64 16)"_zc));
+  ZC_EXPECT(ir.contains("call ptr @__zom_heap_realloc(ptr"_zc));
+  ZC_EXPECT(ir.contains("call void @__zom_heap_dealloc(ptr"_zc));
   const auto required = result.requiredRuntimeSymbols();
   ZC_REQUIRE(required.size() == 4);
-  ZC_EXPECT(required[0].asPtr() == "__zom_alloc"_zc);
-  ZC_EXPECT(required[1].asPtr() == "__zom_alloc_zeroed"_zc);
-  ZC_EXPECT(required[2].asPtr() == "__zom_dealloc"_zc);
-  ZC_EXPECT(required[3].asPtr() == "__zom_realloc"_zc);
+  ZC_EXPECT(required[0].asPtr() == "__zom_heap_alloc"_zc);
+  ZC_EXPECT(required[1].asPtr() == "__zom_heap_alloc_zeroed"_zc);
+  ZC_EXPECT(required[2].asPtr() == "__zom_heap_dealloc"_zc);
+  ZC_EXPECT(required[3].asPtr() == "__zom_heap_realloc"_zc);
 }
 
 #if defined(ZOM_ABI_FIXTURE_CC) && defined(ZOM_ALLOCATOR_FIXTURE_SOURCE) && \
@@ -6521,7 +6522,13 @@ ZC_TEST("Allocator runtime extern calls link and execute at O0 and O2") {
     auto link = linkCommand.run();
     ZC_REQUIRE(link.spawned(), link.spawnErrno());
     ZC_REQUIRE(link.output().succeeded(), link.output().capturedStderr.asChars());
-    auto execution = zc::SubprocessCommand(zc::str(scratch, "/call")).run();
+    zc::SubprocessCommand executionCommand(zc::str(scratch, "/call"));
+#if defined(ZOM_ALLOCATOR_FIXTURE_ASAN)
+    // macOS AddressSanitizer disables leak detection by default; request it
+    // explicitly where the platform supports LeakSanitizer.
+    executionCommand.env("ASAN_OPTIONS"_zc, "detect_leaks=1"_zc);
+#endif
+    auto execution = executionCommand.run();
     ZC_REQUIRE(execution.spawned(), execution.spawnErrno());
     ZC_EXPECT(execution.output().succeeded(),
               zc::str("allocator fixture failed with code ", execution.output().code, ": ",
@@ -6530,6 +6537,19 @@ ZC_TEST("Allocator runtime extern calls link and execute at O0 and O2") {
   }
 }
 #endif
+
+ZC_TEST("LLVM translation rejects a function definition in the runtime domain") {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(constantI32(0))));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::heapString("__zom_heap_alloc"), i32,
+                              zc::mv(blocks)));
+  const lir::Module module({}, zc::mv(functions), {}, {}, {});
+  auto result = translateFixture(module);
+  ZC_EXPECT(!result.verified());
+}
 
 }  // namespace
 }  // namespace zomlang::compiler::backend::llvm

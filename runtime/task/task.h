@@ -23,6 +23,12 @@ extern "C" {
 
 enum { ZOM_TASK_SPAWN_ABORT_EXIT_STATUS = 70 };
 
+#if defined(__cplusplus)
+#define ZOM_TASK_NORETURN [[noreturn]]
+#else
+#define ZOM_TASK_NORETURN _Noreturn
+#endif
+
 /// A zero-argument callable's adapter ignores the incoming argument.
 typedef int64_t (*ZomTaskEntryThunk)(int64_t);
 
@@ -33,8 +39,22 @@ int64_t __zom_task_spawn(ZomTaskEntryThunk entry, int64_t argument);
 /// Consumes the handle after the task exits and returns its i64 result.
 int64_t __zom_task_join(int64_t taskHandle);
 
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+/// \brief Reports whether the calling thread is a Linux raw-clone runtime task.
+///
+/// The raw task runtime does not initialize TLS, so a hosted libc allocator
+/// cannot be called safely from one. This predicate is the runtime boundary
+/// check used by the managed heap allocator before any host allocation call.
+int zomTaskCurrentThreadIsRaw(void);
+
+/// \brief Terminates the process from a raw task that attempted managed allocation.
+ZOM_TASK_NORETURN void zomTaskRejectRawAllocation(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
+
+#undef ZOM_TASK_NORETURN
 
 #endif  // ZOM_RUNTIME_TASK_TASK_H

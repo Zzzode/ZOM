@@ -24,4 +24,16 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     endif()
     add_dependencies(llvm-translation-test runtime)
   endif()
+  if(NOT CMAKE_CROSSCOMPILING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND
+     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
+    add_ztest_unit_test(
+      allocator-publication-test
+      ${CMAKE_CURRENT_SOURCE_DIR}/allocator-publication-test.cc
+      LIBRARIES backend_llvm artifact)
+    target_compile_definitions(
+      allocator-publication-test PRIVATE
+      ZOM_RUNTIME_ARCHIVE_PATH="$<TARGET_FILE:runtime>"
+      ZOM_RUNTIME_ENTRY_PATH="${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/zom/runtime/entry.o")
+    add_dependencies(allocator-publication-test runtime zom-runtime-assets)
+  endif()
 endif()

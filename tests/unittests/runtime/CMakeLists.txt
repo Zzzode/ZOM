@@ -26,6 +26,12 @@ foreach(test alloc drop panic process)
     LIBRARIES ${runtime_test_library})
 endforeach()
 
+# The raw-task boundary probe runs in a no-TLS clone child, so keep it out of
+# the sanitizer instrumentation used by the ztest executable.
+target_sources(alloc-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/raw-task-alloc-probe.c)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/raw-task-alloc-probe.c
+  PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all")
+
 if(TARGET zom-runtime-entry)
   # Link the same C archive and startup object used by generated executables.
   add_executable(runtime-c-abi-test runtime-c-abi.c $<TARGET_OBJECTS:zom-runtime-entry>)

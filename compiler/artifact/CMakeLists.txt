@@ -1,4 +1,5 @@
 add_library(artifact STATIC
+  link/hosted-link-plan.cc
   link/invoke-linker.cc
   link/link-plan-codec.cc
   link/snapshot-tree.cc
