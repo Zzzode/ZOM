@@ -29,4 +29,4 @@
 // BUILT: initialize [[SUCCESS:l[0-9]+]] = extract-field 1 move [[CARRIER]] -> i32
 // BUILT: panic forced-unwrap bytes=93..102
 // BUILT: initialize {{l[0-9]+}} = error-union 0 union (i32, bool) copy [[SUCCESS]]
-// BUILT: return move {{l[0-9]+}}
+// BUILT: return copy {{l[0-9]+}}

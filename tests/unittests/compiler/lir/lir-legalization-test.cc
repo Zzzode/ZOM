@@ -777,7 +777,7 @@ ZC_TEST("Error-union construction stages a temporary before committing an aliase
   declareLocal(function, i32, mir::MirLocalKind::Parameter);
   declareLocal(function, sum);
   zc::Vector<mir::MirProjection> projections;
-  projections.add(mir::MirProjection::positionalField(1, sum, i32));
+  projections.add(mir::MirProjection::positionalField(0, sum, i32));
   mir::MirPlace payloadPlace(mirLocal(2), sum, zc::mv(projections), i32);
   zc::Vector<mir::MirStatement> statements;
   statements.add(initialize(

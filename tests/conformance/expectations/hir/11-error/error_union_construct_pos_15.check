@@ -17,4 +17,4 @@
 // BUILT: function answer -> union bytes={{[1-9][0-9]*}}
 // BUILT: temporary [[RESULT:l[0-9]+]]: union
 // BUILT: initialize [[RESULT]] = error-union 0 union (i32, str) i32:42
-// BUILT: return move [[RESULT]]
+// BUILT: return copy [[RESULT]]
