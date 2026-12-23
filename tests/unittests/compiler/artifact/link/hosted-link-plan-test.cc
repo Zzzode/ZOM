@@ -19,6 +19,10 @@
 
 #include "compiler/artifact/link/hosted-link-plan.h"
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 #include <cstdlib>
 
 #include "compiler/artifact/link/link-plan-codec.h"
