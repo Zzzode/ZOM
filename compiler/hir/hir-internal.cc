@@ -723,5 +723,31 @@ bool isUnionSemanticType(const type::SemanticTypeStore& store, identity::Semanti
          lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::UnionTypeData>();
 }
 
+bool containsOptionalObjectSemanticType(const type::SemanticTypeStore& store,
+                                        identity::SemanticTypeId id) {
+  zc::Vector<identity::SemanticTypeId> pending;
+  pending.add(id);
+  while (!pending.empty()) {
+    const auto current = pending.back();
+    pending.removeLast();
+    auto lookup = store.get(current);
+    if (!lookup.is<type::SemanticTypeLookup>()) continue;
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    if (data.is<type::semantic::ObjectTypeData>()) {
+      for (const auto& field : data.get<type::semantic::ObjectTypeData>().fields) {
+        if (field.presence != type::semantic::FieldPresence::Required) return true;
+        pending.add(field.type);
+      }
+    } else if (data.is<type::semantic::TupleTypeData>()) {
+      pending.addAll(data.get<type::semantic::TupleTypeData>().elements.asPtr());
+    } else if (data.is<type::semantic::FixedArrayTypeData>()) {
+      pending.add(data.get<type::semantic::FixedArrayTypeData>().element);
+    } else if (data.is<type::semantic::UnionTypeData>()) {
+      pending.addAll(data.get<type::semantic::UnionTypeData>().alternatives.asPtr());
+    }
+  }
+  return false;
+}
+
 }  // namespace detail
 }  // namespace zomlang::compiler::hir

@@ -1218,6 +1218,29 @@ ZC_TEST("LIR external symbols expose the variadic flag and default it off") {
   ZC_EXPECT(variadic.parameterCarriers()[0] == i32);
 }
 
+ZC_TEST("Untagged union builtin drops fail closed without a tagged carrier") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(semantic::PrimitiveKind::I32);
+  const auto boolean = context.internPrimitive(semantic::PrimitiveKind::Bool);
+  const auto unit = context.internPrimitive(semantic::PrimitiveKind::Unit);
+  zc::Vector<SemanticTypeId> alternatives;
+  alternatives.add(i32);
+  alternatives.add(boolean);
+  const auto unionType =
+      context.internType(semantic::TypeData(semantic::UnionTypeData{zc::mv(alternatives)}));
+  auto entry = mirFunction(0, unit);
+  declareLocal(entry, unionType, mir::MirLocalKind::Parameter);
+  appendBlock(entry, mir::MirTerminator::returnVoid(kMirSpan));
+  const auto item = place(1, unionType);
+  NativeDropAction drops[] = {{NativeDropKind::Logical, entry.owner, mirBlock(1), zc::none, item,
+                               NativeBuiltinDrop{unionType}, false}};
+  const mir::MirFunction bodies[] = {zc::mv(entry)};
+  const auto lowered =
+      MirToLirLowering::lowerModule(bodies, context.semanticTypes(), zc::none, {},
+                                    LoweringMetadata{{}, zc::none, zc::none, {}, drops});
+  ZC_REQUIRE(lowered.is<InvalidMir>());
+}
+
 ZC_TEST("LIR variadic extern call preserves narrow integer signedness annotations") {
   zc::Vector<Operand> arguments;
   arguments.add(Operand::localUse(1));

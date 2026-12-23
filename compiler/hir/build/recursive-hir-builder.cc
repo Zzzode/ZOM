@@ -216,6 +216,15 @@ bool HirBuildContext::RecursiveBodyBuilder::supportsValueType(identity::Semantic
     }
     return true;
   }
+  if (data.is<type::semantic::ObjectTypeData>()) {
+    for (const auto& field : data.get<type::semantic::ObjectTypeData>().fields) {
+      if (field.presence != type::semantic::FieldPresence::Required ||
+          !supportsValueType(field.type)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (data.is<type::semantic::FunctionTypeData>()) {
     const auto& function = data.get<type::semantic::FunctionTypeData>();
     if (!supportsValueType(function.success)) return false;

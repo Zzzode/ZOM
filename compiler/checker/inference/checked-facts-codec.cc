@@ -795,6 +795,9 @@ private:
                 item.encodeUint8(0x06);
                 if (!encodeDefinition(item, payload.variant)) return false;
                 item.encodeUint32(payload.index);
+              } else if (stepValue.is<signature::UnionAlternativeStep>()) {
+                item.encodeUint8(0x07);
+                item.encodeUint32(stepValue.get<signature::UnionAlternativeStep>().index);
               } else {
                 return false;
               }

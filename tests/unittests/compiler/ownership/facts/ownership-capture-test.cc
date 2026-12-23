@@ -407,6 +407,42 @@ ZC_TEST("Conditional capture consumption retains an open drop at the join") {
   ZC_EXPECT(parameterDrops == 1);
 }
 
+ZC_TEST("Ownership captures an error union binding by move") {
+  CapturePipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn produce(flag: bool) -> Parcel raises i32 {\n"
+      "  let parcel = Parcel { value: 1 };\n"
+      "  if (flag) { return parcel; }\n"
+      "  return 1;\n"
+      "}\n"
+      "fn entry(flag: bool) -> i32 {\n"
+      "  let held = produce(flag);\n"
+      "  let deliver = fn() -> i32 { let copy = held; return 0; };\n"
+      "  return deliver();\n"
+      "}"_zc);
+  const auto captures = fixture.inputs().captures().captures();
+  ZC_REQUIRE(captures.size() == 1);
+  ZC_EXPECT(captures[0].mode == checker::checked::CaptureMode::Move);
+  ZC_EXPECT(captures[0].capturedRegion == zc::none);
+}
+
+ZC_TEST("Ownership captures an object binding by move") {
+  CapturePipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn entry(input: { a: Parcel, b: Parcel }) -> { a: Parcel, b: Parcel } {\n"
+      "  let deliver = () -> { a: Parcel, b: Parcel } => input;\n"
+      "  return deliver();\n"
+      "}"_zc);
+  const auto captures = fixture.inputs().captures().captures();
+  ZC_REQUIRE(captures.size() == 1);
+  ZC_EXPECT(captures[0].mode == checker::checked::CaptureMode::Move);
+  ZC_EXPECT(captures[0].capturedRegion == zc::none);
+}
+
 ZC_TEST("A live mutable capture rejects reads of its outer binding") {
   CapturePipelineFixture fixture(
       "fn entry() -> i32 {\n"

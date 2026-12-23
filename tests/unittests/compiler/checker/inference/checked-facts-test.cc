@@ -1056,6 +1056,32 @@ ZC_TEST("CheckedFactsCanonicalCodec.CanonicallySortsProducerMapRecords") {
   ZC_EXPECT(accepted.is<VerifiedCheckedFacts>());
 }
 
+ZC_TEST("CheckedFactsCanonicalCodec.EncodesUnionAlternativeMarkerEvidence") {
+  CheckedFactsCodecFixture fixture;
+  zc::Vector<NodeFactRequirement> requirements;
+  requirements.add(NodeFactRequirement{CheckedFactGroup::MarkerObligation, ast::NodeId(18),
+                                       fixture.checkedNode(18)});
+  const auto input = fixture.input(requirements.asPtr());
+  auto candidate =
+      fixture.nodeTypeCandidate(ast::NodeId(1), zc::heapArray<uint8_t>(1, uint8_t{0x01}));
+  const auto marker = fixture.definitionNamed("Behavior"_zc);
+  zc::Vector<signature::MarkerComponentStep> path;
+  path.add(signature::MarkerComponentStep(signature::UnionAlternativeStep{0}));
+  zc::Vector<signature::MarkerComponentEvidence> components;
+  components.add(signature::MarkerComponentEvidence{
+      zc::mv(path), fixture.i32Type(), signature::MarkerFactKey{marker, fixture.i32Type()}});
+  zc::Vector<MarkerObligationFactMap::Entry> obligations;
+  obligations.add(MarkerObligationFactMap::Entry{
+      ast::NodeId(18),
+      MarkerObligationFact{ast::NodeId(18), fixture.i32Type(), marker, Polarity::Positive,
+                           MarkerEvidence(signature::StructuralMarkerEvidence{zc::mv(components)})},
+      zc::Array<uint8_t>()});
+  candidate.markerObligations = MarkerObligationFactMap::fromEntries(zc::mv(obligations));
+  const auto record = CheckedFactsCanonicalCodec::encodeNodeFact(CheckedFactGroup::MarkerObligation,
+                                                                 ast::NodeId(18), candidate, input);
+  ZC_EXPECT(record != zc::none);
+}
+
 // RFC 0066 G3: the Spawn (0x17) and Join (0x18) node-keyed groups re-encode
 // from their typed facts through the authority-backed handles and survive the
 // full produce/verify symmetry. The embedded argument/handle nodes carry their

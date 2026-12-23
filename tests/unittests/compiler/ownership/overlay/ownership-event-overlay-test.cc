@@ -3658,6 +3658,20 @@ zc::Maybe<identity::DefId> expectedDeinitializer(const EventOverlayInput& input,
   return zc::none;
 }
 
+const FunctionEventOverlay& overlayFunctionNamed(const OwnershipPipelineFixture& fixture,
+                                                 const VerifiedOwnershipEventOverlay& overlay,
+                                                 zc::StringPtr name) {
+  const auto identities = fixture.identities();
+  for (const auto& function : overlay.functions()) {
+    const auto entry = identities.definition(function.owner);
+    if (entry == zc::none) continue;
+    ZC_IF_SOME(definition, entry) {
+      if (definition.record().name() == name) return function;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing overlay function", name);
+}
+
 ZC_TEST(
     "Ownership deinitializer attachment yields one maximal root component with a declared action") {
   OwnershipPipelineFixture fixture(
@@ -3738,6 +3752,184 @@ ZC_TEST("Ownership deinitializer attachment stops descendant discovery at the ou
   // Every marker use targets the Outer root; the Inner field and its i32
   // descendant are suppressed by the deinitializer cutoff.
   for (const auto& use : function.markerUses) { ZC_EXPECT(use.key.subject == outerType); }
+}
+
+ZC_TEST("Ownership drop plans enumerate object fields in reverse canonical order") {
+  OwnershipPipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn release(item: { a: Parcel, b: Parcel }) {}\n"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& function = overlayFunctionNamed(fixture, overlay, "release"_zc);
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  const auto& plan = function.logicalDropPlans[0];
+  ZC_REQUIRE(plan.components.size() == 2);
+  const auto parcelType = plan.components[0].valueType;
+  const auto expected = expectedDeinitializer(fixture.overlayInput(), parcelType);
+  ZC_REQUIRE(expected != zc::none);
+  for (size_t index = 0; index < plan.components.size(); ++index) {
+    const auto& component = plan.components[index];
+    ZC_EXPECT(component.valueType == parcelType);
+    ZC_EXPECT(component.declarationOrdinal == plan.components.size() - 1 - index);
+    ZC_REQUIRE(component.place.projections().size() == 1);
+    const auto& step = component.place.projections()[0].positionalFieldValue();
+    ZC_EXPECT(!step.variant.isValid());
+    ZC_EXPECT(step.index == plan.components.size() - 1 - index);
+    ZC_EXPECT(step.inputType == plan.root.resultType());
+    ZC_EXPECT(step.resultType == parcelType);
+    ZC_REQUIRE(component.dropAction != zc::none);
+    ZC_IF_SOME(action, component.dropAction) {
+      ZC_REQUIRE(action.is<LogicalDropDeclaredAction>());
+      ZC_IF_SOME(deinitializer, expected) {
+        ZC_EXPECT(action.get<LogicalDropDeclaredAction>().deinitializer == deinitializer);
+      }
+    }
+  }
+}
+
+ZC_TEST("Ownership drop plans retain nested object field components in cleanup order") {
+  OwnershipPipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Parcel { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Parcel;\n"
+      "fn release(item: { inner: { x: Parcel, y: Parcel }, tail: Parcel }) {}\n"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& function = overlayFunctionNamed(fixture, overlay, "release"_zc);
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  const auto& plan = function.logicalDropPlans[0];
+  ZC_REQUIRE(plan.components.size() == 3);
+  const auto input = fixture.overlayInput();
+  const auto rootLookup = input.body.semanticTypes.get(plan.root.resultType());
+  ZC_REQUIRE(rootLookup.is<type::SemanticTypeLookup>());
+  const auto& rootData = rootLookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(rootData.is<type::semantic::ObjectTypeData>());
+  const auto& outerFields = rootData.get<type::semantic::ObjectTypeData>().fields;
+  ZC_REQUIRE(outerFields.size() == 2);
+  uint32_t nestedIndex = 0;
+  uint32_t leafIndex = 0;
+  bool foundNested = false;
+  bool foundLeaf = false;
+  for (uint32_t index = 0; index < outerFields.size(); ++index) {
+    const auto fieldLookup = input.body.semanticTypes.get(outerFields[index].type);
+    ZC_REQUIRE(fieldLookup.is<type::SemanticTypeLookup>());
+    const auto& fieldData = fieldLookup.get<type::SemanticTypeLookup>().data();
+    if (fieldData.is<type::semantic::ObjectTypeData>()) {
+      nestedIndex = index;
+      foundNested = true;
+    } else {
+      leafIndex = index;
+      foundLeaf = true;
+    }
+  }
+  ZC_REQUIRE(foundNested && foundLeaf);
+  uint32_t expectedIndices[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+  size_t expectedDepth[3] = {2, 2, 1};
+  if (nestedIndex > leafIndex) {
+    expectedIndices[0][0] = nestedIndex;
+    expectedIndices[0][1] = 1;
+    expectedIndices[1][0] = nestedIndex;
+    expectedIndices[1][1] = 0;
+    expectedIndices[2][0] = leafIndex;
+  } else {
+    expectedIndices[0][0] = leafIndex;
+    expectedDepth[0] = 1;
+    expectedIndices[1][0] = nestedIndex;
+    expectedIndices[1][1] = 1;
+    expectedIndices[2][0] = nestedIndex;
+    expectedIndices[2][1] = 0;
+    expectedDepth[2] = 2;
+  }
+  for (size_t index = 0; index < plan.components.size(); ++index) {
+    const auto& component = plan.components[index];
+    ZC_EXPECT(component.declarationOrdinal == plan.components.size() - 1 - index);
+    ZC_REQUIRE(component.place.projections().size() == expectedDepth[index]);
+    for (size_t depth = 0; depth < expectedDepth[index]; ++depth) {
+      const auto& step = component.place.projections()[depth].positionalFieldValue();
+      ZC_EXPECT(!step.variant.isValid());
+      ZC_EXPECT(step.index == expectedIndices[index][depth]);
+    }
+    ZC_REQUIRE(component.dropAction != zc::none);
+    ZC_IF_SOME(action, component.dropAction) { ZC_REQUIRE(action.is<LogicalDropDeclaredAction>()); }
+  }
+}
+
+ZC_TEST("Ownership drop plans retain error-union alternatives with declared actions") {
+  OwnershipPipelineFixture fixture(
+      "import core::marker::{Copy};\n"
+      "struct Left { mut value: i32, deinit() { this.value = 0; } }\n"
+      "struct Right { mut value: i32, deinit() { this.value = 0; } }\n"
+      "impl !Copy for Left;\n"
+      "impl !Copy for Right;\n"
+      "fn produce(flag: bool) -> Left raises Right {\n"
+      "  let left = Left { value: 1 };\n"
+      "  let right = Right { value: 2 };\n"
+      "  if (flag) { return left; }\n"
+      "  return right;\n"
+      "}\n"
+      "fn entry(flag: bool) { let held = produce(flag); }\n"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& function = overlayFunctionNamed(fixture, overlay, "entry"_zc);
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  const auto& plan = function.logicalDropPlans[0];
+  ZC_REQUIRE(plan.components.size() == 2);
+  bool sawIndex0 = false;
+  bool sawIndex1 = false;
+  for (size_t index = 0; index < plan.components.size(); ++index) {
+    const auto& component = plan.components[index];
+    ZC_EXPECT(component.declarationOrdinal == plan.components.size() - 1 - index);
+    ZC_REQUIRE(component.place.projections().size() == 1);
+    const auto& step = component.place.projections()[0].positionalFieldValue();
+    ZC_EXPECT(!step.variant.isValid());
+    ZC_EXPECT(step.inputType == plan.root.resultType());
+    ZC_EXPECT(step.resultType == component.valueType);
+    if (step.index == 0) sawIndex0 = true;
+    if (step.index == 1) sawIndex1 = true;
+    const auto expected = expectedDeinitializer(fixture.overlayInput(), component.valueType);
+    ZC_REQUIRE(expected != zc::none);
+    ZC_REQUIRE(component.dropAction != zc::none);
+    ZC_IF_SOME(action, component.dropAction) {
+      ZC_REQUIRE(action.is<LogicalDropDeclaredAction>());
+      ZC_IF_SOME(deinitializer, expected) {
+        ZC_EXPECT(action.get<LogicalDropDeclaredAction>().deinitializer == deinitializer);
+      }
+    }
+  }
+  ZC_EXPECT(sawIndex0 && sawIndex1);
+  ZC_EXPECT(plan.components[0].valueType != plan.components[1].valueType);
+}
+
+ZC_TEST("Ownership drop plans keep a copy error union free of cleanup components") {
+  OwnershipPipelineFixture fixture(
+      "fn produce(flag: bool) -> i32 raises bool {\n"
+      "  if (flag) { return 1; }\n"
+      "  return false;\n"
+      "}\n"
+      "fn entry(flag: bool) { let held = produce(flag); }\n"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& function = overlayFunctionNamed(fixture, overlay, "entry"_zc);
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  ZC_EXPECT(function.logicalDropPlans[0].components.empty());
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered deinitializer") {

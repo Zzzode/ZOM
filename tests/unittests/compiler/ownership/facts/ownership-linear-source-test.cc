@@ -173,6 +173,28 @@ fn entry(x: Cell, y: Cell) -> Cell {
 )zom"_zc));
 }
 
+ZC_TEST("Linear object parameters must consume every required field") {
+  rejected(program(R"zom(
+fn entry(input: { cell: Cell }) {}
+)zom"_zc));
+}
+
+ZC_TEST("Linear object parameters can forward their fields by return") {
+  const mir::MirPipelineFixture fixture(program(R"zom(
+fn entry(input: { cell: Cell }) -> { cell: Cell } { return input; }
+)zom"_zc));
+  const auto& checked = fixture.sessionRef().getOwnershipCheckedMirModules()[0];
+  const auto& inputs = checked.facts();
+  ZC_EXPECT(LinearSourceVerifier::verify(checked.builtMir(), checked.eventOverlay(),
+                                         inputs.resources(), inputs.flow())
+                .isVerified());
+  const auto& function = inputs.resources().functions()[0];
+  ZC_REQUIRE(function.linearObligations.size() == 1);
+  ZC_REQUIRE(function.linearObligations[0].consumptions.size() == 1);
+  ZC_EXPECT(function.linearObligations[0].consumptions[0].kind ==
+            facts::LinearConsumptionKind::Return);
+}
+
 ZC_TEST("Linear transfers do not count as first consumptions") {
   mir::MirPipelineProbe probe(program(R"zom(
 fn entry(x: Cell) -> (Cell, Cell) {

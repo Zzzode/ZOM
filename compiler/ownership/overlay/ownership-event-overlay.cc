@@ -507,6 +507,17 @@ bool validDropField(const mir::MirPositionalFieldProjection& field,
     return !field.variant.isValid() && field.index < array.length &&
            array.element == field.resultType;
   }
+  if (data.is<type::semantic::ObjectTypeData>()) {
+    const auto& fields = data.get<type::semantic::ObjectTypeData>().fields;
+    return !field.variant.isValid() && field.index < fields.size() &&
+           fields[field.index].presence == type::semantic::FieldPresence::Required &&
+           fields[field.index].type == field.resultType;
+  }
+  if (data.is<type::semantic::UnionTypeData>()) {
+    const auto& alternatives = data.get<type::semantic::UnionTypeData>().alternatives;
+    return !field.variant.isValid() && field.index < alternatives.size() &&
+           alternatives[field.index] == field.resultType;
+  }
   if (!data.is<type::semantic::NominalTypeData>() || !field.variant.isValid() || field.index == 0)
     return false;
   using checker::signature::EnumVariantSignature;

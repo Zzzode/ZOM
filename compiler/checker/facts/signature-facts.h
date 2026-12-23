@@ -808,6 +808,9 @@ struct EnumVariantPayloadStep final {
   identity::DefId variant;
   uint32_t index;
 };
+struct UnionAlternativeStep final {
+  uint32_t index;
+};
 
 class MarkerComponentStep final {
 public:
@@ -817,6 +820,7 @@ public:
   explicit MarkerComponentStep(NominalFieldStep value) noexcept : value(value) {}
   explicit MarkerComponentStep(ReferenceReferentStep value) noexcept : value(value) {}
   explicit MarkerComponentStep(EnumVariantPayloadStep value) noexcept : value(value) {}
+  explicit MarkerComponentStep(UnionAlternativeStep value) noexcept : value(value) {}
   MarkerComponentStep(MarkerComponentStep&&) noexcept = default;
   MarkerComponentStep& operator=(MarkerComponentStep&&) noexcept = default;
   ZC_DISALLOW_COPY(MarkerComponentStep);
@@ -826,7 +830,7 @@ public:
 
 private:
   zc::OneOf<TupleElementStep, ObjectFieldStep, ArrayElementStep, NominalFieldStep,
-            ReferenceReferentStep, EnumVariantPayloadStep>
+            ReferenceReferentStep, EnumVariantPayloadStep, UnionAlternativeStep>
       value;
 };
 
@@ -927,7 +931,8 @@ enum class MarkerStructuralSubject : uint8_t {
   Object = 0x02,
   FixedArray = 0x03,
   NominalStruct = 0x04,
-  NominalEnum = 0x05
+  NominalEnum = 0x05,
+  Union = 0x06
 };
 
 struct MarkerPolicyReferenceConfiguration final {

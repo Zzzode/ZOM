@@ -467,10 +467,15 @@ bool SignatureFactsCanonicalEncoder::encodeMarkerComponentStep(identity::Canonic
     encoder.encodeUint8(0x05);
     return true;
   }
-  encoder.encodeUint8(0x06);
-  const auto& payload = value.get<EnumVariantPayloadStep>();
-  if (!encodeDefinition(encoder, payload.variant, ordinal)) return false;
-  encoder.encodeUint32(payload.index);
+  if (value.is<EnumVariantPayloadStep>()) {
+    encoder.encodeUint8(0x06);
+    const auto& payload = value.get<EnumVariantPayloadStep>();
+    if (!encodeDefinition(encoder, payload.variant, ordinal)) return false;
+    encoder.encodeUint32(payload.index);
+    return true;
+  }
+  encoder.encodeUint8(0x07);
+  encoder.encodeUint32(value.get<UnionAlternativeStep>().index);
   return true;
 }
 

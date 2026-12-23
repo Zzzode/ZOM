@@ -388,6 +388,19 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
                 projection.resultType() != array.element) {
               return false;
             }
+          } else if (data.is<type::semantic::ObjectTypeData>()) {
+            const auto& fields = data.get<type::semantic::ObjectTypeData>().fields;
+            if (field.variant.isValid() || index >= fields.size() ||
+                fields[index].presence != type::semantic::FieldPresence::Required ||
+                projection.resultType() != fields[index].type) {
+              return false;
+            }
+          } else if (data.is<type::semantic::UnionTypeData>()) {
+            const auto& alternatives = data.get<type::semantic::UnionTypeData>().alternatives;
+            if (field.variant.isValid() || index >= alternatives.size() ||
+                projection.resultType() != alternatives[index]) {
+              return false;
+            }
           } else {
             if (!data.is<type::semantic::NominalTypeData>() || index == 0 ||
                 !validDefinition(field.variant)) {

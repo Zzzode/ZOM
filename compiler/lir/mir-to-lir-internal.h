@@ -198,6 +198,14 @@ public:
   ///         role or tag is not recorded.
   zc::Maybe<uint32_t> errorUnionPayloadIndex(SemanticTypeId valueType, SemanticTypeId successType,
                                              uint32_t tag);
+  /// \brief Resolves the canonical tag of one union alternative.
+  ///
+  /// Requires exactly one recorded success role for `unionType`; tag zero is
+  /// the success alternative and positive tags follow the canonical residual
+  /// order. Returns none when the role is missing, ambiguous, or the
+  /// alternative is not part of the recorded shape.
+  zc::Maybe<uint32_t> unionAlternativeTag(SemanticTypeId unionType,
+                                          SemanticTypeId alternative) const;
   /// \brief Resolves a lone downcast's unique variant payload by type.
   zc::Maybe<uint32_t> variantPayloadIndex(SemanticTypeId enumType, DefId variant,
                                           SemanticTypeId resultType);

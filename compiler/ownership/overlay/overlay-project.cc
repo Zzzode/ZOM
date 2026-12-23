@@ -318,6 +318,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
                 rvalue.kind() == mir::MirRvalueKind::ArrayAggregate ||
+                rvalue.kind() == mir::MirRvalueKind::ErrorUnion ||
                 aggregate_detail::isClosureEnvironmentAssignment(rvalue) ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
