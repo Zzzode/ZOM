@@ -13,5 +13,7 @@ add_ztest_unit_test(
   lir-verification-failure-test lir-verification-failure-test.cc LIBRARIES driver lir)
 add_ztest_unit_test(lir-verifier-test lir-verifier-test.cc LIBRARIES lir)
 add_ztest_unit_test(mir-to-lir-hosted-entry-test mir-to-lir-hosted-entry-test.cc LIBRARIES driver lir)
-add_ztest_unit_test(mir-to-lir-test mir-to-lir-test.cc LIBRARIES driver lir)
+# Each full-pipeline lowering case boots a compiler session; shard the suite so
+# sanitizer CI load stays well inside the 300-second per-entry CTest timeout.
+add_ztest_unit_test(mir-to-lir-test mir-to-lir-test.cc LIBRARIES driver lir SHARDS 8)
 add_ztest_unit_test(unsafe-and-borrows-lir-test unsafe-and-borrows-lir-test.cc LIBRARIES driver lir)
