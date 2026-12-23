@@ -921,6 +921,7 @@ unsafe impl Copy for *mut i32;
 impl !Copy for &i32;
 unsafe impl Copy for fn(i32) -> bool;
 impl !Copy for (i32, *const i32);
+impl !Copy for i32 | bool;
 unsafe impl Copy for [(u8, i32); 3];
 alias Point = { x: i32, y: *mut i32 };
 impl !Copy for Point;
@@ -928,7 +929,7 @@ impl !Copy for Point;
   auto result = buildSignatures(source, true);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
   const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
-  ZC_REQUIRE(failures.size() == 8);
+  ZC_REQUIRE(failures.size() == 9);
   for (const auto& failure : failures) {
     ZC_EXPECT(failure.diagnostic ==
               SignatureSourceDiagnostic::ExplicitImplConflictsWithBuiltinMarker);

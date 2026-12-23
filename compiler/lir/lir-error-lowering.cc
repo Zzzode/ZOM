@@ -77,6 +77,19 @@ zc::Maybe<ValueType> ModuleLowerer::errorUnionCarrierFor(SemanticTypeId valueTyp
   return carrier;
 }
 
+zc::Maybe<uint32_t> ModuleLowerer::unionAlternativeTag(SemanticTypeId unionType,
+                                                       SemanticTypeId alternative) const {
+  ZC_IF_SOME(successes, errorUnionSuccesses.find(unionType)) {
+    if (successes.size() != 1) return zc::none;
+    const auto success = successes[0];
+    auto shape = type::semantic::errorUnionShapeOfType(types, unionType, success);
+    if (shape == zc::none) return zc::none;
+    if (alternative == success) return uint32_t{0};
+    return ZC_ASSERT_NONNULL(shape).tagFor(alternative);
+  }
+  return zc::none;
+}
+
 bool ModuleLowerer::discoverErrorUnionRoles() {
   for (auto& owner : callables) {
     const auto& body = owner.body;

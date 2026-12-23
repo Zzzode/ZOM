@@ -23,7 +23,7 @@ namespace zomlang::compiler::source::core {
 namespace {
 
 constexpr uint64_t kMaximumPolicyEntries = 2;
-constexpr uint64_t kMaximumPolicySubjects = 5;
+constexpr uint64_t kMaximumPolicySubjects = 6;
 constexpr uint64_t kMaximumPolicyPrimitives = 19;
 constexpr uint64_t kMaximumPolicyReferenceRules = 2;
 constexpr uint64_t kMaximumPolicyPointerRules = 2;
@@ -36,7 +36,7 @@ bool isCoreRole(CoreSemanticRole role) {
 
 bool isStructuralSubject(CoreMarkerStructuralSubject subject) {
   return subject >= CoreMarkerStructuralSubject::Tuple &&
-         subject <= CoreMarkerStructuralSubject::NominalEnum;
+         subject <= CoreMarkerStructuralSubject::Union;
 }
 
 bool isPrimitive(type::semantic::PrimitiveKind primitive) {
@@ -401,12 +401,13 @@ zc::Maybe<CoreStandardMarkerPolicyTemplate> CoreStandardMarkerPolicyTemplate::de
 }
 
 zc::Maybe<CoreStandardMarkerPolicyTemplate> initialCoreMarkerPolicyTemplate() {
-  zc::Vector<CoreMarkerStructuralSubject> subjects(5);
+  zc::Vector<CoreMarkerStructuralSubject> subjects(6);
   subjects.add(CoreMarkerStructuralSubject::Tuple);
   subjects.add(CoreMarkerStructuralSubject::Object);
   subjects.add(CoreMarkerStructuralSubject::FixedArray);
   subjects.add(CoreMarkerStructuralSubject::NominalStruct);
   subjects.add(CoreMarkerStructuralSubject::NominalEnum);
+  subjects.add(CoreMarkerStructuralSubject::Union);
 
   zc::Vector<type::semantic::PrimitiveKind> primitives(18);
   for (uint8_t tag = static_cast<uint8_t>(type::semantic::PrimitiveKind::I8);

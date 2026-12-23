@@ -557,6 +557,18 @@ struct MarkerProofEngine::Impl final {
                          MarkerComponentStep(signature::ObjectFieldStep{field.name.clone()}));
         if (!result.is<MarkerProofPositive>()) return result;
       }
+    } else if (data.is<type::semantic::UnionTypeData>()) {
+      if (!contains(markerPolicy.structuralSubjects.asPtr(), MarkerStructuralSubject::Union)) {
+        return MarkerProofUnsatisfied{};
+      }
+      const auto& alternatives = data.get<type::semantic::UnionTypeData>().alternatives;
+      for (size_t index = 0; index < alternatives.size(); ++index) {
+        if (index > UINT32_MAX) return MarkerProofUnsatisfied{};
+        auto result = addComponent(
+            marker, alternatives[index],
+            MarkerComponentStep(signature::UnionAlternativeStep{static_cast<uint32_t>(index)}));
+        if (!result.is<MarkerProofPositive>()) return result;
+      }
     } else if (data.is<type::semantic::FixedArrayTypeData>()) {
       if (!contains(markerPolicy.structuralSubjects.asPtr(), MarkerStructuralSubject::FixedArray)) {
         return MarkerProofUnsatisfied{};
@@ -870,6 +882,14 @@ zc::Maybe<bool> MarkerProofEngine::hasDropComponent(identity::SemanticTypeId sub
     const auto& data = lookup.get<type::SemanticTypeLookup>().data();
     if (data.is<type::semantic::TupleTypeData>()) {
       pending.addAll(data.get<type::semantic::TupleTypeData>().elements.asPtr());
+    } else if (data.is<type::semantic::ObjectTypeData>()) {
+      const auto& fields = data.get<type::semantic::ObjectTypeData>().fields;
+      for (const auto& field : fields) {
+        if (field.presence != type::semantic::FieldPresence::Required) return zc::none;
+        pending.add(field.type);
+      }
+    } else if (data.is<type::semantic::UnionTypeData>()) {
+      pending.addAll(data.get<type::semantic::UnionTypeData>().alternatives.asPtr());
     } else if (data.is<type::semantic::FixedArrayTypeData>()) {
       const auto& array = data.get<type::semantic::FixedArrayTypeData>();
       if (array.length != 0) pending.add(array.element);

@@ -106,7 +106,7 @@ zc::Maybe<const mir::MirPlace&> callDestination(const mir::MirTerminator& term) 
 }
 
 /// \brief Whether projection `index` introduces the first tag guard for one
-/// enum or union variant carried by a drop place path.
+/// enum variant carried by a drop place path.
 bool variantGuardAt(zc::ArrayPtr<const mir::MirProjection> path, size_t index, DefId& variant) {
   const auto& step = path[index];
   if (step.kind() == mir::MirProjectionKind::Downcast) {
@@ -121,6 +121,14 @@ bool variantGuardAt(zc::ArrayPtr<const mir::MirProjection> path, size_t index, D
     return false;
   }
   return true;
+}
+
+bool isUnionAlternativeStep(const ModuleLowerer& module, const mir::MirProjection& step) {
+  if (step.kind() != mir::MirProjectionKind::PositionalField) return false;
+  const auto& field = step.positionalFieldValue();
+  if (field.variant.isValid()) return false;
+  const auto data = module.typeData(field.inputType);
+  return data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::UnionTypeData>();
 }
 
 bool validDropSite(const mir::MirFunction& source, const NativeDropAction& drop) {
@@ -217,6 +225,19 @@ bool ModuleLowerer::expandBuiltin(const NativeDropAction& drop) {
       if (array.length > kMaxNativeFixedArrayLength) return false;
       for (uint32_t i = 0; i < array.length; ++i)
         child(mir::MirProjection::positionalField(i, id, array.element));
+    } else if (data.is<ObjectTypeData>()) {
+      const auto& fields = data.get<ObjectTypeData>().fields;
+      for (uint32_t i = 0; i < fields.size(); ++i) {
+        if (fields[i].presence != FieldPresence::Required) return false;
+        child(mir::MirProjection::positionalField(i, id, fields[i].type));
+      }
+    } else if (data.is<UnionTypeData>()) {
+      if (carrier(id) == zc::none) return false;
+      const auto& alternatives = data.get<UnionTypeData>().alternatives;
+      for (uint32_t i = 0; i < alternatives.size(); ++i) {
+        if (unionAlternativeTag(id, alternatives[i]) == zc::none) return false;
+        child(mir::MirProjection::positionalField(i, id, alternatives[i]));
+      }
     } else if (data.is<NominalTypeData>()) {
       const auto declaration = signature(data.get<NominalTypeData>().definition);
       if (declaration == zc::none) return false;
@@ -378,33 +399,50 @@ bool FunctionLowerer::hasDrops(mir::MirBlockId block, zc::Maybe<uint32_t> statem
   return dropSites.size() != 0 && dropSites.find(DropSite{block, statement}) != zc::none;
 }
 
-// Read only the tag of a live enum. A failed outer guard skips all inner tag
-// loads as well as the action, even when variants reuse a physical payload slot.
+// Read only the tag of a live enum or union. A failed outer guard skips all
+// inner tag loads as well as the action, even when variants reuse a physical
+// payload slot.
 bool FunctionLowerer::guardVariants(const mir::MirPlace& place, LirBlockId skip,
                                     LirBlockId& current) {
   const auto path = place.projections();
-  for (size_t index = 0; index < path.size(); ++index) {
-    const auto& step = path[index];
-    DefId variant;
-    if (!variantGuardAt(path, index, variant)) continue;
-    const auto tag = module.discriminant(variant);
+  const auto emitGuard = [&](size_t index, SemanticTypeId inputType, uint64_t tag) -> bool {
     const auto action = cleanupTarget(current);
-    const auto inputType = step.kind() == mir::MirProjectionKind::Downcast
-                               ? step.downcastValue().inputType
-                               : step.inputType();
-    if (tag == zc::none || action == zc::none || !module.isTagged(inputType)) return false;
+    if (action == zc::none) return false;
     zc::Vector<mir::MirProjection> prefix(index);
     for (size_t i = 0; i < index; ++i) prefix.add(path[i].clone());
-    const auto addressOfEnum =
-        address(mir::MirPlace(place.local(), place.rootType(), zc::mv(prefix), step.inputType()));
-    if (addressOfEnum == zc::none) return false;
-    const auto [slot, offset] = ZC_ASSERT_NONNULL(addressOfEnum);
+    const auto addressOfTagged =
+        address(mir::MirPlace(place.local(), place.rootType(), zc::mv(prefix), inputType));
+    if (addressOfTagged == zc::none) return false;
+    const auto [slot, offset] = ZC_ASSERT_NONNULL(addressOfTagged);
     const auto tagSlot = temporary(integerType(IntegerBitWidth::Bit32));
     statements.add(Statement::loadField(tagSlot, slot, offset));
     zc::Vector<SwitchArm> arms;
-    arms.add(SwitchArm{ZC_ASSERT_NONNULL(tag), ZC_ASSERT_NONNULL(action)});
+    arms.add(SwitchArm{tag, ZC_ASSERT_NONNULL(action)});
     finishBlock(current, Terminator::switchInt(tagSlot, skip, zc::mv(arms)));
     current = ZC_ASSERT_NONNULL(action);
+    return true;
+  };
+  for (size_t index = 0; index < path.size(); ++index) {
+    const auto& step = path[index];
+    DefId variant;
+    if (variantGuardAt(path, index, variant)) {
+      const auto tag = module.discriminant(variant);
+      const auto inputType = step.kind() == mir::MirProjectionKind::Downcast
+                                 ? step.downcastValue().inputType
+                                 : step.inputType();
+      if (tag == zc::none || !module.isTagged(inputType) ||
+          !emitGuard(index, inputType, ZC_ASSERT_NONNULL(tag))) {
+        return false;
+      }
+      continue;
+    }
+    if (!isUnionAlternativeStep(module, step)) continue;
+    const auto inputType = step.inputType();
+    const auto tag = module.unionAlternativeTag(inputType, step.resultType());
+    if (tag == zc::none || !module.isTagged(inputType) ||
+        !emitGuard(index, inputType, ZC_ASSERT_NONNULL(tag))) {
+      return false;
+    }
   }
   return true;
 }
@@ -422,7 +460,9 @@ bool FunctionLowerer::lowerDrop(const ResolvedDrop& drop, LirBlockId& current) {
   const auto path = drop.place.projections();
   for (size_t index = 0; index < path.size(); ++index) {
     DefId variant;
-    if (variantGuardAt(path, index, variant)) { ++guards; }
+    if (variantGuardAt(path, index, variant) || isUnionAlternativeStep(module, path[index])) {
+      ++guards;
+    }
   }
   const auto continuation = cleanupTarget(current, guards + 1);
   if (continuation == zc::none) return false;

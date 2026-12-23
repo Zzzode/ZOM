@@ -39,7 +39,8 @@ enum class CoreMarkerStructuralSubject : uint8_t {
   Object = 0x02,
   FixedArray = 0x03,
   NominalStruct = 0x04,
-  NominalEnum = 0x05
+  NominalEnum = 0x05,
+  Union = 0x06
 };
 
 /// \brief Closed rule kind for a reference in the core marker policy template.

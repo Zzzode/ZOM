@@ -11,12 +11,13 @@ namespace zomlang::compiler::source::core {
 namespace {
 
 zc::Vector<CoreMarkerStructuralSubject> structuralSubjects() {
-  zc::Vector<CoreMarkerStructuralSubject> subjects(5);
+  zc::Vector<CoreMarkerStructuralSubject> subjects(6);
   subjects.add(CoreMarkerStructuralSubject::Tuple);
   subjects.add(CoreMarkerStructuralSubject::Object);
   subjects.add(CoreMarkerStructuralSubject::FixedArray);
   subjects.add(CoreMarkerStructuralSubject::NominalStruct);
   subjects.add(CoreMarkerStructuralSubject::NominalEnum);
+  subjects.add(CoreMarkerStructuralSubject::Union);
   return zc::mv(subjects);
 }
 

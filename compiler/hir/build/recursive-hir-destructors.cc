@@ -13,7 +13,9 @@ namespace zomlang::compiler::hir::detail {
 HirBuildContext::ScopedDropTypes HirBuildContext::scopedDropTypes() const {
   using type::semantic::FixedArrayTypeData;
   using type::semantic::NominalTypeData;
+  using type::semantic::ObjectTypeData;
   using type::semantic::TupleTypeData;
+  using type::semantic::UnionTypeData;
   zc::Vector<identity::SemanticTypeId> pending;
   for (const auto& entry : facts.captures().entries()) {
     if (entry.value.mode == checker::checked::CaptureMode::Move)
@@ -48,6 +50,14 @@ HirBuildContext::ScopedDropTypes HirBuildContext::scopedDropTypes() const {
     }
     ZC_IF_SOME(array, hirType<FixedArrayTypeData>(checkedTypes, type)) {
       pending.add(array.element);
+      continue;
+    }
+    ZC_IF_SOME(object, hirType<ObjectTypeData>(checkedTypes, type)) {
+      for (const auto& field : object.fields) pending.add(field.type);
+      continue;
+    }
+    ZC_IF_SOME(unionType, hirType<UnionTypeData>(checkedTypes, type)) {
+      for (const auto alternative : unionType.alternatives) pending.add(alternative);
       continue;
     }
     const auto nominal = hirType<NominalTypeData>(checkedTypes, type);

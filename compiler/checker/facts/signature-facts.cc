@@ -603,7 +603,10 @@ MarkerComponentStep MarkerComponentStep::clone() const {
   if (value.is<ReferenceReferentStep>()) {
     return MarkerComponentStep(value.get<ReferenceReferentStep>());
   }
-  return MarkerComponentStep(value.get<EnumVariantPayloadStep>());
+  if (value.is<EnumVariantPayloadStep>()) {
+    return MarkerComponentStep(value.get<EnumVariantPayloadStep>());
+  }
+  return MarkerComponentStep(value.get<UnionAlternativeStep>());
 }
 
 MarkerEvidence MarkerEvidence::clone() const {
@@ -685,8 +688,8 @@ zc::Maybe<zc::Array<uint8_t>> encodePolicyConfigurationEntry(
   uint8_t previousSubject = 0;
   for (const auto subject : entry.structuralSubjects) {
     const auto tag = static_cast<uint8_t>(subject);
-    if (tag <= previousSubject || !isKnownEnum(subject, MarkerStructuralSubject::Tuple,
-                                               MarkerStructuralSubject::NominalEnum)) {
+    if (tag <= previousSubject ||
+        !isKnownEnum(subject, MarkerStructuralSubject::Tuple, MarkerStructuralSubject::Union)) {
       return zc::none;
     }
     previousSubject = tag;

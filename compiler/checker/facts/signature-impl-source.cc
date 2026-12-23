@@ -77,6 +77,12 @@ bool builtinMarker(const SignatureFactsBuildInput& input, identity::DefId marker
       }
       return true;
     }
+    if (data.is<UnionTypeData>() && allowed.contains(MarkerStructuralSubject::Union)) {
+      for (const auto alternative : data.get<UnionTypeData>().alternatives) {
+        if (!builtinMarker(input, marker, alternative)) return false;
+      }
+      return true;
+    }
   }
   return false;
 }

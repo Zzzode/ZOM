@@ -2201,6 +2201,76 @@ ZC_TEST("Built MIR structural verifier rejects an out-of-range local") {
   ZC_EXPECT(!verifyMirStructure(function));
 }
 
+ZC_TEST("Built MIR structural verifier validates object and union positional projections") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto boolean = context.internPrimitive(type::semantic::PrimitiveKind::Bool);
+  auto fieldName = identity::SemanticIdentifier::fromCanonical("value"_zc);
+  ZC_REQUIRE(fieldName != zc::none);
+  zc::Vector<type::semantic::ObjectFieldData> fields;
+  fields.add(type::semantic::ObjectFieldData{zc::mv(ZC_REQUIRE_NONNULL(fieldName)), i32,
+                                             type::semantic::Mutability::Const,
+                                             type::semantic::FieldPresence::Required});
+  const auto objectType =
+      context.internType(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+  zc::Vector<identity::SemanticTypeId> alternatives;
+  alternatives.add(i32);
+  alternatives.add(boolean);
+  const auto unionType = context.internType(
+      type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(alternatives)}));
+  const auto unionLookup = context.semanticTypes().get(unionType);
+  ZC_REQUIRE(unionLookup.is<type::SemanticTypeLookup>());
+  const auto& unionData = unionLookup.get<type::SemanticTypeLookup>().data();
+  ZC_REQUIRE(unionData.is<type::semantic::UnionTypeData>());
+  const auto& unionAlternatives = unionData.get<type::semantic::UnionTypeData>().alternatives;
+  uint32_t unionIndex = 0;
+  for (uint32_t index = 0; index < unionAlternatives.size(); ++index) {
+    if (unionAlternatives[index] == i32) unionIndex = index;
+  }
+  ZC_REQUIRE(unionAlternatives[unionIndex] == i32);
+
+  for (const auto root : {objectType, unionType}) {
+    auto function = makeMinimalValidFunction(i32);
+    function.locals.add(
+        MirLocalDeclaration{local(1), MirLocalKind::Parameter, root, sourceScope(1), sourceSpan()});
+    zc::Vector<MirProjection> projections;
+    projections.add(MirProjection::positionalField(root == objectType ? 0 : unionIndex, root, i32));
+    function.blocks[0].terminator = MirTerminator::returnValue(
+        MirOperand::move(MirPlace(local(1), root, zc::mv(projections), i32)), sourceSpan());
+    ZC_EXPECT(verifyMirStructure(function, context.semanticTypes()));
+  }
+}
+
+ZC_TEST("Built MIR structural verifier rejects invalid object and union positional projections") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto boolean = context.internPrimitive(type::semantic::PrimitiveKind::Bool);
+  auto fieldName = identity::SemanticIdentifier::fromCanonical("value"_zc);
+  ZC_REQUIRE(fieldName != zc::none);
+  zc::Vector<type::semantic::ObjectFieldData> fields;
+  fields.add(type::semantic::ObjectFieldData{zc::mv(ZC_REQUIRE_NONNULL(fieldName)), i32,
+                                             type::semantic::Mutability::Const,
+                                             type::semantic::FieldPresence::Required});
+  const auto objectType =
+      context.internType(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+  zc::Vector<identity::SemanticTypeId> alternatives;
+  alternatives.add(i32);
+  alternatives.add(boolean);
+  const auto unionType = context.internType(
+      type::semantic::TypeData(type::semantic::UnionTypeData{zc::mv(alternatives)}));
+
+  for (const auto root : {objectType, unionType}) {
+    auto function = makeMinimalValidFunction(i32);
+    function.locals.add(
+        MirLocalDeclaration{local(1), MirLocalKind::Parameter, root, sourceScope(1), sourceSpan()});
+    zc::Vector<MirProjection> projections;
+    projections.add(MirProjection::positionalField(2, root, i32));
+    function.blocks[0].terminator = MirTerminator::returnValue(
+        MirOperand::move(MirPlace(local(1), root, zc::mv(projections), i32)), sourceSpan());
+    ZC_EXPECT(!verifyMirStructure(function, context.semanticTypes()));
+  }
+}
+
 ZC_TEST("Built MIR structural verifier accepts an error-preserving missing diamond arm") {
   tests::TestSemanticTypeContext context;
   const auto boolType = context.internPrimitive(type::semantic::PrimitiveKind::Bool);

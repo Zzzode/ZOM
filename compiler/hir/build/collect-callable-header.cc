@@ -91,6 +91,12 @@ zc::OneOf<PendingFunctionDeclaration, HirBuildResult> HirBuildContext::collectCa
   for (const auto& parameter : callable.parameters) {
     if (isUnionSemanticType(checkedTypes, parameter.type)) return unsupported();
   }
+  // Optional object fields have no verified native carrier; fail closed
+  // instead of silently dropping their cleanup at lowering.
+  if (containsOptionalObjectSemanticType(checkedTypes, callable.success)) return unsupported();
+  for (const auto& parameter : callable.parameters) {
+    if (containsOptionalObjectSemanticType(checkedTypes, parameter.type)) return unsupported();
+  }
   // A raising callable's HIR/MIR return carrier is the canonical error union
   // `success | raises`. Both contract components are retained so lowering can
   // assign canonical tags without re-reading checker state.

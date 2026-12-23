@@ -465,6 +465,472 @@ fn release(pair: (Parcel, Parcel), row: [Parcel; 3]) {}
   ZC_EXPECT(release.blocks()[block - 1].terminator().kind() == TerminatorKind::ReturnVoid);
 }
 
+ZC_TEST("Owned object parameters drop fields in reverse canonical order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: { a: Parcel, b: Parcel }) {}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& release = sourceFunction(fixture, module, "release"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  ZC_REQUIRE(release.parameters().size() == 1);
+  ZC_REQUIRE(release.blocks().size() == 3);
+  const uint32_t offsets[] = {4, 0};
+  uint32_t block = 1;
+  for (const auto offset : offsets) {
+    const auto& action = release.blocks()[block - 1];
+    const auto& call = action.terminator();
+    ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+    ZC_EXPECT(call.calleeIndex() == destructor);
+    ZC_EXPECT(dropOffset(action, 1) == offset);
+    block = call.callNormalTarget().ordinal();
+  }
+  ZC_EXPECT(release.blocks()[block - 1].terminator().kind() == TerminatorKind::ReturnVoid);
+}
+
+ZC_TEST("Owned nested object parameters drop fields in postorder reverse order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: { inner: { x: Parcel, y: Parcel }, tail: Parcel }) {}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& release = sourceFunction(fixture, module, "release"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  ZC_REQUIRE(release.blocks().size() == 4);
+  const uint32_t offsets[] = {8, 4, 0};
+  uint32_t block = 1;
+  for (const auto offset : offsets) {
+    const auto& action = release.blocks()[block - 1];
+    const auto& call = action.terminator();
+    ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+    ZC_EXPECT(call.calleeIndex() == destructor);
+    ZC_EXPECT(dropOffset(action, 1) == offset);
+    block = call.callNormalTarget().ordinal();
+  }
+  ZC_EXPECT(release.blocks()[block - 1].terminator().kind() == TerminatorKind::ReturnVoid);
+}
+
+ZC_TEST("Error union success resources drop only on tag zero") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn produce(flag: bool) -> Parcel raises i32 {
+  let parcel = Parcel { value: 1 };
+  if (flag) { return parcel; }
+  return 1;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t guards = 0;
+  for (const auto& block : entry.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ++guards;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    ZC_EXPECT(arm.bits == 0);
+    const auto& action = entry.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(action.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(action.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(action.terminator().callNormalTarget() == term.switchDefaultTarget());
+    ZC_EXPECT(dropOffset(action, 2) == 4);
+  }
+  ZC_EXPECT(guards == 1);
+}
+
+ZC_TEST("Error union residual resources drop only on a nonzero tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn produce(flag: bool) -> i32 raises Parcel {
+  let parcel = Parcel { value: 1 };
+  if (flag) { return parcel; }
+  return 1;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t guards = 0;
+  for (const auto& block : entry.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ++guards;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    ZC_EXPECT(arm.bits == 1);
+    const auto& action = entry.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(action.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(action.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(action.terminator().callNormalTarget() == term.switchDefaultTarget());
+    ZC_EXPECT(dropOffset(action, 2) == 8);
+  }
+  ZC_EXPECT(guards == 1);
+}
+
+ZC_TEST("Error union resources drop each alternative only on its own tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Left { mut value: i32, deinit() { this.value = 0; } }
+struct Right { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Left;
+impl !Copy for Right;
+fn produce(flag: bool) -> Left raises Right {
+  let left = Left { value: 1 };
+  let right = Right { value: 2 };
+  if (flag) { return left; }
+  return right;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  zc::HashSet<identity::DefId> destructors;
+  bool sawSuccess = false;
+  bool sawResidual = false;
+  for (const auto& block : entry.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    const auto& action = entry.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(action.terminator().kind() == TerminatorKind::Call);
+    const auto callee = action.terminator().calleeIndex();
+    ZC_REQUIRE(callee < module.functions().size());
+    destructors.insert(module.functions()[callee].owner());
+    ZC_EXPECT(action.terminator().callNormalTarget() == term.switchDefaultTarget());
+    if (arm.bits == 0) {
+      sawSuccess = true;
+      ZC_EXPECT(dropOffset(action, 2) == 4);
+    } else {
+      ZC_EXPECT(arm.bits == 1);
+      sawResidual = true;
+      ZC_EXPECT(dropOffset(action, 2) == 8);
+    }
+  }
+  ZC_EXPECT(sawSuccess && sawResidual);
+  ZC_EXPECT(destructors.size() == 2);
+}
+
+ZC_TEST("Copy error union bindings need no native drop actions") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn produce(flag: bool) -> i32 raises bool {
+  if (flag) { return 1; }
+  return false;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  for (const auto& block : entry.blocks()) {
+    ZC_EXPECT(block.terminator().kind() != TerminatorKind::SwitchInt);
+  }
+  ZC_EXPECT(nativeDropActions(fixture.sessionRef()).empty());
+}
+
+ZC_TEST("Object overwrites guard each field with its own move flag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn replace(input: { a: Parcel, b: Parcel }, next: { a: Parcel, b: Parcel }, deliver: bool) {
+  mut item = input;
+  if (deliver) { let moved = item; }
+  item = next;
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& replace = sourceFunction(fixture, module, "replace"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t overwrites = 0;
+  for (const auto& drop : nativeDropActions(fixture.sessionRef())) {
+    if (drop.owner != replace.owner() || drop.kind != NativeDropKind::Overwrite) continue;
+    ++overwrites;
+    ZC_REQUIRE(drop.conditional);
+    const auto& test = replace.blocks()[drop.block.ordinal() - 1];
+    const auto& branch = test.terminator();
+    ZC_REQUIRE(branch.kind() == TerminatorKind::CondBranch);
+    const auto& destroy = replace.blocks()[branch.condTrueTarget().ordinal() - 1];
+    ZC_REQUIRE(destroy.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(destroy.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(destroy.terminator().callNormalTarget() == branch.condFalseTarget());
+    ZC_EXPECT(writesFlag(destroy, branch.conditionOrdinal(), 0));
+    bool committed = false;
+    uint32_t cursor = branch.condFalseTarget().ordinal();
+    while (cursor != 0 && cursor <= replace.blocks().size()) {
+      const auto& candidate = replace.blocks()[cursor - 1];
+      if (writesFlag(candidate, branch.conditionOrdinal(), 1)) {
+        committed = true;
+        break;
+      }
+      const auto& next = candidate.terminator();
+      if (next.kind() == TerminatorKind::CondBranch) {
+        cursor = next.condFalseTarget().ordinal();
+      } else if (next.kind() == TerminatorKind::Goto) {
+        cursor = next.gotoTarget().ordinal();
+      } else {
+        break;
+      }
+    }
+    ZC_EXPECT(committed);
+  }
+  ZC_EXPECT(overwrites == 2);
+}
+
+ZC_TEST("Builtin object cleanup expands fields in reverse canonical order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: { a: Parcel, b: Parcel }) {}
+)zom"_zc);
+  const auto projected = nativeDropActions(fixture.sessionRef());
+  ZC_REQUIRE(projected.size() == 2);
+  const auto type = projected[0].place.rootType();
+  const mir::MirPlace root(projected[0].place.local(), type, {}, type);
+  NativeDropAction builtin[] = {{NativeDropKind::Logical, projected[0].owner, projected[0].block,
+                                 projected[0].beforeStatement, root, NativeBuiltinDrop{type},
+                                 false}};
+  const auto module = requireModule(lowerWithDrops(fixture, builtin));
+  const auto& release = sourceFunction(fixture, module, "release"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  ZC_REQUIRE(release.blocks().size() == 3);
+  const uint32_t offsets[] = {4, 0};
+  uint32_t block = 1;
+  for (const auto offset : offsets) {
+    const auto& action = release.blocks()[block - 1];
+    const auto& call = action.terminator();
+    ZC_REQUIRE(call.kind() == TerminatorKind::Call);
+    ZC_EXPECT(call.calleeIndex() == destructor);
+    ZC_EXPECT(dropOffset(action, root.local().ordinal()) == offset);
+    block = call.callNormalTarget().ordinal();
+  }
+  ZC_EXPECT(release.blocks()[block - 1].terminator().kind() == TerminatorKind::ReturnVoid);
+}
+
+ZC_TEST("Builtin error union cleanup guards each alternative by its tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Left { mut value: i32, deinit() { this.value = 0; } }
+struct Right { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Left;
+impl !Copy for Right;
+fn produce(flag: bool) -> Left raises Right {
+  let left = Left { value: 1 };
+  let right = Right { value: 2 };
+  if (flag) { return left; }
+  return right;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto projected = nativeDropActions(fixture.sessionRef());
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  zc::Vector<NativeDropAction> unionActions;
+  for (const auto& action : projected) {
+    const auto lookup = types.get(action.place.rootType());
+    if (lookup.is<type::SemanticTypeLookup>() &&
+        lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::UnionTypeData>()) {
+      unionActions.add(action);
+    }
+  }
+  ZC_REQUIRE(unionActions.size() == 2);
+  const auto type = unionActions[0].place.rootType();
+  const mir::MirPlace root(unionActions[0].place.local(), type, {}, type);
+  NativeDropAction builtin[] = {{NativeDropKind::Logical, unionActions[0].owner,
+                                 unionActions[0].block, unionActions[0].beforeStatement, root,
+                                 NativeBuiltinDrop{type}, false}};
+  const auto module = requireModule(lowerWithDrops(fixture, builtin));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  zc::HashSet<identity::DefId> destructors;
+  bool sawSuccess = false;
+  bool sawResidual = false;
+  for (const auto& block : entry.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    const auto& action = entry.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(action.terminator().kind() == TerminatorKind::Call);
+    const auto callee = action.terminator().calleeIndex();
+    ZC_REQUIRE(callee < module.functions().size());
+    destructors.insert(module.functions()[callee].owner());
+    ZC_EXPECT(action.terminator().callNormalTarget() == term.switchDefaultTarget());
+    if (arm.bits == 0) {
+      sawSuccess = true;
+      ZC_EXPECT(dropOffset(action, root.local().ordinal()) == 4);
+    } else {
+      ZC_EXPECT(arm.bits == 1);
+      sawResidual = true;
+      ZC_EXPECT(dropOffset(action, root.local().ordinal()) == 8);
+    }
+  }
+  ZC_EXPECT(sawSuccess && sawResidual);
+  ZC_EXPECT(destructors.size() == 2);
+}
+
+ZC_TEST("Error union overwrites guard the old payload by move flag and tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn produce(flag: bool) -> Parcel raises i32 {
+  let parcel = Parcel { value: 1 };
+  if (flag) { return parcel; }
+  return 1;
+}
+fn replace(first: bool, second: bool, deliver: bool) {
+  mut held = produce(first);
+  if (deliver) { let moved = held; }
+  held = produce(second);
+}
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& replace = sourceFunction(fixture, module, "replace"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t overwrites = 0;
+  for (const auto& drop : nativeDropActions(fixture.sessionRef())) {
+    if (drop.owner != replace.owner() || drop.kind != NativeDropKind::Overwrite) continue;
+    ++overwrites;
+    ZC_REQUIRE(drop.conditional);
+    const auto& test = replace.blocks()[drop.block.ordinal() - 1];
+    const auto& branch = test.terminator();
+    ZC_REQUIRE(branch.kind() == TerminatorKind::CondBranch);
+    const auto& tag = replace.blocks()[branch.condTrueTarget().ordinal() - 1];
+    ZC_REQUIRE(tag.terminator().kind() == TerminatorKind::SwitchInt);
+    ZC_REQUIRE(tag.terminator().switchArms().size() == 1);
+    const auto arm = tag.terminator().switchArms()[0];
+    ZC_EXPECT(arm.bits == 0);
+    const auto& destroy = replace.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(destroy.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(destroy.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(destroy.terminator().callNormalTarget() == branch.condFalseTarget());
+    ZC_EXPECT(tag.terminator().switchDefaultTarget() == branch.condFalseTarget());
+    ZC_EXPECT(writesFlag(destroy, branch.conditionOrdinal(), 0));
+    ZC_EXPECT(dropOffset(destroy, drop.place.local().ordinal()) == 4);
+    const auto& commit = replace.blocks()[branch.condFalseTarget().ordinal() - 1];
+    ZC_EXPECT(writesFlag(commit, branch.conditionOrdinal(), 1));
+  }
+  ZC_EXPECT(overwrites == 1);
+}
+
+ZC_TEST("Error union nested tuple payloads drop every resource under the success tag") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn produce(flag: bool) -> (Parcel, Parcel) raises i32 {
+  let first = Parcel { value: 1 };
+  let second = Parcel { value: 2 };
+  if (flag) { return (first, second); }
+  return 1;
+}
+fn entry(flag: bool) { let held = produce(flag); }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  const auto destructor =
+      functionIndex(module, definitionOfKind(fixture, identity::DefinitionKind::Destructor));
+  size_t guards = 0;
+  zc::Vector<uint64_t> offsets;
+  for (const auto& block : entry.blocks()) {
+    const auto& term = block.terminator();
+    if (term.kind() != TerminatorKind::SwitchInt) continue;
+    ++guards;
+    ZC_REQUIRE(term.switchArms().size() == 1);
+    const auto arm = term.switchArms()[0];
+    ZC_EXPECT(arm.bits == 0);
+    const auto& action = entry.blocks()[arm.target.ordinal() - 1];
+    ZC_REQUIRE(action.terminator().kind() == TerminatorKind::Call);
+    ZC_EXPECT(action.terminator().calleeIndex() == destructor);
+    ZC_EXPECT(action.terminator().callNormalTarget() == term.switchDefaultTarget());
+    offsets.add(dropOffset(action, 2));
+  }
+  ZC_EXPECT(guards == 2);
+  ZC_REQUIRE(offsets.size() == 2);
+  ZC_EXPECT(offsets[0] == 4 || offsets[0] == 8);
+  ZC_EXPECT(offsets[1] == 4 || offsets[1] == 8);
+  ZC_EXPECT(offsets[0] != offsets[1]);
+}
+
+ZC_TEST("Untagged union parameters fail closed before native lowering") {
+  mir::MirPipelineProbe probe(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: Parcel | i32) {}
+)zom"_zc);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+}
+
+ZC_TEST("Optional object parameters fail closed before drop lowering") {
+  mir::MirPipelineProbe probe(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: { a: Parcel, b?: Parcel }) {}
+)zom"_zc);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.capabilityFailureGroupCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+}
+
+ZC_TEST("Optional object results fail closed before drop lowering") {
+  mir::MirPipelineProbe probe(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: { a: Parcel, b?: Parcel }) -> { a: Parcel, b?: Parcel } { return item; }
+)zom"_zc);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+}
+
+ZC_TEST("Optional objects nested in tuples fail closed before drop lowering") {
+  mir::MirPipelineProbe probe(R"zom(
+import core::marker::{Copy};
+struct Parcel { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Parcel;
+fn release(item: ({ a: Parcel, b?: Parcel }, i32)) {}
+)zom"_zc);
+  ZC_REQUIRE(probe.parsed() && probe.bound());
+  ZC_EXPECT(!probe.checked());
+  ZC_EXPECT(probe.incidentCount() == 0);
+  ZC_EXPECT(probe.mirModuleCount() == 0);
+  ZC_EXPECT(probe.hirModuleCount() == 0);
+  ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::FunctionBodySemanticsUnavailable));
+}
+
 ZC_TEST("Drops of tagged variants sharing a payload slot select only the active arm") {
   const mir::MirPipelineFixture fixture(R"zom(
 import core::marker::{Copy};

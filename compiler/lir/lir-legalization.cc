@@ -366,6 +366,21 @@ zc::Maybe<uint32_t> ModuleLowerer::extractionIndex(SemanticTypeId source, Semant
       }
       return zc::none;
     }
+    if (data.is<UnionTypeData>()) {
+      const auto& alternatives = data.get<UnionTypeData>().alternatives;
+      if (field >= alternatives.size()) return zc::none;
+      if (result.isValid() && result != alternatives[field]) return zc::none;
+      auto tag = unionAlternativeTag(source, alternatives[field]);
+      if (tag == zc::none) return zc::none;
+      ZC_IF_SOME(successes, errorUnionSuccesses.find(source)) {
+        if (successes.size() != 1) return zc::none;
+        ZC_IF_SOME(record, errorUnionCarriers.find(ErrorUnionRole{source, successes[0]})) {
+          if (ZC_ASSERT_NONNULL(tag) >= record.payloadFields.size()) return zc::none;
+          return record.payloadFields[ZC_ASSERT_NONNULL(tag)];
+        }
+      }
+      return zc::none;
+    }
   }
   return field;
 }

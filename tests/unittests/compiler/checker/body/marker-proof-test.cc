@@ -16,6 +16,7 @@
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
 #include "compiler/type/core-distribution.h"
+#include "compiler/type/error-union-type.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "zc/core/time.h"
@@ -421,6 +422,21 @@ public:
                                                fieldType, type::semantic::Mutability::Const,
                                                type::semantic::FieldPresence::Required});
     return intern(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+  }
+
+  identity::SemanticTypeId optionalObject(identity::SemanticTypeId fieldType) {
+    zc::Vector<type::semantic::ObjectFieldData> fields;
+    fields.add(type::semantic::ObjectFieldData{scalar<identity::SemanticIdentifier>("field"_zc),
+                                               fieldType, type::semantic::Mutability::Const,
+                                               type::semantic::FieldPresence::Optional});
+    return intern(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+  }
+
+  identity::SemanticTypeId unionOf(identity::SemanticTypeId first,
+                                   identity::SemanticTypeId second) {
+    auto result = type::semantic::canonicalErrorUnionType(semanticTypes(), first, second);
+    ZC_REQUIRE(result != zc::none);
+    return ZC_REQUIRE_NONNULL(result);
   }
 
   identity::SemanticTypeId reference(type::semantic::Mutability mutability,
@@ -938,6 +954,72 @@ ZC_TEST("MarkerProofEngine proves configured arrays and references structurally"
   ZC_EXPECT(referenceEvidence.components.empty());
 
   ZC_EXPECT(fixture.prove(mutableReference).is<MarkerProofUnsatisfied>());
+}
+
+ZC_TEST("MarkerProofEngine proves unions structurally over every alternative") {
+  auto source =
+      zc::str(kMarkerProofSource, "struct ManagedResource { value: i32; deinit() {} }\n"_zc);
+  MarkerProofFixture fixture(source);
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  const auto boolean = fixture.primitive(type::semantic::PrimitiveKind::Bool);
+  const auto managed = fixture.nominal("ManagedResource"_zc);
+  const auto unionValue = fixture.unionOf(i32, boolean);
+
+  auto unionResult = fixture.prove(unionValue);
+  const auto& unionEvidence = structuralEvidence(unionResult);
+  ZC_REQUIRE(unionEvidence.components.size() == 2);
+  bool sawI32 = false;
+  bool sawBool = false;
+  bool sawIndex0 = false;
+  bool sawIndex1 = false;
+  for (const auto& component : unionEvidence.components) {
+    if (component.componentType == i32) sawI32 = true;
+    if (component.componentType == boolean) sawBool = true;
+    ZC_REQUIRE(component.path.size() == 1);
+    const auto& step = component.path[0].variant();
+    ZC_REQUIRE(step.is<signature::UnionAlternativeStep>());
+    const auto index = step.get<signature::UnionAlternativeStep>().index;
+    if (index == 0) sawIndex0 = true;
+    if (index == 1) sawIndex1 = true;
+  }
+  ZC_EXPECT(sawI32 && sawBool && sawIndex0 && sawIndex1);
+
+  const auto send = fixture.coreDefinition("Send"_zc);
+  ZC_EXPECT(fixture.prove(send, unionValue).is<MarkerProofPositive>());
+
+  const auto managedUnion = fixture.unionOf(i32, managed);
+  ZC_EXPECT(fixture.prove(managedUnion).is<MarkerProofUnsatisfied>());
+  ZC_EXPECT(fixture.prove(send, managedUnion).is<MarkerProofUnsatisfied>());
+}
+
+ZC_TEST(
+    "MarkerProofEngine hasDropComponent descends objects and unions and rejects optional objects") {
+  auto source = zc::str(kMarkerProofSource,
+                        "struct ManagedResource { value: i32; deinit() {} }\n"
+                        "struct PlainResource { value: i32; }\n"_zc);
+  MarkerProofFixture fixture(source);
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  const auto managed = fixture.nominal("ManagedResource"_zc);
+  const auto plain = fixture.nominal("PlainResource"_zc);
+  const auto managedObject = fixture.object(managed);
+  const auto plainObject = fixture.object(plain);
+  const auto optionalManagedObject = fixture.optionalObject(managed);
+  const auto managedUnion = fixture.unionOf(managed, i32);
+  const auto plainUnion = fixture.unionOf(plain, i32);
+
+  MarkerProofEngine engine(fixture.proofInput());
+  const auto expectDrop = [&](identity::SemanticTypeId type, bool expected) {
+    const auto result = engine.hasDropComponent(type);
+    ZC_REQUIRE(result != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(result) == expected);
+  };
+  expectDrop(i32, false);
+  expectDrop(managed, true);
+  expectDrop(managedObject, true);
+  expectDrop(plainObject, false);
+  expectDrop(managedUnion, true);
+  expectDrop(plainUnion, false);
+  ZC_EXPECT(engine.hasDropComponent(optionalManagedObject) == zc::none);
 }
 
 ZC_TEST("MarkerProofEngine proves configured raw pointers") {

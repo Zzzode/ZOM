@@ -316,10 +316,12 @@ zc::Maybe<zc::Vector<mir::MirProjection>> storedFieldProjections(
   const auto& data = lookup.get<type::SemanticTypeLookup>().data();
   const bool tuple = data.is<type::semantic::TupleTypeData>();
   const bool array = data.is<type::semantic::FixedArrayTypeData>();
+  const bool object = data.is<type::semantic::ObjectTypeData>();
+  const bool unionType = data.is<type::semantic::UnionTypeData>();
   const bool tagged = !structure.fields.empty() && structure.fields[0].payloadIndex != 0;
   // Positional Copy storage needs no descendant keys unless a component
   // carries its own cleanup or Linear obligation.
-  if (copyPositive && (tuple || array || tagged)) {
+  if (copyPositive && (tuple || array || tagged || object || unionType)) {
     const auto drop = proofs.hasDropComponent(typeId);
     if (drop == zc::none) return zc::none;
     if (!ZC_ASSERT_NONNULL(drop)) return projections;
@@ -334,6 +336,18 @@ zc::Maybe<zc::Vector<mir::MirProjection>> storedFieldProjections(
     if (storage.length > UINT32_MAX) return zc::none;
     for (uint32_t index = 0; index < storage.length; ++index)
       projections.add(mir::MirProjection::positionalField(index, typeId, storage.element));
+  } else if (object) {
+    const auto& fields = data.get<type::semantic::ObjectTypeData>().fields;
+    if (fields.size() > UINT32_MAX) return zc::none;
+    for (uint32_t index = 0; index < fields.size(); ++index) {
+      if (fields[index].presence != type::semantic::FieldPresence::Required) return zc::none;
+      projections.add(mir::MirProjection::positionalField(index, typeId, fields[index].type));
+    }
+  } else if (unionType) {
+    const auto& alternatives = data.get<type::semantic::UnionTypeData>().alternatives;
+    if (alternatives.size() > UINT32_MAX) return zc::none;
+    for (uint32_t index = 0; index < alternatives.size(); ++index)
+      projections.add(mir::MirProjection::positionalField(index, typeId, alternatives[index]));
   }
   for (const auto& field : structure.fields) {
     if (field.payloadIndex != 0) {
