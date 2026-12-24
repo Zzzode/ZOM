@@ -28,6 +28,11 @@ CAPTURE_MODES = ("shared", "mutable", "move", "copy")
 COMPARISONS = ("eq", "ne", "lt", "le", "gt", "ge")
 ARITHMETIC = ("add", "sub", "mul", "div", "rem", "pow", "shl", "shr",
               "ushr", "and", "or", "xor")
+COERCION_SITES = (
+    "annotated-initializer", "argument", "return", "aggregate-field",
+    "assignment-rhs", "conditional-then", "conditional-else",
+    "explicit-dyn-annotation",
+)
 
 
 class Record:
@@ -191,6 +196,8 @@ def rvalue(record: Record, names: dict[bytes, str]) -> str:
             return f"{op} {left}, {right} -> {result}"
         case 5:
             source, source_type, target_type = operand(record), record.type(), record.type()
+            if record.present():
+                record.name(COERCION_SITES)  # CoercionSite is validated, not rendered.
             return f"erase {source} ({source_type} -> {target_type})"
         case 6:
             variant = record.number()
