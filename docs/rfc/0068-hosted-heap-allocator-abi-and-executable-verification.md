@@ -32,10 +32,10 @@ symbols it requires. The ABI is the `__zom_heap_*` C11 family:
 `__zom_alloc` and `__zom_free` entries reserved by RFC 0063 and RFC 0064.
 
 The RFC records the implemented Phase G1 contract as a formal RFC 0052 design
-proposal. It is in REVIEW with no recorded approvers pending independent owner
-review; discussion, decision, and implementation tracking are recorded in the
-linked review tracker. Source-level heap allocation syntax, ownership, and drop
-lowering remain outside this contract.
+proposal. It is ACCEPTED with all five required owners approved; discussion,
+decision, and implementation tracking are recorded in the linked review
+tracker, including the Decision Record (`#decision-record`). Source-level heap
+allocation syntax, ownership, and drop lowering remain outside this contract.
 
 ## Motivation
 
@@ -583,4 +583,4 @@ None
 | 2026-12-23 | REVIEW | Round 1 findings M68-1, M68-2, m68-1, m68-2, and m68-3 addressed; Round 2 findings M68-1 (remaining impact and link-plan test paths), m68-1 (unified raw-clone wording and future source-comment sync note), and m68-4 (exact inspector symbol filtering and uniqueness rules) addressed; Round 3 returned partial approval (`runtime-memory`, `concurrency`, and `verification` APPROVE; `ir-backend` and `spec-audit` returned due to m68-4); Round 4 tightens the Executable Inspection summary to eligible ELF `STB_GLOBAL`/`STB_WEAK` and Mach-O external non-STAB records and documents duplicate `LC_SYMTAB` as `MalformedImage`; pending independent Round 4 owner review. |
 | 2026-12-23 | REVIEW | Round 5 closes the residual m68-4 contradiction by replacing the ambiguous phrasing that named only `STB_WEAK` with the exact rule implemented at `compiler/artifact/publication/executable-inspector.cc:381,391`: accept `STB_GLOBAL` (`1`) and `STB_WEAK` (`2`) only, exclude every other binding including `STB_LOCAL` (`0`), and align the summary, technical rules, and tracker; the Mach-O non-STAB/`N_EXT` and duplicate `LC_SYMTAB` `MalformedImage` clauses are unchanged; pending independent Round 5 owner review. |
 | 2026-12-24 | REVIEW | Round 6 removes the remaining literal occurrences of the excluded phrasing from the Round 5 status row and tracker records so a repository scan for that phrase returns no match; the ELF and Mach-O filtering rules at lines 290-339 are unchanged; pending independent Round 6 owner review. |
-| 2026-12-24 | ACCEPTED | Round 14 independent read-only final review of frozen commit `472be616a3112b4355ea212e6e3a97447b5e01d1` confirmed RFC 0068 remains byte-identical to frozen Round 6 commit `9f72f6cf9013a127b1f9fe6da4e94768589cc5b0` and returned APPROVE from all five required owners (`runtime-memory`, `concurrency`, `ir-backend`, `spec-audit`, `verification`); combined with RFC 0069's 7/7 APPROVE, the Round 14 final result is 12/12 APPROVE (GO). Accepted on 2026-12-24; `approvers` lists all five required owners and `decision` points to the Decision Record in the review tracker. |
+| 2026-12-24 | ACCEPTED | Round 14 independent read-only final review of frozen commit `472be616a3112b4355ea212e6e3a97447b5e01d1` confirmed RFC 0068 remains byte-identical to frozen Round 6 commit `9f72f6cf9013a127b1f9fe6da4e94768589cc5b0` and returned APPROVE from all five required owners (`runtime-memory`, `concurrency`, `ir-backend`, `spec-audit`, `verification`); combined with RFC 0069's 7/7 APPROVE, the Round 14 final result is 12/12 APPROVE (GO). Accepted on 2026-12-24; `approvers` lists all five required owners and `decision` points to the Decision Record in the review tracker. The non-normative status meta-narration in `## Summary` is aligned to `ACCEPTED`, all five required owners approved, and `decision` pointing to the tracking document `#decision-record`; every normative clause from `## Motivation` through `## Open Questions` remains byte-identical and line-number-identical to `472be616a3112b4355ea212e6e3a97447b5e01d1`. |

@@ -1260,7 +1260,7 @@ result is 12/12 APPROVE (GO). RFC 0069 advanced from `REVIEW` to `ACCEPTED`
 on 2026-12-24 with `approvers` covering all seven required owners and
 `decision` pointing to this tracker's Decision Record.
 
-| Proposal SHA-256 | `dc42cfd823b4887a000753df6d61adab91a2c39721fd4ebe179f680b7c06c675` |
+| Proposal SHA-256 | `917aca42b9d2f01715e21295b61b0115592fa243cb397fdafde911043deff81c` |
 |---|---|
 
 ## Review Tracker
