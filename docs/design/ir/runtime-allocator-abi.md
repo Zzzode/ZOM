@@ -163,7 +163,9 @@ pointer.
 The LIR structural verifier authenticates the closed runtime symbol set:
 `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
 `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
-`__zom_heap_dealloc`, `__zom_drop`, and `__zom_runtime_exit`. Runtime
+`__zom_heap_dealloc`, and `__zom_runtime_exit`. Normal-path drop cleanup is
+compiler-side structured glue or a module-local vtable thunk; no runtime drop
+entry is authenticated or emitted. Runtime
 declarations outside that set fail with `ExternSymbolNotInRuntimeDomain`;
 declarations with a malformed signature fail with `CarrierMismatch` (or the
 existing panic signature fault). A C-namespace declaration cannot claim the

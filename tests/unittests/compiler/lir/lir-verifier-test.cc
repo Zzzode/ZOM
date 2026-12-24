@@ -1180,17 +1180,22 @@ ZC_TEST("LIR structural verifier accepts the managed allocator runtime ABI") {
   }
   {
     zc::Vector<ValueType> parameters;
-    parameters.add(pointer);
-    ZC_EXPECT(LirStructuralVerifier::verify(runtimeSymbolModule(
-                  zc::str("__zom_drop"), ValueType::unit(), zc::mv(parameters))) == zc::none);
-  }
-  {
-    zc::Vector<ValueType> parameters;
     parameters.add(carrier(IntegerBitWidth::Bit32));
     ZC_EXPECT(LirStructuralVerifier::verify(runtimeSymbolModule(
                   zc::str("__zom_runtime_exit"), ValueType::unit(), zc::mv(parameters))) ==
               zc::none);
   }
+}
+
+ZC_TEST("LIR structural verifier rejects the removed runtime drop symbol") {
+  const auto pointer = ValueType::pointer(0);
+  zc::Vector<ValueType> parameters;
+  parameters.add(pointer);
+  auto finding = LirStructuralVerifier::verify(
+      runtimeSymbolModule(zc::str("__zom_", "drop"), ValueType::unit(), zc::mv(parameters)));
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+            LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
 }
 
 ZC_TEST("LIR structural verifier rejects malformed allocator runtime declarations") {
@@ -1239,9 +1244,10 @@ ZC_TEST("LIR structural verifier rejects malformed allocator runtime declaration
     parameters.add(pointer);
     parameters.add(pointer);
     auto finding = LirStructuralVerifier::verify(
-        runtimeSymbolModule(zc::str("__zom_drop"), ValueType::unit(), zc::mv(parameters)));
+        runtimeSymbolModule(zc::str("__zom_", "drop"), ValueType::unit(), zc::mv(parameters)));
     ZC_REQUIRE(finding != zc::none);
-    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
   }
 }
 

@@ -53,8 +53,9 @@ runtime namespace.
 
 The static archive is built from C and assembly and carries no C++ library
 dependency. Panic writes directly to stderr, formats numeric fields with a fixed stack
-buffer, and terminates with SIGABRT. The drop entry represents trivial drop. Type-directed
-destruction and unwind remain outside this runtime slice.
+buffer, and terminates with SIGABRT. The runtime archive provides no drop entry;
+normal-path drop cleanup is compiler-side structured glue or a module-local
+vtable drop thunk. Unwind remains outside this runtime slice.
 
 ## Verification
 

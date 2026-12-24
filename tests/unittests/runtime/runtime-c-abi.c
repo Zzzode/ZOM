@@ -10,7 +10,6 @@
 #endif
 
 #include "runtime/alloc.h"
-#include "runtime/drop.h"
 #include "runtime/panic.h"
 #include "runtime/task/task.h"
 
@@ -28,14 +27,6 @@ int32_t zomModuleInit(int32_t argc, char** argv, char** envp) {
     const int64_t task = __zom_task_spawn(twice, value);
     if (task == 0 || __zom_task_join(task) != value * 2) { return 1; }
   }
-  int64_t data = 42;
-  __zom_drop(&data);
-  __zom_drop(NULL);
-  if (data != 42) {
-    const ZomPanicInfo info = {.kind = ZOM_PANIC_ASSERTION, .message = "drop modified data"};
-    __zom_panic(&info);
-  }
-
 #if defined(__linux__)
   char bytes[5];
   if (memset(bytes, 'x', sizeof(bytes)) != bytes || memcpy(bytes, "abc", 3) != bytes ||
