@@ -2,21 +2,21 @@
 rfc: 68
 title: Hosted Heap Allocator ABI And Executable Verification
 type: runtime
-status: DRAFT
+status: ACCEPTED
 author: ZOM Compiler Team
 review-manager: rfc
 required-owners: [runtime-memory, concurrency, ir-backend, spec-audit, verification]
-approvers: []
+approvers: [runtime-memory, concurrency, ir-backend, spec-audit, verification]
 created: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-24
 area: runtime
 requires: [21, 43, 52, 60, 63, 64]
 supersedes: []
 superseded-by: []
-discussion: TBD
-decision: TBD
-implementation: TBD
-tracking-issue: TBD
+discussion: docs/rfc/tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md#discussion-record
+decision: docs/rfc/tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md#decision-record
+implementation: docs/rfc/tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md#implementation-tracker
+tracking-issue: docs/rfc/tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md#review-tracker
 ---
 
 # RFC 0068: Hosted Heap Allocator ABI And Executable Verification
@@ -32,9 +32,10 @@ symbols it requires. The ABI is the `__zom_heap_*` C11 family:
 `__zom_alloc` and `__zom_free` entries reserved by RFC 0063 and RFC 0064.
 
 The RFC records the implemented Phase G1 contract as a formal RFC 0052 design
-proposal. It remains a draft with no recorded approvers until review assigns
-discussion, decision, and implementation tracking. Source-level heap allocation
-syntax, ownership, and drop lowering remain outside this contract.
+proposal. It is in REVIEW with no recorded approvers pending independent owner
+review; discussion, decision, and implementation tracking are recorded in the
+linked review tracker. Source-level heap allocation syntax, ownership, and drop
+lowering remain outside this contract.
 
 ## Motivation
 
@@ -92,7 +93,8 @@ construction, and ELF/Mach-O executable inspection.
 - New source syntax, semantic type tags, HIR/MIR closed-enum variants, or
   parser grammar for allocation.
 - A runtime allocator for arbitrary foreign threads or Linux raw-clone tasks
-  that do not have hosted C runtime thread state.
+  missing independent hosted thread state (because clone without `CLONE_SETTLS`
+  shares the creator's TLS pointer).
 - Compatibility aliases, dual symbol families, or versioned internal names.
 
 ## Prior Art
@@ -206,10 +208,14 @@ forged pointer that violates the caller precondition.
 
 The zero-size sentinel is `(void*)(uintptr_t)(0 - alignment)`. It is non-null,
 aligned for every power-of-two alignment, distinct for each alignment, and is
-never dereferenced or passed to `free`. On 32-bit 3G/1G user spaces the sentinel
-values for tested alignments stay in the kernel range, so live user pointers are
-not rejected by their top bit. The aligned user address computation skips any
-aligned address whose two's-complement negation has sentinel shape.
+never dereferenced or passed to `free`. Sentinel classification uses
+`isSentinelShape` in `runtime/alloc.c`: it negates the candidate address in
+two's-complement arithmetic and accepts the sentinel only when that negation is
+nonzero and an exact power of two. It does not reject addresses by their top
+bit. On 32-bit 3G/1G user spaces the sentinel values for tested alignments stay
+in the kernel range, so they do not collide with live user pointers. The aligned
+user address computation skips any aligned address whose two's-complement
+negation has sentinel shape.
 
 ### Hosted Thread And Build Requirements
 
@@ -217,13 +223,15 @@ The runtime archive is C11 with `C_EXTENSIONS OFF` and is compiled with
 `-fno-sanitize=all` so a generated executable links an uninstrumented runtime
 even when the compiler or tests use sanitizers.
 
-Linux raw-clone runtime tasks have no TLS and are not hosted C threads. The
-Linux task runtime tracks raw tasks through its intrusive TID registry and
-spinlock, and every allocator entry point calls the hosted-thread guard before
-any libc allocation. A call from a raw task is rejected with the runtime
-message `zom: managed allocation is unavailable in a raw task` and terminates
-through the runtime spawn abort exit status instead of entering libc. Hosted
-threads initialized by the hosted C runtime pass the guard.
+Linux raw-clone runtime tasks are not hosted C threads: they are missing
+independent hosted thread state because clone without `CLONE_SETTLS` shares the
+creator's TLS pointer, so libc TLS state is unsafe in that task. The Linux task
+runtime tracks raw tasks through its intrusive TID registry and spinlock, and
+every allocator entry point calls the hosted-thread guard before any libc
+allocation. A call from a raw task is rejected with the runtime message
+`zom: managed allocation is unavailable in a raw task` and terminates through
+the runtime spawn abort exit status instead of entering libc. Hosted threads
+initialized by the hosted C runtime pass the guard.
 
 The runtime archive includes the allocator object on Linux x86-64/AArch64 and
 macOS arm64/x86-64. The runtime C ABI test links the delivered archive and
@@ -282,8 +290,57 @@ inspector.
 ### Executable Inspection On ELF And Mach-O
 
 The inspector requires every recorded runtime symbol to be defined exactly
-once, rejects any undefined symbol in the runtime reference domain, and accepts
-only executable, file-backed definitions:
+once, rejects every eligible undefined symbol record in the runtime reference
+domain, and accepts only executable, file-backed definitions. Eligible records
+are ELF symbols with `STB_GLOBAL` (`1`) or `STB_WEAK` (`2`) binding and
+Mach-O external (`N_EXT`, bit `0x01`) records that are not STAB debug entries
+(`(type & 0xe0) == 0`). Every other ELF binding, including `STB_LOCAL` (`0`)
+and any binding outside `STB_GLOBAL`/`STB_WEAK`, and non-external or STAB
+Mach-O records are not eligible for undefined-reference rejection or required
+definition counting.
+
+**Symbol filtering, matching, and uniqueness.** A required runtime symbol name
+is matched by exact byte equality against a symbol-table entry's complete name.
+No prefix, suffix, or substring match admits a definition. Undefined runtime
+references are detected separately by the profile's runtime reference domain
+prefix: an eligible undefined symbol record whose name starts with the target
+runtime prefix (for example `__zom_` on ELF or `___zom_` on Mach-O) fails with
+`UnresolvedRuntimeReference` even when that name is not in the recorded
+required set. All observed definitions of a tracked name contribute to one
+per-name counter:
+
+- ELF: the scanner visits every `SHT_SYMTAB` and `SHT_DYNSYM` section whose
+  bounds and entry size are valid. Only symbols with `STB_GLOBAL` (`1`) or
+  `STB_WEAK` (`2`) binding participate; local and other bindings are ignored
+  for both undefined reference rejection and required definition counting. For
+  `SHN_UNDEF` (section index zero), a global or weak symbol in the runtime
+  reference domain fails with `UnresolvedRuntimeReference`, while other
+  undefined imports are ignored. For a defined symbol (`sectionNumber != 0`),
+  a global or weak symbol is tracked only when its full name exactly equals a
+  required name; each such occurrence is validated and increments the same
+  required-name counter. Observations from every `SYMTAB` and `DYNSYM` section
+  share that counter, so a definition present in both tables, or twice in one
+  table, fails with `DuplicateRequiredSymbol`; zero observations fail with
+  `MissingRequiredSymbol`.
+- Mach-O: the scanner visits every `LC_SYMTAB` `nlist` entry, skips STAB debug
+  entries where `(type & 0xe0) != 0`, and treats a symbol as external only when
+  its symbol type byte has the `N_EXT` bit (`0x01`) set. With
+  `N_TYPE` (`type & 0x0e`) equal to zero (`N_UNDF`), an eligible external
+  non-STAB symbol in the runtime reference domain fails with
+  `UnresolvedRuntimeReference`, while other undefined imports are ignored. A
+  defined symbol participates only when it is external, has a nonzero section
+  index, and its complete name exactly equals a required name; each validated
+  `N_SECT` occurrence increments the same required-name counter. Zero
+  observations fail with `MissingRequiredSymbol`; more than one observation,
+  including a duplicate Mach-O definition, fails with
+  `DuplicateRequiredSymbol`. The Mach-O load-command scan accepts exactly one
+  `LC_SYMTAB` command: a second `LC_SYMTAB` symbol-table load command (or a
+  missing table, an undersized command, or out-of-range table offsets) fails
+  with `MalformedImage` before any record is counted.
+
+The required-name counts are validated before publication. A symbol defined in
+an executable, file-backed section still fails if its symbol-table binding,
+type, section attributes, or mapping does not satisfy the checks below:
 
 - ELF: the tracked definition must be an `STT_FUNC` symbol in an executable
   `SHT_PROGBITS` section with both `SHF_ALLOC` and `SHF_EXECINSTR`. The symbol
@@ -327,9 +384,9 @@ flowchart LR
 |---|---|---|
 | Runtime allocator and raw-task guard | `runtime/alloc.{h,c}`, `runtime/task/**`, `runtime/CMakeLists.txt` | `runtime-memory` |
 | Linux raw-task boundary | `runtime/task/task-linux.c`, `runtime/task/trampoline-linux.S` | `concurrency` |
-| LIR authentication and LLVM symbol reporting | `compiler/lir/verify/lir-verifier.{h,cc}`, `compiler/backend/llvm/llvm-translator.{h,cc}` | `ir-backend` |
-| Design and ABI documentation | `docs/design/ir/runtime-allocator-abi.md`, `docs/design/ir/lir.md`, `docs/design/ir/llvm-backend-and-object-emission.md`, `docs/design/ir/task-runtime-abi.md` | `spec-audit` |
-| Unit, publication, and runtime verification | `tests/unittests/runtime/**`, `tests/unittests/compiler/lir/**`, `tests/unittests/compiler/backend/**`, `tests/unittests/compiler/artifact/**` | `verification` |
+| LIR authentication, LLVM symbol reporting, hosted link plan, executable inspection, and native CLI wiring | `compiler/lir/verify/lir-verifier.{h,cc}`, `compiler/backend/llvm/llvm-translator.{h,cc}`, `compiler/artifact/link/hosted-link-plan.{h,cc}`, `compiler/artifact/publication/executable-inspector.{h,cc}`, `compiler/artifact/CMakeLists.txt`, `tools/zomc/zomc-native.cc`, `tools/zomc/zomc-internal.h` | `ir-backend` |
+| Design and ABI documentation | `docs/design/ir/runtime-allocator-abi.md`, `docs/design/ir/lir.md`, `docs/design/ir/llvm-backend-and-object-emission.md`, `docs/design/ir/task-runtime-abi.md`, `docs/design/ir/README.md`, `docs/design/remaining-work-task-list.md` | `spec-audit` |
+| Unit, publication, fixture, conformance, and runtime verification | `tests/unittests/runtime/**`, `tests/unittests/compiler/lir/**`, `tests/unittests/compiler/backend/**`, `tests/unittests/compiler/artifact/**`, `tests/unittests/compiler/checker/facts/signature-facts-source-test.cc`, `tests/fixtures/fake-linker-fixture.c`, `tests/conformance/expectations/ast/04-expressions/reserved_delete_neg_01.check`, `tests/conformance/expectations/diagnostics/05-statements/return_new_local_reference_escape_neg_50.check`, `tests/conformance/expectations/diagnostics/20-ffi/extern_unsupported.check` | `verification` |
 
 ## Security And Safety Impact
 
@@ -344,12 +401,13 @@ claim the reserved runtime domain or escape it through target symbol
 projection.
 
 The executable inspector prevents a published image from satisfying required
-runtime symbols with undefined imports, duplicate definitions, non-executable
-data, out-of-bounds sections, or mismatched file/virtual mappings. This is a
-defense-in-depth check over the linker's output, not a substitute for the
-linker's own security boundary. The raw-task guard prevents libc allocation
-from entering a Linux clone task without hosted TLS, where libc state would be
-unsafe.
+runtime symbols with eligible undefined runtime reference records, duplicate
+definitions, non-executable data, out-of-bounds sections, or mismatched
+file/virtual mappings. This is a defense-in-depth check over the linker's
+output, not a substitute for the linker's own security boundary. The raw-task
+guard prevents libc allocation from entering a Linux raw-clone task that is
+missing independent hosted thread state because clone without `CLONE_SETTLS`
+shares the creator's TLS pointer, where libc TLS state would be unsafe.
 
 ## Drawbacks And Risks
 
@@ -405,7 +463,7 @@ Rollout is staged with the existing runtime and backend test targets: build the
 runtime archive and C ABI test, run allocator unit tests in sanitizer and
 non-sanitizer configurations, run LIR and LLVM translation tests, then run the
 hosted publication test and executable inspector tests on the host. The
-lightweight RFC 0052 change record is replaced by this formal RFC draft; the
+lightweight RFC 0052 change record is replaced by this formal RFC; the
 existing `__zom_alloc`/`__zom_free` reservations remain unchanged. Rollback is
 a direct revert of the allocator runtime files, LIR runtime table entries,
 hosted link-plan helper, inspector checks, tests, and documentation; no
@@ -456,7 +514,7 @@ or background migration is introduced.
   and hosted publication tests pass, including non-ASan OOM coverage and source
   `new`/`delete`/extern `__zom_` rejection checks.
 - Required repository gates pass on the frozen commit, and RFC 0068 is indexed
-  as `DRAFT` with empty `approvers` until formal review.
+  as `REVIEW` with empty `approvers` pending independent owner review.
 
 ## Implementation Plan
 
@@ -478,7 +536,7 @@ or background migration is introduced.
    ELF/Mach-O symbol projection, inspector mapping, linker fixture publication,
    and source-level fail-closed behavior.
 7. Update the IR design documentation and formal RFC index, replace the
-   lightweight tracked-change record with this RFC draft, and run the complete
+   lightweight tracked-change record with this RFC, and run the complete
    repository gate set on the frozen commit.
 
 ## Test Plan
@@ -487,11 +545,24 @@ or background migration is introduced.
   also build a non-ASan Debug `alloc-test` target.
 - Unit tests: run `alloc-test` (sanitizer and non-ASan OOM path),
   `runtime-c-abi-test`, `lir-verifier-test`, `llvm-translation-test`,
+  `link-hosted-link-plan-test` (defined at
+  `tests/unittests/compiler/artifact/CMakeLists.txt:2`),
   `publication-executable-inspector-test`, `link-invoke-linker-test`, and
   `allocator-publication-test`.
-- Source rejection checks: run the existing conformance expectations for
-  `new` (`ZOM3002`), `delete` (`ZOM2056`), and extern `__zom_` (`ZOM4127`), plus
-  the signature-facts source test for runtime-domain extern declarations.
+- Source rejection checks: run
+  `tests/conformance/expectations/ast/04-expressions/reserved_delete_neg_01.check`
+  (parser `delete` rejection with shared code `ZOM2056`, "Expression expected"),
+  and
+  `tests/conformance/expectations/diagnostics/05-statements/return_new_local_reference_escape_neg_50.check`
+  (`new` rejection with shared code `ZOM3002`, "Symbol 'Box' cannot be used in
+  value context"). Run the signature-facts source test
+  `tests/unittests/compiler/checker/facts/signature-facts-source-test.cc`
+  ("SignatureFactsBuilder rejects extern declarations in the runtime symbol
+  domain") and the `ZOM4127` extern declaration diagnostics path through
+  `compiler/checker/facts/signature-item-bindings.cc` and
+  `tests/conformance/expectations/diagnostics/20-ffi/extern_unsupported.check`.
+  `ZOM2056`, `ZOM3002`, and `ZOM4127` are shared parser, checker, and extern/FFI
+  diagnostic codes, not allocator-specific diagnostics.
 - Conformance and generated files: run `python3 scripts/check-rfc.py` and the
   build-free repository lint suite; no generated source tables are changed.
 - Format and hygiene: run `scripts/check-format.py`,
@@ -502,13 +573,14 @@ or background migration is introduced.
 
 ## Open Questions
 
-- Source-level heap allocation syntax, ownership, and drop semantics remain a
-  separate future RFC and are intentionally not part of this draft.
-- Formal review must assign discussion, decision, and implementation tracking
-  links before this RFC can move from `DRAFT` to `REVIEW`.
+None
 
 ## Status History
 
 | Date | Status | Notes |
 |---|---|---|
 | 2026-12-22 | DRAFT | Initial formal RFC draft for the hosted heap allocator ABI and executable verification; approvers intentionally empty. |
+| 2026-12-23 | REVIEW | Round 1 findings M68-1, M68-2, m68-1, m68-2, and m68-3 addressed; Round 2 findings M68-1 (remaining impact and link-plan test paths), m68-1 (unified raw-clone wording and future source-comment sync note), and m68-4 (exact inspector symbol filtering and uniqueness rules) addressed; Round 3 returned partial approval (`runtime-memory`, `concurrency`, and `verification` APPROVE; `ir-backend` and `spec-audit` returned due to m68-4); Round 4 tightens the Executable Inspection summary to eligible ELF `STB_GLOBAL`/`STB_WEAK` and Mach-O external non-STAB records and documents duplicate `LC_SYMTAB` as `MalformedImage`; pending independent Round 4 owner review. |
+| 2026-12-23 | REVIEW | Round 5 closes the residual m68-4 contradiction by replacing the ambiguous phrasing that named only `STB_WEAK` with the exact rule implemented at `compiler/artifact/publication/executable-inspector.cc:381,391`: accept `STB_GLOBAL` (`1`) and `STB_WEAK` (`2`) only, exclude every other binding including `STB_LOCAL` (`0`), and align the summary, technical rules, and tracker; the Mach-O non-STAB/`N_EXT` and duplicate `LC_SYMTAB` `MalformedImage` clauses are unchanged; pending independent Round 5 owner review. |
+| 2026-12-24 | REVIEW | Round 6 removes the remaining literal occurrences of the excluded phrasing from the Round 5 status row and tracker records so a repository scan for that phrase returns no match; the ELF and Mach-O filtering rules at lines 290-339 are unchanged; pending independent Round 6 owner review. |
+| 2026-12-24 | ACCEPTED | Round 14 independent read-only final review of frozen commit `472be616a3112b4355ea212e6e3a97447b5e01d1` confirmed RFC 0068 remains byte-identical to frozen Round 6 commit `9f72f6cf9013a127b1f9fe6da4e94768589cc5b0` and returned APPROVE from all five required owners (`runtime-memory`, `concurrency`, `ir-backend`, `spec-audit`, `verification`); combined with RFC 0069's 7/7 APPROVE, the Round 14 final result is 12/12 APPROVE (GO). Accepted on 2026-12-24; `approvers` lists all five required owners and `decision` points to the Decision Record in the review tracker. |
