@@ -239,7 +239,7 @@ is 12/12 APPROVE (GO). RFC 0068 advanced from `REVIEW` to `ACCEPTED` on
 2026-12-24; the frontmatter `approvers` lists all five required owners and
 `decision` points to this tracker's Decision Record.
 
-| Proposal SHA-256 | `ccef3e1779a05274df2a41f361d71426c90de65d2ef723b61e8a96a06a7dc23f` |
+| Proposal SHA-256 | `bb73a7834443d27b5ffe02669157d4cacc8a17dac914d83b633613779ae461d3` |
 |---|---|
 
 ## Review Tracker
