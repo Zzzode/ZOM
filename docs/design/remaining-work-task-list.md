@@ -1,6 +1,6 @@
 # ZOM Remaining Work Task List
 
-Updated: 2026-12-22. The backend emits ELF and Mach-O objects for x86-64
+Updated: 2026-12-24. The backend emits ELF and Mach-O objects for x86-64
 and AArch64 and links hosted executables against the system C runtime and
 libc on compatible Linux and macOS hosts. Recursive middle-end lowering,
 general-CFG ownership analysis, error-union lowering, scalar generic
@@ -287,15 +287,17 @@ in-repo corpus that must become source diagnostics.
   existential components and fail when a required marker is absent.
   Built MIR transfers an owned existential carrier by move. Copy lowering
   for that carrier remains open.
-- [x] C6. Destructor/drop elaboration for arbitrary types (runtime `__zom_drop`
-  landed but consumer is fixed-shape); integrate with general CFG. DONE
+- [x] C6. Destructor/drop elaboration for arbitrary types (initial consumer
+  was fixed-shape); integrate with general CFG. DONE
   2026-12-13 (PR #81): drop elaboration projects owned parameters, locals,
   and aggregate components across the CFG and selects unconditional cleanup,
   conditional cleanup, or no action from initialization facts at scope
   boundaries, returns, and replacements. Native lowering stages the RHS
   before cleanup, tracks component moves and writes, and guards payload
   access with the active enum tag. A dynamic index that could alias a moved
-  non-Copy element is rejected.
+  non-Copy element is rejected. The dead runtime drop stub was removed by the
+  RFC 0069 G4.3 closure; normal-path cleanup uses compiler-side glue and
+  vtable drop thunks.
 - [x] C7. Unsafe marker/safety boundary (ZOM4091/4092) and extern raw pointer
   boundary. DONE 2026-12-13 (PR #82): unsafe marker overrides are checked
   against the selected policy and canonical Copy identity, unsafe negative
@@ -444,7 +446,16 @@ in-repo corpus that must become source diagnostics.
   ownership, deterministic cleanup, and any closed-enum extensions.
 - G2. GC or ownership runtime hooks for the Copy/Linear model.
 - G3. Panic/unwind runtime ABI (currently a fixed abort shim).
-- G4. Drop glue codegen for all shapes; runtime __zom_* ABI completion.
+- [x] G4. Normal-path drop glue for all representable admitted shapes and
+  runtime __zom_* ABI completion (with deferred shapes). DONE 2026-12-24:
+  G4.1 covers object and tagged union/error-union cleanup in reverse canonical
+  order, G4.2 covers owned `dyn` vtable drop glue, dynamic drop actions,
+  vtable drop slots, thunks, and owned-erasure storage rules, and G4.3
+  removes the dead runtime drop stub from the runtime archive, the closed
+  nine-symbol LIR runtime domain, RFC 0068, tests, coverage requirements, and
+  docs. Structured glue and vtable thunks are the sole normal-path drop
+  mechanism. `DynamicArray` and generic or open generic `dyn` drop glue remain
+  fail-closed per RFC 0069 and are deferred to F3 and E1 respectively.
 - G5. Static initializers / module init execution semantics.
 
 ## Phase H -- Concurrency (chapter 15, design only today)

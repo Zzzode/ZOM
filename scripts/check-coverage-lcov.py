@@ -27,7 +27,6 @@ REQUIRED = {
         "libraries/zc/tls/tls.cc",
         "libraries/zc/zip/brotli.cc",
         "libraries/zc/zip/gzip.cc",
-        "runtime/drop.c",
         "runtime/panic.c",
         "runtime/process.c",
     ),

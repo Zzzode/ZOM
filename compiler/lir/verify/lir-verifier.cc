@@ -72,7 +72,7 @@ bool isKnownRuntimeSymbol(const ExternalSymbol& declaration) noexcept {
          symbol == "__zom_task_spawn"_zc || symbol == "__zom_task_join"_zc ||
          symbol == "__zom_heap_alloc"_zc || symbol == "__zom_heap_alloc_zeroed"_zc ||
          symbol == "__zom_heap_realloc"_zc || symbol == "__zom_heap_dealloc"_zc ||
-         symbol == "__zom_drop"_zc || symbol == "__zom_runtime_exit"_zc;
+         symbol == "__zom_runtime_exit"_zc;
 }
 
 /// \brief Validates the managed heap allocator ABI.
@@ -105,10 +105,6 @@ bool matchesAllocatorRuntimeSignature(const ExternalSymbol& declaration) noexcep
 bool matchesRuntimeUtilitySignature(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   const auto parameters = declaration.parameterCarriers();
-  if (symbol == "__zom_drop"_zc) {
-    return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 1 &&
-           parameters[0] == ValueType::pointer(0);
-  }
   if (symbol == "__zom_runtime_exit"_zc) {
     const auto i32 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit32));
     return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 1 &&

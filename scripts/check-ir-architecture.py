@@ -4,6 +4,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +72,15 @@ ZOMC_CMAKE = CLI_DIR / "CMakeLists.txt"
 RUNTIME_CMAKE = Path("runtime/CMakeLists.txt")
 RUNTIME_ARCHIVE_INSTALL = 'install(FILES "$<TARGET_FILE:runtime>" DESTINATION "${runtime_install_dir}")'
 RUNTIME_ENTRY = Path("runtime/entry.c")
+RUNTIME_TEST_DIR = Path("tests/unittests/runtime")
+RUNTIME_TEST_CMAKE = RUNTIME_TEST_DIR / "CMakeLists.txt"
+COVERAGE_VALIDATOR = Path("scripts/check-coverage-lcov.py")
+REMOVED_RUNTIME_DROP_FILES = (
+    Path("runtime/drop.h"),
+    Path("runtime/drop.c"),
+    RUNTIME_TEST_DIR / "drop-test.cc",
+)
+REMOVED_RUNTIME_DROP_SYMBOL = re.compile(r"(^|[^A-Za-z0-9_])__zom_" r"drop([^A-Za-z0-9_]|$)")
 TESTS_CMAKE = Path("tests/CMakeLists.txt")
 COMPILER_OPTIONS = Path("compiler/basic/compiler-opts.h")
 
@@ -182,6 +192,12 @@ def cli_sources(files: dict[Path, str]) -> dict[Path, str]:
         if path.parent == CLI_DIR and path.suffix in {".cc", ".h"}
     }
 
+def load_runtime_production_sources(root: Path, files: dict[Path, str]) -> None:
+    for suffix in ("*.c", "*.h"):
+        for path in sorted((root / "runtime").rglob(suffix)):
+            files[path.relative_to(root)] = path.read_text(encoding="utf-8")
+
+
 def load_files() -> dict[Path, str]:
     files: dict[Path, str] = {}
     for suffix in ("*.h", "*.cc"):
@@ -193,6 +209,10 @@ def load_files() -> dict[Path, str]:
         if path.is_file() and path.suffix in {".cc", ".h"}:
             files[relative(path)] = path.read_text(encoding="utf-8")
     files[Path("AGENTS.md")] = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    load_runtime_production_sources(ROOT, files)
+    for suffix in ("*.h", "*.cc", "*.c"):
+        for path in sorted((ROOT / RUNTIME_TEST_DIR).rglob(suffix)):
+            files[relative(path)] = path.read_text(encoding="utf-8")
     for path in (
         COMPILER_CMAKE,
         IR_CMAKE,
@@ -203,6 +223,8 @@ def load_files() -> dict[Path, str]:
         ZOMC_CMAKE,
         RUNTIME_CMAKE,
         RUNTIME_ENTRY,
+        RUNTIME_TEST_CMAKE,
+        COVERAGE_VALIDATOR,
         TESTS_CMAKE,
         COMPILER_OPTIONS,
     ):
@@ -339,6 +361,39 @@ def check_executable_publication_contract(files: dict[Path, str], errors: list[s
     for marker in ("NAME native-execution-cli", "NAME native-backend-cli"):
         if marker not in files.get(TESTS_CMAKE, ""):
             errors.append(f"{TESTS_CMAKE}: missing native execution CLI gate {marker}")
+
+
+def check_runtime_drop_closure(files: dict[Path, str], errors: list[str]) -> None:
+    for path in REMOVED_RUNTIME_DROP_FILES:
+        if path in files:
+            errors.append(f"{path}: removed runtime drop file must remain absent")
+    runtime_cmake = files.get(RUNTIME_CMAKE, "")
+    if re.search(r"(?<![A-Za-z0-9_.-])drop\.c\b", runtime_cmake):
+        errors.append(f"{RUNTIME_CMAKE}: removed runtime drop source must remain absent")
+    runtime_test_cmake = files.get(RUNTIME_TEST_CMAKE, "")
+    if re.search(r"(?<![A-Za-z0-9_.-])drop\.c\b", runtime_test_cmake):
+        errors.append(f"{RUNTIME_TEST_CMAKE}: removed runtime drop source must remain absent")
+    if re.search(r"(?<![A-Za-z0-9_-])drop-test\b", runtime_test_cmake):
+        errors.append(f"{RUNTIME_TEST_CMAKE}: removed runtime drop test must remain absent")
+    coverage_validator = files.get(COVERAGE_VALIDATOR, "")
+    if "runtime/drop.c" in coverage_validator:
+        errors.append(
+            f"{COVERAGE_VALIDATOR}: removed runtime drop source must not be coverage-required"
+        )
+    self_path = Path(__file__).resolve().relative_to(ROOT)
+    for path, text in sorted(files.items()):
+        if path.parts[0] not in {"compiler", "tools", "runtime", "scripts", "tests"}:
+            continue
+        if path.suffix not in {".h", ".cc", ".c"} and path not in {
+            RUNTIME_CMAKE,
+            RUNTIME_TEST_CMAKE,
+            COVERAGE_VALIDATOR,
+        }:
+            continue
+        if path == self_path:
+            continue
+        if REMOVED_RUNTIME_DROP_SYMBOL.search(text):
+            errors.append(f"{path}: removed runtime drop symbol must not be referenced")
 
 
 def check_removed_prototype(files: dict[Path, str], errors: list[str]) -> None:
@@ -513,6 +568,7 @@ def analyze(files: dict[Path, str]) -> list[str]:
     check_invoke_linker_internal_boundary(files, errors)
     check_publication_internal_boundaries(files, errors)
     check_executable_publication_contract(files, errors)
+    check_runtime_drop_closure(files, errors)
     check_canonical_mir_domain(files, errors)
     check_target_registry(files, errors)
     check_built_mir(files, errors)
@@ -564,6 +620,13 @@ def run_self_test() -> int:
         return 1
 
     failures: list[str] = []
+    for required in (Path("runtime/entry.c"), Path("runtime/panic.c")):
+        if required not in baseline:
+            print(
+                f"IR architecture self-test did not load runtime source: {required}",
+                file=sys.stderr,
+            )
+            return 1
     failures += expect_rejection(
         baseline,
         "Compact span size lock removed",
@@ -836,6 +899,68 @@ def run_self_test() -> int:
             RUNTIME_CMAKE, files[RUNTIME_CMAKE] + "\ntarget_link_libraries(runtime PUBLIC zc)\n"
         ),
         "runtime must have no link target dependencies",
+    )
+    with TemporaryDirectory(prefix="zom-ir-runtime-drop-") as directory:
+        restored_root = Path(directory)
+        restored_runtime = restored_root / "runtime"
+        restored_runtime.mkdir()
+        (restored_runtime / "drop.c").write_text(
+            "void restored_drop_entry(void);\n", encoding="utf-8"
+        )
+        restored_files: dict[Path, str] = {}
+        load_runtime_production_sources(restored_root, restored_files)
+        restored_errors: list[str] = []
+        check_runtime_drop_closure(restored_files, restored_errors)
+        if Path("runtime/drop.c") not in restored_files or not any(
+            "runtime/drop.c: removed runtime drop file must remain absent" in error
+            for error in restored_errors
+        ):
+            failures.append(
+                "restored runtime/drop.c was not rejected through the production runtime loader"
+            )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop symbol reintroduced in loaded runtime panic source",
+        lambda files: files.__setitem__(
+            Path("runtime/panic.c"),
+            files[Path("runtime/panic.c")]
+            + '\nconst char* removed = "' + "__zom_" + "drop" + '";\n',
+        ),
+        "removed runtime drop symbol must not be referenced",
+    )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop source added to runtime archive",
+        lambda files: append_source(files, RUNTIME_CMAKE, "\n# drop.c\n"),
+        "removed runtime drop source must remain absent",
+    )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop source added to runtime test archive",
+        lambda files: append_source(files, RUNTIME_TEST_CMAKE, "\n# drop.c\n"),
+        "removed runtime drop source must remain absent",
+    )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop test added",
+        lambda files: append_source(files, RUNTIME_TEST_CMAKE, "\n# drop-test\n"),
+        "removed runtime drop test must remain absent",
+    )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop source restored to coverage requirements",
+        lambda files: append_source(files, COVERAGE_VALIDATOR, '\n# "runtime/drop.c"\n'),
+        "removed runtime drop source must not be coverage-required",
+    )
+    failures += expect_rejection(
+        baseline,
+        "removed runtime drop symbol retained in production code",
+        lambda files: append_source(
+            files,
+            Path("compiler/artifact/link/hosted-link-plan.cc"),
+            '\nconst char* removed = "' + "__zom_" + "drop" + '";\n',
+        ),
+        "removed runtime drop symbol must not be referenced",
     )
     failures += expect_rejection(
         baseline,

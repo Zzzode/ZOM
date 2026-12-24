@@ -1,6 +1,6 @@
 # LIR
 
-Updated: 2026-12-22
+Updated: 2026-12-24
 
 ## Authority And Status
 
@@ -202,7 +202,9 @@ instance.
 - The structural verifier authenticates the closed runtime symbol set:
   `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
   `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
-  `__zom_heap_dealloc`, `__zom_drop`, and `__zom_runtime_exit`. The allocator
+  `__zom_heap_dealloc`, and `__zom_runtime_exit`. Normal-path drop cleanup
+  lowers to compiler-side structured glue or a module-local vtable drop thunk;
+  no runtime drop declaration is authenticated. The allocator
   declarations use `ptr(i64, i64)` for `__zom_heap_alloc` and
   `__zom_heap_alloc_zeroed`, `ptr(ptr, i64, i64, i64)` for
   `__zom_heap_realloc`, and `void(ptr, i64, i64)` for `__zom_heap_dealloc`.
