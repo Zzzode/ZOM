@@ -1,5 +1,6 @@
 set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-algebra-codec.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/lir-drop-glue.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-drop-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-error-lowering.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-fat-pointers.cc
@@ -11,6 +12,7 @@ set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-pointers.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-store.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-to-lir.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/verify/lir-provenance.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/verify/lir-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/verify/lir-verification-failure.cc
 )

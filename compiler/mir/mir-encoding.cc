@@ -141,9 +141,18 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
   }
   if (value.kind() == MirRvalueKind::Erase) {
     const auto& erase = value.eraseValue();
-    return encodeOperand(encoder, erase.source, module, identities, semanticTypes) &&
-           encodeType(encoder, erase.sourceType, semanticTypes) &&
-           encodeType(encoder, erase.targetType, semanticTypes);
+    if (!encodeOperand(encoder, erase.source, module, identities, semanticTypes) ||
+        !encodeType(encoder, erase.sourceType, semanticTypes) ||
+        !encodeType(encoder, erase.targetType, semanticTypes)) {
+      return false;
+    }
+    ZC_IF_SOME(site, erase.coercionSite) {
+      encoder.encodeUint8(0x01);
+      encoder.encodeUint8(static_cast<uint8_t>(site));
+      return true;
+    }
+    encoder.encodeUint8(0x00);
+    return true;
   }
   if (value.kind() == MirRvalueKind::ErrorUnion) {
     const auto& errorUnion = value.errorUnionValue();

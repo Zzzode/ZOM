@@ -363,9 +363,13 @@ bool verifyResourceStructure(const ResourceFunction& resources, const FunctionSt
       if (!validTransfer(transfer)) return false;
     }
     for (const auto& consumption : obligation.consumptions) {
-      if (!index.hasPlace(consumption.place) || !index.events.contains(consumption.event)) {
-        return false;
+      bool validEvent = index.events.contains(consumption.event);
+      if (!validEvent && consumption.kind == facts::LinearConsumptionKind::LogicalDrop &&
+          consumption.event.location.owner == index.body.owner) {
+        validEvent = consumption.event.location.point.kind() == MirPointKind::Exit &&
+                     isOwnershipPointInFunction(consumption.event.location.point, index.body);
       }
+      if (!index.hasPlace(consumption.place) || !validEvent) { return false; }
     }
   }
   for (const auto& carrier : resources.linearCarriers) {

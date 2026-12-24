@@ -25,6 +25,9 @@ LoweringResult MirToLirLowering::lowerModule(zc::ArrayPtr<const mir::MirFunction
                                              LoweringMetadata metadata) {
   uint32_t pointerBytes = 8;
   ZC_IF_SOME(specification, target) {
+    if (metadata.authority.targetLayoutIdentity.size() == 0) {
+      metadata.authority.targetLayoutIdentity = specification.targetSpecId().bytes();
+    }
     const auto profile = artifact::artifactExecutionProfileFromTargetSpec(specification);
     if (profile == zc::none) {
       return UnsupportedFeature{zc::str("no native ABI for target ", specification.triple())};

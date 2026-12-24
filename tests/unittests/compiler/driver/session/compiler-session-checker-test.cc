@@ -259,8 +259,8 @@ import core::prelude::{Copy, Linear, Sync};
 interface I { fn f(this); }
 fn inspect(simple: dyn I + UserMarker + Send,
            qualified: dyn I + core::marker::Send + app::child::UserMarker,
-           prelude: dyn I + Copy + Linear + Sync) -> i32 {
-    return 1;
+           prelude: dyn I + Copy + Linear + Sync) -> dyn I + Copy + Linear + Sync {
+    return prelude;
 }
 )zom"_zc,
       "module child;\nexport interface UserMarker {}\n"_zc);
@@ -291,8 +291,10 @@ ZC_TEST("CompilerSessionTest.ResolvesImplicitPreludeDynMarkersToTheirCanonicalId
   auto session = packageSession(R"zom(interface I { fn f(this); }
 fn inspect(implicit: dyn I + Copy + Linear + Send + Sync,
            qualified: dyn I + core::prelude::Sync + core::prelude::Send
-                          + core::prelude::Linear + core::prelude::Copy) -> i32 {
-    return 1;
+                          + core::prelude::Linear + core::prelude::Copy)
+    -> (dyn I + Copy + Linear + Send + Sync,
+        dyn I + Copy + Linear + Send + Sync) {
+    return (implicit, qualified);
 }
 )zom"_zc);
   ZC_REQUIRE(session->parseSources());

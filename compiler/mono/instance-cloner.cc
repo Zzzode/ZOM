@@ -196,7 +196,8 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       if (source == zc::none || !walk.mapType(sourceType) || !walk.mapType(targetType)) {
         return zc::none;
       }
-      return MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(source)), sourceType, targetType);
+      return MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(source)), sourceType, targetType,
+                              erase.coercionSite);
     }
     case mir::MirRvalueKind::ErrorUnion: {
       const auto& errorUnion = rvalue.errorUnionValue();

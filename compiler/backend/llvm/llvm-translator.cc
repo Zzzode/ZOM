@@ -453,23 +453,41 @@ LlvmTranslationResult LlvmTranslator::translate(
   // Declare all vtables so initializers can reference any ancestor table.
   const auto vtables = module.vtables();
   auto* vtableElementType = ::llvm::PointerType::get(*context, 0);
+  auto* vtableI64Type = ::llvm::Type::getInt64Ty(*context);
+  auto* vtableI32Type = ::llvm::Type::getInt32Ty(*context);
+  const auto slotZeroPointer = [&](::llvm::GlobalVariable* table) -> ::llvm::Constant* {
+    ::llvm::Constant* indices[2] = {::llvm::ConstantInt::get(vtableI32Type, 0),
+                                    ::llvm::ConstantInt::get(vtableI32Type, 3)};
+    return ::llvm::ConstantExpr::getInBoundsGetElementPtr(
+        table->getValueType(), table, ::llvm::ArrayRef<::llvm::Constant*>(indices, 2));
+  };
+  zc::Vector<::llvm::StructType*> vtableTypes(vtables.size());
   zc::Vector<::llvm::GlobalVariable*> llvmVtables(vtables.size());
   for (const auto& vtable : vtables) {
-    const auto slotCount = vtable.functionIndices().size() + vtable.superVtableOrdinals().size();
-    auto* arrayType = ::llvm::ArrayType::get(vtableElementType, slotCount);
-    auto* global = new ::llvm::GlobalVariable(*llvmModule, arrayType, /*isConstant=*/true,
+    const uint64_t slotCount = static_cast<uint64_t>(vtable.functionIndices().size()) +
+                               vtable.superVtableOrdinals().size() + 1;
+    auto* slotArray = ::llvm::ArrayType::get(vtableElementType, slotCount);
+    auto* structType =
+        ::llvm::StructType::get(*context, {vtableI64Type, vtableI64Type, vtableI64Type, slotArray});
+    vtableTypes.add(structType);
+    auto* global = new ::llvm::GlobalVariable(*llvmModule, structType, /*isConstant=*/true,
                                               ::llvm::GlobalValue::PrivateLinkage,
                                               /*Initializer=*/nullptr, ".vtable");
     llvmVtables.add(global);
   }
 
-  // The method slots come first, followed by pointers to strict ancestor tables.
+  // Each table is `{size, align, marker_bitmap, [method..., ancestor..., drop]}`.
   for (size_t index = 0; index < vtables.size(); ++index) {
     const auto& vtable = vtables[index];
     auto* global = llvmVtables[index];
-    auto* arrayType = ::llvm::cast<::llvm::ArrayType>(global->getValueType());
-    zc::Vector<::llvm::Constant*> slots(arrayType->getNumElements());
+    auto* structType = vtableTypes[index];
+    zc::Vector<::llvm::Constant*> slots;
     for (const auto fnIndex : vtable.functionIndices()) {
+      if (fnIndex == lir::kNullVtableFunctionIndex) {
+        slots.add(
+            ::llvm::ConstantPointerNull::get(::llvm::cast<::llvm::PointerType>(vtableElementType)));
+        continue;
+      }
       if (fnIndex >= llvmFunctions.size()) {
         return LlvmTranslationResult::failure(zc::heapString("vtable function index out of range"));
       }
@@ -479,9 +497,24 @@ LlvmTranslationResult LlvmTranslator::translate(
       if (superOrdinal == 0 || superOrdinal > llvmVtables.size()) {
         return LlvmTranslationResult::failure(zc::heapString("super vtable ordinal out of range"));
       }
-      slots.add(llvmVtables[superOrdinal - 1]);
+      slots.add(slotZeroPointer(llvmVtables[superOrdinal - 1]));
     }
-    global->setInitializer(::llvm::ConstantArray::get(arrayType, {slots.begin(), slots.size()}));
+    const uint32_t dropThunk = vtable.dropThunkFunction();
+    if (dropThunk >= llvmFunctions.size()) {
+      return LlvmTranslationResult::failure(zc::heapString("vtable drop thunk out of range"));
+    }
+    slots.add(llvmFunctions[dropThunk]);
+    auto* slotArrayType = ::llvm::cast<::llvm::ArrayType>(structType->getElementType(3));
+    if (slots.size() != slotArrayType->getNumElements()) {
+      return LlvmTranslationResult::failure(zc::heapString("vtable slot count mismatch"));
+    }
+    auto* arrayValue = ::llvm::ConstantArray::get(slotArrayType, {slots.begin(), slots.size()});
+    global->setInitializer(::llvm::ConstantStruct::get(
+        structType,
+        {::llvm::ConstantInt::get(vtableI64Type, vtable.concreteSizeBytes()),
+         ::llvm::ConstantInt::get(vtableI64Type, vtable.concreteAlignment()),
+         ::llvm::ConstantInt::get(vtableI64Type, vtable.markerBitmapProof().markerBitmap),
+         arrayValue}));
   }
 
   // 3c. Emit one private global constant per global data entry. Each global is
@@ -502,7 +535,11 @@ LlvmTranslationResult LlvmTranslator::translate(
                                     fieldRef);
     auto* globalVar = new ::llvm::GlobalVariable(
         *llvmModule, aggregateValue->getType(),
-        /*isConstant=*/true, ::llvm::GlobalValue::PrivateLinkage, aggregateValue, ".global");
+        /*isConstant=*/global.storageClass() == lir::GlobalStorageClass::ReadOnly,
+        ::llvm::GlobalValue::PrivateLinkage, aggregateValue, ".global");
+    if (global.alignmentBytes() != 0) {
+      globalVar->setAlignment(::llvm::Align(global.alignmentBytes()));
+    }
     llvmGlobals.add(globalVar);
   }
 
@@ -547,6 +584,17 @@ LlvmTranslationResult LlvmTranslator::translate(
                             /*isVolatile=*/false, entryBlock);
     }
     for (const auto& local : locals) { allocateSlot(local.carrier()); }
+    zc::Vector<::llvm::AllocaInst*> sentinelSlots;
+    for (const auto& sentinel : function.frameSentinels()) {
+      const uint32_t size = sentinel.sizeBytes == 0 ? 1 : sentinel.sizeBytes;
+      auto* arrayType = ::llvm::ArrayType::get(::llvm::Type::getInt8Ty(*context), size);
+      auto* alloca = new ::llvm::AllocaInst(arrayType, /*AddrSpace=*/0, "sentinel", entryBlock);
+      const uint32_t alignment = sentinel.alignmentBytes == 0 ? 1 : sentinel.alignmentBytes;
+      alloca->setAlignment(::llvm::Align(alignment));
+      new ::llvm::StoreInst(::llvm::Constant::getNullValue(arrayType), alloca,
+                            /*isVolatile=*/false, entryBlock);
+      sentinelSlots.add(alloca);
+    }
 
     auto loadOperand = [&](const lir::Operand& operand,
                            ::llvm::BasicBlock* target) -> ::llvm::Value* {
@@ -856,7 +904,14 @@ LlvmTranslationResult LlvmTranslator::translate(
             return LlvmTranslationResult::failure(
                 zc::heapString("vtable ordinal out of range in VtableAddr statement"));
           }
-          stored = llvmVtables[vtableIndex];
+          stored = slotZeroPointer(llvmVtables[vtableIndex]);
+        } else if (statement.kind() == lir::StatementKind::FrameSentinelAddr) {
+          const uint32_t sentinelIndex = statement.frameSentinelOrdinal() - 1;
+          if (statement.frameSentinelOrdinal() == 0 || sentinelIndex >= sentinelSlots.size()) {
+            return LlvmTranslationResult::failure(
+                zc::heapString("frame sentinel ordinal out of range"));
+          }
+          stored = sentinelSlots[sentinelIndex];
         } else if (statement.kind() == lir::StatementKind::GlobalAddr) {
           // The global address is the private constant's address. Global
           // ordinals are one-based dense (LIR-verifier validated), so the
@@ -879,6 +934,30 @@ LlvmTranslationResult LlvmTranslator::translate(
           }
           stored = llvmFunctions[functionIndex];
         } else if (statement.kind() == lir::StatementKind::VtableSlotLoad) {
+          bool layoutFound = false;
+          for (const auto& layout : module.interfaceVtableLayouts()) {
+            if (layout.interfaceId != statement.vtableInterfaceId()) continue;
+            layoutFound = true;
+            const uint32_t slot = statement.vtableSlotIndex();
+            bool roleValid = false;
+            if (statement.vtableSlotRole() == lir::VtableSlotRole::Method) {
+              roleValid = slot < layout.methodSlotCount;
+            } else if (statement.vtableSlotRole() == lir::VtableSlotRole::Ancestor) {
+              roleValid = slot >= layout.methodSlotCount &&
+                          slot < layout.methodSlotCount + layout.ancestorSlotCount;
+            } else {
+              roleValid = slot == layout.methodSlotCount + layout.ancestorSlotCount;
+            }
+            if (slot >= layout.totalSlotCount || !roleValid) {
+              return LlvmTranslationResult::failure(
+                  zc::heapString("vtable slot load role or range mismatch"));
+            }
+            break;
+          }
+          if (!layoutFound) {
+            return LlvmTranslationResult::failure(
+                zc::heapString("vtable slot load interface layout missing"));
+          }
           // Every vtable slot holds an opaque pointer, whether it names an
           // implementation method or an ancestor vtable.
           auto* vtableSlot = slotFor(statement.sourceOrdinal());

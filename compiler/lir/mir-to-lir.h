@@ -65,7 +65,12 @@ struct NativeBuiltinDrop final {
   identity::SemanticTypeId ownerType;
 };
 
-using NativeDropTarget = zc::OneOf<NativeDeclaredDrop, NativeBuiltinDrop>;
+/// \brief Dynamic cleanup of one owned existential through its vtable drop slot.
+struct NativeDynamicDrop final {
+  identity::SemanticTypeId existentialType;
+};
+
+using NativeDropTarget = zc::OneOf<NativeDeclaredDrop, NativeBuiltinDrop, NativeDynamicDrop>;
 
 /// \brief A verified destructor action at a lifetime boundary or destination write.
 struct NativeDropAction final {
@@ -89,6 +94,48 @@ struct PanicSource final {
   zc::ArrayPtr<const char> text = {};
 };
 
+/// \brief Core marker roles in canonical definition-key order.
+enum class CoreMarkerRole : uint8_t {
+  Copy = 0x01,
+  Linear = 0x02,
+  Send = 0x03,
+  Sync = 0x04,
+};
+
+/// \brief Closed three-state verified decision for one core marker query.
+enum class CoreMarkerDecision : uint8_t {
+  Positive = 0x01,
+  Negative = 0x02,
+  Unsatisfied = 0x03,
+};
+
+/// \brief One verified core-marker decision returned by the checker authority.
+struct CoreMarkerResult final {
+  CoreMarkerDecision decision = CoreMarkerDecision::Unsatisfied;
+  identity::DefId marker{};
+  zc::ArrayPtr<const uint8_t> factDigest = {};
+  zc::ArrayPtr<const uint8_t> markerKey = {};
+};
+
+/// \brief Demand-driven authenticated marker proof provider used at lowering.
+class MarkerDecisionProvider {
+public:
+  virtual ~MarkerDecisionProvider() noexcept(false) = default;
+  ZC_NODISCARD virtual zc::Maybe<CoreMarkerResult> prove(
+      CoreMarkerRole role, identity::SemanticTypeId subject) const = 0;
+};
+
+/// \brief Authenticated proof-snapshot and target-layout metadata.
+struct LoweringAuthority final {
+  identity::ModuleId requester{};
+  const MarkerDecisionProvider* markers = nullptr;
+  zc::ArrayPtr<const uint8_t> signatureFactsRevision = {};
+  zc::ArrayPtr<const uint8_t> markerPolicyRevision = {};
+  zc::ArrayPtr<const uint8_t> coherenceRevision = {};
+  zc::ArrayPtr<const uint8_t> checkedFactsRevision = {};
+  zc::ArrayPtr<const uint8_t> targetLayoutIdentity = {};
+};
+
 /// \brief Verified declaration and implementation metadata used by ABI layout.
 struct LoweringMetadata final {
   zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> signatures;
@@ -97,6 +144,7 @@ struct LoweringMetadata final {
   zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> imports = {};
   zc::ArrayPtr<const NativeDropAction> nativeDrops = {};
   PanicSource panicSource = {};
+  LoweringAuthority authority = {};
 };
 
 struct UnsupportedFeature final {

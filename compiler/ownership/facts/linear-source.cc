@@ -103,7 +103,15 @@ zc::Maybe<LinearTransfer> movement(const mir::MirFunction& function, const Logic
   zc::Maybe<LinearTransfer> result;
   aggregate_detail::visitRvalueOperands(
       value, [&](const mir::MirOperand& operand, uint32_t ordinal) {
-        if (ordinal != sourceOrdinal || operand.kind() != mir::MirOperandKind::Move) return true;
+        if (ordinal != sourceOrdinal) return true;
+        bool moved = operand.kind() == mir::MirOperandKind::Move;
+        if (!moved && value.kind() == mir::MirRvalueKind::Erase &&
+            operand.kind() == mir::MirOperandKind::Copy) {
+          const auto local = operand.place().local();
+          moved = local.isValid() && local.ordinal() <= function.locals.size() &&
+                  function.locals[local.ordinal() - 1].kind == mir::MirLocalKind::Temporary;
+        }
+        if (!moved) return true;
         const auto& source = operand.place();
         zc::Vector<mir::MirProjection> projections;
         for (const auto& projection : source.projections()) projections.add(projection.clone());
@@ -267,6 +275,22 @@ public:
             }
             if (!matched) return false;
           }
+          if (component.dropAction != zc::none) {
+            const auto& action = ZC_ASSERT_NONNULL(component.dropAction);
+            for (const uint32_t factIndex : obligationFacts) {
+              const MovePathKey* current = &output.facts[factIndex].subject.origin;
+              for (const auto& previous : moves) {
+                if (equalMovePath(*current, previous.from)) current = &previous.to;
+              }
+              if (!equalMovePath(*current, move.from)) continue;
+              output.facts[factIndex].dropAction = action;
+              for (auto& dropPlan : output.dropPlans) {
+                for (auto& step : dropPlan.components) {
+                  if (step.factOrdinal == factIndex) step.action = action;
+                }
+              }
+            }
+          }
           moves.add(zc::mv(move));
           continue;
         }
@@ -296,6 +320,7 @@ public:
             plan.initialization, {function.owner, component.place.clone()}, component.valueType};
         obligations.add(LinearObligationFact{
             {plan.initialization, cloneKey(subject.origin)}, component.valueType, {}, {}});
+        obligationFacts.add(index);
         output.facts.add(ResourceFact{subject.clone(), kind, component.dropAction,
                                       component.declarationOrdinal});
         zc::Vector<DropPlanComponent> steps;
@@ -397,6 +422,7 @@ private:
   zc::ArrayPtr<const SourceFailure> prior;
   zc::Vector<LinearObligationFact>& obligations;
   zc::Vector<LinearCarrierFact>& carriers;
+  zc::Vector<uint32_t> obligationFacts;
   zc::Vector<LinearTransfer> moves;
   zc::Vector<Node> nodes;
   zc::Vector<Work> work;
@@ -433,7 +459,27 @@ private:
       if (dead != zc::none &&
           carriers[slot.carrier].key.place.place.local() != ZC_ASSERT_NONNULL(dead))
         continue;
-      if (slot.phase == Phase::Pending) report(i, event);
+      if (slot.phase == Phase::Pending) {
+        bool dynamicAction = false;
+        if (i < obligationFacts.size()) {
+          const auto factIndex = obligationFacts[i];
+          if (factIndex < output.facts.size()) {
+            ZC_IF_SOME(action, output.facts[factIndex].dropAction) {
+              dynamicAction = action.is<LogicalDropDynamicAction>();
+            }
+          }
+        }
+        if (dynamicAction) {
+          LinearConsumption use{cloneKey(carriers[slot.carrier].key.place), event,
+                                LinearConsumptionKind::LogicalDrop};
+          auto& consumptions = obligations[i].consumptions;
+          bool found = false;
+          for (const auto& existing : consumptions) { found |= sameConsumption(existing, use); }
+          if (!found) consumptions.add(zc::mv(use));
+        } else {
+          report(i, event);
+        }
+      }
       slot = {};
     }
   }

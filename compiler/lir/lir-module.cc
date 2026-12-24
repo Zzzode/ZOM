@@ -16,14 +16,221 @@
 
 namespace zomlang::compiler::lir {
 
-Vtable::Vtable(uint32_t ordinal, identity::DefId interface, identity::ImplId impl,
-               zc::Vector<uint32_t>&& functionIndices,
-               zc::Vector<uint32_t>&& superVtableOrdinals) noexcept
+InterfaceInstanceId::InterfaceInstanceId(identity::DefId interfaceDefId,
+                                         zc::Array<identity::SemanticTypeId>&& arguments) noexcept
+    : interfaceDefIdValue(interfaceDefId), argumentsValue(zc::mv(arguments)) {}
+
+InterfaceInstanceId InterfaceInstanceId::clone() const {
+  return InterfaceInstanceId(interfaceDefIdValue,
+                             zc::heapArray<identity::SemanticTypeId>(argumentsValue.asPtr()));
+}
+
+uint32_t InterfaceInstanceId::hashCode() const noexcept {
+  return zc::hashCode(interfaceDefIdValue, argumentsValue.asPtr());
+}
+
+bool InterfaceInstanceId::operator<(const InterfaceInstanceId& other) const noexcept {
+  if (interfaceDefIdValue != other.interfaceDefIdValue) {
+    return interfaceDefIdValue < other.interfaceDefIdValue;
+  }
+  const auto left = argumentsValue.asPtr();
+  const auto right = other.argumentsValue.asPtr();
+  const size_t shared = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < shared; ++index) {
+    if (left[index] != right[index]) return left[index] < right[index];
+  }
+  return left.size() < right.size();
+}
+
+bool InterfaceInstanceId::operator==(const InterfaceInstanceId& other) const noexcept {
+  if (interfaceDefIdValue != other.interfaceDefIdValue) return false;
+  return argumentsValue.asPtr() == other.argumentsValue.asPtr();
+}
+
+InterfaceVtableLayout::InterfaceVtableLayout(InterfaceInstanceId&& instance, uint32_t methods,
+                                             uint32_t ancestors,
+                                             zc::Vector<InterfaceInstanceId>&& strictAncestors,
+                                             uint32_t total) noexcept
+    : interfaceId(zc::mv(instance)),
+      methodSlotCount(methods),
+      ancestorSlotCount(ancestors),
+      ancestorInterfaces(zc::mv(strictAncestors)),
+      totalSlotCount(total) {}
+
+InterfaceVtableLayout InterfaceVtableLayout::clone() const {
+  zc::Vector<InterfaceInstanceId> clones;
+  for (const auto& ancestor : ancestorInterfaces) { clones.add(ancestor.clone()); }
+  return InterfaceVtableLayout(interfaceId.clone(), methodSlotCount, ancestorSlotCount,
+                               zc::mv(clones), totalSlotCount);
+}
+
+MarkerDecisionBinding MarkerDecisionBinding::clone() const {
+  return MarkerDecisionBinding(marker, state, zc::heapArray<uint8_t>(digest.asPtr()),
+                               zc::heapArray<uint8_t>(markerKey.asPtr()));
+}
+
+bool MarkerDecisionBinding::operator==(const MarkerDecisionBinding& other) const noexcept {
+  return marker == other.marker && state == other.state && digest.asPtr() == other.digest.asPtr() &&
+         markerKey.asPtr() == other.markerKey.asPtr();
+}
+
+MarkerBitmapProof MarkerBitmapProof::clone() const {
+  MarkerBitmapProof result;
+  result.concreteType = concreteType;
+  result.requester = requester;
+  result.concreteTypeDigest = zc::heapArray<uint8_t>(concreteTypeDigest.asPtr());
+  result.signatureFactsRevision = zc::heapArray<uint8_t>(signatureFactsRevision.asPtr());
+  result.markerPolicyRevision = zc::heapArray<uint8_t>(markerPolicyRevision.asPtr());
+  result.coherenceRevision = zc::heapArray<uint8_t>(coherenceRevision.asPtr());
+  result.checkedFactsRevision = zc::heapArray<uint8_t>(checkedFactsRevision.asPtr());
+  result.targetLayoutIdentity = zc::heapArray<uint8_t>(targetLayoutIdentity.asPtr());
+  result.concreteSizeBytes = concreteSizeBytes;
+  result.concreteAlignment = concreteAlignment;
+  result.markerBitmap = markerBitmap;
+  for (const auto& decision : decisions) { result.decisions.add(decision.clone()); }
+  return result;
+}
+
+bool MarkerBitmapProof::sameSnapshot(const MarkerBitmapProof& other) const noexcept {
+  return requester == other.requester &&
+         signatureFactsRevision.asPtr() == other.signatureFactsRevision.asPtr() &&
+         markerPolicyRevision.asPtr() == other.markerPolicyRevision.asPtr() &&
+         coherenceRevision.asPtr() == other.coherenceRevision.asPtr() &&
+         checkedFactsRevision.asPtr() == other.checkedFactsRevision.asPtr() &&
+         targetLayoutIdentity.asPtr() == other.targetLayoutIdentity.asPtr();
+}
+
+ModuleAbiMetadata ModuleAbiMetadata::clone() const {
+  ModuleAbiMetadata result;
+  result.requester = requester;
+  result.signatureFactsRevision = zc::heapArray<uint8_t>(signatureFactsRevision.asPtr());
+  result.markerPolicyRevision = zc::heapArray<uint8_t>(markerPolicyRevision.asPtr());
+  result.coherenceRevision = zc::heapArray<uint8_t>(coherenceRevision.asPtr());
+  result.checkedFactsRevision = zc::heapArray<uint8_t>(checkedFactsRevision.asPtr());
+  result.targetLayoutIdentity = zc::heapArray<uint8_t>(targetLayoutIdentity.asPtr());
+  return result;
+}
+
+zc::Array<uint8_t> encodeMarkerSnapshot(const MarkerBitmapProof& proof) {
+  zc::Vector<uint8_t> bytes;
+  const auto appendBytes = [&](zc::ArrayPtr<const uint8_t> value) {
+    for (const auto byte : value) { bytes.add(byte); }
+  };
+  const auto appendUint32 = [&](uint32_t value) {
+    for (uint32_t shift = 0; shift < 32; shift += 8) {
+      bytes.add(static_cast<uint8_t>((value >> shift) & 0xffu));
+    }
+  };
+  const auto appendUint64 = [&](uint64_t value) {
+    for (uint32_t shift = 0; shift < 64; shift += 8) {
+      bytes.add(static_cast<uint8_t>((value >> shift) & 0xffu));
+    }
+  };
+  appendUint32(proof.concreteType.hashCode());
+  appendUint32(proof.requester.hashCode());
+  appendBytes(proof.concreteTypeDigest.asPtr());
+  bytes.add(0xff);
+  appendBytes(proof.signatureFactsRevision.asPtr());
+  bytes.add(0xff);
+  appendBytes(proof.markerPolicyRevision.asPtr());
+  bytes.add(0xff);
+  appendBytes(proof.coherenceRevision.asPtr());
+  bytes.add(0xff);
+  appendBytes(proof.checkedFactsRevision.asPtr());
+  bytes.add(0xff);
+  appendBytes(proof.targetLayoutIdentity.asPtr());
+  bytes.add(0xff);
+  appendUint32(proof.concreteSizeBytes);
+  appendUint32(proof.concreteAlignment);
+  appendUint64(proof.markerBitmap);
+  for (const auto& decision : proof.decisions) {
+    appendUint32(decision.marker.hashCode());
+    bytes.add(static_cast<uint8_t>(decision.state));
+    appendBytes(decision.markerKey.asPtr());
+    bytes.add(0xff);
+    appendBytes(decision.digest.asPtr());
+    bytes.add(0xff);
+  }
+  return zc::heapArray<uint8_t>(bytes.asPtr());
+}
+
+DropRecipeBinding DropRecipeBinding::clone() const {
+  DropRecipeBinding result;
+  result.concreteSourceTypeId = concreteSourceTypeId;
+  result.principalInterfaceId = principalInterfaceId.clone();
+  result.vtableOrdinal = vtableOrdinal;
+  if (declaredDeinitTarget != zc::none) {
+    result.declaredDeinitTarget = ZC_ASSERT_NONNULL(declaredDeinitTarget);
+  }
+  result.structuralComponentPlan = zc::heapArray<uint8_t>(structuralComponentPlan.asPtr());
+  result.markerSnapshot = zc::heapArray<uint8_t>(markerSnapshot.asPtr());
+  return result;
+}
+
+AbiProvenance AbiProvenance::opaque() noexcept { return AbiProvenance(); }
+
+AbiProvenance AbiProvenance::ownedDyn(InterfaceInstanceId&& instance) noexcept {
+  AbiProvenance result;
+  result.kindValue = AbiProvenanceKind::OwnedDyn;
+  result.interfaceIdValue = zc::mv(instance);
+  return result;
+}
+
+AbiProvenance AbiProvenance::refToDyn(InterfaceInstanceId&& instance,
+                                      bool mutableReference) noexcept {
+  AbiProvenance result;
+  result.kindValue = AbiProvenanceKind::RefToDyn;
+  result.interfaceIdValue = zc::mv(instance);
+  result.mutableReferenceValue = mutableReference;
+  return result;
+}
+
+AbiProvenance AbiProvenance::vtablePointer(InterfaceInstanceId&& instance) noexcept {
+  AbiProvenance result;
+  result.kindValue = AbiProvenanceKind::VtablePointer;
+  result.interfaceIdValue = zc::mv(instance);
+  return result;
+}
+
+AbiProvenance AbiProvenance::clone() const {
+  AbiProvenance result;
+  result.kindValue = kindValue;
+  result.interfaceIdValue = interfaceIdValue.clone();
+  result.mutableReferenceValue = mutableReferenceValue;
+  return result;
+}
+
+bool AbiProvenance::operator==(const AbiProvenance& other) const noexcept {
+  return kindValue == other.kindValue && interfaceIdValue == other.interfaceIdValue &&
+         mutableReferenceValue == other.mutableReferenceValue;
+}
+
+AbiSlotProvenance AbiSlotProvenance::clone() const {
+  zc::Maybe<InterfaceInstanceId> pair = zc::none;
+  ZC_IF_SOME(value, pairOrigin) { pair = value.clone(); }
+  return AbiSlotProvenance(provenance.clone(), zc::mv(pair));
+}
+
+Vtable::Vtable(uint32_t ordinal, InterfaceInstanceId interfaceInstance, identity::ImplId impl,
+               zc::Vector<uint32_t>&& functionIndices, zc::Vector<uint32_t>&& superVtableOrdinals,
+               uint64_t concreteSizeBytes, uint64_t concreteAlignment,
+               MarkerBitmapProof&& markerProof, uint32_t dropThunkFunction) noexcept
     : ordinalValue(ordinal),
-      interfaceValue(interface),
+      interfaceInstanceValue(zc::mv(interfaceInstance)),
       implValue(impl),
       functionIndicesValue(zc::mv(functionIndices)),
-      superVtableOrdinalsValue(zc::mv(superVtableOrdinals)) {}
+      superVtableOrdinalsValue(zc::mv(superVtableOrdinals)),
+      concreteSizeBytesValue(concreteSizeBytes),
+      concreteAlignmentValue(concreteAlignment),
+      markerBitmapProofValue(zc::mv(markerProof)),
+      dropThunkFunctionValue(dropThunkFunction) {}
+
+Vtable Vtable::withDropThunkFunction(uint32_t thunk) && noexcept {
+  return Vtable(ordinalValue, zc::mv(interfaceInstanceValue), implValue,
+                zc::mv(functionIndicesValue), zc::mv(superVtableOrdinalsValue),
+                concreteSizeBytesValue, concreteAlignmentValue, zc::mv(markerBitmapProofValue),
+                thunk);
+}
 
 zc::Maybe<IntegerConstant> IntegerConstant::from(ValueType carrier, uint64_t bits) noexcept {
   if (carrier.kind() != ValueTypeKind::Integer) { return zc::none; }
@@ -165,11 +372,22 @@ Statement Statement::vtableAddr(uint32_t destinationOrdinal, uint32_t vtableOrdi
 }
 
 Statement Statement::vtableSlotLoad(uint32_t destinationOrdinal, uint32_t vtablePointerOrdinal,
+                                    InterfaceInstanceId interfaceId, VtableSlotRole role,
                                     uint32_t slotIndex) noexcept {
   // VtableSlotLoad reads the vtable pointer from leftValue (a local use);
   // rightValue is a never-read placeholder.
-  return Statement(StatementKind::VtableSlotLoad, destinationOrdinal, ComparisonOp::Eq,
-                   Operand::localUse(vtablePointerOrdinal), Operand::localUse(0), slotIndex);
+  Statement statement(StatementKind::VtableSlotLoad, destinationOrdinal, ComparisonOp::Eq,
+                      Operand::localUse(vtablePointerOrdinal), Operand::localUse(0), slotIndex);
+  statement.vtableLoadValue = VtableSlotLoadData(zc::mv(interfaceId), role, slotIndex);
+  return statement;
+}
+
+Statement Statement::frameSentinelAddr(uint32_t destinationOrdinal,
+                                       uint32_t storageOrdinal) noexcept {
+  // FrameSentinelAddr reads only the destination and storage ordinal;
+  // leftValue and rightValue are never-read placeholders.
+  return Statement(StatementKind::FrameSentinelAddr, destinationOrdinal, ComparisonOp::Eq,
+                   Operand::localUse(0), Operand::localUse(0), storageOrdinal);
 }
 
 Statement Statement::globalAddr(uint32_t destinationOrdinal, uint32_t globalOrdinal) noexcept {

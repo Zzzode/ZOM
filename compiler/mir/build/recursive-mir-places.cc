@@ -328,7 +328,8 @@ zc::Maybe<MirOperand> FunctionBuilder::unsafeOperand(const hir::HirUnsafeBlockEx
   return read(zc::mv(temporary));
 }
 
-zc::Maybe<MirOperand> FunctionBuilder::operand(HirNodeId node, SemanticTypeId expected) {
+zc::Maybe<MirOperand> FunctionBuilder::operand(HirNodeId node, SemanticTypeId expected,
+                                               bool moveMaterializedTemporary) {
   if (!expected.isValid()) expected = expressionType(node);
   if (!expected.isValid()) {
     unsupported(span(node));
@@ -367,6 +368,7 @@ zc::Maybe<MirOperand> FunctionBuilder::operand(HirNodeId node, SemanticTypeId ex
   auto temp = storage(MirLocalKind::Temporary, expected, span(node));
   if (!into(node, temp.clone(), MirInitializationKind::Initialize, span(node))) return zc::none;
   if (!fallsThrough) return zc::none;
+  if (moveMaterializedTemporary) return MirOperand::move(zc::mv(temp));
   return read(zc::mv(temp));
 }
 

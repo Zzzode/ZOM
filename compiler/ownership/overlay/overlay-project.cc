@@ -160,6 +160,12 @@ bool isReferenceType(const type::SemanticTypeStore& semanticTypes, identity::Sem
   return lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ReferenceTypeData>();
 }
 
+bool isExistentialType(const type::SemanticTypeStore& semanticTypes, identity::SemanticTypeId id) {
+  auto lookup = semanticTypes.get(id);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  return lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+}
+
 }  // namespace
 
 zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
@@ -188,6 +194,7 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     zc::Vector<DeferredActivationFact> deferredActivations;
     zc::Vector<MarkerUse> markerUses;
     zc::Vector<LogicalDropPlan> logicalDropPlans;
+    zc::Vector<ErasureSiteFact> erasureSites;
     zc::Vector<VerifiedCastResourcePlanFact> castResourcePlans;
     zc::Vector<mir::MirPlace> castDestinations;
     zc::Vector<MirUnsafeOccurrence> unsafeOccurrences;
@@ -206,7 +213,10 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
       }
       const auto drop = proofs.hasDropComponent(parameter.type);
       if (drop == zc::none) return zc::none;
-      if (!ZC_ASSERT_NONNULL(drop)) continue;
+      if (!ZC_ASSERT_NONNULL(drop) &&
+          !isExistentialType(input.body.semanticTypes, parameter.type)) {
+        continue;
+      }
       if (forwardedAtEntry(function, parameter)) {
         const auto storage = proofs.ownedStructure(parameter.type);
         if (storage == zc::none) return zc::none;
@@ -268,6 +278,11 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
           case mir::MirStatementKind::Assign: {
             const auto& rvalue = statement.assignmentValue().value;
             const bool typeChangingCast = isTypeChangingMove(statement.assignmentValue());
+            const bool typeChangingErase =
+                rvalue.kind() == mir::MirRvalueKind::Erase &&
+                rvalue.eraseValue().sourceType !=
+                    statement.assignmentValue().destination.resultType() &&
+                rvalue.eraseValue().source.kind() != mir::MirOperandKind::Constant;
             uint32_t nextOrdinal = 0;
             const auto emitOperand = [&](const mir::MirOperand& operand, uint32_t ordinal) {
               if (ordinal != nextOrdinal) return false;
@@ -304,15 +319,32 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
               commitRoles.add(EventRole::Capture);
             }
             emit(nextOrdinal, EventStage::Commit, zc::mv(commitRoles));
-            if (typeChangingCast) {
+            if (typeChangingCast || typeChangingErase) {
               auto plan = buildCastResourcePlan(function, block, statementOrdinal,
                                                 statement.assignmentValue());
               if (plan == zc::none) return zc::none;
               ZC_IF_SOME(value, plan) { castResourcePlans.add(zc::mv(value)); }
-              castDestinations.add(statement.assignmentValue().destination.clone());
+              if (typeChangingCast) {
+                castDestinations.add(statement.assignmentValue().destination.clone());
+              }
             }
             const MirEventKey initialization{location, nextOrdinal};
             access(initialization, statement.assignmentValue().destination);
+            zc::Maybe<identity::SemanticTypeId> erasedConcreteType;
+            const bool existentialErase =
+                rvalue.kind() == mir::MirRvalueKind::Erase &&
+                isExistentialType(input.body.semanticTypes,
+                                  statement.assignmentValue().destination.resultType());
+            if (existentialErase &&
+                !isExistentialType(input.body.semanticTypes, rvalue.eraseValue().sourceType)) {
+              erasedConcreteType = rvalue.eraseValue().sourceType;
+              auto closure = proofs.concreteDropClosure(ZC_ASSERT_NONNULL(erasedConcreteType));
+              if (closure == zc::none) return zc::none;
+              erasureSites.add(ErasureSiteFact{
+                  initialization, statement.assignmentValue().destination.clone(),
+                  ZC_ASSERT_NONNULL(erasedConcreteType), ZC_ASSERT_NONNULL(closure).cleanup,
+                  ZC_ASSERT_NONNULL(closure).linear});
+            }
             if (rvalue.kind() == mir::MirRvalueKind::Use ||
                 rvalue.kind() == mir::MirRvalueKind::PointerCast ||
                 rvalue.kind() == mir::MirRvalueKind::NominalAggregate ||
@@ -322,10 +354,11 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
                 aggregate_detail::isClosureEnvironmentAssignment(rvalue) ||
                 rvalue.kind() == mir::MirRvalueKind::Comparison ||
                 rvalue.kind() == mir::MirRvalueKind::Arithmetic ||
-                rvalue.kind() == mir::MirRvalueKind::FunctionAddress) {
+                rvalue.kind() == mir::MirRvalueKind::FunctionAddress ||
+                rvalue.kind() == mir::MirRvalueKind::Erase) {
               if (!appendLogicalDropPlan(logicalDropPlans, markerUses, proofs, input,
                                          initialization, statement.assignmentValue().destination,
-                                         copy, linear)) {
+                                         copy, linear, zc::mv(erasedConcreteType))) {
                 return zc::none;
               }
             }
@@ -485,14 +518,15 @@ zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     sortDeferredActivations(deferredActivations);
     if (!sortMarkerUses(markerUses, identities, input.body.semanticTypes)) return zc::none;
     if (!sortLogicalDropPlans(logicalDropPlans, identities)) return zc::none;
+    if (!sortErasureSites(erasureSites, identities)) return zc::none;
     if (!sortCastResourcePlans(castResourcePlans, identities)) return zc::none;
     auto sourceMap = projectSourceMap(function, slots);
     if (sourceMap == zc::none) return zc::none;
     ZC_IF_SOME(value, sourceMap) {
       functions.add(FunctionEventOverlay{function.owner, zc::mv(slots), zc::mv(value),
                                          zc::mv(deferredActivations), zc::mv(markerUses),
-                                         zc::mv(logicalDropPlans), zc::mv(unsafeOccurrences),
-                                         zc::mv(castResourcePlans)});
+                                         zc::mv(logicalDropPlans), zc::mv(erasureSites),
+                                         zc::mv(unsafeOccurrences), zc::mv(castResourcePlans)});
     }
   }
   if (!sortFunctions(functions, identities)) return zc::none;

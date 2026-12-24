@@ -98,6 +98,58 @@ uint32_t FunctionLowerer::temporary(ValueType carrier) {
   return ordinal;
 }
 
+uint32_t FunctionLowerer::temporaryTyped(ValueType carrier, SemanticTypeId storageType,
+                                         AbiSlotProvenance&& provenance) {
+  const auto ordinal = static_cast<uint32_t>(parameters.size() + locals.size() + 1);
+  locals.add(Local(ordinal, carrier, PointerAttributes{}, storageType, zc::mv(provenance)));
+  return ordinal;
+}
+
+uint32_t FunctionLowerer::temporaryForSemantic(SemanticTypeId type) {
+  const auto carrier = module.carrier(type);
+  if (carrier == zc::none) return 0;
+  const auto slotCarrier = ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit
+                               ? integerType(IntegerBitWidth::Bit1)
+                               : ZC_ASSERT_NONNULL(carrier);
+  AbiSlotProvenance provenance;
+  ZC_IF_SOME(interfaceId, module.interfaceInstance(type)) {
+    (void)module.interfaceLayout(interfaceId);
+    provenance = AbiSlotProvenance(AbiProvenance::ownedDyn(interfaceId.clone()), zc::none);
+    return temporaryTyped(slotCarrier, type, zc::mv(provenance));
+  }
+  if (module.unwrapReferenceChain(type) != zc::none) {
+    // A reference to a dynamic trait object carries ref-to-dyn provenance.
+    auto data = module.typeData(type);
+    if (data != zc::none && ZC_ASSERT_NONNULL(data).is<type::semantic::ReferenceTypeData>()) {
+      const auto& reference = ZC_ASSERT_NONNULL(data).get<type::semantic::ReferenceTypeData>();
+      ZC_IF_SOME(interfaceId, module.interfaceInstance(reference.referent)) {
+        (void)module.interfaceLayout(interfaceId);
+        provenance = AbiSlotProvenance(
+            AbiProvenance::refToDyn(interfaceId.clone(),
+                                    reference.mutability == type::semantic::Mutability::Mutable),
+            zc::none);
+        return temporaryTyped(slotCarrier, type, zc::mv(provenance));
+      }
+    }
+  }
+  return temporaryTyped(slotCarrier, type, zc::mv(provenance));
+}
+
+zc::Maybe<uint32_t> FunctionLowerer::ensureFrameSentinel(uint32_t alignment, bool writable,
+                                                         identity::SemanticTypeId sourceType) {
+  if (alignment == 0) alignment = 1;
+  const uint64_t key = (uint64_t{alignment} << 1) | (writable ? 1u : 0u);
+  ZC_IF_SOME(existing, frameSentinelPointers.find(key)) { return existing; }
+  const uint32_t ordinal = static_cast<uint32_t>(frameSentinels.size() + 1);
+  frameSentinels.add(FrameSentinelStorage{
+      ordinal, alignment, alignment,
+      writable ? GlobalStorageClass::Writable : GlobalStorageClass::ReadOnly, sourceType});
+  const uint32_t pointer = temporary(ValueType::pointer(0));
+  statements.add(Statement::frameSentinelAddr(pointer, ordinal));
+  frameSentinelPointers.insert(key, pointer);
+  return pointer;
+}
+
 zc::Maybe<uint32_t> FunctionLowerer::addressSlot(const mir::MirPlace& place) {
   const auto lowered = address(place);
   if (lowered == zc::none) { return zc::none; }
@@ -126,7 +178,8 @@ zc::Maybe<Operand> FunctionLowerer::read(const mir::MirPlace& place) {
     return Operand::localUse(ZC_ASSERT_NONNULL(lowered).valueSlot);
   }
   const auto [slot, offset] = ZC_ASSERT_NONNULL(lowered).address;
-  const auto value = temporary(ZC_ASSERT_NONNULL(carrier));
+  const uint32_t value = temporaryForSemantic(place.resultType());
+  if (value == 0) { return zc::none; }
   statements.add(Statement::loadField(value, slot, offset));
   return Operand::localUse(value);
 }
@@ -360,7 +413,8 @@ zc::Maybe<const mir::MirNominalAggregateRvalue&> FunctionLowerer::soleConstantCo
 }
 
 bool FunctionLowerer::erase(uint32_t destination, const mir::MirOperand& value,
-                            SemanticTypeId sourceType, SemanticTypeId targetType) {
+                            SemanticTypeId sourceType, SemanticTypeId targetType,
+                            zc::Maybe<checker::checked::CoercionSite> site) {
   ZC_IF_SOME(from, module.existential(sourceType)) {
     ZC_IF_SOME(to, module.existential(targetType)) {
       return upcastExistential(destination, value, from, to);
@@ -372,7 +426,7 @@ bool FunctionLowerer::erase(uint32_t destination, const mir::MirOperand& value,
     note("the existential does not have a concrete vtable in this module");
     return false;
   }
-  return eraseConcrete(destination, value, sourceType, ZC_ASSERT_NONNULL(vtable));
+  return eraseConcrete(destination, value, sourceType, ZC_ASSERT_NONNULL(vtable), site);
 }
 
 bool FunctionLowerer::upcastExistential(uint32_t destination, const mir::MirOperand& value,
@@ -396,8 +450,12 @@ bool FunctionLowerer::upcastExistential(uint32_t destination, const mir::MirOper
       note("the existential does not have a super vtable slot in this module");
       return false;
     }
+    const auto sourceInterface = module.interfaceInstance(from);
+    if (sourceInterface == zc::none) return false;
     targetTable = temporary(pointer);
-    statements.add(Statement::vtableSlotLoad(targetTable, sourceTable, ZC_ASSERT_NONNULL(slot)));
+    statements.add(Statement::vtableSlotLoad(targetTable, sourceTable,
+                                             ZC_ASSERT_NONNULL(sourceInterface).clone(),
+                                             VtableSlotRole::Ancestor, ZC_ASSERT_NONNULL(slot)));
   }
   buildExistential(destination, data, targetTable);
   return true;
@@ -502,7 +560,8 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
     }
     case mir::MirRvalueKind::Erase: {
       const auto& erasure = value.eraseValue();
-      return erase(destination, erasure.source, erasure.sourceType, erasure.targetType);
+      return erase(destination, erasure.source, erasure.sourceType, erasure.targetType,
+                   erasure.coercionSite);
     }
     case mir::MirRvalueKind::ErrorUnion: {
       const auto& construction = value.errorUnionValue();
@@ -624,10 +683,9 @@ bool FunctionLowerer::assignment(const mir::MirAssignmentStatement& assignment) 
     }
     return false;
   }
-  ZC_IF_SOME(carrier, module.carrier(assignment.destination.resultType())) {
-    const auto slotCarrier =
-        carrier.kind() == ValueTypeKind::Unit ? integerType(IntegerBitWidth::Bit1) : carrier;
-    const auto slot = temporary(slotCarrier);
+  if (module.carrier(assignment.destination.resultType()) != zc::none) {
+    const uint32_t slot = temporaryForSemantic(assignment.destination.resultType());
+    if (slot == 0) return false;
     return rvalueStaged(slot, assignment.value) &&
            write(assignment.destination, Operand::localUse(slot));
   }
@@ -802,8 +860,12 @@ zc::Maybe<Terminator> FunctionLowerer::directCall(const mir::MirCallTerminator& 
       note("direct call argument type does not match its declared parameter");
       return zc::none;
     }
-    const auto existential = temporary(ZC_ASSERT_NONNULL(parameterCarrier));
-    if (!erase(existential, argument, actual, parameter.type)) { return zc::none; }
+    const uint32_t existential = temporaryForSemantic(parameter.type);
+    if (existential == 0) { return zc::none; }
+    if (!erase(existential, argument, actual, parameter.type,
+               checker::checked::CoercionSite::Argument)) {
+      return zc::none;
+    }
     operands.add(Operand::localUse(existential));
   }
   if (parameterCount != value.arguments.size()) {
@@ -913,7 +975,8 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   }
   const auto& existential = ZC_ASSERT_NONNULL(receiverType).get<ExistentialTypeData>();
   const auto field = module.methodSlot(existential, value.interface, value.method);
-  if (field == zc::none || value.unwindTarget != zc::none) {
+  const auto interfaceId = module.interfaceInstance(existential);
+  if (field == zc::none || interfaceId == zc::none || value.unwindTarget != zc::none) {
     note("dynamic dispatch requires a verified vtable slot and a normal continuation");
     return zc::none;
   }
@@ -922,7 +985,8 @@ zc::Maybe<Terminator> FunctionLowerer::indirectCall(const mir::MirIndirectCallTe
   const auto function = temporary(ValueType::pointer(0));
   statements.add(Statement::extractField(data, base, 0));
   statements.add(Statement::extractField(table, base, 1));
-  statements.add(Statement::vtableSlotLoad(function, table, ZC_ASSERT_NONNULL(field)));
+  statements.add(Statement::vtableSlotLoad(function, table, ZC_ASSERT_NONNULL(interfaceId).clone(),
+                                           VtableSlotRole::Method, ZC_ASSERT_NONNULL(field)));
   zc::Vector<Operand> operands;
   operands.add(Operand::localUse(data));
   for (size_t index = 0; index < value.arguments.size(); ++index) {
@@ -1121,7 +1185,6 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     return UnsupportedFeature{zc::str("return type has no native ABI carrier")};
   }
   returnCarrier = ZC_ASSERT_NONNULL(resultCarrier);
-  escapingErasure = module.returnsExistential(resultType);
   // Validate the local slot shape before resolving role carriers, which read
   // the declared semantic types.
   uint32_t expectedOrdinal = 0;
@@ -1160,7 +1223,32 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
     // other carrier keep the empty default.
     const auto attributes =
         parameter ? module.referenceAttributes(sourceLocal.type) : PointerAttributes{};
-    (parameter ? parameters : locals).add(Local(sourceLocal.id.ordinal(), slot, attributes));
+    AbiSlotProvenance provenance;
+    ZC_IF_SOME(interfaceId, module.interfaceInstance(sourceLocal.type)) {
+      (void)module.interfaceLayout(interfaceId);
+      provenance = AbiSlotProvenance(AbiProvenance::ownedDyn(interfaceId.clone()),
+                                     parameter ? zc::Maybe<InterfaceInstanceId>(interfaceId.clone())
+                                               : zc::Maybe<InterfaceInstanceId>(zc::none));
+    }
+    if (provenance.provenance.kind() == AbiProvenanceKind::Opaque) {
+      ZC_IF_SOME(data, module.typeData(sourceLocal.type)) {
+        if (data.is<type::semantic::ReferenceTypeData>()) {
+          const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+          ZC_IF_SOME(interfaceId, module.interfaceInstance(reference.referent)) {
+            (void)module.interfaceLayout(interfaceId);
+            provenance =
+                AbiSlotProvenance(AbiProvenance::refToDyn(
+                                      interfaceId.clone(),
+                                      reference.mutability == type::semantic::Mutability::Mutable),
+                                  parameter ? zc::Maybe<InterfaceInstanceId>(interfaceId.clone())
+                                            : zc::Maybe<InterfaceInstanceId>(zc::none));
+          }
+        }
+      }
+    }
+    (parameter ? parameters : locals)
+        .add(Local(sourceLocal.id.ordinal(), slot, attributes, sourceLocal.type,
+                   zc::mv(provenance)));
   }
   if (source.blocks.empty()) { return InvalidMir{zc::str("MIR function has no entry block")}; }
   indexDrops();
@@ -1185,8 +1273,29 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> FunctionLowerer::lower(
   }
   for (auto& block : cleanupBlocks) blocks.add(zc::mv(block));
   const auto returnAttributes = module.referenceAttributes(resultType);
-  auto function = Function(source.owner, zc::mv(symbol), returnCarrier, zc::mv(parameters),
-                           zc::mv(locals), zc::mv(blocks), returnAttributes);
+  AbiSlotProvenance returnProvenance;
+  ZC_IF_SOME(interfaceId, module.interfaceInstance(resultType)) {
+    (void)module.interfaceLayout(interfaceId);
+    returnProvenance =
+        AbiSlotProvenance(AbiProvenance::ownedDyn(interfaceId.clone()), interfaceId.clone());
+  }
+  if (returnProvenance.provenance.kind() == AbiProvenanceKind::Opaque) {
+    ZC_IF_SOME(data, module.typeData(resultType)) {
+      if (data.is<type::semantic::ReferenceTypeData>()) {
+        const auto& reference = data.get<type::semantic::ReferenceTypeData>();
+        ZC_IF_SOME(interfaceId, module.interfaceInstance(reference.referent)) {
+          (void)module.interfaceLayout(interfaceId);
+          returnProvenance = AbiSlotProvenance(
+              AbiProvenance::refToDyn(interfaceId.clone(),
+                                      reference.mutability == type::semantic::Mutability::Mutable),
+              interfaceId.clone());
+        }
+      }
+    }
+  }
+  auto function =
+      Function(source.owner, zc::mv(symbol), returnCarrier, zc::mv(parameters), zc::mv(locals),
+               zc::mv(blocks), returnAttributes, zc::mv(frameSentinels), zc::mv(returnProvenance));
   if (instance != zc::none) {
     function =
         zc::mv(function).withInstance(ZC_ASSERT_NONNULL(instance), zc::heapArray(identityFrame));

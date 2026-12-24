@@ -1799,7 +1799,24 @@ private:
       const LogicalDropPlanComponent& component, const FunctionEventOverlay& functionOverlay) {
     const bool copy = positive(component.copyDecision, functionOverlay);
     const bool linear = positive(component.linearDecision, functionOverlay);
-    if (component.dropAction != zc::none && copy) return zc::none;
+    if (component.dropAction != zc::none) {
+      bool dynamicAction = false;
+      ZC_IF_SOME(action, component.dropAction) {
+        dynamicAction =
+            action.is<LogicalDropDynamicAction>() &&
+            action.get<LogicalDropDynamicAction>().existentialType == component.valueType;
+      }
+      if (copy && !dynamicAction) return zc::none;
+      if (copy && linear) return facts::DropRequirement::Linear;
+      if (copy && !linear) {
+        for (const auto& site : functionOverlay.erasureSites) {
+          if (site.initialization != component.copyDecision.event) continue;
+          return site.concreteLinear ? facts::DropRequirement::Linear
+                                     : facts::DropRequirement::Logical;
+        }
+        return facts::DropRequirement::Logical;
+      }
+    }
     if (!copy && !linear) return facts::DropRequirement::Logical;
     if (copy && linear) return facts::DropRequirement::Linear;
     if (!copy && linear) return facts::DropRequirement::LinearLogical;
@@ -2202,25 +2219,26 @@ private:
                 } else {
                   ZC_IF_SOME(resourceOrdinal, resource) {
                     const auto& sourceFact = resourceFacts[resourceOrdinal];
-                    if (sourceFact.requirement != expectedRequirement ||
-                        !sameDropAction(sourceFact.dropAction, component.dropAction)) {
-                      return false;
-                    }
+                    if (sourceFact.requirement != facts::DropRequirement::Logical) return false;
                     if (sourceFact.subject.originType != component.valueType) {
-                      // Type-changing cast: preserve the resource subject
-                      // across the cast and record the exact route.
-                      castRoutes.add(facts::CastResourceRoute{
-                          sourceFact.subject.clone(),
-                          facts::MovePathKey{function.owner, transferValue.source.clone()},
-                          facts::MovePathKey{function.owner, component.place.clone()},
-                          MirEventKey(transferValue.event)});
+                      if (sameDropAction(sourceFact.dropAction, component.dropAction)) {
+                        factOrdinal = resourceOrdinal;
+                        castRoutes.add(facts::CastResourceRoute{
+                            sourceFact.subject.clone(),
+                            facts::MovePathKey{function.owner, transferValue.source.clone()},
+                            facts::MovePathKey{function.owner, component.place.clone()},
+                            MirEventKey(transferValue.event)});
+                      }
                     } else {
+                      if (!sameDropAction(sourceFact.dropAction, component.dropAction)) {
+                        return false;
+                      }
+                      factOrdinal = resourceOrdinal;
                       transfers.add(facts::DropTransfer{
                           facts::MovePathKey{function.owner, transferValue.source.clone()},
                           facts::MovePathKey{function.owner, component.place.clone()},
                           MirEventKey(transferValue.event)});
                     }
-                    factOrdinal = resourceOrdinal;
                   }
                 }
               }

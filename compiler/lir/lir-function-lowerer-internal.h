@@ -130,9 +130,14 @@ private:
   bool constructOrderedAggregate(uint32_t destination, SemanticTypeId type,
                                  zc::ArrayPtr<const mir::MirOperand> elements);
   bool erase(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
-             SemanticTypeId targetType);
+             SemanticTypeId targetType, zc::Maybe<checker::checked::CoercionSite> site);
   bool eraseConcrete(uint32_t destination, const mir::MirOperand& value, SemanticTypeId sourceType,
-                     uint32_t vtable);
+                     uint32_t vtable, zc::Maybe<checker::checked::CoercionSite> site);
+  uint32_t temporaryTyped(ValueType carrier, SemanticTypeId storageType,
+                          AbiSlotProvenance&& provenance);
+  uint32_t temporaryForSemantic(SemanticTypeId type);
+  zc::Maybe<uint32_t> ensureFrameSentinel(uint32_t alignment, bool writable,
+                                          identity::SemanticTypeId sourceType = {});
   zc::Maybe<AggregateConstant> constantConstruction(const mir::MirNominalAggregateRvalue& value,
                                                     zc::HashSet<uint32_t>& visiting);
   zc::Maybe<Operand> constantOperand(const mir::MirOperand& operand, SemanticTypeId type,
@@ -164,7 +169,6 @@ private:
   ModuleLowerer& module;
   const mir::MirFunction& source;
   ValueType returnCarrier;
-  bool escapingErasure = false;
   zc::Vector<Local> parameters;
   zc::Vector<Local> locals;
   zc::HashMap<uint32_t, SemanticTypeId> localSuccesses;
@@ -173,6 +177,8 @@ private:
   zc::Vector<BasicBlock> cleanupBlocks;
   zc::HashMap<DropSite, zc::Vector<size_t>> dropSites;
   zc::Vector<DropFlag> dropFlags;
+  zc::Vector<FrameSentinelStorage> frameSentinels;
+  zc::HashMap<uint64_t, uint32_t> frameSentinelPointers;
   zc::HashMap<uint32_t, CodePointerOrigin> codeOrigins;
   bool codeOriginsReady = false;
   zc::Maybe<mir::MirLocalId> freshMutableBorrow;

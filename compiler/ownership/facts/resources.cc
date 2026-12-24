@@ -169,7 +169,20 @@ zc::Maybe<DropRequirement> requirement(const LogicalDropPlanComponent& component
                                        const FunctionEventOverlay& overlay) {
   const bool copy = positive(component.copyDecision, overlay);
   const bool linear = positive(component.linearDecision, overlay);
-  if (component.dropAction != zc::none && copy) return zc::none;
+  if (component.dropAction != zc::none && copy) {
+    bool dynamicAction = false;
+    ZC_IF_SOME(action, component.dropAction) {
+      dynamicAction = action.is<LogicalDropDynamicAction>() &&
+                      action.get<LogicalDropDynamicAction>().existentialType == component.valueType;
+    }
+    if (!dynamicAction) return zc::none;
+    if (linear) return DropRequirement::Linear;
+    for (const auto& site : overlay.erasureSites) {
+      if (site.initialization != component.copyDecision.event) continue;
+      return site.concreteLinear ? DropRequirement::Linear : DropRequirement::Logical;
+    }
+    return DropRequirement::Logical;
+  }
   if (!copy && !linear) return DropRequirement::Logical;
   if (copy && linear) return DropRequirement::Linear;
   if (!copy && linear) return DropRequirement::LinearLogical;
@@ -380,16 +393,18 @@ zc::Maybe<zc::Vector<ResourceFunction>> derive(const VerifiedMovePaths& movePath
                 }
               } else ZC_IF_SOME(index, existing) {
                 const auto& resource = facts[index];
-                if (resource.requirement != DropRequirement::Logical ||
-                    !sameActions(resource.dropAction, component.dropAction))
-                  return zc::none;
-                factOrdinal = index;
+                if (resource.requirement != DropRequirement::Logical) return zc::none;
                 if (place.resultType() != component.valueType) {
-                  castRoutes.add(CastResourceRoute{resource.subject.clone(),
-                                                   {mirFunction.owner, place.clone()},
-                                                   {mirFunction.owner, component.place.clone()},
-                                                   move.event});
+                  if (sameActions(resource.dropAction, component.dropAction)) {
+                    factOrdinal = index;
+                    castRoutes.add(CastResourceRoute{resource.subject.clone(),
+                                                     {mirFunction.owner, place.clone()},
+                                                     {mirFunction.owner, component.place.clone()},
+                                                     move.event});
+                  }
                 } else {
+                  if (!sameActions(resource.dropAction, component.dropAction)) return zc::none;
+                  factOrdinal = index;
                   transfers.add(
                       DropTransfer{MovePathKey{mirFunction.owner, transferValue.source.clone()},
                                    {mirFunction.owner, component.place.clone()},

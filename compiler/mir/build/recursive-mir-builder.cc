@@ -386,7 +386,7 @@ bool FunctionBuilder::ret(const hir::HirReturnStatement& value) {
       if (source.resultType() != erasure.sourceType) return false;
       assign(dest.clone(),
              MirRvalue::erase(MirOperand::move(zc::mv(source)), erasure.sourceType,
-                              erasure.targetType),
+                              erasure.targetType, erasure.site),
              MirInitializationKind::Initialize, value.sourceSpan);
     } else if (!erase(value.value, erasure, dest.clone(), MirInitializationKind::Initialize,
                       value.sourceSpan)) {
@@ -814,12 +814,10 @@ bool FunctionBuilder::aggregate(const hir::HirNominalAggregateExpression& value,
              MirRvalue::nominalAggregate(erasure.concreteDefinition, erasure.sourceType,
                                          zc::mv(concrete)),
              MirInitializationKind::Initialize, field.sourceSpan);
-      auto source = read(zc::mv(original));
-      if (source == zc::none) return false;
       auto erased = storage(MirLocalKind::Temporary, erasure.targetType, field.sourceSpan);
       assign(erased.clone(),
-             MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(source)), erasure.sourceType,
-                              erasure.targetType),
+             MirRvalue::erase(MirOperand::move(zc::mv(original)), erasure.sourceType,
+                              erasure.targetType, erasure.site),
              MirInitializationKind::Initialize, field.sourceSpan);
       auto element = read(zc::mv(erased));
       if (element == zc::none) return false;
@@ -838,10 +836,11 @@ bool FunctionBuilder::aggregate(const hir::HirNominalAggregateExpression& value,
 bool FunctionBuilder::erase(HirNodeId source, const hir::HirErasureRecord& erasure,
                             MirPlace destination, MirInitializationKind initialization,
                             CompactSpan span) {
-  auto value = operand(source, erasure.sourceType);
+  auto value = operand(source, erasure.sourceType, /*moveMaterializedTemporary=*/true);
   if (value == zc::none) return !fallsThrough;
   assign(zc::mv(destination),
-         MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(value)), erasure.sourceType, erasure.targetType),
+         MirRvalue::erase(zc::mv(ZC_ASSERT_NONNULL(value)), erasure.sourceType, erasure.targetType,
+                          erasure.site),
          initialization, span);
   return true;
 }

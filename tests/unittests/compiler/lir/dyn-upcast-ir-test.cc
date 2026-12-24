@@ -266,7 +266,7 @@ fn entry() -> i32 {
   const auto& right = superVtable(module, child, rightSlots[0]);
   const auto& base = superVtable(module, left, baseSlots[0]);
   ZC_EXPECT(left.ordinal() != right.ordinal());
-  ZC_EXPECT(right.superVtableOrdinals().size() == 0);
+  ZC_EXPECT(right.superVtableOrdinals().size() == 2);
   ZC_REQUIRE(left.functionIndices().size() == 2 && right.functionIndices().size() == 2);
   ZC_EXPECT(left.functionIndices()[0] != right.functionIndices()[0]);
   ZC_REQUIRE(base.functionIndices().size() == 1);
@@ -485,8 +485,10 @@ ZC_TEST("LIR verification rejects invalid ancestor ordinals") {
     zc::Vector<uint32_t> ancestors;
     ancestors.add(ancestor);
     zc::Vector<Vtable> tables;
-    tables.add(Vtable(table, {}, {}, {}, zc::mv(ancestors)));
-    tables.add(Vtable(2, {}, {}, {}));
+    tables.add(Vtable(table, InterfaceInstanceId(), identity::ImplId(), zc::Vector<uint32_t>(),
+                      zc::mv(ancestors), 0, 1, MarkerBitmapProof(), 0));
+    tables.add(Vtable(2, InterfaceInstanceId(), identity::ImplId(), zc::Vector<uint32_t>(),
+                      zc::Vector<uint32_t>(), 0, 1, MarkerBitmapProof(), 0));
     return LirStructuralVerifier::verify(Module(zc::Vector<Function>(), zc::mv(tables)));
   };
   for (const auto ordinal : {0u, 3u}) {
@@ -498,7 +500,8 @@ ZC_TEST("LIR verification rejects invalid ancestor ordinals") {
   ZC_EXPECT(ZC_REQUIRE_NONNULL(self).fault == LirVerificationFaultKind::SelfReferentialSuperVtable);
   const auto sparse = verifyAncestor(2, 1);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(sparse).fault == LirVerificationFaultKind::NonDenseVtableOrdinals);
-  ZC_EXPECT(verifyAncestor(1, 2) == zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(verifyAncestor(1, 2)).fault ==
+            LirVerificationFaultKind::VtableLayoutMismatch);
 }
 
 }  // namespace

@@ -1,0 +1,55 @@
+import core::marker::{Copy, Linear};
+
+interface Traceable {
+  fn marker(this) -> i32;
+}
+
+struct Marker { tag: () }
+
+struct Zero {
+  marker: Marker,
+  deinit() {
+    let m = this.marker;
+  },
+}
+
+impl Traceable for Zero {
+  fn marker(this) -> i32 { return 3; },
+}
+
+struct Note {
+  mut digit: i32,
+  deinit() {},
+}
+impl !Copy for Note;
+
+impl Traceable for Note {
+  fn marker(this) -> i32 { return 4; },
+}
+
+struct LinearToken {
+  tag: i32,
+}
+unsafe impl Copy for LinearToken;
+unsafe impl Linear for LinearToken;
+
+impl Traceable for LinearToken {
+  fn marker(this) -> i32 { return 5; },
+}
+
+fn consume_weak(value: dyn Traceable + Copy) -> i32 {
+  return value.marker();
+}
+
+fn weak_entry() -> i32 {
+  let value: dyn Traceable + Copy = LinearToken { tag: 1 };
+  return consume_weak(value);
+}
+
+fn entry() -> i32 {
+  mut slot: dyn Traceable = Note { digit: 1 };
+  let first: i32 = slot.marker();
+  slot = Zero { marker: Marker { tag: () } };
+  let second: i32 = slot.marker();
+  return first * 10 + second + weak_entry();
+}

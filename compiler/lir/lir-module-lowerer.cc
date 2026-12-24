@@ -125,9 +125,14 @@ zc::Maybe<uint32_t> ModuleLowerer::callable(const mir::MirCallableIdentity& id) 
   return zc::none;
 }
 
-uint32_t ModuleLowerer::addGlobal(AggregateConstant&& constant) {
+uint32_t ModuleLowerer::addGlobal(AggregateConstant&& constant, GlobalStorageClass storageClass,
+                                  uint32_t sizeBytes, uint32_t alignmentBytes,
+                                  SemanticTypeId sourceType) {
+  if (sizeBytes == 0) sizeBytes = 1;
+  if (alignmentBytes == 0) alignmentBytes = 1;
   const auto ordinal = static_cast<uint32_t>(globals.size() + 1);
-  globals.add(GlobalData(ordinal, zc::mv(constant)));
+  globals.add(
+      GlobalData(ordinal, zc::mv(constant), storageClass, sizeBytes, alignmentBytes, sourceType));
   return ordinal;
 }
 
@@ -751,7 +756,9 @@ void ModuleLowerer::markReferenced(DefId id) {
 }
 
 void ModuleLowerer::markReferences() {
-  for (const auto& drop : drops) markReferenced(drop.deinitializer);
+  for (const auto& drop : drops) {
+    ZC_IF_SOME(deinitializer, drop.deinitializer) markReferenced(deinitializer);
+  }
   zc::HashMap<PrincipalKey, zc::Vector<PrincipalKey>> upcastInputs;
   for (const auto& callable : callables) {
     for (const auto& block : callable.body.blocks) {
@@ -1047,42 +1054,60 @@ zc::Maybe<uint32_t> ModuleLowerer::vtable(SemanticTypeId source, PrincipalKey pr
   if (implementation == zc::none && !groups[0].markerOnly) return zc::none;
   identity::ImplId impl;
   ZC_IF_SOME(found, implementation) { impl = found; }
+  InterfaceInstanceId interfaceId(principal.definition,
+                                  zc::heapArray<SemanticTypeId>(principal.arguments));
+  const uint32_t interfaceIndex = internInterfaceId(interfaceId);
+  const auto interfaceLayout = ensureInterfaceLayout(interfaceIds[interfaceIndex]);
+  if (interfaceLayout == zc::none) return zc::none;
+  const InterfaceVtableLayout layoutRecord = ZC_ASSERT_NONNULL(interfaceLayout).clone();
   zc::Vector<uint32_t> entries;
   bool complete = true;
-  for (size_t index = 0; index < groups.size(); ++index) {
-    const auto& group = groups[index];
+  for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
+    const auto& group = groups[groupIndex];
     if (group.methods.empty()) continue;
-    const auto owner = index == 0 ? implementation : vtableImplementation(source, group.instance);
+    const auto owner =
+        groupIndex == 0 ? implementation : vtableImplementation(source, group.instance);
     if (owner == zc::none) return zc::none;
     for (const auto method : group.methods) {
       ZC_IF_SOME(body, vtableMethod(method, ZC_ASSERT_NONNULL(owner))) {
         entries.add(body);
       } else {
+        entries.add(kNullVtableFunctionIndex);
         complete = false;
       }
     }
   }
   const bool needsSuperVtables = upcastSources.contains(principal);
-  if (!complete) {
-    // Ancestor slots need their full method prefix even when the table is opaque.
-    if (dispatchInterfaces.contains(principal) || needsSuperVtables) return zc::none;
-    // Opaque existentials may carry an empty vtable when no slot is loaded.
-    entries.clear();
+  if (!complete && (dispatchInterfaces.contains(principal) || needsSuperVtables)) {
+    return zc::none;
   }
   zc::Vector<uint32_t> ancestors;
-  if (needsSuperVtables) {
-    for (const auto& group : groups.slice(1, groups.size())) {
-      const auto ancestor = vtable(source, principalKey(group.instance));
-      if (ancestor == zc::none) return zc::none;
-      ancestors.add(ZC_ASSERT_NONNULL(ancestor));
-    }
+  for (size_t groupIndex = 1; groupIndex < groups.size(); ++groupIndex) {
+    const auto& group = groups[groupIndex];
+    const auto ancestor = vtable(source, principalKey(group.instance));
+    if (ancestor == zc::none) return zc::none;
+    ancestors.add(ZC_ASSERT_NONNULL(ancestor));
   }
+  if (ancestors.size() != layoutRecord.ancestorSlotCount) return zc::none;
+  auto proof = buildMarkerBitmapProof(source);
+  if (proof == zc::none) return zc::none;
+  auto proofValue = zc::mv(ZC_ASSERT_NONNULL(proof));
+  const auto& concreteLayout = semanticLayout(source);
+  if (concreteLayout == zc::none) return zc::none;
+  const auto& geometry = ZC_ASSERT_NONNULL(concreteLayout);
+  if (geometry.alignment == 0 || (geometry.alignment & (geometry.alignment - 1)) != 0 ||
+      geometry.bytes % geometry.alignment != 0) {
+    return zc::none;
+  }
+  const auto thunkOrdinal = thunkOrdinalFor(source);
+  if (thunkOrdinal == zc::none) return zc::none;
   const auto ordinal = static_cast<uint32_t>(vtables.size() + 1);
-  vtables.add(Vtable(ordinal, principal.definition, impl, zc::mv(entries), zc::mv(ancestors)));
+  vtables.add(Vtable(ordinal, interfaceIds[interfaceIndex].clone(), impl, zc::mv(entries),
+                     zc::mv(ancestors), geometry.bytes, geometry.alignment, zc::mv(proofValue), 0));
+  vtableThunkOrdinals.insert(ordinal, ZC_ASSERT_NONNULL(thunkOrdinal));
   vtableIndices.insert(key, ordinal);
   return ordinal;
 }
-
 bool ModuleLowerer::returnsExistential(SemanticTypeId type) {
   using namespace type::semantic;
   zc::Vector<SemanticTypeId> pending;
@@ -1121,6 +1146,8 @@ bool ModuleLowerer::returnsExistential(SemanticTypeId type) {
 bool ModuleLowerer::allowsConstantData(uint32_t vtableOrdinal) const {
   using namespace type::semantic;
   for (const auto function : vtables[vtableOrdinal - 1].functionIndices()) {
+    if (function == kNullVtableFunctionIndex) continue;
+    if (function >= callables.size()) return false;
     const auto& body = callables[function].body;
     if (body.locals.empty() || body.locals[0].kind != mir::MirLocalKind::Parameter) {
       return false;
@@ -1353,8 +1380,64 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status,
                          entryParameters(callables[index]), zc::mv(noLocals), zc::mv(blocks)));
   }
+  const uint32_t thunkBase = static_cast<uint32_t>(lowered.size());
+  for (uint32_t ordinal = 0; ordinal < thunkConcreteTypes.size(); ++ordinal) {
+    auto thunk = buildDropThunk(thunkConcreteTypes[ordinal], ordinal);
+    if (thunk == zc::none) {
+      return UnsupportedFeature{zc::str("concrete type has no verified drop thunk")};
+    }
+    lowered.add(zc::mv(ZC_ASSERT_NONNULL(thunk)));
+  }
+  for (auto& vtable : vtables) {
+    ZC_IF_SOME(ordinal, vtableThunkOrdinals.find(vtable.ordinal())) {
+      vtable = zc::mv(vtable).withDropThunkFunction(thunkBase + ordinal);
+    }
+  }
+  zc::Vector<InterfaceVtableLayout> sortedLayouts;
+  for (auto& layout : interfaceLayouts) sortedLayouts.add(zc::mv(layout));
+  for (size_t left = 0; left < sortedLayouts.size(); ++left) {
+    for (size_t right = left + 1; right < sortedLayouts.size(); ++right) {
+      if (sortedLayouts[right].interfaceId < sortedLayouts[left].interfaceId) {
+        auto moved = zc::mv(sortedLayouts[left]);
+        sortedLayouts[left] = zc::mv(sortedLayouts[right]);
+        sortedLayouts[right] = zc::mv(moved);
+      }
+    }
+  }
+  zc::Vector<DropRecipeBinding> bindings;
+  for (const auto& vtable : vtables) {
+    const auto& proof = vtable.markerBitmapProof();
+    const auto concreteType = proof.concreteType;
+    zc::Maybe<DefId> declaredDeinit;
+    zc::Vector<uint8_t> plan;
+    ZC_IF_SOME(recipe, dropRecipe(concreteType)) {
+      declaredDeinit = recipe.declaredDeinitTarget;
+      if (!recipe.supported && declaredDeinit == zc::none) {
+        return UnsupportedFeature{zc::str("concrete type has no drop recipe")};
+      }
+      for (const auto byte : recipe.structuralPlan) { plan.add(byte); }
+    } else {
+      return UnsupportedFeature{zc::str("concrete type has no drop recipe")};
+    }
+    DropRecipeBinding binding;
+    binding.concreteSourceTypeId = concreteType;
+    binding.principalInterfaceId = vtable.interfaceInstance().clone();
+    binding.vtableOrdinal = vtable.ordinal();
+    binding.declaredDeinitTarget = declaredDeinit;
+    binding.structuralComponentPlan = zc::heapArray<uint8_t>(plan.asPtr());
+    const auto snapshot = encodeMarkerSnapshot(proof);
+    binding.markerSnapshot = zc::heapArray<uint8_t>(snapshot.asPtr());
+    bindings.add(zc::mv(binding));
+  }
+  ModuleAbiMetadata abi;
+  abi.requester = metadata.authority.requester;
+  abi.signatureFactsRevision = zc::heapArray<uint8_t>(metadata.authority.signatureFactsRevision);
+  abi.markerPolicyRevision = zc::heapArray<uint8_t>(metadata.authority.markerPolicyRevision);
+  abi.coherenceRevision = zc::heapArray<uint8_t>(metadata.authority.coherenceRevision);
+  abi.checkedFactsRevision = zc::heapArray<uint8_t>(metadata.authority.checkedFactsRevision);
+  abi.targetLayoutIdentity = zc::heapArray<uint8_t>(metadata.authority.targetLayoutIdentity);
   return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
-                zc::mv(externalSymbols));
+                zc::mv(externalSymbols), zc::mv(sortedLayouts), zc::mv(bindings), zc::mv(abi));
 }
 
 }  // namespace zomlang::compiler::lir::detail

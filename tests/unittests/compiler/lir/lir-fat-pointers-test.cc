@@ -1242,6 +1242,7 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
   using ownership::DropDischargeKind;
   using ownership::LogicalDropBuiltinAction;
   using ownership::LogicalDropDeclaredAction;
+  using ownership::LogicalDropDynamicAction;
   using ownership::MirPointKind;
   zc::Vector<NativeDropAction> actions;
   for (const auto& module : session.getVerifiedExecutableMirModules()) {
@@ -1264,9 +1265,11 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
           NativeDropTarget target;
           if (action.is<LogicalDropDeclaredAction>()) {
             target = NativeDeclaredDrop{action.get<LogicalDropDeclaredAction>().deinitializer};
-          } else {
-            ZC_REQUIRE(action.is<LogicalDropBuiltinAction>());
+          } else if (action.is<LogicalDropBuiltinAction>()) {
             target = NativeBuiltinDrop{action.get<LogicalDropBuiltinAction>().ownerType};
+          } else {
+            ZC_REQUIRE(action.is<LogicalDropDynamicAction>());
+            target = NativeDynamicDrop{action.get<LogicalDropDynamicAction>().existentialType};
           }
           actions.add(NativeDropAction{kind, drop.event.location.owner, block, beforeStatement,
                                        component.place.place, zc::mv(target),
@@ -1528,5 +1531,263 @@ fn take_enum(value: ConstEnum) -> i32 { return 0; }
   ZC_EXPECT(lowerer.constant(CanonicalConstValue::unit(), enumType) == zc::none);
 }
 
+mir::MirFunction mutateErasureSite(const mir::MirFunction& source,
+                                   checker::checked::CoercionSite site, bool& changed) {
+  auto copy = copyMirFunction(source);
+  for (auto& block : copy.blocks) {
+    zc::Vector<mir::MirStatement> statements;
+    for (const auto& statement : block.statements) {
+      if (statement.kind() == mir::MirStatementKind::Assign &&
+          statement.assignmentValue().value.kind() == mir::MirRvalueKind::Erase) {
+        const auto& assignment = statement.assignmentValue();
+        const auto& erasure = assignment.value.eraseValue();
+        statements.add(mir::MirStatement::assign(
+            assignment.destination.clone(),
+            mir::MirRvalue::erase(erasure.source.clone(), erasure.sourceType, erasure.targetType,
+                                  site),
+            assignment.initialization, statement.sourceSpan()));
+        changed = true;
+      } else {
+        statements.add(statement.clone());
+      }
+    }
+    block.statements = zc::mv(statements);
+  }
+  return copy;
+}
+
+LoweringResult lowerMutatedErasureSite(const mir::MirPipelineFixture& fixture, zc::StringPtr name,
+                                       checker::checked::CoercionSite site, bool& changed) {
+  const auto& target = sourceMirFunction(fixture, name);
+  zc::Vector<mir::MirFunction> bodies;
+  for (const auto& source : fixture.builtMir().functions()) {
+    if (source.owner == target.owner) {
+      bodies.add(mutateErasureSite(source, site, changed));
+    } else {
+      bodies.add(copyMirFunction(source));
+    }
+  }
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  auto identities = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  zc::Vector<InstanceBody> instances;
+  for (const auto& set : session.getVerifiedMonoInstanceSets()) {
+    for (const auto& instance : set.instances()) {
+      instances.add(InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
+    }
+  }
+  return MirToLirLowering::lowerModule(
+      bodies.asPtr(), ZC_REQUIRE_NONNULL(types), zc::none, instances.asPtr(),
+      LoweringMetadata{session.getVerifiedSignatureFacts(), ZC_REQUIRE_NONNULL(identities),
+                       session.getFrozenCoherenceView(), session.getImportedSignatureViews()});
+}
+
+ZC_TEST("Owned dyn erasure enforces the five CoercionSite storage rules") {
+  using checker::checked::CoercionSite;
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct Plain { tag: i32 }
+struct Owner { mut tag: i32, deinit() { this.tag = 0; } }
+impl Drawable for Plain { fn draw(this) -> i32 { return 1; } }
+impl Drawable for Owner { fn draw(this) -> i32 { return 2; } }
+fn consume(value: dyn Drawable) -> i32 { return value.draw(); }
+fn plain() -> i32 { let value: dyn Drawable = Plain { tag: 1 }; return consume(value); }
+fn owner() -> i32 { let value: dyn Drawable = Owner { tag: 2 }; return consume(value); }
+)zom"_zc);
+  const auto check = [&](zc::StringPtr function, CoercionSite site, bool expectLowered) {
+    bool changed = false;
+    auto result = lowerMutatedErasureSite(fixture, function, site, changed);
+    ZC_REQUIRE(changed);
+    if (expectLowered) {
+      ZC_REQUIRE(result.is<Module>());
+      ZC_EXPECT(LirStructuralVerifier::verify(result.get<Module>()) == zc::none);
+    } else {
+      ZC_REQUIRE(result.is<UnsupportedFeature>());
+    }
+  };
+  // Non-trivial concrete values may only use a local temporary slot at
+  // non-escaping initializer and assignment sites.
+  check("owner"_zc, CoercionSite::AnnotatedInitializer, true);
+  check("owner"_zc, CoercionSite::AssignmentRhs, true);
+  check("owner"_zc, CoercionSite::Return, false);
+  check("owner"_zc, CoercionSite::Argument, false);
+  check("owner"_zc, CoercionSite::AggregateField, false);
+  check("owner"_zc, CoercionSite::ConditionalThen, false);
+  check("owner"_zc, CoercionSite::ConditionalElse, false);
+  check("owner"_zc, CoercionSite::ExplicitDynAnnotation, false);
+  // Drop-trivial concrete literals remain admissible at the five sites.
+  for (const auto site :
+       {CoercionSite::AnnotatedInitializer, CoercionSite::AssignmentRhs, CoercionSite::Return,
+        CoercionSite::Argument, CoercionSite::AggregateField}) {
+    check("plain"_zc, site, true);
+  }
+  for (const auto site : {CoercionSite::ConditionalThen, CoercionSite::ConditionalElse,
+                          CoercionSite::ExplicitDynAnnotation}) {
+    check("plain"_zc, site, false);
+  }
+}
+
+ZC_TEST("Concrete drop thunks are internal, shared across interface tables, and sentinel-backed") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface A { fn a(this) -> i32; }
+interface B { fn b(this) -> i32; }
+struct Marker { tag: () }
+struct Empty { marker: Marker, deinit() { let m = this.marker; } }
+impl A for Empty { fn a(this) -> i32 { return 1; } }
+impl B for Empty { fn b(this) -> i32 { return 2; } }
+fn useA(value: dyn A) -> i32 { return value.a(); }
+fn useB(value: dyn B) -> i32 { return value.b(); }
+fn entry() -> i32 {
+  let x: dyn A = Empty { marker: Marker { tag: () } };
+  let y: dyn B = Empty { marker: Marker { tag: () } };
+  return useA(x) + useB(y);
+}
+fn zero() -> i32 {
+  let e = Empty { marker: Marker { tag: () } };
+  return 0;
+}
+)zom"_zc);
+  const auto module = lowerSource(fixture);
+  ZC_REQUIRE(module.vtables().size() >= 2);
+  const auto firstThunk = module.vtables()[0].dropThunkFunction();
+  ZC_REQUIRE(firstThunk < module.functions().size());
+  const auto& thunk = module.functions()[firstThunk];
+  ZC_EXPECT(thunk.linkage() == FunctionLinkage::Internal);
+  ZC_EXPECT(thunk.returnCarrier() == ValueType::unit());
+  ZC_REQUIRE(thunk.parameters().size() == 1);
+  ZC_EXPECT(thunk.parameters()[0].carrier() == ValueType::pointer(0));
+  for (const auto& table : module.vtables()) { ZC_EXPECT(table.dropThunkFunction() == firstThunk); }
+  const auto& entry = sourceFunction(fixture, module, "entry"_zc);
+  ZC_EXPECT(countStatements(entry, StatementKind::FrameSentinelAddr) >= 1);
+  ZC_EXPECT(countStatements(entry, StatementKind::VtableAddr) >= 2);
+  ZC_EXPECT(countStatements(sourceFunction(fixture, module, "useA"_zc),
+                            StatementKind::VtableSlotLoad) == 1);
+  ZC_EXPECT(countStatements(sourceFunction(fixture, module, "useB"_zc),
+                            StatementKind::VtableSlotLoad) == 1);
+  ZC_EXPECT(countStatements(thunk, StatementKind::FrameSentinelAddr) >= 1);
+  ZC_REQUIRE(thunk.frameSentinels().size() >= 1);
+  ZC_EXPECT(thunk.frameSentinels()[0].sizeBytes >= 1);
+  ZC_EXPECT(thunk.frameSentinels()[0].sourceType.isValid());
+  for (const auto& table : module.vtables()) {
+    bool foundLayout = false;
+    for (const auto& layout : module.interfaceVtableLayouts()) {
+      if (layout.interfaceId == table.interfaceInstance()) {
+        foundLayout = true;
+        ZC_EXPECT(layout.totalSlotCount == table.methodSlotCount() + table.ancestorSlotCount() + 1);
+      }
+    }
+    ZC_EXPECT(foundLayout);
+  }
+}
+
+ZC_TEST("Owned dyn drop lowering calls the final Drop slot through a callable no-op thunk") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Drawable { fn draw(this) -> i32; }
+struct Plain { tag: i32 }
+impl Drawable for Plain { fn draw(this) -> i32 { return 7; } }
+fn consume(value: dyn Drawable) -> i32 { return 5; }
+fn entry() -> i32 {
+  let value: dyn Drawable = Plain { tag: 1 };
+  return consume(value);
+}
+)zom"_zc);
+  const auto module = lowerSourceWithDrops(fixture);
+  ZC_REQUIRE(module.vtables().size() == 1);
+  const auto& table = module.vtables()[0];
+  const auto thunkIndex = table.dropThunkFunction();
+  ZC_REQUIRE(thunkIndex < module.functions().size());
+  const auto& thunk = module.functions()[thunkIndex];
+  ZC_EXPECT(thunk.linkage() == FunctionLinkage::Internal);
+  ZC_EXPECT(thunk.returnCarrier() == ValueType::unit());
+  ZC_REQUIRE(thunk.parameters().size() == 1);
+  ZC_EXPECT(thunk.parameters()[0].carrier() == ValueType::pointer(0));
+  ZC_REQUIRE(module.interfaceVtableLayouts().size() == 1);
+  const auto& layout = module.interfaceVtableLayouts()[0];
+  ZC_EXPECT(layout.interfaceId == table.interfaceInstance());
+  const auto& consume = sourceFunction(fixture, module, "consume"_zc);
+  const Statement* dropLoad = nullptr;
+  for (const auto& block : consume.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == StatementKind::VtableSlotLoad &&
+          statement.vtableSlotRole() == VtableSlotRole::Drop) {
+        dropLoad = &statement;
+      }
+    }
+  }
+  ZC_REQUIRE(dropLoad != nullptr);
+  ZC_EXPECT(dropLoad->vtableInterfaceId() == layout.interfaceId);
+  ZC_EXPECT(dropLoad->vtableSlotIndex() == layout.totalSlotCount - 1);
+  bool foundDropCall = false;
+  for (const auto& block : consume.blocks()) {
+    const auto& terminator = block.terminator();
+    if (terminator.kind() != TerminatorKind::IndirectCall) continue;
+    ZC_EXPECT(terminator.indirectReturnCarrier() == ValueType::unit());
+    ZC_REQUIRE(terminator.indirectParameterCarriers().size() == 1);
+    ZC_EXPECT(terminator.indirectParameterCarriers()[0] == ValueType::pointer(0));
+    ZC_EXPECT(terminator.indirectCallPointerOrdinal() == dropLoad->destinationOrdinal());
+    foundDropCall = true;
+  }
+  ZC_EXPECT(foundDropCall);
+}
+
+ZC_TEST("Drop thunks and structural plans cover aggregates, tuples, arrays, and enums") {
+  const mir::MirPipelineFixture fixture(R"zom(
+import core::marker::{Copy};
+interface Traceable { fn trace(this) -> i32; }
+struct Nested { pair: (i32, i64), row: [i32; 2] }
+impl Traceable for Nested { fn trace(this) -> i32 { return 1; } }
+struct Leaf { mut value: i32, deinit() { this.value = 0; } }
+impl !Copy for Leaf;
+impl Traceable for Leaf { fn trace(this) -> i32 { return 2; } }
+struct Holder { leaf: Leaf, marker: () }
+impl Traceable for Holder { fn trace(this) -> i32 { return 3; } }
+struct Composite { first: Leaf, tuple: (Leaf, i32), row: [Leaf; 2], marker: () }
+impl Traceable for Composite { fn trace(this) -> i32 { return 4; } }
+enum Choice { Empty, One(Leaf), Pair(Leaf, Leaf) }
+struct ChoiceHolder { choice: Choice, marker: () }
+impl Traceable for ChoiceHolder { fn trace(this) -> i32 { return 5; } }
+fn consume(value: dyn Traceable) -> i32 { return value.trace(); }
+fn entry() -> i32 {
+  let a: dyn Traceable = Nested { pair: (1, 2), row: [3, 4] };
+  let b: dyn Traceable = Leaf { value: 5 };
+  let c: dyn Traceable = Holder { leaf: Leaf { value: 6 }, marker: () };
+  let d: dyn Traceable = Composite {
+    first: Leaf { value: 7 },
+    tuple: (Leaf { value: 8 }, 9),
+    row: [Leaf { value: 10 }, Leaf { value: 11 }],
+    marker: (),
+  };
+  let e: dyn Traceable = ChoiceHolder { choice: Choice::One(Leaf { value: 12 }), marker: () };
+  return consume(a) + consume(b) + consume(c) + consume(d) + consume(e);
+}
+)zom"_zc);
+  const auto module = lowerSource(fixture);
+  ZC_REQUIRE(module.vtables().size() >= 5);
+  ZC_REQUIRE(module.dropRecipeBindings().size() == module.vtables().size());
+  for (const auto& binding : module.dropRecipeBindings()) {
+    ZC_EXPECT(binding.structuralComponentPlan.size() >= 1 ||
+              binding.declaredDeinitTarget != zc::none);
+  }
+  for (const auto& table : module.vtables()) {
+    ZC_REQUIRE(table.dropThunkFunction() < module.functions().size());
+    ZC_EXPECT(module.functions()[table.dropThunkFunction()].linkage() == FunctionLinkage::Internal);
+  }
+}
+
+ZC_TEST("Trivial concrete erasure accepts sentinel method slots in opaque tables") {
+  const mir::MirPipelineFixture fixture(R"zom(
+interface Animal { fn speak(this) -> i32; }
+struct Dog { tag: i32 }
+impl Animal for Dog {}
+fn makeAnimal() -> dyn Animal { return Dog { tag: 0 }; }
+)zom"_zc);
+  const auto module = lowerSource(fixture);
+  ZC_REQUIRE(module.vtables().size() == 1);
+  ZC_REQUIRE(module.vtables()[0].functionIndices().size() == 1);
+  ZC_EXPECT(module.vtables()[0].functionIndices()[0] == kNullVtableFunctionIndex);
+  ZC_EXPECT(module.globals().size() >= 1);
+}
 }  // namespace
 }  // namespace zomlang::compiler::lir

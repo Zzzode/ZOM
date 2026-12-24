@@ -97,8 +97,14 @@ void collectErasureSlots(ErasureSlots& slots, const BasicBlock& block) {
     if (table.kind() != StatementKind::VtableAddr) continue;
     ZC_REQUIRE(index > 0);
     const auto& data = statements[index - 1];
-    ZC_REQUIRE(data.kind() == StatementKind::TakeAddress);
-    slots.data.add(data.sourceOrdinal());
+    ZC_REQUIRE(data.kind() == StatementKind::TakeAddress ||
+               data.kind() == StatementKind::GlobalAddr ||
+               data.kind() == StatementKind::FrameSentinelAddr);
+    if (data.kind() == StatementKind::TakeAddress) {
+      slots.data.add(data.sourceOrdinal());
+    } else {
+      slots.data.add(data.destinationOrdinal());
+    }
     slots.tables.add(table.vtableOrdinal());
   }
 }

@@ -177,10 +177,25 @@ bool ModuleLowerer::resolveDrops() {
     if (drop.target.is<NativeDeclaredDrop>()) {
       const auto destructor = drop.target.get<NativeDeclaredDrop>().deinitializer;
       if (!destructor.isValid()) return false;
-      drops.add(ResolvedDrop{drop, drop.place.clone(), destructor});
-    } else if (!drop.target.is<NativeBuiltinDrop>() ||
-               drop.target.get<NativeBuiltinDrop>().ownerType != drop.place.resultType() ||
-               !expandBuiltin(drop)) {
+      drops.add(ResolvedDrop{drop, drop.place.clone(), zc::Maybe<DefId>(destructor), zc::none, 0});
+    } else if (drop.target.is<NativeBuiltinDrop>()) {
+      if (drop.target.get<NativeBuiltinDrop>().ownerType != drop.place.resultType() ||
+          !expandBuiltin(drop)) {
+        return false;
+      }
+    } else if (drop.target.is<NativeDynamicDrop>()) {
+      const auto existentialType = drop.target.get<NativeDynamicDrop>().existentialType;
+      if (!existentialType.isValid() || existentialType != drop.place.resultType()) return false;
+      const auto interfaceId = interfaceInstance(existentialType);
+      if (interfaceId == zc::none) return false;
+      const auto layout = interfaceLayout(ZC_ASSERT_NONNULL(interfaceId));
+      if (layout == zc::none) return false;
+      const auto layoutInterfaceId = ZC_ASSERT_NONNULL(layout).interfaceId.clone();
+      const auto slot = interfaceDropSlot(layoutInterfaceId);
+      if (slot == zc::none) return false;
+      drops.add(ResolvedDrop{drop, drop.place.clone(), zc::none, layoutInterfaceId.clone(),
+                             ZC_ASSERT_NONNULL(slot)});
+    } else {
       return false;
     }
   }
@@ -253,7 +268,7 @@ bool ModuleLowerer::expandBuiltin(const NativeDropAction& drop) {
         destructor = member;
       }
       ZC_IF_SOME(target, destructor) {
-        drops.add(ResolvedDrop{drop, zc::mv(place), target});
+        drops.add(ResolvedDrop{drop, zc::mv(place), zc::Maybe<DefId>(target), zc::none, 0});
         continue;
       }
       // A class reference does not own its instance fields inline.
@@ -448,14 +463,8 @@ bool FunctionLowerer::guardVariants(const mir::MirPlace& place, LirBlockId skip,
 }
 
 bool FunctionLowerer::lowerDrop(const ResolvedDrop& drop, LirBlockId& current) {
-  const auto index = module.callable(drop.deinitializer);
-  if (index == zc::none) return false;
-  const auto& callee = module.callables[ZC_ASSERT_NONNULL(index)];
-  if (callee.body.sourceDefinitionKind != identity::DefinitionKind::Destructor ||
-      module.carrier(callee.result) != ValueType::unit()) {
-    return false;
-  }
-
+  bool dynamic = drop.dynamicInterface != zc::none;
+  if (!dynamic && drop.deinitializer == zc::none) return false;
   size_t guards = drop.site.conditional ? 1 : 0;
   const auto path = drop.place.projections();
   for (size_t index = 0; index < path.size(); ++index) {
@@ -477,6 +486,41 @@ bool FunctionLowerer::lowerDrop(const ResolvedDrop& drop, LirBlockId& current) {
   }
   if (!guardVariants(drop.place, skip, current)) return false;
 
+  if (dynamic) {
+    auto source = read(drop.place);
+    if (source == zc::none) return false;
+    const uint32_t value = materialize(zc::mv(ZC_ASSERT_NONNULL(source)));
+    const auto pointer = ValueType::pointer(0);
+    const uint32_t data = temporary(pointer);
+    const uint32_t table = temporary(pointer);
+    const uint32_t function = temporary(pointer);
+    statements.add(Statement::extractField(data, value, 0));
+    statements.add(Statement::extractField(table, value, 1));
+    const auto& interfaceId = ZC_ASSERT_NONNULL(drop.dynamicInterface);
+    statements.add(Statement::vtableSlotLoad(function, table, interfaceId.clone(),
+                                             VtableSlotRole::Drop, drop.dynamicSlotIndex));
+    updateDropFlags(drop.place, false);
+    zc::Vector<Operand> arguments;
+    arguments.add(Operand::localUse(data));
+    zc::Vector<ValueType> parameterCarriers;
+    parameterCarriers.add(pointer);
+    auto call = Terminator::indirectCall(function, 0, zc::mv(arguments), ValueType::unit(),
+                                         zc::mv(parameterCarriers), skip);
+    if (call == zc::none) return false;
+    finishBlock(current, zc::mv(ZC_ASSERT_NONNULL(call)));
+    current = skip;
+    return true;
+  }
+  const auto index = module.callable(ZC_ASSERT_NONNULL(drop.deinitializer));
+  if (index == zc::none) return false;
+  const uint32_t calleeIndex = ZC_ASSERT_NONNULL(index);
+  const auto& callee = module.callables[calleeIndex];
+  const auto calleeResultCarrier = module.carrier(callee.result);
+  if (callee.body.sourceDefinitionKind != identity::DefinitionKind::Destructor ||
+      calleeResultCarrier == zc::none ||
+      ZC_ASSERT_NONNULL(calleeResultCarrier) != ValueType::unit()) {
+    return false;
+  }
   zc::Vector<Operand> arguments;
   if (!callee.body.locals.empty() && callee.body.locals[0].kind == mir::MirLocalKind::Parameter) {
     const auto data = module.typeData(callee.body.locals[0].type);
@@ -485,18 +529,30 @@ bool FunctionLowerer::lowerDrop(const ResolvedDrop& drop, LirBlockId& current) {
         ZC_ASSERT_NONNULL(data).get<ReferenceTypeData>().referent != drop.place.resultType()) {
       return false;
     }
-    const auto receiver = addressSlot(drop.place);
-    if (receiver == zc::none) return false;
-    arguments.add(Operand::localUse(ZC_ASSERT_NONNULL(receiver)));
+    const bool writable = ZC_ASSERT_NONNULL(data).get<ReferenceTypeData>().mutability ==
+                          type::semantic::Mutability::Mutable;
+    const auto resultCarrier = module.carrier(drop.place.resultType());
+    uint32_t receiver = 0;
+    if (resultCarrier != zc::none &&
+        ZC_ASSERT_NONNULL(resultCarrier).kind() == ValueTypeKind::Unit) {
+      const uint32_t alignment = module.semanticAlignment(drop.place.resultType());
+      const auto sentinel = ensureFrameSentinel(alignment, writable, drop.place.resultType());
+      if (sentinel == zc::none) return false;
+      receiver = ZC_ASSERT_NONNULL(sentinel);
+    } else {
+      const auto address = addressSlot(drop.place);
+      if (address == zc::none) return false;
+      receiver = ZC_ASSERT_NONNULL(address);
+    }
+    arguments.add(Operand::localUse(receiver));
   }
   updateDropFlags(drop.place, false);
-  auto call = Terminator::callVoidFunction(ZC_ASSERT_NONNULL(index), zc::mv(arguments), skip);
+  auto call = Terminator::callVoidFunction(calleeIndex, zc::mv(arguments), skip);
   if (call == zc::none) return false;
   finishBlock(current, zc::mv(ZC_ASSERT_NONNULL(call)));
   current = skip;
   return true;
 }
-
 bool FunctionLowerer::lowerDrops(mir::MirBlockId block, zc::Maybe<uint32_t> beforeStatement,
                                  NativeDropKind kind, LirBlockId& current) {
   if (dropSites.size() == 0) return true;
@@ -519,16 +575,21 @@ bool FunctionLowerer::lowerStatement(const mir::MirStatement& item, mir::MirBloc
     // consulting drop flags. The temporary survives every cleanup branch.
     note("overwrite has no native value or destination representation");
     const auto& assignment = item.assignmentValue();
-    const auto carrier = module.carrier(assignment.destination.resultType());
-    if (carrier == zc::none) { return false; }
-    const auto slotCarrier = ZC_ASSERT_NONNULL(carrier).kind() == ValueTypeKind::Unit
-                                 ? integerType(IntegerBitWidth::Bit1)
-                                 : ZC_ASSERT_NONNULL(carrier);
-    const auto result = temporary(slotCarrier);
-    if (!rvalueStaged(result, assignment.value) ||
-        !lowerDrops(block, index, NativeDropKind::Overwrite, current) ||
-        !write(assignment.destination, Operand::localUse(result)))
-      return false;
+    if (assignment.destination.projections().size() == 0 &&
+        assignment.value.kind() == mir::MirRvalueKind::Erase &&
+        module.existential(assignment.value.eraseValue().sourceType) == zc::none) {
+      if (!lowerDrops(block, index, NativeDropKind::Overwrite, current) ||
+          !rvalue(assignment.destination.local().ordinal(), assignment.value)) {
+        return false;
+      }
+    } else {
+      const auto result = temporaryForSemantic(assignment.destination.resultType());
+      if (result == 0) { return false; }
+      if (!rvalueStaged(result, assignment.value) ||
+          !lowerDrops(block, index, NativeDropKind::Overwrite, current) ||
+          !write(assignment.destination, Operand::localUse(result)))
+        return false;
+    }
   } else {
     if (!lowerDrops(block, index, NativeDropKind::Logical, current) || !statement(item)) {
       return false;
