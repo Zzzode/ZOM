@@ -22,7 +22,7 @@ using checker::checked::DynEraseStep;
 HirErasureRecord eraseRecord(const CoercionAdjustment& adjustment) {
   const auto& step = adjustment.steps[0].variant().get<DynEraseStep>();
   return HirErasureRecord{adjustment.source, adjustment.destination, step.impl,
-                          step.interface.interface};
+                          step.interface.interface, adjustment.site};
 }
 
 zc::Maybe<ast::NodeId> statementItem(const ast::Tree& tree, ast::NodeId statement) {

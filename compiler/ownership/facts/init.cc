@@ -198,7 +198,7 @@ bool hasCompleteInitializationPlans(const mir::MirFunction& function,
           rvalueKind != mir::MirRvalueKind::Comparison &&
           rvalueKind != mir::MirRvalueKind::Arithmetic &&
           rvalueKind != mir::MirRvalueKind::FunctionAddress &&
-          rvalueKind != mir::MirRvalueKind::ErrorUnion) {
+          rvalueKind != mir::MirRvalueKind::ErrorUnion && rvalueKind != mir::MirRvalueKind::Erase) {
         continue;
       }
       ++expectedPlans;

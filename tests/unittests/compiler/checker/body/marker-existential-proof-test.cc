@@ -23,6 +23,7 @@ using source::core::CoreSemanticRole;
 class ExistentialProofSession final {
 public:
   explicit ExistentialProofSession(zc::StringPtr source, zc::StringPtr child = {}) {
+    ZC_REQUIRE(source::core::initialCoreMarkerPolicyTemplate() != zc::none);
     auto registry = fixture::targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
         fixture::compilationRequest(registry), fixture::verifiedTargetSelection(registry),
@@ -352,6 +353,23 @@ alias Negated = dyn Disabled + Sendable;
   ZC_EXPECT(fact.key.marker == sendable);
   ZC_EXPECT(fact.key.subject == aliasType("Negated"_zc));
   ZC_EXPECT(fact.evidence.variant().is<signature::ExplicitMarkerEvidence>());
+}
+
+ZC_TEST("Explicit Linear bounds on an existential prove Copy and Linear positively") {
+  ExistentialProofSession session(R"zom(import core::marker::{Copy, Linear};
+interface Draw { fn draw(this); }
+alias LinearOnlyBound = dyn Draw + Linear;
+alias CopyOnlyBound = dyn Draw + Copy;
+alias LinearBound = dyn Draw + Copy + Linear;
+)zom"_zc);
+  auto linearOnly = session.prove(session.core(CoreSemanticRole::Linear), "LinearOnlyBound"_zc);
+  auto copyOnly = session.prove(session.core(CoreSemanticRole::Copy), "CopyOnlyBound"_zc);
+  auto linearBound = session.prove(session.core(CoreSemanticRole::Linear), "LinearBound"_zc);
+  auto copyBound = session.prove(session.core(CoreSemanticRole::Copy), "LinearBound"_zc);
+  ZC_EXPECT(linearOnly.is<MarkerProofPositive>());
+  ZC_EXPECT(copyOnly.is<MarkerProofPositive>());
+  ZC_EXPECT(linearBound.is<MarkerProofPositive>());
+  ZC_EXPECT(copyBound.is<MarkerProofPositive>());
 }
 
 }  // namespace zomlang::compiler::checker::marker

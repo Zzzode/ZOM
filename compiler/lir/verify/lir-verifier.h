@@ -89,6 +89,26 @@ enum class LirVerificationFaultKind : uint8_t {
   /// A runtime panic declaration does not have the RFC 0006
   /// `void(const ZomPanicInfo*)` ABI shape.
   RuntimePanicSignatureMismatch = 0x1b,
+  /// A VtableSlotLoad names a role or slot index outside its role's range.
+  VtableSlotRoleMismatch = 0x1c,
+  /// A vtable, interface layout, or slot load disagrees with the closed layout.
+  VtableLayoutMismatch = 0x1d,
+  /// A drop thunk does not have the `unit(pointer(0))` signature.
+  VtableDropThunkSignatureMismatch = 0x1e,
+  /// A drop thunk is not an internal-linkage module function.
+  VtableDropThunkLinkageMismatch = 0x1f,
+  /// A typed provenance proof is missing for a vtable use.
+  VtableProvenanceMissing = 0x20,
+  /// A typed provenance proof conflicts with the required vtable shape.
+  VtableProvenanceMismatch = 0x21,
+  /// An indirect call targets a slot known to be a null method placeholder.
+  VtableNullMethodCall = 0x22,
+  /// A dynamic drop indirect call has a non-`unit(pointer(0))` signature.
+  VtableDropCallSignatureMismatch = 0x23,
+  /// An indirect call's callee role disagrees with the call site kind.
+  VtableCallRoleMismatch = 0x24,
+  /// A drop thunk is not semantically bound to its concrete cleanup recipe.
+  VtableDropThunkBindingMismatch = 0x25,
 };
 
 /// \brief One immutable structural verification finding.

@@ -120,6 +120,7 @@ struct HirErasureRecord final {
   identity::SemanticTypeId targetType;
   identity::ImplId impl;
   identity::DefId interface;
+  checker::checked::CoercionSite site = checker::checked::CoercionSite::AnnotatedInitializer;
   /// \brief The concrete type's nominal definition, populated for aggregate
   /// field erasures so the MIR builder can construct the inner aggregate
   /// without the semantic type store.

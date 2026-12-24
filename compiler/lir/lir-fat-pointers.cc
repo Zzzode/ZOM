@@ -848,78 +848,131 @@ zc::Maybe<Operand> FunctionLowerer::constantOperand(const mir::MirOperand& opera
 }
 
 bool FunctionLowerer::eraseConcrete(uint32_t destination, const mir::MirOperand& value,
-                                    SemanticTypeId sourceType, uint32_t vtable) {
+                                    SemanticTypeId sourceType, uint32_t vtable,
+                                    zc::Maybe<checker::checked::CoercionSite> site) {
+  using checker::checked::CoercionSite;
   const auto sourceCarrier = module.carrier(sourceType);
   if (sourceCarrier == zc::none) { return false; }
-  if (ZC_ASSERT_NONNULL(sourceCarrier).kind() == ValueTypeKind::Unit) {
-    auto concrete = operand(value);
-    if (concrete == zc::none) { return false; }
-    if (escapingErasure && !module.allowsConstantData(vtable)) {
-      note("an escaping existential needs constant data and shared methods");
-      return false;
+  const bool legacySite = site == zc::none;
+  bool localSite = legacySite;
+  bool escapingSite = false;
+  ZC_IF_SOME(selectedSite, site) {
+    switch (selectedSite) {
+      case CoercionSite::AnnotatedInitializer:
+      case CoercionSite::AssignmentRhs:
+        localSite = true;
+        break;
+      case CoercionSite::Argument:
+        localSite = true;
+        escapingSite = true;
+        break;
+      case CoercionSite::Return:
+      case CoercionSite::AggregateField:
+        localSite = false;
+        escapingSite = true;
+        break;
+      case CoercionSite::ConditionalThen:
+      case CoercionSite::ConditionalElse:
+      case CoercionSite::ExplicitDynAnnotation:
+        note("the coercion site is not admitted for native erasure");
+        return false;
     }
-    const auto global = module.zeroSizedDataGlobal();
-    if (global == zc::none) { return false; }
-    const auto data = temporary(ValueType::pointer(0));
-    statements.add(Statement::globalAddr(data, ZC_ASSERT_NONNULL(global)));
-    const auto table = temporary(ValueType::pointer(0));
-    statements.add(Statement::vtableAddr(table, vtable));
-    buildExistential(destination, data, table);
-    return true;
   }
+  const auto trivial = module.dropTrivial(sourceType);
+  if (trivial == zc::none) {
+    note("concrete drop triviality has no verified decision");
+    return false;
+  }
+  const auto writable = module.receiverUnionWritable(sourceType, vtable);
+  if (writable == zc::none) {
+    note("receiver union writability cannot be verified");
+    return false;
+  }
+  const bool receiverWritable = ZC_ASSERT_NONNULL(writable);
+  const bool unitCarrier = ZC_ASSERT_NONNULL(sourceCarrier).kind() == ValueTypeKind::Unit;
+  const auto concreteLayout = module.semanticLayout(sourceType);
+  if (concreteLayout == zc::none) { return false; }
+  const auto& geometry = ZC_ASSERT_NONNULL(concreteLayout);
   uint32_t data = 0;
-  if (escapingErasure) {
-    if (!module.allowsConstantData(vtable)) {
-      note("an escaping existential needs constant data and shared methods");
-      return false;
-    }
-    zc::Maybe<AggregateConstant> globalConstant;
-    if (value.kind() == mir::MirOperandKind::Constant) {
-      const auto& constant = value.constantValue();
-      auto lowered = module.constant(constant.value, sourceType);
-      if (lowered == zc::none || !ZC_ASSERT_NONNULL(lowered).isAggregateConstant()) {
-        note("an escaping existential requires a constant aggregate");
-        return false;
-      }
-      globalConstant = zc::mv(ZC_ASSERT_NONNULL(lowered)).releaseAggregateConstant();
+  bool sharedConstant = false;
+  const bool allowShared = !(site != zc::none && ZC_ASSERT_NONNULL(site) == CoercionSite::Argument);
+  if (allowShared && ZC_ASSERT_NONNULL(trivial) && !receiverWritable &&
+      module.allowsConstantData(vtable)) {
+    if (unitCarrier) {
+      const auto byteType = integerType(IntegerBitWidth::Bit8);
+      zc::Vector<AggregateField> fields;
+      fields.add(AggregateField(zc::str("byte"), byteType));
+      auto byteCarrier = module.layouts.intern(zc::mv(fields));
+      if (byteCarrier == zc::none) { return false; }
+      zc::Vector<Operand> members;
+      members.add(integerOperand(byteType, 0));
+      auto constant =
+          AggregateConstant::from(module.layouts, ZC_ASSERT_NONNULL(byteCarrier), zc::mv(members));
+      if (constant == zc::none) { return false; }
+      const uint32_t alignment = geometry.alignment == 0 ? 1 : geometry.alignment;
+      const uint32_t size = geometry.bytes == 0 ? alignment : geometry.bytes;
+      const auto ordinal =
+          module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(constant)), GlobalStorageClass::ReadOnly, size,
+                           alignment, sourceType);
+      data = temporary(ValueType::pointer(0));
+      statements.add(Statement::globalAddr(data, ordinal));
+      sharedConstant = true;
     } else {
-      const auto construction = soleConstantConstruction(value.place());
-      if (construction == zc::none) {
-        note("an escaping existential requires module-owned constant data");
-        return false;
+      zc::Maybe<AggregateConstant> globalConstant;
+      if (value.kind() == mir::MirOperandKind::Constant) {
+        const auto& constant = value.constantValue();
+        auto lowered = module.constant(constant.value, sourceType);
+        if (lowered != zc::none && ZC_ASSERT_NONNULL(lowered).isAggregateConstant()) {
+          globalConstant = zc::mv(ZC_ASSERT_NONNULL(lowered)).releaseAggregateConstant();
+        }
+      } else {
+        const auto construction = soleConstantConstruction(value.place());
+        if (construction != zc::none) {
+          zc::HashSet<uint32_t> visiting;
+          if (value.place().projections().size() == 0) {
+            visiting.insert(value.place().local().ordinal());
+          }
+          auto traced = constantConstruction(ZC_ASSERT_NONNULL(construction), visiting);
+          if (traced != zc::none) globalConstant = zc::mv(ZC_ASSERT_NONNULL(traced));
+        }
       }
-      zc::HashSet<uint32_t> visiting;
-      if (value.place().projections().size() == 0) {
-        visiting.insert(value.place().local().ordinal());
+      if (globalConstant != zc::none) {
+        const uint32_t alignment = geometry.alignment == 0 ? 1 : geometry.alignment;
+        const uint32_t size = geometry.bytes == 0 ? alignment : geometry.bytes;
+        const auto ordinal =
+            module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(globalConstant)),
+                             GlobalStorageClass::ReadOnly, size, alignment, sourceType);
+        data = temporary(ValueType::pointer(0));
+        statements.add(Statement::globalAddr(data, ordinal));
+        sharedConstant = true;
       }
-      auto traced = constantConstruction(ZC_ASSERT_NONNULL(construction), visiting);
-      if (traced == zc::none) {
-        note("an escaping existential requires a constant aggregate");
-        return false;
-      }
-      globalConstant = zc::mv(ZC_ASSERT_NONNULL(traced));
     }
-    if (globalConstant == zc::none) {
-      note("an escaping existential requires a constant aggregate");
+  }
+  if (!sharedConstant) {
+    if (!localSite || (escapingSite && !ZC_ASSERT_NONNULL(trivial))) {
+      note("an escaping existential requires module-owned constant data");
       return false;
     }
-    data = temporary(ValueType::pointer(0));
-    statements.add(
-        Statement::globalAddr(data, module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(globalConstant)))));
-  } else {
-    auto concrete = operand(value);
-    if (concrete == zc::none) { return false; }
-    const auto storage = temporary(ZC_ASSERT_NONNULL(sourceCarrier));
-    statements.add(Statement::assign(storage, zc::mv(ZC_ASSERT_NONNULL(concrete))));
-    data = temporary(ValueType::pointer(0));
-    statements.add(Statement::takeAddress(data, storage));
+    if (unitCarrier) {
+      const uint32_t alignment = geometry.alignment == 0 ? 1 : geometry.alignment;
+      const auto sentinel = ensureFrameSentinel(alignment, receiverWritable, sourceType);
+      if (sentinel == zc::none) { return false; }
+      data = ZC_ASSERT_NONNULL(sentinel);
+    } else {
+      auto concrete = operand(value);
+      if (concrete == zc::none) { return false; }
+      const uint32_t storage = temporaryTyped(ZC_ASSERT_NONNULL(sourceCarrier), sourceType,
+                                              AbiSlotProvenance(AbiProvenance::opaque(), zc::none));
+      statements.add(Statement::assign(storage, zc::mv(ZC_ASSERT_NONNULL(concrete))));
+      data = temporary(ValueType::pointer(0));
+      statements.add(Statement::takeAddress(data, storage));
+    }
   }
   const auto table = temporary(ValueType::pointer(0));
   statements.add(Statement::vtableAddr(table, vtable));
   buildExistential(destination, data, table);
   return true;
 }
-
 zc::Maybe<Operand> FunctionLowerer::dynamicArgument(const mir::MirOperand& argument,
                                                     SemanticTypeId parameterType) {
   const auto actual = operandType(argument);
@@ -928,8 +981,12 @@ zc::Maybe<Operand> FunctionLowerer::dynamicArgument(const mir::MirOperand& argum
       if (data.is<type::semantic::ExistentialTypeData>()) {
         const auto carrier = module.carrier(parameterType);
         if (carrier == zc::none) { return zc::none; }
-        const auto existential = temporary(ZC_ASSERT_NONNULL(carrier));
-        if (!erase(existential, argument, actual, parameterType)) { return zc::none; }
+        const uint32_t existential = temporaryForSemantic(parameterType);
+        if (existential == 0) { return zc::none; }
+        if (!erase(existential, argument, actual, parameterType,
+                   checker::checked::CoercionSite::Argument)) {
+          return zc::none;
+        }
         return Operand::localUse(existential);
       }
     }

@@ -12,6 +12,7 @@
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/ztest/test.h"
 
 #if defined(ZOM_ABI_FIXTURE_CC)
@@ -169,6 +170,21 @@ lir::Module buildFatPointerModule() {
   const auto wide = i64();
   const auto byte = i8();
   const auto pointer = lir::ValueType::pointer(0);
+  const auto concreteType = tests::testSemanticType(0);
+  lir::InterfaceInstanceId interfaceId(tests::testDefinition(100),
+                                       zc::heapArray<identity::SemanticTypeId>(0));
+  lir::InterfaceVtableLayout layout(interfaceId.clone(), /*methods=*/1, /*ancestors=*/0,
+                                    zc::Vector<lir::InterfaceInstanceId>(), /*total=*/2);
+  lir::MarkerBitmapProof proof;
+  proof.concreteType = concreteType;
+  proof.concreteTypeDigest = zc::heapArray<uint8_t>(1);
+  proof.concreteTypeDigest[0] = 0x01;
+  proof.concreteSizeBytes = 16;
+  proof.concreteAlignment = 8;
+  for (uint32_t index = 0; index < 4; ++index) {
+    proof.decisions.add(lir::MarkerDecisionBinding(
+        identity::DefId(), lir::MarkerDecisionState::Unsatisfied, zc::heapArray<uint8_t>(0)));
+  }
 
   zc::Vector<lir::AggregateField> sliceFields;
   sliceFields.add(lir::AggregateField(zc::str("data"), pointer));
@@ -206,8 +222,10 @@ lir::Module buildFatPointerModule() {
   {
     const auto result = lir::IntegerConstant::from(word, 1);
     ZC_REQUIRE(result != zc::none);
-    functions.add(oneBlockFunction(tests::testDefinition(0), zc::str("zom_f3_method"), word, {}, {},
-                                   zc::Vector<lir::Statement>(),
+    zc::Vector<lir::Local> parameters;
+    parameters.add(lir::Local(1, pointer));
+    functions.add(oneBlockFunction(tests::testDefinition(0), zc::str("zom_f3_method"), word,
+                                   zc::mv(parameters), {}, zc::Vector<lir::Statement>(),
                                    lir::Terminator::returnInteger(ZC_REQUIRE_NONNULL(result))));
   }
 
@@ -355,24 +373,34 @@ lir::Module buildFatPointerModule() {
   // dispatched through the loaded vtable slot.
   {
     zc::Vector<lir::Local> locals;
-    locals.add(lir::Local(1, existentialCarrier));
+    locals.add(lir::Local(
+        1, existentialCarrier, lir::PointerAttributes{}, concreteType,
+        lir::AbiSlotProvenance(lir::AbiProvenance::ownedDyn(interfaceId.clone()), zc::none)));
     locals.add(lir::Local(2, pointer));
     locals.add(lir::Local(3, pointer));
     locals.add(lir::Local(4, pointer));
     locals.add(lir::Local(5, pointer));
     locals.add(lir::Local(6, word));
+    locals.add(lir::Local(7, pointer));
     zc::Vector<lir::Statement> statements;
     statements.add(lir::Statement::globalAddr(2, 1));
     statements.add(lir::Statement::vtableAddr(3, 1));
     statements.add(lir::Statement::zeroInitialize(1));
     statements.add(lir::Statement::insertField(1, 1, 0, lir::Operand::localUse(2)));
     statements.add(lir::Statement::insertField(1, 1, 1, lir::Operand::localUse(3)));
+    statements.add(lir::Statement::extractField(7, 1, 0));
     statements.add(lir::Statement::extractField(4, 1, 1));
-    statements.add(lir::Statement::vtableSlotLoad(5, 4, 0));
+    statements.add(
+        lir::Statement::vtableSlotLoad(5, 4, interfaceId.clone(), lir::VtableSlotRole::Method, 0));
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(7));
+    zc::Vector<lir::ValueType> parameterCarriers;
+    parameterCarriers.add(pointer);
     zc::Vector<lir::BasicBlock> blocks;
-    blocks.add(lir::BasicBlock(
-        block(1), zc::mv(statements),
-        ZC_REQUIRE_NONNULL(lir::Terminator::indirectCall(5, 6, {}, word, {}, block(2)))));
+    blocks.add(
+        lir::BasicBlock(block(1), zc::mv(statements),
+                        ZC_REQUIRE_NONNULL(lir::Terminator::indirectCall(
+                            5, 6, zc::mv(arguments), word, zc::mv(parameterCarriers), block(2)))));
     blocks.add(
         lir::BasicBlock(block(2), zc::Vector<lir::Statement>(), lir::Terminator::returnLocal(6)));
     functions.add(lir::Function(tests::testDefinition(6), zc::str("zom_f3_dispatch"), word,
@@ -423,13 +451,40 @@ lir::Module buildFatPointerModule() {
   auto nullConstant = lir::AggregateConstant::from(types, nullCarrier, zc::mv(nullValues));
   ZC_REQUIRE(nullConstant != zc::none);
   zc::Vector<lir::GlobalData> globals;
-  globals.add(lir::GlobalData(1, zc::mv(ZC_ASSERT_NONNULL(byteConstant))));
+  globals.add(lir::GlobalData(1, zc::mv(ZC_ASSERT_NONNULL(byteConstant)),
+                              lir::GlobalStorageClass::ReadOnly, 1, 1, concreteType));
   globals.add(lir::GlobalData(2, zc::mv(ZC_ASSERT_NONNULL(nullConstant))));
+  {
+    zc::Vector<lir::Local> thunkParameters;
+    thunkParameters.add(lir::Local(1, pointer));
+    zc::Vector<lir::BasicBlock> thunkBlocks;
+    thunkBlocks.add(lir::BasicBlock(ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(1)),
+                                    lir::Terminator::returnVoid()));
+    functions.add(lir::Function(tests::testDefinition(9), zc::str("zom_drop_thunk"),
+                                lir::ValueType::unit(), zc::mv(thunkParameters),
+                                zc::Vector<lir::Local>(), zc::mv(thunkBlocks))
+                      .withLinkage(lir::FunctionLinkage::Internal));
+  }
   zc::Vector<uint32_t> methods;
   methods.add(0);
   zc::Vector<lir::Vtable> vtables;
-  vtables.add(lir::Vtable(1, {}, {}, zc::mv(methods)));
-  return lir::Module(zc::mv(types), zc::mv(functions), zc::mv(vtables), zc::mv(globals));
+  vtables.add(lir::Vtable(1, interfaceId.clone(), identity::ImplId(), zc::mv(methods),
+                          zc::Vector<uint32_t>(), 16, 8, zc::mv(proof), 9));
+  zc::Vector<lir::InterfaceVtableLayout> layouts;
+  layouts.add(zc::mv(layout));
+  lir::DropRecipeBinding binding;
+  binding.concreteSourceTypeId = concreteType;
+  binding.principalInterfaceId = interfaceId.clone();
+  binding.vtableOrdinal = 1;
+  binding.structuralComponentPlan = zc::heapArray<uint8_t>(1);
+  binding.structuralComponentPlan[0] = 0x01;
+  const auto snapshot = lir::encodeMarkerSnapshot(vtables[0].markerBitmapProof());
+  binding.markerSnapshot = zc::heapArray<uint8_t>(snapshot.asPtr());
+  zc::Vector<lir::DropRecipeBinding> bindings;
+  bindings.add(zc::mv(binding));
+  lir::ModuleAbiMetadata metadata;
+  return lir::Module(zc::mv(types), zc::mv(functions), zc::mv(vtables), zc::mv(globals), {},
+                     zc::mv(layouts), zc::mv(bindings), zc::mv(metadata));
 }
 
 ZC_TEST("LLVM translates fat-pointer lowering and bounds traps on all four targets") {
@@ -457,7 +512,9 @@ ZC_TEST("LLVM translates fat-pointer lowering and bounds traps on all four targe
     ZC_EXPECT(ir.contains("unreachable"_zc));
     ZC_EXPECT(ir.contains("@.global = private constant"_zc));
     ZC_EXPECT(ir.contains("@zom_f3_null_ptr("_zc));
-    ZC_EXPECT(ir.contains("@.vtable = private constant [1 x ptr] [ptr @zom_f3_method]"_zc));
+    ZC_EXPECT(ir.contains("@.vtable = private constant { i64, i64, i64, [2 x ptr] }"_zc));
+    ZC_EXPECT(ir.contains("@zom_f3_method"_zc));
+    ZC_EXPECT(ir.contains("@zom_drop_thunk"_zc));
   }
 }
 

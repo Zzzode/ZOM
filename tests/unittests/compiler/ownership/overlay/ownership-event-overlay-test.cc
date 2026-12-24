@@ -4990,5 +4990,281 @@ ZC_TEST(
   ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
 }
 
+ZC_TEST("Ownership fold emits a dynamic action for a balanced linear owned dyn") {
+  OwnershipPipelineFixture fixture(
+      "import core::marker::{Copy, Linear};\n"
+      "interface Drawable { fn draw(this) -> i32; }\n"
+      "fn pass(value: dyn Drawable + Copy + Linear) -> dyn Drawable + Copy + Linear {\n"
+      "  return value;\n"
+      "}"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  ZC_REQUIRE(overlay.functions().size() >= 1);
+  bool foundDynamicAction = false;
+  for (const auto& function : overlay.functions()) {
+    for (const auto& plan : function.logicalDropPlans) {
+      for (const auto& component : plan.components) {
+        ZC_IF_SOME(action, component.dropAction) {
+          if (!action.is<LogicalDropDynamicAction>()) continue;
+          foundDynamicAction = true;
+          ZC_EXPECT(action.get<LogicalDropDynamicAction>().existentialType == component.valueType);
+          ZC_EXPECT(component.valueType == plan.root.resultType());
+        }
+      }
+    }
+  }
+  ZC_EXPECT(foundDynamicAction);
+  const auto& resources = ownershipInputs(fixture.compilerSession()).resources();
+  bool foundDynamicDropPlan = false;
+  for (const auto& functionFacts : resources.functions()) {
+    for (const auto& plan : functionFacts.dropPlans) {
+      for (const auto& component : plan.components) {
+        ZC_IF_SOME(action, component.action) {
+          foundDynamicDropPlan |= action.is<LogicalDropDynamicAction>();
+        }
+      }
+    }
+  }
+  ZC_EXPECT(foundDynamicDropPlan);
+}
+
+ZC_TEST("Ownership weak Copy views emit dynamic actions from verified concrete closures") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+interface Drawable { fn draw(this) -> i32; }
+struct Plain { tag: i32 }
+impl Drawable for Plain { fn draw(this) -> i32 { return 1; } }
+struct Leaf { mut tag: i32, deinit() { this.tag = 0; } }
+impl !Copy for Leaf;
+struct CleanWrap { leaf: Leaf }
+unsafe impl Copy for CleanWrap;
+impl Drawable for CleanWrap { fn draw(this) -> i32 { return 2; } }
+struct LinearDog { tag: i32 }
+unsafe impl Copy for LinearDog;
+unsafe impl Linear for LinearDog;
+impl Drawable for LinearDog { fn draw(this) -> i32 { return 3; } }
+fn consume(v: dyn Drawable + Copy) -> i32 { return v.draw(); }
+fn trivial() -> i32 { let value: dyn Drawable + Copy = Plain { tag: 0 }; return consume(value); }
+fn linear() -> i32 { let value: dyn Drawable + Copy = LinearDog { tag: 1 }; return consume(value); }
+fn cleanup() -> i32 { let value: dyn Drawable + Copy = CleanWrap { leaf: Leaf { tag: 2 } }; return consume(value); }
+fn used() -> i32 { let value: dyn Drawable + Copy = LinearDog { tag: 3 }; return value.draw(); }
+fn cleanup_used() -> i32 { let value: dyn Drawable + Copy = CleanWrap { leaf: Leaf { tag: 4 } }; return value.draw(); }
+)zom"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& input = fixture.overlayInput();
+  const auto isExistential = [&](identity::SemanticTypeId type) {
+    const auto lookup = input.body.semanticTypes.get(type);
+    return lookup.is<type::SemanticTypeLookup>() &&
+           lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+  };
+  const auto inspect = [&](zc::StringPtr name, size_t expectedDynamicActions, bool cleanupFlag,
+                           bool linearFlag) {
+    const auto& function = overlayFunctionNamed(fixture, overlay, name);
+    size_t dynamicActions = 0;
+    size_t existentialPlans = 0;
+    for (const auto& plan : function.logicalDropPlans) {
+      if (!isExistential(plan.root.resultType())) continue;
+      ++existentialPlans;
+      for (const auto& component : plan.components) {
+        ZC_IF_SOME(action, component.dropAction) {
+          if (!action.is<LogicalDropDynamicAction>()) continue;
+          ++dynamicActions;
+          ZC_EXPECT(action.get<LogicalDropDynamicAction>().existentialType == component.valueType);
+          ZC_EXPECT(component.valueType == plan.root.resultType());
+        }
+      }
+    }
+    ZC_EXPECT(existentialPlans == 1);
+    ZC_EXPECT(dynamicActions == expectedDynamicActions);
+    ZC_REQUIRE(function.erasureSites.size() == 1);
+    ZC_EXPECT(isExistential(function.erasureSites[0].root.resultType()));
+    ZC_EXPECT(function.erasureSites[0].concreteCleanup == cleanupFlag);
+    ZC_EXPECT(function.erasureSites[0].concreteLinear == linearFlag);
+  };
+  inspect("trivial"_zc, 0, false, false);
+  inspect("linear"_zc, 1, false, true);
+  inspect("cleanup"_zc, 1, true, false);
+  inspect("used"_zc, 1, false, true);
+  inspect("cleanup_used"_zc, 1, true, false);
+  const auto& executable = fixture.compilerSession().getVerifiedExecutableMirModules()[0];
+  size_t nativeDynamicDischarges = 0;
+  size_t nativeDynamicLinearDischarges = 0;
+  for (const auto& discharge : executable.discharges()) {
+    bool dynamic = false;
+    for (const auto& component : discharge.components) {
+      ZC_IF_SOME(action, component.action) { dynamic |= action.is<LogicalDropDynamicAction>(); }
+    }
+    if (!discharge.nativeDrop || !dynamic) continue;
+    ++nativeDynamicDischarges;
+    if (discharge.linearConsume != zc::none) ++nativeDynamicLinearDischarges;
+  }
+  ZC_EXPECT(nativeDynamicDischarges == 3);
+  ZC_EXPECT(nativeDynamicLinearDischarges == 1);
+  const auto& resources = ownershipInputs(fixture.compilerSession()).resources();
+  size_t weakDynamicPlans = 0;
+  for (const auto& functionFacts : resources.functions()) {
+    for (const auto& plan : functionFacts.dropPlans) {
+      for (const auto& component : plan.components) {
+        ZC_IF_SOME(action, component.action) {
+          if (action.is<LogicalDropDynamicAction>()) ++weakDynamicPlans;
+        }
+      }
+    }
+  }
+  ZC_EXPECT(weakDynamicPlans >= 2);
+}
+
+ZC_TEST("Ownership verifier rejects missing or forged weak-view concrete erasure evidence") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+interface Drawable { fn draw(this) -> i32; }
+struct LinearDog { tag: i32 }
+unsafe impl Copy for LinearDog;
+unsafe impl Linear for LinearDog;
+impl Drawable for LinearDog { fn draw(this) -> i32 { return 3; } }
+fn consume(v: dyn Drawable + Copy) -> i32 { return v.draw(); }
+fn linear() -> i32 { let value: dyn Drawable + Copy = LinearDog { tag: 1 }; return consume(value); }
+)zom"_zc);
+  auto baseResult = buildOverlay(fixture);
+  ZC_REQUIRE(baseResult.isVerified());
+  auto base = zc::mv(baseResult).takeVerified();
+  ZC_REQUIRE(base.functions.size() >= 1);
+  const auto input = fixture.overlayInput();
+  const auto isExistential = [&](identity::SemanticTypeId type) {
+    const auto lookup = input.body.semanticTypes.get(type);
+    return lookup.is<type::SemanticTypeLookup>() &&
+           lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+  };
+  {
+    auto candidateResult = buildOverlay(fixture);
+    ZC_REQUIRE(candidateResult.isVerified());
+    auto candidate = zc::mv(candidateResult).takeVerified();
+    bool mutated = false;
+    for (auto& function : candidate.functions) {
+      for (auto& plan : function.logicalDropPlans) {
+        if (!isExistential(plan.root.resultType())) continue;
+        for (auto& component : plan.components) {
+          if (component.dropAction == zc::none) continue;
+          ZC_IF_SOME(action, component.dropAction) {
+            if (!action.is<LogicalDropDynamicAction>()) continue;
+            component.dropAction = zc::none;
+            mutated = true;
+          }
+        }
+      }
+    }
+    ZC_REQUIRE(mutated);
+    auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+    ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
+    ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
+              ir::IrFailureKind::InvalidFact);
+  }
+  {
+    auto candidateResult = buildOverlay(fixture);
+    ZC_REQUIRE(candidateResult.isVerified());
+    auto candidate = zc::mv(candidateResult).takeVerified();
+    bool mutated = false;
+    for (auto& function : candidate.functions) {
+      if (function.erasureSites.empty()) continue;
+      function.erasureSites[0].concreteLinear = false;
+      mutated = true;
+    }
+    ZC_REQUIRE(mutated);
+    auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+    ZC_REQUIRE(verifiedResult.isIrInvariantRejected());
+    ZC_EXPECT(verifiedResult.invariantFailures().facts()[0].kind() ==
+              ir::IrFailureKind::InvalidFact);
+  }
+}
+
+ZC_TEST("Ownership existential dynamic actions cover all four static Copy and Linear classes") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+interface Drawable { fn draw(this) -> i32; }
+struct Plain { tag: i32 }
+impl Drawable for Plain { fn draw(this) -> i32 { return 1; } }
+struct LinearDog { tag: i32 }
+unsafe impl Copy for LinearDog;
+unsafe impl Linear for LinearDog;
+impl Drawable for LinearDog { fn draw(this) -> i32 { return 3; } }
+fn consume_weak(v: dyn Drawable + Copy) -> i32 { return v.draw(); }
+fn weak_trivial() -> i32 { let v: dyn Drawable + Copy = Plain { tag: 0 }; return consume_weak(v); }
+fn weak_linear() -> i32 { let v: dyn Drawable + Copy = LinearDog { tag: 1 }; return consume_weak(v); }
+fn logical_only() -> dyn Drawable { let v: dyn Drawable = Plain { tag: 2 }; return v; }
+fn linear_and_logical() -> dyn Drawable + Linear { let v: dyn Drawable + Linear = LinearDog { tag: 3 }; return v; }
+fn linear_only() -> dyn Drawable + Copy + Linear { let v: dyn Drawable + Copy + Linear = LinearDog { tag: 4 }; return v; }
+)zom"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& input = fixture.overlayInput();
+  const auto isExistential = [&](identity::SemanticTypeId type) {
+    const auto lookup = input.body.semanticTypes.get(type);
+    return lookup.is<type::SemanticTypeLookup>() &&
+           lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+  };
+  const auto expectAction = [&](zc::StringPtr name, size_t expected) {
+    const auto& function = overlayFunctionNamed(fixture, overlay, name);
+    size_t dynamicActions = 0;
+    for (const auto& plan : function.logicalDropPlans) {
+      if (!isExistential(plan.root.resultType())) continue;
+      for (const auto& component : plan.components) {
+        ZC_IF_SOME(action, component.dropAction) {
+          if (action.is<LogicalDropDynamicAction>()) ++dynamicActions;
+        }
+      }
+    }
+    ZC_EXPECT(dynamicActions == expected);
+  };
+  expectAction("weak_trivial"_zc, 0);
+  expectAction("weak_linear"_zc, 1);
+  expectAction("logical_only"_zc, 1);
+  expectAction("linear_and_logical"_zc, 1);
+  expectAction("linear_only"_zc, 1);
+}
+
+ZC_TEST("Ownership LinearOnly roots retain Linear child components in postorder") {
+  OwnershipPipelineFixture fixture(R"zom(
+import core::marker::{Copy, Linear};
+struct Child { value: i32 }
+unsafe impl Linear for Child;
+struct Pair { child: Child, tail: i32 }
+unsafe impl Linear for Pair;
+fn entry(input: Pair) -> Pair { return input; }
+)zom"_zc);
+  auto candidateResult = buildOverlay(fixture);
+  ZC_REQUIRE(candidateResult.isVerified());
+  auto candidate = zc::mv(candidateResult).takeVerified();
+  auto verifiedResult = verifyOverlay(zc::mv(candidate), fixture);
+  ZC_REQUIRE(verifiedResult.isVerified());
+  auto overlay = zc::mv(verifiedResult).takeVerified();
+  const auto& function = overlayFunctionNamed(fixture, overlay, "entry"_zc);
+  ZC_REQUIRE(function.logicalDropPlans.size() == 1);
+  const auto& plan = function.logicalDropPlans[0];
+  ZC_REQUIRE(plan.components.size() == 2);
+  const auto& child = plan.components[0];
+  const auto& root = plan.components[1];
+  ZC_EXPECT(child.place.projections().size() == 1);
+  ZC_EXPECT(child.valueType != plan.root.resultType());
+  ZC_EXPECT(child.dropAction == zc::none);
+  ZC_EXPECT(child.declarationOrdinal == 1);
+  ZC_EXPECT(root.place.projections().size() == 0);
+  ZC_EXPECT(root.valueType == plan.root.resultType());
+  ZC_EXPECT(root.dropAction == zc::none);
+  ZC_EXPECT(root.declarationOrdinal == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::ownership

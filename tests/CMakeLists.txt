@@ -1165,6 +1165,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-erase-consumer/Zom.toml::dyn_erase_consumer::dyn_erase_consumer::42"
       --run-case
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-drop-consumer/Zom.toml::dyn_drop_consumer::dyn_drop_consumer::48"
+      --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-live-erase-consumer/Zom.toml::dyn_live_erase_consumer::dyn_live_erase_consumer::41"
       --run-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/dyn-stored-erase-consumer/Zom.toml::dyn_stored_erase_consumer::dyn_stored_erase_consumer::41"

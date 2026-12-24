@@ -23,6 +23,7 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
   using ownership::DropDischargeKind;
   using ownership::LogicalDropBuiltinAction;
   using ownership::LogicalDropDeclaredAction;
+  using ownership::LogicalDropDynamicAction;
   using ownership::MirPointKind;
   zc::Vector<NativeDropAction> actions;
   for (const auto& module : session.getVerifiedExecutableMirModules()) {
@@ -45,9 +46,11 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
           NativeDropTarget target;
           if (action.is<LogicalDropDeclaredAction>()) {
             target = NativeDeclaredDrop{action.get<LogicalDropDeclaredAction>().deinitializer};
-          } else {
-            ZC_REQUIRE(action.is<LogicalDropBuiltinAction>());
+          } else if (action.is<LogicalDropBuiltinAction>()) {
             target = NativeBuiltinDrop{action.get<LogicalDropBuiltinAction>().ownerType};
+          } else {
+            ZC_REQUIRE(action.is<LogicalDropDynamicAction>());
+            target = NativeDynamicDrop{action.get<LogicalDropDynamicAction>().existentialType};
           }
           actions.add(NativeDropAction{kind, drop.event.location.owner, block, beforeStatement,
                                        component.place.place, zc::mv(target),

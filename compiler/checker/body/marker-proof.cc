@@ -744,8 +744,23 @@ struct MarkerProofEngine::Impl final {
     }
 
     auto markerPolicy = policy.policy(marker);
-    if (markerPolicy == zc::none) return MarkerProofUnsatisfied{};
     const auto& data = subjectLookup.get<type::SemanticTypeLookup>().data();
+    if (markerPolicy == zc::none) {
+      // Linear has no structural derivation rule, but an explicit existential
+      // bound still requires it on the erased concrete value.
+      if (marker == linearMarker && data.is<type::semantic::ExistentialTypeData>()) {
+        auto markers = requiredExistentialMarkers(data.get<type::semantic::ExistentialTypeData>());
+        if (markers == zc::none || !ZC_ASSERT_NONNULL(markers).contains(marker)) {
+          return MarkerProofUnsatisfied{};
+        }
+        return MarkerProofPositive{MarkerFact{
+            MarkerFactKey{marker, subject}, Polarity::Positive,
+            signature::MarkerEvidence(
+                signature::StructuralMarkerEvidence{zc::Vector<MarkerComponentEvidence>()}),
+            zc::none}};
+      }
+      return MarkerProofUnsatisfied{};
+    }
     ZC_IF_SOME(value, markerPolicy) {
       if (data.is<type::semantic::PrimitiveTypeData>()) {
         const auto primitive = data.get<type::semantic::PrimitiveTypeData>().kind;
@@ -898,9 +913,65 @@ zc::Maybe<bool> MarkerProofEngine::hasDropComponent(identity::SemanticTypeId sub
       if (structure == zc::none) return zc::none;
       if (ZC_ASSERT_NONNULL(structure).deinitializer != zc::none) return true;
       for (const auto& field : ZC_ASSERT_NONNULL(structure).fields) pending.add(field.type);
+    } else if (data.is<type::semantic::ExistentialTypeData>()) {
+      const auto copy = prove(impl->copyMarker, current);
+      if (copy.is<MarkerProofInvariantRejected>()) return zc::none;
+      return !copy.is<MarkerProofPositive>();
     }
   }
   return false;
+}
+
+zc::Maybe<ConcreteDropClosure> MarkerProofEngine::concreteDropClosure(
+    identity::SemanticTypeId subject) {
+  ConcreteDropClosure closure;
+  zc::Vector<identity::SemanticTypeId> pending;
+  zc::HashSet<identity::SemanticTypeId> visited;
+  pending.add(subject);
+  while (!pending.empty()) {
+    const auto current = pending.back();
+    pending.removeLast();
+    if (visited.contains(current)) continue;
+    visited.insert(current);
+    const auto proof = prove(impl->linearMarker, current);
+    if (proof.is<MarkerProofInvariantRejected>()) return zc::none;
+    if (proof.is<MarkerProofPositive>()) closure.linear = true;
+    const auto lookup = impl->semanticTypes.get(current);
+    if (!lookup.is<type::SemanticTypeLookup>()) return zc::none;
+    const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+    if (data.is<type::semantic::PrimitiveTypeData>() ||
+        data.is<type::semantic::ReferenceTypeData>() ||
+        data.is<type::semantic::RawPointerTypeData>() ||
+        data.is<type::semantic::FunctionTypeData>() || data.is<type::semantic::SliceTypeData>()) {
+      continue;
+    }
+    if (data.is<type::semantic::TupleTypeData>()) {
+      pending.addAll(data.get<type::semantic::TupleTypeData>().elements.asPtr());
+    } else if (data.is<type::semantic::ObjectTypeData>()) {
+      for (const auto& field : data.get<type::semantic::ObjectTypeData>().fields) {
+        if (field.presence != type::semantic::FieldPresence::Required) return zc::none;
+        pending.add(field.type);
+      }
+    } else if (data.is<type::semantic::UnionTypeData>()) {
+      pending.addAll(data.get<type::semantic::UnionTypeData>().alternatives.asPtr());
+    } else if (data.is<type::semantic::FixedArrayTypeData>()) {
+      const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+      if (array.length != 0) pending.add(array.element);
+    } else if (data.is<type::semantic::NominalTypeData>()) {
+      const auto structure = ownedStructure(current);
+      if (structure == zc::none) return zc::none;
+      if (ZC_ASSERT_NONNULL(structure).deinitializer != zc::none) {
+        closure.cleanup = true;
+        continue;
+      }
+      for (const auto& field : ZC_ASSERT_NONNULL(structure).fields) pending.add(field.type);
+    } else if (data.is<type::semantic::ExistentialTypeData>()) {
+      closure.cleanup = true;
+    } else {
+      return zc::none;
+    }
+  }
+  return closure;
 }
 
 zc::Maybe<zc::Vector<identity::DefId>> MarkerProofEngine::requiredExistentialMarkers(

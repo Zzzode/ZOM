@@ -18,6 +18,7 @@
 
 #include "compiler/basic/extern-contract.h"
 #include "compiler/identity/handle.h"
+#include "compiler/identity/semantic/type-id.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-store.h"
 #include "zc/core/debug.h"
@@ -357,6 +358,63 @@ private:
   uint32_t localSlot = 0;
 };
 
+/// \brief Canonical closed identity of one interface instantiation.
+///
+/// A bare definition identity cannot distinguish instances of a generic
+/// interface (for example `I<i32>` and `I<u64>`), so every vtable, layout, and
+/// slot-load key names both the definition and its closed canonical type
+/// arguments.
+class InterfaceInstanceId final {
+public:
+  InterfaceInstanceId() noexcept = default;
+  InterfaceInstanceId(identity::DefId interfaceDefId,
+                      zc::Array<identity::SemanticTypeId>&& arguments) noexcept;
+
+  ZC_DISALLOW_COPY(InterfaceInstanceId);
+  InterfaceInstanceId(InterfaceInstanceId&&) noexcept = default;
+  InterfaceInstanceId& operator=(InterfaceInstanceId&&) noexcept = default;
+
+  ZC_NODISCARD bool isValid() const noexcept { return interfaceDefIdValue.isValid(); }
+  ZC_NODISCARD identity::DefId interfaceDefId() const noexcept { return interfaceDefIdValue; }
+  ZC_NODISCARD zc::ArrayPtr<const identity::SemanticTypeId> arguments() const noexcept {
+    return argumentsValue.asPtr();
+  }
+  ZC_NODISCARD InterfaceInstanceId clone() const;
+  ZC_NODISCARD uint32_t hashCode() const noexcept;
+  ZC_NODISCARD bool operator<(const InterfaceInstanceId& other) const noexcept;
+  bool operator==(const InterfaceInstanceId& other) const noexcept;
+  bool operator!=(const InterfaceInstanceId& other) const noexcept { return !(*this == other); }
+
+private:
+  identity::DefId interfaceDefIdValue{};
+  zc::Array<identity::SemanticTypeId> argumentsValue;
+};
+
+/// \brief Closed role of one vtable slot load.
+enum class VtableSlotRole : uint8_t {
+  Method = 0x01,
+  Ancestor = 0x02,
+  Drop = 0x03,
+};
+
+/// \brief The reserved sentinel encoding one empty (null) vtable method slot.
+inline constexpr uint32_t kNullVtableFunctionIndex = UINT32_MAX;
+
+/// \brief Verified payload of one `Statement::vtableSlotLoad`.
+struct VtableSlotLoadData final {
+  InterfaceInstanceId interfaceId;
+  VtableSlotRole role = VtableSlotRole::Method;
+  uint32_t slotIndex = 0;
+
+  VtableSlotLoadData() noexcept = default;
+  VtableSlotLoadData(InterfaceInstanceId&& instance, VtableSlotRole slotRole,
+                     uint32_t index) noexcept
+      : interfaceId(zc::mv(instance)), role(slotRole), slotIndex(index) {}
+  ZC_DISALLOW_COPY(VtableSlotLoadData);
+  VtableSlotLoadData(VtableSlotLoadData&&) noexcept = default;
+  VtableSlotLoadData& operator=(VtableSlotLoadData&&) noexcept = default;
+};
+
 /// \brief Closed LIR statement kind.
 enum class StatementKind : uint8_t {
   Assign = 0x01,
@@ -374,6 +432,7 @@ enum class StatementKind : uint8_t {
   ZeroInitialize = 0x0d,
   OffsetAddress = 0x0e,
   BoundsCheck = 0x0f,
+  FrameSentinelAddr = 0x10,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -436,11 +495,22 @@ public:
   /// carry an opaque pointer.
   ZC_NODISCARD static Statement vtableAddr(uint32_t destinationOrdinal,
                                            uint32_t vtableOrdinal) noexcept;
-  /// \brief Loads a method or ancestor vtable pointer from a zero-based slot.
-  /// The source and destination slots both carry opaque pointers.
+  /// \brief Loads a method, ancestor, or drop slot through a typed vtable
+  /// pointer.
+  ///
+  /// The payload carries the full closed `InterfaceInstanceId`, the slot role,
+  /// and the zero-based slot index. The verifier resolves the total slot count
+  /// from the module's closed `InterfaceVtableLayout`; the statement never
+  /// carries a self-reported count.
   ZC_NODISCARD static Statement vtableSlotLoad(uint32_t destinationOrdinal,
                                                uint32_t vtablePointerOrdinal,
+                                               InterfaceInstanceId interfaceId, VtableSlotRole role,
                                                uint32_t slotIndex) noexcept;
+  /// \brief Stores the address of a verified frame sentinel slot into a
+  /// pointer destination slot. The storage is identified by its one-based
+  /// dense ordinal in the function's `FrameSentinelStorage` list.
+  ZC_NODISCARD static Statement frameSentinelAddr(uint32_t destinationOrdinal,
+                                                  uint32_t storageOrdinal) noexcept;
   /// \brief Stores the address of a module-level global data constant into a
   /// pointer destination slot. The global is identified by its module-local
   /// ordinal (one-based, matching the module's global vector). The destination
@@ -490,9 +560,17 @@ public:
   /// statement. Reuses the field-offset storage; the two accessors name the
   /// same slot with the semantics each statement kind requires.
   ZC_NODISCARD uint32_t vtableOrdinal() const noexcept { return fieldOffsetValue; }
+  /// \brief The full closed interface instance named by a VtableSlotLoad.
+  ZC_NODISCARD const InterfaceInstanceId& vtableInterfaceId() const noexcept {
+    return vtableLoadValue.interfaceId;
+  }
+  /// \brief The role of a VtableSlotLoad statement.
+  ZC_NODISCARD VtableSlotRole vtableSlotRole() const noexcept { return vtableLoadValue.role; }
   /// \brief The zero-based vtable slot index for a VtableSlotLoad statement.
-  /// Reuses the field-offset storage.
-  ZC_NODISCARD uint32_t vtableSlotIndex() const noexcept { return fieldOffsetValue; }
+  ZC_NODISCARD uint32_t vtableSlotIndex() const noexcept { return vtableLoadValue.slotIndex; }
+  /// \brief The one-based frame sentinel ordinal for a FrameSentinelAddr
+  /// statement.
+  ZC_NODISCARD uint32_t frameSentinelOrdinal() const noexcept { return fieldOffsetValue; }
   /// \brief The one-based module-local global ordinal for a GlobalAddr
   /// statement. Reuses the field-offset storage; the two accessors name the
   /// same slot with the semantics each statement kind requires.
@@ -531,6 +609,7 @@ private:
   Operand rightValue;
   uint32_t fieldOffsetValue = 0;
   uint32_t upperBoundValue = 0;
+  VtableSlotLoadData vtableLoadValue;
 };
 
 /// \brief Signedness of narrow C integer carriers, before target ABI classification.
@@ -803,12 +882,197 @@ struct PointerAttributes final {
   bool operator==(const PointerAttributes&) const noexcept = default;
 };
 
+/// \brief Closed module table of interface vtable layouts keyed by the full
+/// closed `InterfaceInstanceId`.
+struct InterfaceVtableLayout final {
+  InterfaceInstanceId interfaceId;
+  uint32_t methodSlotCount = 0;
+  uint32_t ancestorSlotCount = 0;
+  zc::Vector<InterfaceInstanceId> ancestorInterfaces;
+  uint32_t totalSlotCount = 0;
+
+  InterfaceVtableLayout() noexcept = default;
+  InterfaceVtableLayout(InterfaceInstanceId&& instance, uint32_t methods, uint32_t ancestors,
+                        zc::Vector<InterfaceInstanceId>&& strictAncestors, uint32_t total) noexcept;
+  ZC_DISALLOW_COPY(InterfaceVtableLayout);
+  InterfaceVtableLayout(InterfaceVtableLayout&&) noexcept = default;
+  InterfaceVtableLayout& operator=(InterfaceVtableLayout&&) noexcept = default;
+  ZC_NODISCARD InterfaceVtableLayout clone() const;
+};
+
+/// \brief Closed three-state decision for one core marker.
+enum class MarkerDecisionState : uint8_t {
+  Positive = 0x01,
+  Negative = 0x02,
+  Unsatisfied = 0x03,
+};
+
+/// \brief One verified per-marker decision binding for a concrete erased type.
+struct MarkerDecisionBinding final {
+  identity::DefId marker{};
+  MarkerDecisionState state = MarkerDecisionState::Unsatisfied;
+  zc::Array<uint8_t> digest;
+  zc::Array<uint8_t> markerKey;
+
+  MarkerDecisionBinding() noexcept = default;
+  MarkerDecisionBinding(identity::DefId markerId, MarkerDecisionState decision,
+                        zc::Array<uint8_t>&& factDigest,
+                        zc::Array<uint8_t>&& canonicalKey = zc::Array<uint8_t>()) noexcept
+      : marker(markerId),
+        state(decision),
+        digest(zc::mv(factDigest)),
+        markerKey(zc::mv(canonicalKey)) {}
+  ZC_DISALLOW_COPY(MarkerDecisionBinding);
+  MarkerDecisionBinding(MarkerDecisionBinding&&) noexcept = default;
+  MarkerDecisionBinding& operator=(MarkerDecisionBinding&&) noexcept = default;
+  ZC_NODISCARD MarkerDecisionBinding clone() const;
+  bool operator==(const MarkerDecisionBinding& other) const noexcept;
+};
+
+/// \brief Authenticated proof snapshot bound to one concrete vtable.
+struct MarkerBitmapProof final {
+  identity::SemanticTypeId concreteType{};
+  identity::ModuleId requester{};
+  zc::Array<uint8_t> concreteTypeDigest;
+  zc::Array<uint8_t> signatureFactsRevision;
+  zc::Array<uint8_t> markerPolicyRevision;
+  zc::Array<uint8_t> coherenceRevision;
+  zc::Array<uint8_t> checkedFactsRevision;
+  zc::Array<uint8_t> targetLayoutIdentity;
+  uint32_t concreteSizeBytes = 0;
+  uint32_t concreteAlignment = 0;
+  uint64_t markerBitmap = 0;
+  zc::Vector<MarkerDecisionBinding> decisions;
+
+  MarkerBitmapProof() noexcept = default;
+  ZC_DISALLOW_COPY(MarkerBitmapProof);
+  MarkerBitmapProof(MarkerBitmapProof&&) noexcept = default;
+  MarkerBitmapProof& operator=(MarkerBitmapProof&&) noexcept = default;
+  ZC_NODISCARD MarkerBitmapProof clone() const;
+  /// \brief Whether the requester, proof-snapshot revisions, and target layout
+  /// identity agree with module metadata.
+  ZC_NODISCARD bool sameSnapshot(const MarkerBitmapProof& other) const noexcept;
+};
+
+/// \brief Modules-level authenticated target and proof snapshot metadata.
+struct ModuleAbiMetadata final {
+  identity::ModuleId requester{};
+  zc::Array<uint8_t> signatureFactsRevision;
+  zc::Array<uint8_t> markerPolicyRevision;
+  zc::Array<uint8_t> coherenceRevision;
+  zc::Array<uint8_t> checkedFactsRevision;
+  zc::Array<uint8_t> targetLayoutIdentity;
+
+  ModuleAbiMetadata() noexcept = default;
+  ZC_DISALLOW_COPY(ModuleAbiMetadata);
+  ModuleAbiMetadata(ModuleAbiMetadata&&) noexcept = default;
+  ModuleAbiMetadata& operator=(ModuleAbiMetadata&&) noexcept = default;
+  ZC_NODISCARD ModuleAbiMetadata clone() const;
+};
+
+/// \brief Semantic binding of one published vtable to its concrete drop recipe.
+struct DropRecipeBinding final {
+  identity::SemanticTypeId concreteSourceTypeId{};
+  InterfaceInstanceId principalInterfaceId;
+  uint32_t vtableOrdinal = 0;
+  zc::Maybe<identity::DefId> declaredDeinitTarget = zc::none;
+  zc::Array<uint8_t> structuralComponentPlan;
+  zc::Array<uint8_t> markerSnapshot;
+
+  DropRecipeBinding() noexcept = default;
+  ZC_DISALLOW_COPY(DropRecipeBinding);
+  DropRecipeBinding(DropRecipeBinding&&) noexcept = default;
+  DropRecipeBinding& operator=(DropRecipeBinding&&) noexcept = default;
+  ZC_NODISCARD DropRecipeBinding clone() const;
+};
+
+/// \brief Encodes one marker proof snapshot into deterministic canonical bytes.
+ZC_NODISCARD zc::Array<uint8_t> encodeMarkerSnapshot(const MarkerBitmapProof& proof);
+
+/// \brief Storage class of one module global or frame sentinel slot.
+enum class GlobalStorageClass : uint8_t {
+  ReadOnly = 0x01,
+  Writable = 0x02,
+};
+
+/// \brief One verified frame-local sentinel storage slot.
+struct FrameSentinelStorage final {
+  uint32_t storageOrdinal = 0;
+  uint32_t sizeBytes = 0;
+  uint32_t alignmentBytes = 0;
+  GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly;
+  identity::SemanticTypeId sourceType{};
+
+  bool operator==(const FrameSentinelStorage&) const noexcept = default;
+};
+
+/// \brief Typed ABI provenance of one dynamic parameter, return, or local.
+enum class AbiProvenanceKind : uint8_t {
+  Opaque = 0x00,
+  OwnedDyn = 0x01,
+  RefToDyn = 0x02,
+  VtablePointer = 0x03,
+};
+
+/// \brief Closed typed provenance record for one dynamic ABI slot.
+class AbiProvenance final {
+public:
+  AbiProvenance() noexcept = default;
+  ZC_NODISCARD static AbiProvenance opaque() noexcept;
+  ZC_NODISCARD static AbiProvenance ownedDyn(InterfaceInstanceId&& instance) noexcept;
+  ZC_NODISCARD static AbiProvenance refToDyn(InterfaceInstanceId&& instance,
+                                             bool mutableReference) noexcept;
+  ZC_NODISCARD static AbiProvenance vtablePointer(InterfaceInstanceId&& instance) noexcept;
+
+  ZC_DISALLOW_COPY(AbiProvenance);
+  AbiProvenance(AbiProvenance&&) noexcept = default;
+  AbiProvenance& operator=(AbiProvenance&&) noexcept = default;
+
+  ZC_NODISCARD AbiProvenanceKind kind() const noexcept { return kindValue; }
+  ZC_NODISCARD const InterfaceInstanceId& interfaceId() const noexcept { return interfaceIdValue; }
+  ZC_NODISCARD bool mutableReference() const noexcept { return mutableReferenceValue; }
+  ZC_NODISCARD bool isValid() const noexcept {
+    return kindValue == AbiProvenanceKind::Opaque || interfaceIdValue.isValid();
+  }
+  ZC_NODISCARD AbiProvenance clone() const;
+  bool operator==(const AbiProvenance& other) const noexcept;
+  bool operator!=(const AbiProvenance& other) const noexcept { return !(*this == other); }
+
+private:
+  AbiProvenanceKind kindValue = AbiProvenanceKind::Opaque;
+  InterfaceInstanceId interfaceIdValue;
+  bool mutableReferenceValue = false;
+};
+
+/// \brief One ABI slot provenance plus optional atomic pair-origin evidence.
+struct AbiSlotProvenance final {
+  AbiProvenance provenance;
+  zc::Maybe<InterfaceInstanceId> pairOrigin = zc::none;
+
+  AbiSlotProvenance() noexcept = default;
+  AbiSlotProvenance(AbiProvenance&& value,
+                    zc::Maybe<InterfaceInstanceId>&& pair = zc::none) noexcept
+      : provenance(zc::mv(value)), pairOrigin(zc::mv(pair)) {}
+  ZC_DISALLOW_COPY(AbiSlotProvenance);
+  AbiSlotProvenance(AbiSlotProvenance&&) noexcept = default;
+  AbiSlotProvenance& operator=(AbiSlotProvenance&&) noexcept = default;
+  ZC_NODISCARD AbiSlotProvenance clone() const;
+};
+
 /// \brief One immutable LIR local slot: a one-based ordinal and its carrier.
 class Local final {
 public:
   Local(uint32_t ordinal, ValueType carrier,
         PointerAttributes pointerAttributes = PointerAttributes{}) noexcept
       : ordinalValue(ordinal), carrierValue(carrier), pointerAttributesValue(pointerAttributes) {}
+  Local(uint32_t ordinal, ValueType carrier, PointerAttributes pointerAttributes,
+        identity::SemanticTypeId storageType, AbiSlotProvenance&& provenance) noexcept
+      : ordinalValue(ordinal),
+        carrierValue(carrier),
+        pointerAttributesValue(pointerAttributes),
+        storageTypeValue(storageType),
+        provenanceValue(zc::mv(provenance)),
+        hasStorageType(true) {}
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
   ZC_NODISCARD const ValueType& carrier() const noexcept { return carrierValue; }
@@ -817,11 +1081,21 @@ public:
   ZC_NODISCARD const PointerAttributes& pointerAttributes() const noexcept {
     return pointerAttributesValue;
   }
+  /// \brief The verified semantic storage type of this slot, when recorded.
+  ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> storageType() const noexcept {
+    if (!hasStorageType) return zc::none;
+    return storageTypeValue;
+  }
+  /// \brief The typed dynamic provenance recorded for this slot.
+  ZC_NODISCARD const AbiSlotProvenance& abiProvenance() const noexcept { return provenanceValue; }
 
 private:
   uint32_t ordinalValue;
   ValueType carrierValue;
   PointerAttributes pointerAttributesValue;
+  identity::SemanticTypeId storageTypeValue{};
+  AbiSlotProvenance provenanceValue;
+  bool hasStorageType = false;
 };
 
 /// \brief One immutable LIR function: the MIR definition owner it was lowered
@@ -850,14 +1124,18 @@ public:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
            zc::Vector<BasicBlock>&& blocks,
-           PointerAttributes returnAttributes = PointerAttributes{}) noexcept
+           PointerAttributes returnAttributes = PointerAttributes{},
+           zc::Vector<FrameSentinelStorage>&& frameSentinels = {},
+           AbiSlotProvenance&& returnProvenance = {}) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
         returnCarrierValue(returnCarrier),
         returnAttributesValue(returnAttributes),
         parametersValue(zc::mv(parameters)),
         localsValue(zc::mv(locals)),
-        blocksValue(zc::mv(blocks)) {}
+        blocksValue(zc::mv(blocks)),
+        frameSentinelsValue(zc::mv(frameSentinels)),
+        returnProvenanceValue(zc::mv(returnProvenance)) {}
   ZC_DISALLOW_COPY(Function);
   Function(Function&&) = default;
   Function& operator=(Function&&) = default;
@@ -869,6 +1147,14 @@ public:
   /// safe reference.
   ZC_NODISCARD const PointerAttributes& returnPointerAttributes() const noexcept {
     return returnAttributesValue;
+  }
+  /// \brief The verified frame sentinel storage records of this function.
+  ZC_NODISCARD zc::ArrayPtr<const FrameSentinelStorage> frameSentinels() const noexcept {
+    return frameSentinelsValue.asPtr();
+  }
+  /// \brief The typed ABI provenance recorded for this function's return.
+  ZC_NODISCARD const AbiSlotProvenance& returnProvenance() const noexcept {
+    return returnProvenanceValue;
   }
   /// \brief Whether this function is emitted as an external or internal symbol.
   ZC_NODISCARD FunctionLinkage linkage() const noexcept { return linkageValue; }
@@ -898,8 +1184,8 @@ public:
   ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
                     returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
-                    zc::mv(blocksValue), linkage, zc::mv(instanceValue),
-                    zc::mv(instanceFrameValue));
+                    zc::mv(blocksValue), linkage, zc::mv(instanceValue), zc::mv(instanceFrameValue),
+                    zc::mv(frameSentinelsValue), zc::mv(returnProvenanceValue));
   }
 
   /// \brief Consumes this function and returns one carrying an instance identity.
@@ -909,14 +1195,17 @@ public:
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
                     returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
                     zc::mv(blocksValue), linkageValue, zc::Maybe<ir::InstanceId>(instance),
-                    zc::mv(identityFrame));
+                    zc::mv(identityFrame), zc::mv(frameSentinelsValue),
+                    zc::mv(returnProvenanceValue));
   }
 
 private:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            PointerAttributes returnAttributes, zc::Vector<Local>&& parameters,
            zc::Vector<Local>&& locals, zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage,
-           zc::Maybe<ir::InstanceId> instance, zc::Array<uint8_t>&& identityFrame) noexcept
+           zc::Maybe<ir::InstanceId> instance, zc::Array<uint8_t>&& identityFrame,
+           zc::Vector<FrameSentinelStorage>&& frameSentinels,
+           AbiSlotProvenance&& returnProvenance) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
         returnCarrierValue(returnCarrier),
@@ -926,7 +1215,9 @@ private:
         blocksValue(zc::mv(blocks)),
         linkageValue(linkage),
         instanceValue(zc::mv(instance)),
-        instanceFrameValue(zc::mv(identityFrame)) {}
+        instanceFrameValue(zc::mv(identityFrame)),
+        frameSentinelsValue(zc::mv(frameSentinels)),
+        returnProvenanceValue(zc::mv(returnProvenance)) {}
 
   identity::DefId ownerValue;
   zc::String symbolNameValue;
@@ -938,20 +1229,31 @@ private:
   FunctionLinkage linkageValue = FunctionLinkage::External;
   zc::Maybe<ir::InstanceId> instanceValue = zc::none;
   zc::Array<uint8_t> instanceFrameValue;
+  zc::Vector<FrameSentinelStorage> frameSentinelsValue;
+  AbiSlotProvenance returnProvenanceValue;
 };
 
-/// \brief An immutable vtable for a concrete type and interface instantiation.
-/// The pointer array contains zero-based function indices followed by one-based
-/// ancestor vtable ordinals. The table's own ordinal names its one-based module
-/// position. A marker table without an explicit impl has an invalid impl handle.
+/// \brief An immutable vtable for a concrete type and closed interface instance.
+///
+/// The method slot array contains zero-based function indices (or the single
+/// `kNullVtableFunctionIndex` null encoding), the ancestor slot array contains
+/// one-based ancestor vtable ordinals in strict ancestor order, and the final
+/// drop-glue slot names a callable internal-linkage drop thunk for the concrete
+/// type. The table's own ordinal names its one-based module position.
 class Vtable final {
 public:
-  Vtable(uint32_t ordinal, identity::DefId interface, identity::ImplId impl,
-         zc::Vector<uint32_t>&& functionIndices,
-         zc::Vector<uint32_t>&& superVtableOrdinals = {}) noexcept;
+  Vtable(uint32_t ordinal, InterfaceInstanceId interfaceInstance, identity::ImplId impl,
+         zc::Vector<uint32_t>&& functionIndices, zc::Vector<uint32_t>&& superVtableOrdinals,
+         uint64_t concreteSizeBytes, uint64_t concreteAlignment, MarkerBitmapProof&& markerProof,
+         uint32_t dropThunkFunction) noexcept;
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
-  ZC_NODISCARD identity::DefId interface() const noexcept { return interfaceValue; }
+  ZC_NODISCARD const InterfaceInstanceId& interfaceInstance() const noexcept {
+    return interfaceInstanceValue;
+  }
+  ZC_NODISCARD identity::DefId interface() const noexcept {
+    return interfaceInstanceValue.interfaceDefId();
+  }
   ZC_NODISCARD identity::ImplId impl() const noexcept { return implValue; }
   ZC_NODISCARD zc::ArrayPtr<const uint32_t> functionIndices() const noexcept {
     return functionIndicesValue.asPtr();
@@ -959,31 +1261,71 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const uint32_t> superVtableOrdinals() const noexcept {
     return superVtableOrdinalsValue.asPtr();
   }
+  ZC_NODISCARD uint64_t concreteSizeBytes() const noexcept { return concreteSizeBytesValue; }
+  ZC_NODISCARD uint64_t concreteAlignment() const noexcept { return concreteAlignmentValue; }
+  ZC_NODISCARD const MarkerBitmapProof& markerBitmapProof() const noexcept {
+    return markerBitmapProofValue;
+  }
+  ZC_NODISCARD uint32_t methodSlotCount() const noexcept {
+    return static_cast<uint32_t>(functionIndicesValue.size());
+  }
+  ZC_NODISCARD uint32_t ancestorSlotCount() const noexcept {
+    return static_cast<uint32_t>(superVtableOrdinalsValue.size());
+  }
+  ZC_NODISCARD uint32_t dropThunkFunction() const noexcept { return dropThunkFunctionValue; }
+  /// \brief Consumes this vtable and returns one naming the final drop thunk
+  /// module function index.
+  ZC_NODISCARD Vtable withDropThunkFunction(uint32_t thunk) && noexcept;
 
 private:
   uint32_t ordinalValue;
-  identity::DefId interfaceValue;
+  InterfaceInstanceId interfaceInstanceValue;
   identity::ImplId implValue;
   zc::Vector<uint32_t> functionIndicesValue;
   zc::Vector<uint32_t> superVtableOrdinalsValue;
+  uint64_t concreteSizeBytesValue = 0;
+  uint64_t concreteAlignmentValue = 0;
+  MarkerBitmapProof markerBitmapProofValue;
+  uint32_t dropThunkFunctionValue = kNullVtableFunctionIndex;
 };
 
 /// \brief One immutable LIR global data constant: a module-local ordinal and
 /// the aggregate constant it holds. The LLVM translator emits each global as a
-/// private constant struct. The ordinal is one-based and matches the module's
-/// global vector position. A GlobalAddr statement produces a pointer to this
-/// global, which outlives the function that references it.
+/// private constant or writable global struct according to its verified
+/// storage class. The ordinal is one-based and matches the module's global
+/// vector position. A GlobalAddr statement produces a pointer to this global,
+/// which outlives the function that references it.
 class GlobalData final {
 public:
-  GlobalData(uint32_t ordinal, AggregateConstant&& value) noexcept
-      : ordinalValue(ordinal), valueValue(zc::mv(value)) {}
+  GlobalData(uint32_t ordinal, AggregateConstant&& value,
+             GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly, uint32_t sizeBytes = 1,
+             uint32_t alignmentBytes = 1, identity::SemanticTypeId sourceType = {}) noexcept
+      : ordinalValue(ordinal),
+        valueValue(zc::mv(value)),
+        storageClassValue(storageClass),
+        sizeBytesValue(sizeBytes),
+        alignmentBytesValue(alignmentBytes),
+        sourceTypeValue(sourceType),
+        hasSourceType(sourceType.isValid()) {}
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
   ZC_NODISCARD const AggregateConstant& value() const noexcept { return valueValue; }
+  ZC_NODISCARD GlobalStorageClass storageClass() const noexcept { return storageClassValue; }
+  ZC_NODISCARD uint32_t sizeBytes() const noexcept { return sizeBytesValue; }
+  ZC_NODISCARD uint32_t alignmentBytes() const noexcept { return alignmentBytesValue; }
+  ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> sourceType() const noexcept {
+    if (!hasSourceType) return zc::none;
+    return sourceTypeValue;
+  }
 
 private:
   uint32_t ordinalValue;
   AggregateConstant valueValue;
+  GlobalStorageClass storageClassValue = GlobalStorageClass::ReadOnly;
+  uint32_t sizeBytesValue = 1;
+  uint32_t alignmentBytesValue = 1;
+  identity::SemanticTypeId sourceTypeValue{};
+  bool hasSourceType = false;
 };
 
 enum class ExternalSymbolKind : uint8_t { Runtime, C };
@@ -1045,12 +1387,18 @@ public:
         globalsValue(zc::mv(globals)) {}
   Module(AggregateTypeTable&& aggregateTypes, zc::Vector<Function>&& functions,
          zc::Vector<Vtable>&& vtables = {}, zc::Vector<GlobalData>&& globals = {},
-         zc::Vector<ExternalSymbol>&& externalSymbols = {}) noexcept
+         zc::Vector<ExternalSymbol>&& externalSymbols = {},
+         zc::Vector<InterfaceVtableLayout>&& interfaceLayouts = {},
+         zc::Vector<DropRecipeBinding>&& dropRecipeBindings = {},
+         ModuleAbiMetadata&& abiMetadata = {}) noexcept
       : functionsValue(zc::mv(functions)),
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)),
         aggregateTypesValue(zc::mv(aggregateTypes)),
-        externalSymbolsValue(zc::mv(externalSymbols)) {}
+        externalSymbolsValue(zc::mv(externalSymbols)),
+        interfaceLayoutsValue(zc::mv(interfaceLayouts)),
+        dropRecipeBindingsValue(zc::mv(dropRecipeBindings)),
+        abiMetadataValue(zc::mv(abiMetadata)) {}
   ZC_DISALLOW_COPY(Module);
   Module(Module&&) = default;
   Module& operator=(Module&&) = default;
@@ -1066,6 +1414,13 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const ExternalSymbol> externalSymbols() const noexcept {
     return externalSymbolsValue.asPtr();
   }
+  ZC_NODISCARD zc::ArrayPtr<const InterfaceVtableLayout> interfaceVtableLayouts() const noexcept {
+    return interfaceLayoutsValue.asPtr();
+  }
+  ZC_NODISCARD zc::ArrayPtr<const DropRecipeBinding> dropRecipeBindings() const noexcept {
+    return dropRecipeBindingsValue.asPtr();
+  }
+  ZC_NODISCARD const ModuleAbiMetadata& abiMetadata() const noexcept { return abiMetadataValue; }
 
   ZC_NODISCARD const AggregateTypeTable& aggregateTypes() const noexcept {
     return aggregateTypesValue;
@@ -1077,6 +1432,9 @@ private:
   zc::Vector<GlobalData> globalsValue;
   AggregateTypeTable aggregateTypesValue;
   zc::Vector<ExternalSymbol> externalSymbolsValue;
+  zc::Vector<InterfaceVtableLayout> interfaceLayoutsValue;
+  zc::Vector<DropRecipeBinding> dropRecipeBindingsValue;
+  ModuleAbiMetadata abiMetadataValue;
 };
 
 }  // namespace zomlang::compiler::lir

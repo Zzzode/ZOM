@@ -50,6 +50,8 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
                     const type::SemanticTypeStore& semanticTypes);
 bool sortLogicalDropPlans(zc::Vector<LogicalDropPlan>& plans,
                           const checker::CheckerIdentityAuthority& identities);
+bool sortErasureSites(zc::Vector<ErasureSiteFact>& sites,
+                      const checker::CheckerIdentityAuthority& identities);
 bool sortFunctions(zc::Vector<FunctionEventOverlay>& functions,
                    const checker::CheckerIdentityAuthority& identities);
 bool sortCastResourcePlans(zc::Vector<VerifiedCastResourcePlanFact>& plans,
@@ -61,7 +63,8 @@ bool appendMarkerUse(zc::Vector<MarkerUse>& uses, checker::marker::MarkerProofEn
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear);
+                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
+                           zc::Maybe<identity::SemanticTypeId> erasedConcreteType = zc::none);
 
 zc::Maybe<zc::Vector<FunctionEventOverlay>> projectCandidateFunctions(
     const EventOverlayInput& input, const checker::CheckerIdentityAuthority& identities,

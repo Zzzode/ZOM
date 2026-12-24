@@ -18,6 +18,7 @@
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/nominal-substitution.h"
 #include "compiler/identity/key/definition-key.h"
+#include "compiler/ownership/aggregate-events.h"
 #include "compiler/ownership/overlay/overlay-internal.h"
 #include "zc/core/hash.h"
 #include "zc/core/map.h"
@@ -309,11 +310,30 @@ bool isTypeChangingMove(const mir::MirAssignmentStatement& assignment) {
 zc::Maybe<VerifiedCastResourcePlanFact> buildCastResourcePlan(
     const mir::MirFunction& function, const mir::MirBasicBlock& block, uint32_t statementOrdinal,
     const mir::MirAssignmentStatement& assignment) {
-  const auto& operand = assignment.value.useValue().operand;
   const MirEventKey carrierEvent{
       MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 0};
   const MirEventKey successEvent{
-      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)}, 2};
+      MirLocation{function.owner, MirPoint::beforeStatement(block.id, statementOrdinal)},
+      aggregate_detail::assignmentCommitOrdinal(assignment.value)};
+  if (assignment.value.kind() == mir::MirRvalueKind::Erase) {
+    const auto& erase = assignment.value.eraseValue();
+    if (erase.source.kind() == mir::MirOperandKind::Constant) return zc::none;
+    zc::Vector<CastResourceRoute> routes;
+    routes.add(CastResourceRoute{erase.source.place().clone(), assignment.destination.clone(),
+                                 CastResourceRouteProof(CastResourceRouteIdentity{})});
+    return VerifiedCastResourcePlanFact{CastCarrierKey{carrierEvent},
+                                        checker::checked::CastMode::Guaranteed,
+                                        checker::checked::CastKind::DynErase,
+                                        erase.sourceType,
+                                        erase.targetType,
+                                        assignment.destination.resultType(),
+                                        carrierEvent,
+                                        successEvent,
+                                        zc::mv(routes)};
+  }
+  if (assignment.value.kind() != mir::MirRvalueKind::Use) return zc::none;
+  const auto& operand = assignment.value.useValue().operand;
+  if (operand.kind() == mir::MirOperandKind::Constant) return zc::none;
   zc::Vector<CastResourceRoute> routes;
   routes.add(CastResourceRoute{operand.place().clone(), assignment.destination.clone(),
                                CastResourceRouteProof(CastResourceRouteIdentity{})});
@@ -463,13 +483,22 @@ bool validMarkerDecision(const MarkerUse& use) {
   return true;
 }
 
+bool isExistentialPlaceType(const type::SemanticTypeStore& types, identity::SemanticTypeId type) {
+  const auto lookup = types.get(type);
+  return lookup.is<type::SemanticTypeLookup>() &&
+         lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+}
+
 bool validDropAction(const LogicalDropAction& action, identity::SemanticTypeId componentType,
                      const EventOverlayInput& input) {
   if (action.is<LogicalDropBuiltinAction>()) {
     return action.get<LogicalDropBuiltinAction>().ownerType == componentType;
   }
   if (action.is<LogicalDropDynamicAction>()) {
-    return action.get<LogicalDropDynamicAction>().existentialType == componentType;
+    if (action.get<LogicalDropDynamicAction>().existentialType != componentType) return false;
+    const auto lookup = input.body.semanticTypes.get(componentType);
+    return lookup.is<type::SemanticTypeLookup>() &&
+           lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
   }
   const auto deinitializer =
       input.body.identities.definition(action.get<LogicalDropDeclaredAction>().deinitializer);
@@ -656,6 +685,85 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
     }
     markers.insert(key, index);
   }
+  zc::Own<checker::marker::MarkerProofEngine> proofs;
+  const auto ensureProofs = [&]() -> bool {
+    if (proofs.get() != nullptr) return true;
+    auto proofInput = checker::marker::MarkerProofInput::from(input.body);
+    if (proofInput == zc::none) return false;
+    proofs = zc::heap<checker::marker::MarkerProofEngine>(zc::mv(ZC_ASSERT_NONNULL(proofInput)));
+    return true;
+  };
+  const auto lookupErasureSite = [&](const MirEventKey& event,
+                                     const mir::MirPlace& root) -> const ErasureSiteFact* {
+    for (const auto& site : overlay.erasureSites) {
+      if (site.initialization == event && overlay_detail::sameMirPlace(site.root, root)) {
+        return &site;
+      }
+    }
+    return nullptr;
+  };
+  for (size_t index = 0; index < overlay.erasureSites.size(); ++index) {
+    const auto& site = overlay.erasureSites[index];
+    const auto& point = site.initialization.location.point;
+    if (site.initialization.location.owner != body.owner || !hasEvent(site.initialization) ||
+        !hasRole(site.initialization, EventRole::DestinationWrite) ||
+        !isOwnershipPlaceInFunction(site.root, body, types) ||
+        !hasValidType(types, site.concreteType) || point.kind() != MirPointKind::BeforeStatement) {
+      return false;
+    }
+    if (index > 0 && !overlay_detail::lessEventKey(overlay.erasureSites[index - 1].initialization,
+                                                   site.initialization)) {
+      return false;
+    }
+    const auto& statementPoint = point.beforeStatementValue();
+    if (statementPoint.block.ordinal() == 0 ||
+        statementPoint.block.ordinal() > body.blocks.size()) {
+      return false;
+    }
+    const auto& block = body.blocks[statementPoint.block.ordinal() - 1];
+    if (statementPoint.ordinal >= block.statements.size()) return false;
+    const auto& statement = block.statements[statementPoint.ordinal];
+    if (statement.kind() != mir::MirStatementKind::Assign) return false;
+    const auto& assignment = statement.assignmentValue();
+    if (assignment.value.kind() != mir::MirRvalueKind::Erase ||
+        site.initialization.operandOrdinal !=
+            aggregate_detail::assignmentCommitOrdinal(assignment.value) ||
+        !overlay_detail::sameMirPlace(assignment.destination, site.root)) {
+      return false;
+    }
+    const auto& erase = assignment.value.eraseValue();
+    if (erase.sourceType != site.concreteType || erase.targetType != site.root.resultType() ||
+        !isExistentialPlaceType(types, site.root.resultType()) ||
+        isExistentialPlaceType(types, site.concreteType) || !ensureProofs()) {
+      return false;
+    }
+    auto closure = proofs->concreteDropClosure(site.concreteType);
+    if (closure == zc::none || ZC_ASSERT_NONNULL(closure).cleanup != site.concreteCleanup ||
+        ZC_ASSERT_NONNULL(closure).linear != site.concreteLinear) {
+      return false;
+    }
+  }
+  // Every concrete erasure in MIR must publish one matching erasure site.
+  for (const auto& block : body.blocks) {
+    for (uint32_t ordinal = 0; ordinal < block.statements.size(); ++ordinal) {
+      const auto& statement = block.statements[ordinal];
+      if (statement.kind() != mir::MirStatementKind::Assign) continue;
+      const auto& assignment = statement.assignmentValue();
+      if (assignment.value.kind() != mir::MirRvalueKind::Erase) continue;
+      const auto& erase = assignment.value.eraseValue();
+      if (isExistentialPlaceType(types, erase.sourceType) ||
+          !isExistentialPlaceType(types, assignment.destination.resultType())) {
+        continue;
+      }
+      const MirEventKey event{MirLocation{body.owner, MirPoint::beforeStatement(block.id, ordinal)},
+                              aggregate_detail::assignmentCommitOrdinal(assignment.value)};
+      const auto* site = lookupErasureSite(event, assignment.destination);
+      if (site == nullptr || site->concreteType != erase.sourceType ||
+          site->root.resultType() != assignment.destination.resultType()) {
+        return false;
+      }
+    }
+  }
   zc::HashSet<MirEventKey> dropEvents;
   for (const auto& plan : overlay.logicalDropPlans) {
     const auto rootType = plan.root.resultType();
@@ -690,16 +798,36 @@ bool verifyOverlayStructure(const FunctionEventOverlay& overlay, const mir::MirF
             !validDropField(step.positionalFieldValue(), input.body))
           return false;
       }
-      ZC_IF_SOME(action, component.dropAction) {
-        if (overlay.markerUses[ZC_ASSERT_NONNULL(copyUse)].decision.is<MarkerDecisionPositive>())
+      const bool copyPositive =
+          overlay.markerUses[ZC_ASSERT_NONNULL(copyUse)].decision.is<MarkerDecisionPositive>();
+      const bool linearPositive =
+          overlay.markerUses[ZC_ASSERT_NONNULL(linearUse)].decision.is<MarkerDecisionPositive>();
+      const bool existentialComponent = isExistentialPlaceType(types, component.valueType);
+      const auto* erasureSite = lookupErasureSite(plan.initialization, plan.root);
+      const bool concreteCarriesObligation =
+          erasureSite != nullptr && (erasureSite->concreteCleanup || erasureSite->concreteLinear) &&
+          overlay_detail::sameMirPlace(erasureSite->root, component.place);
+      if (existentialComponent && copyPositive && !linearPositive) {
+        if (erasureSite != nullptr && concreteCarriesObligation &&
+            component.dropAction == zc::none) {
           return false;
-        if (!validDropAction(action, component.valueType, input)) return false;
+        }
+        if (component.dropAction != zc::none &&
+            (!ZC_ASSERT_NONNULL(component.dropAction).is<LogicalDropDynamicAction>() ||
+             (erasureSite != nullptr && !concreteCarriesObligation))) {
+          return false;
+        }
       }
-      if (component.dropAction == zc::none &&
-          overlay.markerUses[ZC_ASSERT_NONNULL(copyUse)].decision.is<MarkerDecisionPositive>() &&
-          !overlay.markerUses[ZC_ASSERT_NONNULL(linearUse)].decision.is<MarkerDecisionPositive>()) {
+      if (existentialComponent && copyPositive && linearPositive &&
+          component.dropAction == zc::none) {
         return false;
       }
+      ZC_IF_SOME(action, component.dropAction) {
+        const bool dynamicAction = action.is<LogicalDropDynamicAction>();
+        if (!dynamicAction && copyPositive) return false;
+        if (!validDropAction(action, component.valueType, input)) return false;
+      }
+      if (component.dropAction == zc::none && copyPositive && !linearPositive) { return false; }
     }
   }
   for (const auto& use : overlay.markerUses) {

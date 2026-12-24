@@ -291,6 +291,15 @@ struct LogicalDropPlan final {
   zc::Vector<LogicalDropPlanComponent> components;
 };
 
+/// \brief Verified concrete erasure evidence for one owned existential generation.
+struct ErasureSiteFact final {
+  MirEventKey initialization;
+  mir::MirPlace root;
+  identity::SemanticTypeId concreteType;
+  bool concreteCleanup = false;
+  bool concreteLinear = false;
+};
+
 /// \brief Canonical identity of one unsafe occurrence within one MIR event.
 ///
 /// Within an event, unsafeOrdinal is the zero-based contiguous index in the
@@ -401,6 +410,7 @@ struct FunctionEventOverlay final {
   zc::Vector<DeferredActivationFact> deferredActivations;
   zc::Vector<MarkerUse> markerUses;
   zc::Vector<LogicalDropPlan> logicalDropPlans;
+  zc::Vector<ErasureSiteFact> erasureSites;
   zc::Vector<MirUnsafeOccurrence> unsafeOccurrences;
   zc::Vector<VerifiedCastResourcePlanFact> castResourcePlans;
 };

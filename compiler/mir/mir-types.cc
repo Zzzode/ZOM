@@ -312,8 +312,9 @@ MirRvalue MirRvalue::pointerCast(MirOperand&& source, identity::SemanticTypeId s
 }
 
 MirRvalue MirRvalue::erase(MirOperand&& source, identity::SemanticTypeId sourceType,
-                           identity::SemanticTypeId targetType) noexcept {
-  return MirRvalue(MirEraseRvalue{zc::mv(source), sourceType, targetType});
+                           identity::SemanticTypeId targetType,
+                           zc::Maybe<checker::checked::CoercionSite> coercionSite) noexcept {
+  return MirRvalue(MirEraseRvalue{zc::mv(source), sourceType, targetType, coercionSite});
 }
 
 MirRvalue MirRvalue::errorUnion(identity::SemanticTypeId unionType,
@@ -355,7 +356,8 @@ MirRvalue MirRvalue::clone() const {
   }
   if (value.is<MirEraseRvalue>()) {
     const auto& erase = value.get<MirEraseRvalue>();
-    return MirRvalue::erase(erase.source.clone(), erase.sourceType, erase.targetType);
+    return MirRvalue::erase(erase.source.clone(), erase.sourceType, erase.targetType,
+                            erase.coercionSite);
   }
   if (value.is<MirErrorUnionRvalue>()) {
     const auto& errorUnion = value.get<MirErrorUnionRvalue>();

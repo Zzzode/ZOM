@@ -74,6 +74,12 @@ private:
   friend class MarkerProofEngine;
 };
 
+/// \brief Recursive cleanup and Linear obligations of one closed concrete value type.
+struct ConcreteDropClosure final {
+  bool cleanup = false;
+  bool linear = false;
+};
+
 /// \brief Stored fields of a closed value type, or its direct cleanup boundary.
 struct OwnedStructure final {
   struct Field final {
@@ -103,6 +109,10 @@ public:
 
   /// \brief Check for a deinitializer or a core Linear obligation in owned storage.
   ZC_NODISCARD zc::Maybe<bool> hasDropComponent(identity::SemanticTypeId subject);
+
+  /// \brief Classify the complete recursive cleanup and Linear closure of a concrete type.
+  /// \return The closure flags, or none when part of the type closure is unverified.
+  ZC_NODISCARD zc::Maybe<ConcreteDropClosure> concreteDropClosure(identity::SemanticTypeId subject);
 
   /// \brief Collect explicit and inherited existential markers in canonical definition order.
   /// \param existential Canonical existential payload in this proof authority's context.

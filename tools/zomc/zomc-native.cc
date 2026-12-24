@@ -34,12 +34,17 @@
 // build never references the isolation-wall shim or LIR lowering.
 #include "compiler/artifact/target/toolchain-discovery.h"
 #include "compiler/backend/llvm/llvm-translator.h"
+#include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/core/marker-authority.h"
+#include "compiler/checker/facts/checked-facts-repository.h"
+#include "compiler/checker/facts/coherence-facts.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verification-failure.h"
 #include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/mir/built-mir.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
+#include "compiler/type/core-distribution.h"
 #endif
 
 #include "tools/zomc/zomc-internal.h"
@@ -57,11 +62,89 @@ zc::MainBuilder::Validity CompilerMain::emitBinary() {
 #if ZOM_ENABLE_LLVM_BACKEND
 namespace {
 
+class SessionMarkerProvider final : public lir::MarkerDecisionProvider {
+public:
+  SessionMarkerProvider(driver::CompilerSession& session, identity::ModuleId requester,
+                        const checker::core::VerifiedCoreStandardMarkerAuthority& authority,
+                        const checker::CheckerIdentityAuthority& identities,
+                        const type::SemanticTypeStore& semanticTypes)
+      : session(session),
+        requester(requester),
+        authority(authority),
+        identities(identities),
+        semanticTypes(semanticTypes) {}
+
+  zc::Maybe<lir::CoreMarkerResult> prove(lir::CoreMarkerRole role,
+                                         identity::SemanticTypeId subject) const override {
+    source::core::CoreSemanticRole coreRole;
+    switch (role) {
+      case lir::CoreMarkerRole::Copy:
+        coreRole = source::core::CoreSemanticRole::Copy;
+        break;
+      case lir::CoreMarkerRole::Linear:
+        coreRole = source::core::CoreSemanticRole::Linear;
+        break;
+      case lir::CoreMarkerRole::Send:
+        coreRole = source::core::CoreSemanticRole::Send;
+        break;
+      case lir::CoreMarkerRole::Sync:
+        coreRole = source::core::CoreSemanticRole::Sync;
+        break;
+      default:
+        return zc::none;
+    }
+    const auto marker = authority.definition(coreRole);
+    if (!marker.isValid()) return zc::none;
+    auto result = session.proveMarker(requester, marker, subject);
+    if (result == zc::none) return zc::none;
+    auto& value = ZC_ASSERT_NONNULL(result);
+    lir::CoreMarkerResult output;
+    output.marker = marker;
+    auto& keyBytes = markerKeys.add(authority.key(coreRole).encode());
+    output.markerKey = keyBytes.asPtr();
+    if (value.is<checker::marker::MarkerProofPositive>()) {
+      const auto& fact = value.get<checker::marker::MarkerProofPositive>().proof;
+      auto encoded = checker::signature::SignatureFactsCanonicalCodec::encodeMarkerFact(
+          fact, identities, semanticTypes);
+      if (encoded == zc::none) return zc::none;
+      auto& stored = digests.add(zc::mv(ZC_ASSERT_NONNULL(encoded)));
+      output.decision = lir::CoreMarkerDecision::Positive;
+      output.factDigest = stored.asPtr();
+      return output;
+    }
+    if (value.is<checker::marker::MarkerProofNegative>()) {
+      const auto& fact = value.get<checker::marker::MarkerProofNegative>().explicitFact;
+      auto encoded = checker::signature::SignatureFactsCanonicalCodec::encodeMarkerFact(
+          fact, identities, semanticTypes);
+      if (encoded == zc::none) return zc::none;
+      auto& stored = digests.add(zc::mv(ZC_ASSERT_NONNULL(encoded)));
+      output.decision = lir::CoreMarkerDecision::Negative;
+      output.factDigest = stored.asPtr();
+      return output;
+    }
+    if (value.is<checker::marker::MarkerProofUnsatisfied>()) {
+      output.decision = lir::CoreMarkerDecision::Unsatisfied;
+      return output;
+    }
+    return zc::none;
+  }
+
+private:
+  driver::CompilerSession& session;
+  identity::ModuleId requester;
+  const checker::core::VerifiedCoreStandardMarkerAuthority& authority;
+  const checker::CheckerIdentityAuthority& identities;
+  const type::SemanticTypeStore& semanticTypes;
+  mutable zc::Vector<zc::Array<uint8_t>> digests;
+  mutable zc::Vector<zc::Array<uint8_t>> markerKeys;
+};
+
 zc::Maybe<zc::Vector<lir::NativeDropAction>> nativeDropActions(
     zc::ArrayPtr<const ownership::VerifiedExecutableMir> modules) {
   using ownership::DropDischargeKind;
   using ownership::LogicalDropBuiltinAction;
   using ownership::LogicalDropDeclaredAction;
+  using ownership::LogicalDropDynamicAction;
   using ownership::MirPointKind;
   zc::Vector<lir::NativeDropAction> drops;
   for (const auto& module : modules) {
@@ -90,6 +173,8 @@ zc::Maybe<zc::Vector<lir::NativeDropAction>> nativeDropActions(
             target = lir::NativeDeclaredDrop{action.get<LogicalDropDeclaredAction>().deinitializer};
           } else if (action.is<LogicalDropBuiltinAction>()) {
             target = lir::NativeBuiltinDrop{action.get<LogicalDropBuiltinAction>().ownerType};
+          } else if (action.is<LogicalDropDynamicAction>()) {
+            target = lir::NativeDynamicDrop{action.get<LogicalDropDynamicAction>().existentialType};
           } else {
             return zc::none;
           }
@@ -168,12 +253,51 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   lir::PanicSource panicSource;
   ZC_IF_SOME(name, panicFileName) { panicSource.name = name; }
   panicSource.text = panicSourceText;
+  const auto requester = mirModules[0].module();
+  lir::LoweringAuthority loweringAuthority;
+  loweringAuthority.requester = requester;
+  loweringAuthority.targetLayoutIdentity = ZC_ASSERT_NONNULL(verifiedTarget).targetSpecId().bytes();
+  zc::Maybe<SessionMarkerProvider> markerProvider;
+  const auto standardMarkers = session->getStandardMarkerAuthority();
+  const auto frozenCoherence = session->getFrozenCoherenceView();
+  if (identityView != zc::none && standardMarkers != zc::none && frozenCoherence != zc::none) {
+    const auto& signatureFacts = session->getVerifiedSignatureFacts();
+    const checker::signature::VerifiedSignatureFacts* selectedFacts = nullptr;
+    for (const auto& facts : signatureFacts) {
+      if (facts.module() != requester) continue;
+      selectedFacts = &facts;
+      break;
+    }
+    for (const auto& lease : session->getCheckedEvidenceLeases()) {
+      if (lease.module() != requester) continue;
+      loweringAuthority.checkedFactsRevision = lease.revision().digest().bytes();
+      break;
+    }
+    if (selectedFacts != nullptr) {
+      loweringAuthority.signatureFactsRevision = selectedFacts->revision().digest().bytes();
+      loweringAuthority.markerPolicyRevision =
+          selectedFacts->markerPolicyRegistryRevision().digest().bytes();
+    }
+    loweringAuthority.coherenceRevision =
+        ZC_ASSERT_NONNULL(frozenCoherence).revision().digest().bytes();
+    if (loweringAuthority.signatureFactsRevision.size() != 0 &&
+        loweringAuthority.markerPolicyRevision.size() != 0 &&
+        loweringAuthority.coherenceRevision.size() != 0 &&
+        loweringAuthority.checkedFactsRevision.size() != 0) {
+      markerProvider =
+          SessionMarkerProvider(*session, requester, ZC_ASSERT_NONNULL(standardMarkers),
+                                ZC_ASSERT_NONNULL(identityView), ZC_ASSERT_NONNULL(semanticTypes));
+      loweringAuthority.markers = &ZC_ASSERT_NONNULL(markerProvider);
+    }
+  }
+  lir::LoweringMetadata loweringMetadata{
+      session->getVerifiedSignatureFacts(), identityView,
+      session->getFrozenCoherenceView(),    session->getImportedSignatureViews(),
+      ZC_ASSERT_NONNULL(drops).asPtr(),     panicSource};
+  loweringMetadata.authority = loweringAuthority;
   auto lowered = lir::MirToLirLowering::lowerModule(
       mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
-      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(),
-      lir::LoweringMetadata{session->getVerifiedSignatureFacts(), identityView,
-                            session->getFrozenCoherenceView(), session->getImportedSignatureViews(),
-                            ZC_ASSERT_NONNULL(drops).asPtr(), panicSource});
+      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(), loweringMetadata);
   if (lowered.is<lir::UnsupportedFeature>()) {
     return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
                                       lowered.get<lir::UnsupportedFeature>().reason, "."));

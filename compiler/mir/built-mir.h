@@ -378,6 +378,7 @@ struct MirEraseRvalue final {
   MirOperand source;
   identity::SemanticTypeId sourceType;
   identity::SemanticTypeId targetType;
+  zc::Maybe<checker::checked::CoercionSite> coercionSite = zc::none;
 };
 
 /// \brief Error-union value construction rvalue (RFC 0006).
@@ -459,8 +460,9 @@ public:
                                             identity::SemanticTypeId sourceType,
                                             identity::SemanticTypeId targetType,
                                             checker::checked::CastKind kind) noexcept;
-  ZC_NODISCARD static MirRvalue erase(MirOperand&& source, identity::SemanticTypeId sourceType,
-                                      identity::SemanticTypeId targetType) noexcept;
+  ZC_NODISCARD static MirRvalue erase(
+      MirOperand&& source, identity::SemanticTypeId sourceType, identity::SemanticTypeId targetType,
+      zc::Maybe<checker::checked::CoercionSite> coercionSite = zc::none) noexcept;
   ZC_NODISCARD static MirRvalue errorUnion(identity::SemanticTypeId unionType,
                                            identity::SemanticTypeId successType,
                                            identity::SemanticTypeId residualType, uint8_t tag,

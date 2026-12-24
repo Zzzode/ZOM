@@ -16,6 +16,7 @@
 
 #include "compiler/basic/extern-contract.h"
 #include "compiler/ir/instance-identity.h"
+#include "compiler/lir/verify/lir-provenance.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
@@ -159,6 +160,20 @@ const ValueType* operandSlotCarrier(const Function& function, const Operand& ope
   return declaredSlotCarrier(function, operand.localOrdinal());
 }
 
+constexpr uint32_t kMaxSupportedAlignment = 1u << 20;
+
+bool isPowerOfTwo(uint32_t value) noexcept { return value != 0 && (value & (value - 1)) == 0; }
+
+bool validGeometry(uint32_t sizeBytes, uint32_t alignmentBytes, bool requireNonZeroSize) noexcept {
+  if (requireNonZeroSize && sizeBytes == 0) return false;
+  return isPowerOfTwo(alignmentBytes) && alignmentBytes <= kMaxSupportedAlignment &&
+         sizeBytes % alignmentBytes == 0;
+}
+
+bool validStorageGeometry(uint32_t sizeBytes, uint32_t alignmentBytes) noexcept {
+  return validGeometry(sizeBytes, alignmentBytes, true);
+}
+
 }  // namespace
 
 zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& module) noexcept {
@@ -187,20 +202,8 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     symbols.insert(name);
   }
 
-  for (uint32_t index = 0; index < vtables.size(); ++index) {
-    const auto& vtable = vtables[index];
-    if (vtable.ordinal() != index + 1) {
-      return fault(LirVerificationFaultKind::NonDenseVtableOrdinals, kFunctionLevel);
-    }
-    for (const auto ordinal : vtable.superVtableOrdinals()) {
-      if (ordinal == 0 || ordinal > vtables.size()) {
-        return fault(LirVerificationFaultKind::VtableOrdinalOutOfRange, kFunctionLevel);
-      }
-      if (ordinal == vtable.ordinal()) {
-        return fault(LirVerificationFaultKind::SelfReferentialSuperVtable, kFunctionLevel);
-      }
-    }
-  }
+  auto metadataFault = detail::verifyVtableMetadata(module);
+  if (metadataFault != zc::none) { return metadataFault; }
 
   for (const auto& declaration : externalSymbols) {
     const auto symbol = declaration.symbol();
@@ -468,6 +471,114 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
       // local is an alloca slot and must never carry them; otherwise the
       // translator would silently ignore a malformed attribute record.
       if (!locals[i].pointerAttributes().empty()) {
+        return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
+      }
+    }
+
+    const auto checkSlotProvenance =
+        [&](const Local& slot, bool parameter,
+            const ValueType& carrier) noexcept -> zc::Maybe<LirVerificationFinding> {
+      const auto& record = slot.abiProvenance();
+      const auto& provenance = record.provenance;
+      if (!provenance.isValid()) {
+        return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+      }
+      if (provenance.kind() == AbiProvenanceKind::Opaque) {
+        if (record.pairOrigin != zc::none) {
+          return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+        }
+        return zc::none;
+      }
+      if (detail::findVtableLayout(module, provenance.interfaceId()) == zc::none) {
+        return functionFault(LirVerificationFaultKind::VtableLayoutMismatch, functionIndex);
+      }
+      if (provenance.kind() == AbiProvenanceKind::OwnedDyn) {
+        const auto fields = aggregateTypes.fields(carrier);
+        if (carrier.kind() != ValueTypeKind::Aggregate || fields.size() != 2 ||
+            fields[0].type.kind() != ValueTypeKind::Pointer ||
+            fields[1].type.kind() != ValueTypeKind::Pointer) {
+          return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+        }
+        if (parameter) {
+          if (record.pairOrigin == zc::none) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMissing, functionIndex);
+          }
+          if (ZC_ASSERT_NONNULL(record.pairOrigin) != provenance.interfaceId()) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+          }
+        }
+        return zc::none;
+      }
+      if (provenance.kind() == AbiProvenanceKind::RefToDyn) {
+        if (carrier.kind() != ValueTypeKind::Pointer) {
+          return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+        }
+        if (parameter) {
+          if (record.pairOrigin == zc::none) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMissing, functionIndex);
+          }
+          if (ZC_ASSERT_NONNULL(record.pairOrigin) != provenance.interfaceId()) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+          }
+        }
+        return zc::none;
+      }
+      if (carrier.kind() != ValueTypeKind::Pointer) {
+        return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+      }
+      if (record.pairOrigin != zc::none &&
+          ZC_ASSERT_NONNULL(record.pairOrigin) != provenance.interfaceId()) {
+        return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+      }
+      return zc::none;
+    };
+    for (const auto& parameter : parameters) {
+      ZC_IF_SOME(provenanceFault, checkSlotProvenance(parameter, true, parameter.carrier())) {
+        return provenanceFault;
+      }
+    }
+    for (const auto& local : locals) {
+      ZC_IF_SOME(provenanceFault, checkSlotProvenance(local, false, local.carrier())) {
+        return provenanceFault;
+      }
+    }
+    {
+      const auto& returnRecord = function.returnProvenance();
+      const auto& returnProvenance = returnRecord.provenance;
+      if (!returnProvenance.isValid()) {
+        return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+      }
+      if (returnProvenance.kind() != AbiProvenanceKind::Opaque) {
+        if (detail::findVtableLayout(module, returnProvenance.interfaceId()) == zc::none) {
+          return functionFault(LirVerificationFaultKind::VtableLayoutMismatch, functionIndex);
+        }
+        if ((returnProvenance.kind() == AbiProvenanceKind::OwnedDyn ||
+             returnProvenance.kind() == AbiProvenanceKind::RefToDyn)) {
+          if (returnRecord.pairOrigin == zc::none) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMissing, functionIndex);
+          }
+          if (ZC_ASSERT_NONNULL(returnRecord.pairOrigin) != returnProvenance.interfaceId()) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+          }
+        }
+        if (returnProvenance.kind() == AbiProvenanceKind::OwnedDyn) {
+          const auto fields = aggregateTypes.fields(function.returnCarrier());
+          if (function.returnCarrier().kind() != ValueTypeKind::Aggregate || fields.size() != 2 ||
+              fields[0].type.kind() != ValueTypeKind::Pointer ||
+              fields[1].type.kind() != ValueTypeKind::Pointer) {
+            return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+          }
+        } else if (function.returnCarrier().kind() != ValueTypeKind::Pointer) {
+          return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+        }
+      } else if (returnRecord.pairOrigin != zc::none) {
+        return functionFault(LirVerificationFaultKind::VtableProvenanceMismatch, functionIndex);
+      }
+    }
+    const auto sentinels = function.frameSentinels();
+    for (size_t i = 0; i < sentinels.size(); ++i) {
+      if (sentinels[i].storageOrdinal != i + 1 ||
+          !validStorageGeometry(sentinels[i].sizeBytes, sentinels[i].alignmentBytes)) {
         return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex);
       }
     }
@@ -908,6 +1019,15 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             }
             break;
           }
+          case StatementKind::FrameSentinelAddr: {
+            if (destinationCarrier.kind() != ValueTypeKind::Pointer ||
+                statement.frameSentinelOrdinal() == 0 ||
+                statement.frameSentinelOrdinal() > function.frameSentinels().size()) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
+                                   blockOrdinal, statementIndex);
+            }
+            break;
+          }
         }
       }
 
@@ -1207,11 +1327,21 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           break;
       }
     }
+    ZC_IF_SOME(provenanceFault, detail::verifyFunctionProvenance(module, function, functionIndex)) {
+      return functionFault(provenanceFault.fault, functionIndex, provenanceFault.blockOrdinal,
+                           provenanceFault.statementIndex);
+    }
   }
 
   for (const auto& global : globals) {
-    if (!aggregateTypes.contains(global.value().carrier())) {
+    if (!aggregateTypes.contains(global.value().carrier()) ||
+        !validStorageGeometry(global.sizeBytes(), global.alignmentBytes())) {
       return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
+    }
+    ZC_IF_SOME(sourceType, global.sourceType()) {
+      if (!sourceType.isValid()) {
+        return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
+      }
     }
   }
 

@@ -1022,6 +1022,34 @@ ZC_TEST(
   ZC_EXPECT(engine.hasDropComponent(optionalManagedObject) == zc::none);
 }
 
+ZC_TEST("MarkerProofEngine classifies recursive concrete drop closures") {
+  auto source = zc::str(kMarkerProofSource,
+                        "struct PlainLeaf { value: i32 }\n"
+                        "struct CleanLeaf { value: i32; deinit() {} }\n"
+                        "struct CleanHolder { leaf: CleanLeaf, tail: i32 }\n"_zc);
+  MarkerProofFixture fixture(source);
+  const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);
+  const auto plain = fixture.nominal("PlainLeaf"_zc);
+  const auto clean = fixture.nominal("CleanLeaf"_zc);
+  const auto cleanHolder = fixture.nominal("CleanHolder"_zc);
+  const auto cleanObject = fixture.object(cleanHolder);
+  const auto mixedUnion = fixture.unionOf(clean, i32);
+
+  MarkerProofEngine engine(fixture.proofInput());
+  const auto expectClosure = [&](identity::SemanticTypeId type, bool cleanup, bool linearDrop) {
+    const auto result = engine.concreteDropClosure(type);
+    ZC_REQUIRE(result != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(result).cleanup == cleanup);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(result).linear == linearDrop);
+  };
+  expectClosure(i32, false, false);
+  expectClosure(plain, false, false);
+  expectClosure(clean, true, false);
+  expectClosure(cleanHolder, true, false);
+  expectClosure(cleanObject, true, false);
+  expectClosure(mixedUnion, true, false);
+}
+
 ZC_TEST("MarkerProofEngine proves configured raw pointers") {
   MarkerProofFixture fixture(kMarkerProofSource);
   const auto i32 = fixture.primitive(type::semantic::PrimitiveKind::I32);

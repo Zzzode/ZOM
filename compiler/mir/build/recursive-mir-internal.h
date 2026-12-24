@@ -101,7 +101,8 @@ private:
   zc::Maybe<MirPlace> dereferenced(HirNodeId node, SemanticTypeId type, bool isRawPointer,
                                    CompactSpan access);
   bool hasRawDereference(const MirPlace& place) const;
-  zc::Maybe<MirOperand> operand(HirNodeId node, SemanticTypeId expected = {});
+  zc::Maybe<MirOperand> operand(HirNodeId node, SemanticTypeId expected = {},
+                                bool moveMaterializedTemporary = false);
   zc::Maybe<MirOperand> capture(MirOperand operand, SemanticTypeId type, CompactSpan source);
   bool hasEvaluationEffects(HirNodeId node);
   bool into(HirNodeId node, MirPlace destination, MirInitializationKind initialization,

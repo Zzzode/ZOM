@@ -303,6 +303,7 @@ struct ProjectionQueryNode final {
   bool copyPositive;
   bool linearPositive;
   zc::Maybe<identity::DefId> directDeinitializer;
+  zc::Maybe<identity::SemanticTypeId> erasedConcreteType;
   zc::Vector<ProjectionQueryNode> children;
 };
 
@@ -369,12 +370,11 @@ mir::MirPlace projectChild(const mir::MirPlace& place, mir::MirProjection&& proj
 }
 
 /// \brief Phase one: query Copy and Linear at one place and recursively discover descendants.
-zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& markerUses,
-                                                      checker::marker::MarkerProofEngine& proofs,
-                                                      const EventOverlayInput& input,
-                                                      const MirEventKey& initialization,
-                                                      mir::MirPlace&& place, identity::DefId copy,
-                                                      identity::DefId linear) {
+zc::Maybe<ProjectionQueryNode> discoverProjectionNode(
+    zc::Vector<MarkerUse>& markerUses, checker::marker::MarkerProofEngine& proofs,
+    const EventOverlayInput& input, const MirEventKey& initialization, mir::MirPlace&& place,
+    identity::DefId copy, identity::DefId linear,
+    zc::Maybe<identity::SemanticTypeId> erasedConcreteType = zc::none) {
   const auto valueType = place.resultType();
   auto copyDecision = markerDecision(proofs, copy, valueType);
   if (copyDecision == zc::none) return zc::none;
@@ -415,11 +415,38 @@ zc::Maybe<ProjectionQueryNode> discoverProjectionNode(zc::Vector<MarkerUse>& mar
                              copyPositive,
                              linearPositive,
                              zc::mv(storage.deinitializer),
+                             zc::mv(erasedConcreteType),
                              zc::mv(children)};
 }
 
 /// \brief Phase two: postorder fold of one projection query node into drop-plan components.
-zc::Maybe<zc::Vector<LogicalDropPlanComponent>> foldProjectionTree(ProjectionQueryNode&& node) {
+bool isExistentialType(identity::SemanticTypeId type, const EventOverlayInput& input) {
+  const auto lookup = input.body.semanticTypes.get(type);
+  if (!lookup.is<type::SemanticTypeLookup>()) return false;
+  return lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::ExistentialTypeData>();
+}
+
+zc::Maybe<zc::Vector<LogicalDropPlanComponent>> foldProjectionTree(
+    ProjectionQueryNode&& node, const EventOverlayInput& input,
+    checker::marker::MarkerProofEngine& proofs) {
+  if (node.directDeinitializer == zc::none && isExistentialType(node.valueType, input)) {
+    if (node.copyPositive && !node.linearPositive) {
+      bool requiresDynamicDrop = true;
+      ZC_IF_SOME(concreteType, node.erasedConcreteType) {
+        auto closure = proofs.concreteDropClosure(concreteType);
+        if (closure == zc::none) return zc::none;
+        const auto& value = ZC_ASSERT_NONNULL(closure);
+        requiresDynamicDrop = value.cleanup || value.linear;
+      }
+      if (!requiresDynamicDrop) return zc::Vector<LogicalDropPlanComponent>{};
+    }
+    zc::Vector<LogicalDropPlanComponent> result;
+    zc::Maybe<LogicalDropAction> action;
+    action = LogicalDropAction(LogicalDropDynamicAction{node.valueType});
+    result.add(LogicalDropPlanComponent{zc::mv(node.place), node.valueType, zc::mv(action),
+                                        node.copyKey, node.linearKey, 0});
+    return result;
+  }
   if (node.directDeinitializer != zc::none) {
     // Case 1: direct deinitializer action; emit maximal component, suppress descendants.
     if (node.copyPositive) return zc::none;
@@ -433,11 +460,19 @@ zc::Maybe<zc::Vector<LogicalDropPlanComponent>> foldProjectionTree(ProjectionQue
     return result;
   }
   if (node.linearPositive && node.copyPositive) {
-    // Case 2: Linear+ Copy+; require every immediate child Copy+; emit root only.
+    // Case 2: Linear+ Copy+; require every immediate child Copy+; retain every
+    // child obligation and emit an action-free root component.
     for (const auto& child : node.children) {
       if (!child.copyPositive) return zc::none;
     }
     zc::Vector<LogicalDropPlanComponent> result;
+    for (size_t i = node.children.size(); i > 0; --i) {
+      auto folded = foldProjectionTree(zc::mv(node.children[i - 1]), input, proofs);
+      if (folded == zc::none) return zc::none;
+      ZC_IF_SOME(value, folded) {
+        for (auto& component : value) { result.add(zc::mv(component)); }
+      }
+    }
     zc::Maybe<LogicalDropAction> noAction;
     result.add(LogicalDropPlanComponent{zc::mv(node.place), node.valueType, zc::mv(noAction),
                                         node.copyKey, node.linearKey, 0});
@@ -446,19 +481,25 @@ zc::Maybe<zc::Vector<LogicalDropPlanComponent>> foldProjectionTree(ProjectionQue
   // Fold children in reverse declaration order (cleanup order: last-declared field first).
   zc::Vector<LogicalDropPlanComponent> childComponents;
   for (size_t i = node.children.size(); i > 0; --i) {
-    auto folded = foldProjectionTree(zc::mv(node.children[i - 1]));
+    auto folded = foldProjectionTree(zc::mv(node.children[i - 1]), input, proofs);
     if (folded == zc::none) return zc::none;
     ZC_IF_SOME(value, folded) {
       for (auto& comp : value) { childComponents.add(zc::mv(comp)); }
     }
   }
   if (node.linearPositive) {
-    // Case 3: Linear+ Copy-; emit root; Builtin action when child fold is non-empty.
-    zc::Vector<LogicalDropPlanComponent> result;
+    // Case 3: Linear+ Copy-; retain every child component. A root builtin
+    // action is emitted only when no retained child carries a cleanup action.
+    bool childAction = false;
+    for (const auto& component : childComponents) {
+      childAction |= component.dropAction != zc::none;
+    }
     zc::Maybe<LogicalDropAction> action;
-    if (!childComponents.empty()) {
+    if (!childComponents.empty() && !childAction) {
       action = LogicalDropAction(LogicalDropBuiltinAction{node.valueType});
     }
+    zc::Vector<LogicalDropPlanComponent> result;
+    for (auto& component : childComponents) { result.add(zc::mv(component)); }
     result.add(LogicalDropPlanComponent{zc::mv(node.place), node.valueType, zc::mv(action),
                                         node.copyKey, node.linearKey, 0});
     return result;
@@ -544,12 +585,16 @@ bool sortMarkerUses(zc::Vector<MarkerUse>& uses,
 bool appendLogicalDropPlan(zc::Vector<LogicalDropPlan>& plans, zc::Vector<MarkerUse>& markerUses,
                            checker::marker::MarkerProofEngine& proofs,
                            const EventOverlayInput& input, const MirEventKey& initialization,
-                           const mir::MirPlace& root, identity::DefId copy,
-                           identity::DefId linear) {
-  auto rootNode =
-      discoverProjectionNode(markerUses, proofs, input, initialization, root.clone(), copy, linear);
+                           const mir::MirPlace& root, identity::DefId copy, identity::DefId linear,
+                           zc::Maybe<identity::SemanticTypeId> erasedConcreteType) {
+  if (erasedConcreteType != zc::none &&
+      isExistentialType(ZC_ASSERT_NONNULL(erasedConcreteType), input)) {
+    erasedConcreteType = zc::none;
+  }
+  auto rootNode = discoverProjectionNode(markerUses, proofs, input, initialization, root.clone(),
+                                         copy, linear, zc::mv(erasedConcreteType));
   if (rootNode == zc::none) return false;
-  auto components = foldProjectionTree(zc::mv(ZC_ASSERT_NONNULL(rootNode)));
+  auto components = foldProjectionTree(zc::mv(ZC_ASSERT_NONNULL(rootNode)), input, proofs);
   if (components == zc::none) return false;
   ZC_IF_SOME(value, components) {
     // Components are already in cleanup order, which reverses declaration order.
@@ -569,6 +614,21 @@ bool sortLogicalDropPlans(zc::Vector<LogicalDropPlan>& plans,
     ZC_IF_SOME(value, key) { keys.add(zc::mv(value)); }
   }
   sortByEncodedKey(plans, keys);
+  for (size_t index = 1; index < keys.size(); ++index) {
+    if (!lessBytes(keys[index - 1].asPtr(), keys[index].asPtr())) return false;
+  }
+  return true;
+}
+
+bool sortErasureSites(zc::Vector<ErasureSiteFact>& sites,
+                      const checker::CheckerIdentityAuthority& identities) {
+  zc::Vector<zc::Array<uint8_t>> keys;
+  for (const auto& site : sites) {
+    auto key = encodeEventKey(site.initialization, identities);
+    if (key == zc::none) return false;
+    ZC_IF_SOME(value, key) { keys.add(zc::mv(value)); }
+  }
+  sortByEncodedKey(sites, keys);
   for (size_t index = 1; index < keys.size(); ++index) {
     if (!lessBytes(keys[index - 1].asPtr(), keys[index].asPtr())) return false;
   }

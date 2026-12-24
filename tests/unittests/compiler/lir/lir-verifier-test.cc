@@ -23,6 +23,7 @@
 #include "compiler/lir/lir-module.h"
 #include "compiler/lir/lir-store.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
+#include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/core/string.h"
 #include "zc/core/vector.h"
 #include "zc/ztest/test.h"
@@ -1741,6 +1742,252 @@ ZC_TEST("Verifier rejects pointer attributes on a function body local") {
   auto finding = LirStructuralVerifier::verify(module);
   ZC_REQUIRE(finding != zc::none);
   ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+}
+
+// Builds one well-formed vtable module with a method slot and a drop slot.
+Module vtableSlotModule(bool withTableAddress, VtableSlotRole role, uint32_t slotIndex,
+                        FunctionLinkage thunkLinkage = FunctionLinkage::Internal,
+                        ValueType thunkReturn = ValueType::unit(),
+                        bool thunkPointerParameter = true, bool corruptBinding = false,
+                        bool emptyDigest = false, bool unorderedMarkerKeys = false,
+                        bool orderedMarkerKeys = false) {
+  const auto interfaceDef = tests::testDefinition(0);
+  const auto concrete = tests::testSemanticType(0);
+  InterfaceInstanceId interfaceId(interfaceDef, zc::heapArray<identity::SemanticTypeId>(0));
+  InterfaceVtableLayout layout(interfaceId.clone(), /*methods=*/1, /*ancestors=*/0,
+                               zc::Vector<InterfaceInstanceId>(), /*total=*/2);
+  MarkerBitmapProof proof;
+  proof.concreteType = concrete;
+  if (!emptyDigest) {
+    proof.concreteTypeDigest = zc::heapArray<uint8_t>(1);
+    proof.concreteTypeDigest[0] = 0x01;
+  }
+  proof.concreteSizeBytes = 8;
+  proof.concreteAlignment = 8;
+  for (uint32_t index = 0; index < 4; ++index) {
+    zc::Array<uint8_t> markerKey;
+    if (unorderedMarkerKeys || orderedMarkerKeys) {
+      markerKey = zc::heapArray<uint8_t>(1);
+      markerKey[0] = static_cast<uint8_t>(unorderedMarkerKeys ? 4 - index : index + 1);
+    }
+    proof.decisions.add(MarkerDecisionBinding(identity::DefId(), MarkerDecisionState::Unsatisfied,
+                                              zc::heapArray<uint8_t>(0), zc::mv(markerKey)));
+  }
+  const auto snapshot = encodeMarkerSnapshot(proof);
+  zc::Vector<uint32_t> entries;
+  entries.add(0);
+  Vtable table(1, interfaceId.clone(), identity::ImplId(), zc::mv(entries), zc::Vector<uint32_t>(),
+               8, 8, proof.clone(), 1);
+  DropRecipeBinding binding;
+  binding.concreteSourceTypeId = concrete;
+  binding.principalInterfaceId = interfaceId.clone();
+  binding.vtableOrdinal = corruptBinding ? 0 : 1;
+  binding.structuralComponentPlan = zc::heapArray<uint8_t>(1);
+  binding.structuralComponentPlan[0] = 0x01;
+  binding.markerSnapshot = zc::heapArray<uint8_t>(snapshot.asPtr());
+
+  zc::Vector<Function> functions;
+  {
+    zc::Vector<Statement> statements;
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    locals.add(Local(2, ValueType::pointer(0)));
+    if (withTableAddress) { statements.add(Statement::vtableAddr(1, 1)); }
+    statements.add(Statement::vtableSlotLoad(2, 1, interfaceId.clone(), role, slotIndex));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), zc::mv(statements),
+                          Terminator::returnInteger(constant(carrier(IntegerBitWidth::Bit32), 0))));
+    functions.add(Function(tests::testDefinition(1), zc::heapString("vtable.call"),
+                           carrier(IntegerBitWidth::Bit32), zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks)));
+  }
+  {
+    zc::Vector<Local> parameters;
+    parameters.add(
+        Local(1, thunkPointerParameter ? ValueType::pointer(0) : carrier(IntegerBitWidth::Bit32)));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnVoid()));
+    auto thunk =
+        Function(tests::testDefinition(2), zc::heapString("zom.drop.thunk.0"), thunkReturn,
+                 zc::mv(parameters), zc::Vector<Local>(), zc::mv(blocks), PointerAttributes{},
+                 zc::Vector<FrameSentinelStorage>(), AbiSlotProvenance())
+            .withLinkage(thunkLinkage);
+    functions.add(zc::mv(thunk));
+  }
+  zc::Vector<InterfaceVtableLayout> layouts;
+  layouts.add(zc::mv(layout));
+  zc::Vector<Vtable> tables;
+  tables.add(zc::mv(table));
+  zc::Vector<DropRecipeBinding> bindings;
+  bindings.add(zc::mv(binding));
+  ModuleAbiMetadata metadata;
+  return Module(AggregateTypeTable(), zc::mv(functions), zc::mv(tables), zc::Vector<GlobalData>(),
+                zc::Vector<ExternalSymbol>(), zc::mv(layouts), zc::mv(bindings), zc::mv(metadata));
+}
+
+Module ownedDynJoinModule(bool differentOrigins) {
+  AggregateTypeTable types;
+  zc::Vector<AggregateField> fields;
+  fields.add(AggregateField(zc::str("data"), ValueType::pointer(0)));
+  fields.add(AggregateField(zc::str("vtable"), ValueType::pointer(0)));
+  auto carrierType = types.intern(zc::mv(fields));
+  ZC_REQUIRE(carrierType != zc::none);
+  const auto carrierValue = ZC_REQUIRE_NONNULL(carrierType);
+  InterfaceInstanceId interfaceId(tests::testDefinition(0),
+                                  zc::heapArray<identity::SemanticTypeId>(0));
+  InterfaceVtableLayout layout(interfaceId.clone(), /*methods=*/0, /*ancestors=*/0,
+                               zc::Vector<InterfaceInstanceId>(), /*total=*/1);
+  const auto provenance = [&](bool withPair) {
+    zc::Maybe<InterfaceInstanceId> pair;
+    if (withPair) pair = interfaceId.clone();
+    return AbiSlotProvenance(AbiProvenance::ownedDyn(interfaceId.clone()), zc::mv(pair));
+  };
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, carrier(IntegerBitWidth::Bit1)));
+  parameters.add(
+      Local(2, carrierValue, PointerAttributes{}, tests::testSemanticType(0), provenance(true)));
+  parameters.add(
+      Local(3, carrierValue, PointerAttributes{}, tests::testSemanticType(0), provenance(true)));
+  zc::Vector<Local> locals;
+  locals.add(
+      Local(4, carrierValue, PointerAttributes{}, tests::testSemanticType(0), provenance(false)));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::Vector<Statement>(),
+                        Terminator::condBranch(1, blockId(2), blockId(3))));
+  {
+    zc::Vector<Statement> statements;
+    statements.add(Statement::assign(4, Operand::localUse(2)));
+    blocks.add(BasicBlock(blockId(2), zc::mv(statements), Terminator::gotoBlock(blockId(4))));
+  }
+  {
+    zc::Vector<Statement> statements;
+    statements.add(Statement::assign(4, Operand::localUse(differentOrigins ? 3 : 2)));
+    blocks.add(BasicBlock(blockId(3), zc::mv(statements), Terminator::gotoBlock(blockId(4))));
+  }
+  blocks.add(BasicBlock(blockId(4), zc::Vector<Statement>(), Terminator::returnLocal(4)));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(1), zc::heapString("zom.dyn_join"), carrierValue,
+                         zc::mv(parameters), zc::mv(locals), zc::mv(blocks), PointerAttributes{},
+                         zc::Vector<FrameSentinelStorage>(), provenance(true)));
+  zc::Vector<InterfaceVtableLayout> layouts;
+  layouts.add(zc::mv(layout));
+  return Module(zc::mv(types), zc::mv(functions), zc::Vector<Vtable>(), zc::Vector<GlobalData>(),
+                zc::Vector<ExternalSymbol>(), zc::mv(layouts));
+}
+
+Module forgedOwnedDynLoadModule() {
+  AggregateTypeTable types;
+  zc::Vector<AggregateField> fields;
+  fields.add(AggregateField(zc::str("data"), ValueType::pointer(0)));
+  fields.add(AggregateField(zc::str("vtable"), ValueType::pointer(0)));
+  auto carrierType = types.intern(zc::mv(fields));
+  ZC_REQUIRE(carrierType != zc::none);
+  const auto carrierValue = ZC_REQUIRE_NONNULL(carrierType);
+  InterfaceInstanceId interfaceId(tests::testDefinition(0),
+                                  zc::heapArray<identity::SemanticTypeId>(0));
+  InterfaceVtableLayout layout(interfaceId.clone(), /*methods=*/0, /*ancestors=*/0,
+                               zc::Vector<InterfaceInstanceId>(), /*total=*/1);
+  zc::Vector<Local> parameters;
+  parameters.add(Local(1, ValueType::pointer(0)));
+  zc::Vector<Local> locals;
+  locals.add(Local(2, carrierValue, PointerAttributes{}, tests::testSemanticType(0),
+                   AbiSlotProvenance(AbiProvenance::ownedDyn(interfaceId.clone()), zc::none)));
+  zc::Vector<Statement> statements;
+  statements.add(Statement::loadField(2, 1, 0));
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements), Terminator::returnVoid()));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(1), zc::heapString("zom.forged_load"),
+                         ValueType::unit(), zc::mv(parameters), zc::mv(locals), zc::mv(blocks)));
+  zc::Vector<InterfaceVtableLayout> layouts;
+  layouts.add(zc::mv(layout));
+  return Module(zc::mv(types), zc::mv(functions), zc::Vector<Vtable>(), zc::Vector<GlobalData>(),
+                zc::Vector<ExternalSymbol>(), zc::mv(layouts));
+}
+
+ZC_TEST("Verifier joins OwnedDyn pair origins only when all incoming paths agree") {
+  auto sameFinding = LirStructuralVerifier::verify(ownedDynJoinModule(false));
+  ZC_EXPECT(sameFinding == zc::none);
+  auto differentFinding = LirStructuralVerifier::verify(ownedDynJoinModule(true));
+  ZC_REQUIRE(differentFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(differentFinding).fault ==
+            LirVerificationFaultKind::VtableProvenanceMismatch);
+}
+
+ZC_TEST(
+    "Verifier rejects an Opaque-base LoadField forging an OwnedDyn pair in an ordinary function") {
+  auto finding = LirStructuralVerifier::verify(forgedOwnedDynLoadModule());
+  ZC_REQUIRE(finding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::VtableProvenanceMissing);
+}
+
+ZC_TEST("Verifier rejects empty concrete digests and unordered marker bindings") {
+  auto digestFinding = LirStructuralVerifier::verify(
+      vtableSlotModule(true, VtableSlotRole::Method, 0, FunctionLinkage::Internal,
+                       ValueType::unit(), true, false, true));
+  ZC_REQUIRE(digestFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(digestFinding).fault ==
+            LirVerificationFaultKind::VtableProvenanceMissing);
+  auto unorderedFinding = LirStructuralVerifier::verify(
+      vtableSlotModule(true, VtableSlotRole::Method, 0, FunctionLinkage::Internal,
+                       ValueType::unit(), true, false, false, true, false));
+  ZC_REQUIRE(unorderedFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(unorderedFinding).fault ==
+            LirVerificationFaultKind::VtableLayoutMismatch);
+  auto orderedFinding = LirStructuralVerifier::verify(
+      vtableSlotModule(true, VtableSlotRole::Method, 0, FunctionLinkage::Internal,
+                       ValueType::unit(), true, false, false, false, true));
+  ZC_EXPECT(orderedFinding == zc::none);
+}
+
+ZC_TEST("Verifier accepts a role-valid VtableSlotLoad from a verified vtable pointer") {
+  auto finding = LirStructuralVerifier::verify(vtableSlotModule(true, VtableSlotRole::Method, 0));
+  ZC_EXPECT(finding == zc::none);
+  auto dropFinding = LirStructuralVerifier::verify(vtableSlotModule(true, VtableSlotRole::Drop, 1));
+  ZC_EXPECT(dropFinding == zc::none);
+}
+
+ZC_TEST("Verifier rejects VtableSlotLoad with a mismatched role or out-of-range slot") {
+  auto roleFinding = LirStructuralVerifier::verify(vtableSlotModule(true, VtableSlotRole::Drop, 0));
+  ZC_REQUIRE(roleFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(roleFinding).fault ==
+            LirVerificationFaultKind::VtableSlotRoleMismatch);
+  auto rangeFinding =
+      LirStructuralVerifier::verify(vtableSlotModule(true, VtableSlotRole::Method, 2));
+  ZC_REQUIRE(rangeFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(rangeFinding).fault ==
+            LirVerificationFaultKind::VtableSlotOutOfRange);
+  auto provenanceFinding =
+      LirStructuralVerifier::verify(vtableSlotModule(false, VtableSlotRole::Method, 0));
+  ZC_REQUIRE(provenanceFinding != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(provenanceFinding).fault ==
+            LirVerificationFaultKind::VtableProvenanceMismatch);
+}
+
+ZC_TEST("Verifier rejects external or wrong-signature drop thunks") {
+  auto linkageFinding = LirStructuralVerifier::verify(
+      vtableSlotModule(true, VtableSlotRole::Method, 0, FunctionLinkage::External));
+  ZC_REQUIRE(linkageFinding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(linkageFinding).fault ==
+            LirVerificationFaultKind::VtableDropThunkLinkageMismatch);
+  auto returnFinding = LirStructuralVerifier::verify(vtableSlotModule(
+      true, VtableSlotRole::Method, 0, FunctionLinkage::Internal, carrier(IntegerBitWidth::Bit32)));
+  ZC_REQUIRE(returnFinding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(returnFinding).fault ==
+            LirVerificationFaultKind::VtableDropThunkSignatureMismatch);
+  auto parameterFinding = LirStructuralVerifier::verify(vtableSlotModule(
+      true, VtableSlotRole::Method, 0, FunctionLinkage::Internal, ValueType::unit(), false));
+  ZC_REQUIRE(parameterFinding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(parameterFinding).fault ==
+            LirVerificationFaultKind::VtableDropThunkSignatureMismatch);
+}
+
+ZC_TEST("Verifier rejects mismatched drop recipe bindings") {
+  auto bindingFinding = LirStructuralVerifier::verify(vtableSlotModule(
+      true, VtableSlotRole::Method, 0, FunctionLinkage::Internal, ValueType::unit(), true, true));
+  ZC_REQUIRE(bindingFinding != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(bindingFinding).fault ==
+            LirVerificationFaultKind::VtableDropThunkBindingMismatch);
 }
 
 }  // namespace

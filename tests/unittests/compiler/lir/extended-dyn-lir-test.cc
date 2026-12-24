@@ -268,8 +268,9 @@ fn entry() -> i32 {
 }
 )zom"_zc);
   const auto module = lowerModule(fixture);
-  ZC_REQUIRE(module.vtables().size() == 1);
+  ZC_REQUIRE(module.vtables().size() == 5);
   const auto& table = erasedVtable(fixture, module, "entry"_zc);
+  ZC_EXPECT(table.superVtableOrdinals().size() == 4);
   ZC_REQUIRE(table.functionIndices().size() == 5);
   expectDispatch(fixture, module, table, "base"_zc, 17, IntegerBitWidth::Bit32);
   const auto slot =

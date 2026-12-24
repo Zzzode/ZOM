@@ -106,7 +106,17 @@ struct PanicSourceLocation final {
 struct ResolvedDrop final {
   const NativeDropAction& site;
   mir::MirPlace place;
-  DefId deinitializer;
+  zc::Maybe<DefId> deinitializer = zc::none;
+  zc::Maybe<InterfaceInstanceId> dynamicInterface = zc::none;
+  uint32_t dynamicSlotIndex = 0;
+};
+
+/// \brief Canonical summary of one concrete type's cleanup recipe.
+struct DropRecipeSummary final {
+  zc::Maybe<DefId> declaredDeinitTarget = zc::none;
+  zc::Vector<uint8_t> structuralPlan;
+  bool trivial = true;
+  bool supported = true;
 };
 
 struct Callable final {
@@ -224,6 +234,27 @@ public:
                                  DefId interface, DefId method);
   zc::Maybe<uint32_t> upcastSlot(PrincipalKey source, PrincipalKey target);
   zc::Maybe<uint32_t> vtable(SemanticTypeId source, SemanticTypeId target);
+  zc::Maybe<InterfaceInstanceId> interfaceInstance(
+      const type::semantic::ExistentialTypeData& existential) const;
+  zc::Maybe<InterfaceInstanceId> interfaceInstance(SemanticTypeId existentialId) const;
+  /// \brief Resolves (and validates) the closed layout of one interface instance.
+  zc::Maybe<const InterfaceVtableLayout&> interfaceLayout(const InterfaceInstanceId& interfaceId);
+  /// \brief Returns the canonical drop slot index `M + A` of one interface instance.
+  zc::Maybe<uint32_t> interfaceDropSlot(const InterfaceInstanceId& interfaceId);
+  /// \brief Whether the receiver union of `concreteType` and `vtable` requires
+  /// writable storage (`&mut` receiver anywhere).
+  zc::Maybe<bool> receiverUnionWritable(SemanticTypeId concreteType, uint32_t vtableOrdinal);
+  /// \brief Whether the concrete type closure is recursively drop-trivial with
+  /// zero Linear obligations.
+  zc::Maybe<bool> dropTrivial(SemanticTypeId type);
+  /// \brief Computes the aligned sentinel geometry for one zero-sized type.
+  uint32_t semanticAlignment(SemanticTypeId type);
+  /// \brief Computes the target layout of one semantic type's LIR carrier.
+  zc::Maybe<MachineLayout> semanticLayout(SemanticTypeId type);
+  /// \brief Computes the canonical cleanup summary for one concrete type.
+  zc::Maybe<DropRecipeSummary> dropRecipe(SemanticTypeId type);
+  /// \brief Builds the internal drop thunk for one concrete type.
+  zc::Maybe<Function> buildDropThunk(SemanticTypeId concreteType, uint32_t thunkOrdinal);
   zc::Maybe<Operand> constant(const CanonicalConstValue& value, SemanticTypeId type);
   /// \brief Returns an all-zero constant operand for one LIR carrier.
   ///
@@ -252,7 +283,10 @@ public:
                                  ValueType scalarCarrier);
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
   zc::Maybe<uint64_t> discriminant(DefId variant) const;
-  uint32_t addGlobal(AggregateConstant&& constant);
+  uint32_t addGlobal(AggregateConstant&& constant,
+                     GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly,
+                     uint32_t sizeBytes = 0, uint32_t alignmentBytes = 0,
+                     identity::SemanticTypeId sourceType = {});
   zc::Maybe<uint32_t> declareCFunction(DefId definition);
   uint32_t declareTaskRuntimeSymbol(bool spawn);
   uint32_t fieldOffset(ValueType aggregate, uint32_t index) const;
@@ -313,6 +347,18 @@ private:
       SemanticTypeId source, const checker::signature::InterfaceInstantiation& interface) const;
   zc::Maybe<uint32_t> vtableMethod(DefId method, identity::ImplId implementation) const;
   bool declareRecipe(SemanticTypeId id, const type::semantic::NominalTypeData& nominal);
+  zc::Maybe<const InterfaceVtableLayout&> ensureInterfaceLayout(
+      const InterfaceInstanceId& interfaceId);
+  uint32_t internInterfaceId(const InterfaceInstanceId& interfaceId);
+  zc::Maybe<MarkerBitmapProof> buildMarkerBitmapProof(SemanticTypeId concreteType);
+  zc::Maybe<uint32_t> thunkOrdinalFor(SemanticTypeId concreteType);
+  zc::Maybe<zc::Maybe<DefId>> authoritativeDeinitializer(SemanticTypeId nominalType);
+  zc::Maybe<uint32_t> nominalDeinitCallable(DefId deinitializer, SemanticTypeId ownerType) const;
+  bool encodePlanBytes(SemanticTypeId type, zc::Vector<uint8_t>& out,
+                       zc::HashSet<SemanticTypeId>& visiting);
+  zc::Vector<uint8_t> encodeDropPlan(SemanticTypeId type);
+  zc::Maybe<bool> receiverUnionWritableFor(DefId deinitializer,
+                                           const zc::Vector<uint32_t>& methodCallables) const;
 
   zc::HashMap<DefId, zc::Maybe<const SemanticSignature&>> signatures;
   zc::HashMap<DefId, uint32_t> sourceIndices;
@@ -334,6 +380,13 @@ private:
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
   zc::Maybe<uint32_t> zeroSizedGlobalOrdinal = zc::none;
+  zc::Vector<InterfaceInstanceId> interfaceIds;
+  zc::Vector<InterfaceVtableLayout> interfaceLayouts;
+  zc::HashMap<SemanticTypeId, uint32_t> thunkOrdinals;
+  zc::Vector<SemanticTypeId> thunkConcreteTypes;
+  zc::HashMap<uint32_t, uint32_t> vtableThunkOrdinals;
+  zc::HashMap<SemanticTypeId, DropRecipeSummary> dropRecipeCache;
+  zc::HashMap<SemanticTypeId, zc::Maybe<bool>> dropTrivialCache;
 };
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(
