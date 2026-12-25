@@ -22,6 +22,10 @@ int32_t zomModuleInit(int32_t argc, char** argv, char** envp) __asm__("zom.modul
 
 static int64_t twice(int64_t value) { return value * 2; }
 
+_Static_assert(sizeof(ZomPanicKind) == 1, "ZomPanicKind must remain one byte");
+_Static_assert(ZOM_PANIC_RUNTIME == 7, "ZOM_PANIC_RUNTIME must remain seven");
+_Static_assert(ZOM_PANIC_FORCED_CAST == 8, "ZOM_PANIC_FORCED_CAST must remain appended");
+
 int32_t zomModuleInit(int32_t argc, char** argv, char** envp) {
   if (argc < 1 || argv == NULL || argv[0] == NULL || envp == NULL) { return 4; }
   for (int64_t value = 0; value < 512; ++value) {

@@ -17,10 +17,11 @@
 namespace zomlang::compiler::lir::detail {
 namespace {
 
-// `runtime/panic.h` is a C header that LIR must not include; this tag is the
-// stable first `ZomPanicKind` (`ZOM_PANIC_FORCED_UNWRAP`). The runtime unit
-// test pins the same value.
+// `runtime/panic.h` is a C header that LIR must not include; these tags mirror
+// the `ZomPanicKind` discriminants (`ZOM_PANIC_FORCED_UNWRAP` and
+// `ZOM_PANIC_FORCED_CAST`). The runtime unit test pins the same values.
 constexpr uint64_t kForcedUnwrapPanicKind = 0;
+[[maybe_unused]] constexpr uint64_t kForcedCastPanicKind = 8;
 
 // `ZomPanicInfo` field order, matching runtime/panic.h exactly.
 constexpr uint32_t kPanicKindField = 0;

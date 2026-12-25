@@ -196,9 +196,14 @@ instance.
   `Unreachable`. The structural verifier pins the declared entry to the
   `void(ptr)` runtime ABI. LLVM emits a non-returning call immediately
   followed by `unreachable`. The native inspection profile requires the
-  runtime symbol when optimization retains a reference. The `error-panic`
-  test links the object with the runtime archive and checks the report
-  and abort signal.
+  runtime symbol when optimization retains a reference. LIR mirrors
+  `ZOM_PANIC_FORCED_UNWRAP = 0` and the appended `ZOM_PANIC_FORCED_CAST = 8`
+  with named constants; only `!!` has a production lowering until G3.2. The
+  abort renderer writes one bounded single-line record to stderr and terminates
+  with exit code `101`. The `error-panic` test links the object with the runtime
+  archive and checks the record and exit code; `abort-no-cleanup` verifies that a
+  same-shaped normal path executes its `deinit` sentinel while the abort edge
+  runs no G4 drop glue.
 - The structural verifier authenticates the closed runtime symbol set:
   `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
   `__zom_alloc`, `__zom_free`, `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`,
