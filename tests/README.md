@@ -12,6 +12,8 @@ them.
 | `conformance/` | Shared language source corpus plus runner expectations | CTest, lit, ANTLR |
 | `regression/` | Reproducers for fixed bugs | CTest |
 | `tools/` | Test support tools such as FileCheck and lit regeneration | Python |
+| `fuzzing/` | Frontend fuzz targets and checked-in seed corpora | libFuzzer regression replay |
+| `formal/` (staged RFC 0071) | Implementation verification harnesses, operational MIR reference interpreter, and unversioned assurance manifest | CBMC, GenMC, Alive2, TLA+/Apalache or Quint, Lean 4 once their stage lands |
 
 `conformance/corpus` contains the language conformance source fixtures.
 Runner-specific oracle data lives under
@@ -43,6 +45,31 @@ frontend artifact checks.
 
 Future binder and e2e layers must consume the same corpus and add only their own
 expectation files plus runner implementation.
+
+## Formal Verification (Staged RFC 0071)
+
+RFC 0071 Track A defines a staged formal verification family for the ZOM
+implementation. These paths are proposed and do not exist on `develop` until
+their stage lands. The one canonical assurance manifest path is
+`tests/formal/assurance-manifest.json`; it is not mirrored at another path.
+
+| Planned path | Layer | Contract |
+|---|---|---|
+| `tests/formal/cbmc/` | Layer 1 | Bounded CBMC harnesses for `runtime/` C units with `--unwinding-assertions`, `__CPROVER_cover` reachability, and seeded mutation |
+| `tests/formal/genmc/` | Layer 2 | GenMC RC11 and IMM harnesses for allocator free lists, reference counts, panic spin lock, RFC 0063 atomics, futex, channels, select, and RFC 0064 work-stealing and cancellation |
+| `tests/formal/alive2/` | Layer 3a | Alive2 `-O0` and `-O2` checks and the fail-closed MIR-to-LIR-to-LLVM contract bound to RFC 0067 digests and `verify-manifest.json` identities |
+| `tests/formal/differential/` | Layer 3b | Operational MIR reference interpreter with Tree-Borrows-inspired aliasing, RFC 0069 reverse drop, and RFC 0046 panic-101 abort, plus type/ownership-directed differential fuzzing |
+| `tests/formal/assurance-manifest.json` | All layers | Deterministic unversioned assurance manifest and TCB ledger |
+| `docs/formal/specs/` | Layer 4 | TLA+/Apalache or Quint protocol specifications with runtime trace validation |
+| `formal/lean/` | Layer 5 | Lean 4 ZOM Core Calculus with pinned kernel identity and Alethe/Carcara SMT certificates |
+
+Every landed harness records its tool identity digest, model bounds, cover or
+reachability properties, mutation seeds, and TCB entries in the assurance
+manifest. Missing tools, identity mismatches, unsupported shapes, timeouts,
+and bound exhaustion fail closed or report `unknown` with nonzero status. Unit
+tests, sanitizer runs, lit expectations, and log regular expressions are not
+formal verification evidence. Execute the harness entry points documented in
+each stage's `tests/formal/<layer>/README.md` once that stage lands.
 
 ## Running Tests
 

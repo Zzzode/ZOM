@@ -298,7 +298,72 @@ the trigger matrix in `.codex/subagents/README.md`.
 | `tooling-lsp` | IDE semantic facade, LSP transport, document versions, cancellation, stale-response suppression | `compiler/ide/**`, `compiler/lsp/**`, `tools/ide/**`, `tools/lsp/**`, `editors/**`, `docs/design/tooling/**` |
 | `spec-audit` | Spec ↔ implementation 1:1 alignment | `docs/spec/**`, `docs/design/**`, `docs/plan/**`, and compiler/spec drift |
 | `runtime-memory` | Ownership, zc types, RAII, memory model, unsafe boundaries | libraries/zc/**, compiler/ownership/**, runtime/**, FFI |
-| `verification` | Build + sanitizer + tests + format, evidence-gating | tests, CI workflows, README build contract, RFC 0047 native diagnostics verification, incremental-query gates and benchmarks, the build-free repo-lint job (English/spec alignment and architecture inventories); runs last |
+| `verification` | Build + sanitizer + tests + format, evidence-gating, staged Track A formal verification harnesses | tests, CI workflows, README build contract, RFC 0047 native diagnostics verification, incremental-query gates and benchmarks, the build-free repo-lint job (English/spec alignment and architecture inventories), RFC 0071 formal harnesses, assurance manifest, anti-vacuity and mutation review, and staged toolchain pinning; runs last |
+
+---
+
+## Formal Verification Mandate
+
+ZOM's assurance strategy has two tracks:
+
+- **Track A (RFC 0071) verifies the ZOM implementation** in five layers:
+  Layer 1 CBMC bounded checking of the C runtime (`tests/formal/cbmc/`),
+  Layer 2 GenMC RC11/IMM weak-memory checking of concurrency primitives
+  (`tests/formal/genmc/`), Layer 3 Alive2 plus a fail-closed
+  MIR-to-LIR-to-LLVM contract and an operational MIR reference interpreter
+  with type/ownership-directed differential fuzzing
+  (`tests/formal/alive2/`, `tests/formal/differential/`), Layer 4
+  TLA+/Apalache or Quint protocol specifications with trace validation
+  (`docs/formal/specs/`), and Layer 5 a Lean 4 ZOM Core Calculus with
+  checkable Alethe/Carcara SMT certificates (`formal/lean/`).
+- **Track B (RFC 0067) verifies user-authored ZOM programs** through native
+  contracts, refinement types, proof obligations, and the Level 0 through
+  Level 4 ladder, including the `ZOM5000-ZOM5999` diagnostic partition and
+  `verify-manifest.json` TCB ledger. RFC 0053 remains structural LIR
+  verification only and excludes behavioral equivalence.
+
+Track A discharges named TCB entries recorded by Track B without adding a
+second language, second semantics, or versioned internal contracts.
+
+### Change-Triggered Minimums
+
+| Change | Required formal evidence |
+|---|---|
+| `runtime/**` | Layer 1 CBMC bundle for changed runtime C units |
+| Atomics, `MemoryOrdering`, futex, channels, `select`, scheduler, task lifecycle, cancellation | Layer 2 GenMC under RC11 and IMM; Layer 4 protocol check when a state transition changes |
+| MIR, LIR, or LLVM lowering | Layer 3a Alive2 and admitted MIR-to-LIR-to-LLVM validation plus Layer 3b differential oracle |
+| Concurrency, lifecycle, memory-model, or module-initialization RFC before `ACCEPTED` | Layer 4 TLA+/Apalache or Quint model check and trace validation |
+| Core ownership, borrowing, linear consumption, or drop semantics | Layer 5 Lean 4 Core Calculus update and obligation review |
+| Phase J core library and base containers | Track B RFC 0067 native contracts at Level 1 and Level 2 plus contract lock |
+
+### Four Review Red Lines
+
+1. **Anti-vacuity and mutation:** every harness has explicit cover or
+   reachability properties and seeded mutation negative tests.
+2. **Explicit TCB and bounds:** every harness, spec, or proof records
+   unwinding, thread, model, step, kernel, and tool identity bounds.
+3. **Fail-closed and zero silent skip:** missing tools, digest mismatches,
+   unsupported shapes, timeouts, and bound exhaustion fail or report `unknown`
+   with nonzero status.
+4. **No substitution:** unit tests, sanitizer runs, lit expectations, and log
+   regular expressions are not formal verification evidence.
+
+### Staged Honesty
+
+`tests/formal/**`, `docs/formal/**`, `formal/lean/**`,
+`tests/formal/assurance-manifest.json` (the one canonical assurance manifest
+path), their CMake targets, and CI Tier 0
+(pull request, 5-10 minute lightweight bundles and key Alive2 sampling) and
+Tier 1 (post-merge and nightly deep runs) jobs are staged by RFC 0071
+Stage 0 through Stage 5. Until a stage lands, describe the capability as
+staged and never claim that the harnesses, targets, or jobs already exist.
+Planned ownership globs (`docs/formal/**`, `formal/lean/**`, `codecov.yml`
+for `verification`; `.codex/rules/**` for `task-router`) require an authorized
+`.codex/subagents/manifest.yaml` update before those paths are created;
+`tests/formal/**` is already covered by the registered `tests/**` glob.
+External verifiers are pinned by identity digest and recorded in the
+unversioned assurance manifest and TCB ledger. Stage and layer names use
+words, not internal version suffixes.
 
 ---
 

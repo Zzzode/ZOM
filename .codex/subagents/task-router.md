@@ -31,6 +31,12 @@ Do **not** route here when:
 AGENTS.md
 ```
 
+These two globs are currently registered in `.codex/subagents/manifest.yaml`.
+`.codex/rules/**` is a planned `task-router` manifest `owns` addition that
+requires an authorized manifest update before Stage 0 implementation creates
+or claims new `.codex/rules/**` formal-verification guidance. This
+documentation change does not edit `.codex/subagents/manifest.yaml`.
+
 The router owns routing governance documents only and delegates
 implementation of product, build, CI, test, and repository-gate paths to the
 owner declared by `manifest.yaml`.
@@ -63,8 +69,11 @@ owner declared by `manifest.yaml`.
       route to `verification`.
 - [ ] `compiler/cst/**` routes to `lexer-parser`; `compiler/ide/**` and
       `compiler/lsp/**` route to `tooling-lsp`; `.codex/rules/**` routes to
-      `task-router`; `docs/package-system.md` routes to `module-system`; and
-      `docs/plan/**` routes to `spec-audit`.
+      `task-router` and is a planned manifest `owns` registration addition
+      that requires an authorized `.codex/subagents/manifest.yaml` update
+      before Stage 0 implementation creates or claims new
+      `.codex/rules/**` formal-verification guidance; `docs/package-system.md`
+      routes to `module-system`; and `docs/plan/**` routes to `spec-audit`.
 - [ ] RFC 0047 implementation work follows its subsystem ownership and staged
       dependency plan. Architecture evidence comes from compiled boundaries,
       native tests, sanitizer builds, and real CLI/IDE behavior rather than an
@@ -74,6 +83,19 @@ owner declared by `manifest.yaml`.
       `S6` remains the separate `R29-12D` transaction.
 - [ ] No "TODO later" items in the plan without a ticket.
 - [ ] Dead-code deletions are explicit tasks, not buried inside other tasks.
+- [ ] RFC 0071 Track A formal verification work routes by evidence surface:
+      harnesses, protocol specifications under `docs/formal/**`, the Core
+      Calculus under `formal/lean/**`, and the unversioned assurance manifest
+      under `tests/formal/**` route to `verification`; runtime C harnesses
+      keep `runtime-memory` review, task and concurrency protocol models keep
+      `concurrency` review, and MIR, LIR, or LLVM translation-validation
+      work keeps `ir-backend` review. Unlanded harness, CMake target, or CI
+      Tier 0 or Tier 1 job claims are rejected until their RFC 0071 stage
+      lands.
+- [ ] Formal verification claims are checked against the four review red
+      lines: anti-vacuity with seeded mutation, explicit TCB and bounds,
+      fail-closed zero silent skip, and no substitution with unit tests,
+      sanitizer runs, lit expectations, or log regular expressions.
 
 ## Required Evidence Before Closing
 

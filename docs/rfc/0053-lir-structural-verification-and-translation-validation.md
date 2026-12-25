@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, ir-backend, verification]
 approvers: []
 created: 2026-09-18
-updated: 2026-12-05
+updated: 2026-12-26
 area: compiler
 requires: [10, 21, 47]
 supersedes: []
@@ -44,7 +44,8 @@ constructs an object.
 
 ## Non-Goals
 
-- Translation equivalence proofs or a reference interpreter.
+- Translation equivalence proofs or a reference interpreter, which RFC 0071
+  owns as Layer 3; this RFC keeps structural verification only.
 - A persistent LIR artifact, new wire format, or session-published capability.
 - Extending ABI support or the set of source constructs selected for lowering.
 
@@ -115,7 +116,8 @@ emission tests exercise the semantics of the admitted production paths.
 LLVM verification covers LLVM IR downstream of LIR. Validating each
 representation at its own boundary gives the emitter earlier, localized
 findings. Semantic differential testing remains applicable to lowering
-behavior.
+behavior and is defined separately by RFC 0071 Layer 3, which keeps the
+structural failure contract here unchanged.
 
 ## Compatibility And Rollout
 
@@ -164,3 +166,4 @@ None.
 |---|---|---|
 | 2026-09-18 | DRAFT | Opened LIR verification design. |
 | 2026-12-05 | DRAFT | Specified structural verification and native behavioral evidence at the emission boundary. |
+| 2026-12-26 | DRAFT | Cross-referenced RFC 0071 for translation validation and the operational MIR reference interpreter; structural scope unchanged. |
