@@ -15,21 +15,41 @@ if(ZOM_ENABLE_COVERAGE)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
      CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
     target_sources(runtime_coverage PRIVATE
+      ${ZOM_ROOT}/runtime/freestanding-alloc.c
       ${ZOM_ROOT}/runtime/task/task-linux.c
       ${ZOM_ROOT}/runtime/task/trampoline-linux.S)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_sources(runtime_coverage PRIVATE ${ZOM_ROOT}/runtime/freestanding-alloc.c)
   endif()
 endif()
 
-foreach(test alloc panic process)
+foreach(test alloc freestanding-alloc panic process refcount)
   add_ztest_unit_test(${test}-test ${CMAKE_CURRENT_SOURCE_DIR}/${test}-test.cc
     LIBRARIES ${runtime_test_library})
 endforeach()
 
-# The raw-task boundary probe runs in a no-TLS clone child, so keep it out of
-# the sanitizer instrumentation used by the ztest executable.
+# The raw-task boundary probes run in no-TLS clone children, so keep them out
+# of the sanitizer instrumentation used by the ztest executables.
 target_sources(alloc-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/raw-task-alloc-probe.c)
-set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/raw-task-alloc-probe.c
+target_sources(freestanding-alloc-test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/raw-task-freestanding-alloc-probe.c)
+set_source_files_properties(
+  ${CMAKE_CURRENT_SOURCE_DIR}/raw-task-alloc-probe.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/raw-task-freestanding-alloc-probe.c
   PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all")
+
+if(TARGET zom-freestanding-alloc)
+  # The delivered freestanding allocator object must have no external symbol
+  # dependencies at all: no libc, pthread, TLS, or libatomic references.
+  add_test(
+    NAME freestanding-alloc-symbols
+    COMMAND ${Python3_EXECUTABLE}
+            "${ZOM_ROOT}/tests/tools/check-freestanding-alloc-symbols.py"
+            "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/zom/runtime/freestanding-alloc.o"
+            "${CMAKE_NM}")
+  set_tests_properties(freestanding-alloc-symbols
+    PROPERTIES LABELS "unittest;runtime" TIMEOUT 20)
+endif()
 
 if(TARGET zom-runtime-entry)
   # Link the same C archive and startup object used by generated executables.

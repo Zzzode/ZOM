@@ -7,10 +7,13 @@ that remains fail-closed.
 
 ## Authority And Status
 
-Evidence date: 2026-12-22.
+Evidence date: 2026-12-25.
 
-The implemented contract is the hosted C11 runtime ABI in `runtime/alloc.h` and
-`runtime/alloc.c`, its LIR authentication in
+The implemented contract covers both the RFC 0063 Slice 0 freestanding
+allocator in `runtime/freestanding-alloc.h` and `runtime/freestanding-alloc.c`
+with the header-only reference-count primitive in `runtime/refcount.h`, and the
+hosted C11 managed heap allocator ABI in `runtime/alloc.h` and `runtime/alloc.c`.
+Their shared LIR authentication lives in
 `compiler/lir/verify/lir-verifier.cc`, its LLVM declaration and required-symbol
 propagation in `compiler/backend/llvm/llvm-translator.{h,cc}`, the hosted
 link-request construction in `compiler/artifact/link/hosted-link-plan.{h,cc}`,
@@ -22,11 +25,12 @@ unit tests, and the hosted publication integration test.
 
 The hosted family deliberately uses the `__zom_heap_*` symbol prefix so it
 does not collide with the `__zom_alloc(size)` and `__zom_free(ptr, size)`
-entries reserved by RFC 0063 and RFC 0064 for the freestanding concurrency
-allocator. The design is recorded as a formal RFC 0052 draft in
+entries reserved by RFC 0063 and RFC 0064. The RFC 0063 Slice 0 entries are now
+implemented by the freestanding runtime archive object and authenticated by the
+same LIR runtime closure. The hosted design is recorded as a formal RFC 0052
+draft in
 [`docs/rfc/0068-hosted-heap-allocator-abi-and-executable-verification.md`](../../rfc/0068-hosted-heap-allocator-abi-and-executable-verification.md).
-The RFC is still `DRAFT` with no recorded approvers; the RFC 0063/0064 names
-remain unclaimed.
+The RFC is still `DRAFT` with no recorded approvers.
 
 The source language does not yet lower `new` or `delete` to this ABI. A `new`
 expression parses, but its callee currently fails closed in the checker as a
@@ -81,6 +85,12 @@ sizes and alignments:
 - `void* __zom_heap_realloc(void* pointer, uint64_t oldSize, uint64_t newSize, uint64_t alignment)`
 - `void __zom_heap_dealloc(void* pointer, uint64_t size, uint64_t alignment)`
 
+`runtime/freestanding-alloc.h` exports the RFC 0063 Slice 0 freestanding
+entries with explicit 64-bit unsigned sizes:
+
+- `void* __zom_alloc(uint64_t size)`
+- `void __zom_free(void* pointer, uint64_t size)`
+
 The LIR representation is the existing closed `ExternalSymbol` and
 `Terminator::ExternCall` machinery. No new statement, terminator, value type,
 or MIR operation is introduced. The accepted declarations are:
@@ -91,6 +101,8 @@ or MIR operation is introduced. The accepted declarations are:
 | `__zom_heap_alloc_zeroed` | opaque pointer | `i64 size`, `i64 alignment` |
 | `__zom_heap_realloc` | opaque pointer | `ptr pointer`, `i64 oldSize`, `i64 newSize`, `i64 alignment` |
 | `__zom_heap_dealloc` | unit | `ptr pointer`, `i64 size`, `i64 alignment` |
+| `__zom_alloc` | opaque pointer | `i64 size` |
+| `__zom_free` | unit | `ptr pointer`, `i64 size` |
 
 The C11 implementation never calls `aligned_alloc`. Every nonzero allocation
 allocates `size + 2 * alignment - 1 + sizeof(AllocHeader)` bytes with `malloc`,
@@ -104,6 +116,40 @@ host allocator; validation also recomputes the aligned user address from the
 recorded base pointer and rejects a pointer that does not match it. This avoids
 the C11 `aligned_alloc` size-multiple requirement and the missing `aligned_alloc`
 surface on older macOS deployment targets.
+
+### Freestanding Allocator And Reference Count
+
+On Linux x86-64 and AArch64, `runtime/freestanding-alloc.c` is compiled as its
+own object target with `-ffreestanding -nostdlib -fno-sanitize=all` and archived
+into `libzom_runtime.a`. `nm -u` on the delivered object reports no undefined
+symbols: it uses raw `mmap`, `munmap`, `write`, and `exit_group` syscalls, has
+no libc, pthread, TLS, or libatomic dependency, and never calls the allocator
+from a libc runtime. Darwin provides the same C ABI with `mmap`, `munmap`,
+`pthread_mutex_t`, `write`, and `_Exit` for the macOS CI build and tests.
+
+Small allocations use fixed size classes that are multiples of 16 bytes up to
+4096 bytes. Each class owns a lock-free Treiber stack whose head is a packed
+128-bit `{pointer, tag}` pair updated with inline `lock cmpxchg16b` on x86-64 or
+an inline `ldaxp`/`stlxp` loop on AArch64, so no `libatomic` call is emitted.
+The tag increments on every successful push and pop to close the ABA window.
+Page refill takes a short raw `ZOM_SYS_FUTEX` lock on Linux (a POSIX
+`pthread_mutex_t` on Darwin) to map a 64 KiB chunk and carve it into blocks;
+the common free-list path never takes that lock. Allocations larger than the
+largest size class map and unmap page-granularity storage directly. Every
+returned block is 16-byte aligned. A zero-size request returns the canonical
+non-null sentinel `(void*)(uintptr_t)(0 - 16)`; `__zom_free` accepts null with
+zero size, that sentinel with zero size, or a live allocation with its recorded
+size, and aborts through the raw panic path on invalid pointers, size overflow,
+or out-of-memory instead of returning null. The raw panic writes the diagnostic
+to stderr and exits with status 70 through `exit_group` on Linux or `_Exit` on
+Darwin.
+
+`runtime/refcount.h` provides header-only `static inline` `zomRefCount*`
+primitives without adding any `__zom_` LIR symbol. The 64-bit count uses
+compiler atomics; the final decrement performs an acquire fence after the count
+reaches zero and before the payload destructor runs and the block returns to
+the freestanding pool. Overflow at `UINT64_MAX`, underflow at zero, and misuse
+of a zero count abort through the same raw panic path.
 
 ## Thread Boundary
 
@@ -162,8 +208,8 @@ pointer.
 
 The LIR structural verifier authenticates the closed runtime symbol set:
 `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
-`__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
-`__zom_heap_dealloc`, and `__zom_runtime_exit`. Normal-path drop cleanup is
+`__zom_alloc`, `__zom_free`, `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`,
+`__zom_heap_realloc`, `__zom_heap_dealloc`, and `__zom_runtime_exit`. Normal-path drop cleanup is
 compiler-side structured glue or a module-local vtable thunk; no runtime drop
 entry is authenticated or emitted. Runtime
 declarations outside that set fail with `ExternSymbolNotInRuntimeDomain`;
@@ -230,7 +276,19 @@ The runtime unit tests prove:
 - calls from a Linux raw-clone runtime task terminate through the raw abort
   path with the stable raw-task message;
 - out-of-memory allocation aborts through the runtime panic path in
-  non-AddressSanitizer builds.
+  non-AddressSanitizer builds;
+- freestanding allocations return 16-byte-aligned writable blocks for small
+  size classes and page-granularity large blocks, return and accept the
+  zero-size sentinel symmetrically, and reject invalid frees, size overflow,
+  and out-of-memory through the raw exit path;
+- the freestanding Treiber free lists survive multithreaded allocate/free
+  pressure, and a Linux raw-clone task with no TLS can allocate, free, and use
+  the zero-size sentinel through `__zom_alloc`/`__zom_free`;
+- the reference-count primitive balances concurrent retain/release operations,
+  destroys and returns the payload only on the final release, and panics
+  through the raw exit path on overflow, underflow, and zero-count misuse;
+- the delivered freestanding allocator object has no undefined external
+  symbols.
 
 ## Identity, Lineage, And Determinism
 
@@ -245,11 +303,21 @@ allocator adds no new fault kind, statement kind, terminator kind, or codec tag.
 
 - `tests/unittests/runtime/alloc-test.cc` exercises the C ABI directly,
   including panic subprocesses and the raw-task rejection boundary.
+- `tests/unittests/runtime/freestanding-alloc-test.cc` exercises the RFC 0063
+  freestanding allocator directly, including size classes, large mappings,
+  sentinel and invalid-free boundaries, overflow and OOM raw exits, the
+  multithreaded Treiber-stack stress, and a Linux raw-clone task with no TLS.
+- `tests/unittests/runtime/refcount-test.cc` covers count transitions, final
+  payload destruction and pool return, overflow/underflow/misuse panics, and
+  concurrent retain/release balance.
+- `tests/tools/check-freestanding-alloc-symbols.py` is registered as the
+  `freestanding-alloc-symbols` CTest case and runs `nm -u` over the delivered
+  freestanding allocator object to require an empty undefined-symbol set.
 - `tests/unittests/runtime/runtime-c-abi.c` links the delivered archive and
   exercises normal, zeroed, over-aligned, resized, and sentinel paths from C.
 - `tests/unittests/compiler/lir/lir-verifier-test.cc` covers accepted and
-  malformed allocator declarations, rejects unauthenticated runtime symbols
-  including the RFC 0063 names, and rejects module-defined functions in the
+  malformed hosted and freestanding allocator declarations, rejects
+  unauthenticated runtime symbols, and rejects module-defined functions in the
   reserved runtime domain.
 - `tests/unittests/compiler/backend/llvm-translation-test.cc` asserts emitted
   LLVM declarations and sorted required runtime symbols, and links the emitted
@@ -257,9 +325,12 @@ allocator adds no new fault kind, statement kind, terminator kind, or codec tag.
   `tests/unittests/compiler/backend/allocator-fixture.c` at `-O0` and `-O2`.
   Sanitizer builds link the fixture with AddressSanitizer and set
   `ASAN_OPTIONS=detect_leaks=1` so leak detection checks that the probe
-  released every allocation where LeakSanitizer is supported.
-- `tests/unittests/compiler/backend/allocator-publication-test.cc` drives a
-  verified LIR allocator probe through
+  released every allocation where LeakSanitizer is supported. A second probe
+  declares and calls `__zom_alloc`/`__zom_free` and links with
+  `tests/unittests/compiler/backend/freestanding-allocator-fixture.c` at `-O0`
+  and `-O2`.
+- `tests/unittests/compiler/backend/allocator-publication-test.cc` drives
+  verified LIR hosted and freestanding allocator probes through
   `makeHostedExecutableLinkRequest`, `LinkPlanVerifier::verify`,
   `linkAndPublish`, the real executable inspector, and host execution at `-O0`
   and `-O2`; a second case injects a missing required runtime symbol and
@@ -280,7 +351,9 @@ allocator adds no new fault kind, statement kind, terminator kind, or codec tag.
 
 ## Known Gaps
 
-Source-level heap operations remain unimplemented. `new` reaches the checker
+The freestanding RFC 0063 Slice 0 allocator and reference-count primitives are
+implemented as runtime C ABI surfaces; source-level heap operations remain
+unimplemented. `new` reaches the checker
 but fails closed with `ZOM3002` because the callee symbol is used in value
 context; `delete` is rejected by the grammar; source `extern "C"` cannot name
 the reserved `__zom_` domain. Implementing language-level allocation requires
