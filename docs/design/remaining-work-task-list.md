@@ -1,12 +1,16 @@
 # ZOM Remaining Work Task List
 
-Updated: 2026-12-24. The backend emits ELF and Mach-O objects for x86-64
+Updated: 2026-12-26. The backend emits ELF and Mach-O objects for x86-64
 and AArch64 and links hosted executables against the system C runtime and
 libc on compatible Linux and macOS hosts. Recursive middle-end lowering,
 general-CFG ownership analysis, error-union lowering, scalar generic
 monomorphization, and the F1-F4 backend slices have landed. General
 legalization, full C ABI coverage, and cross-module generic and
-dynamic-interface linking remain open.
+dynamic-interface linking remain open. RFC 0071 defines the staged Track A
+formal verification program for the runtime, concurrency primitives,
+lowering, protocols, and Core Calculus; its staged paths
+(`tests/formal/**`, `docs/formal/**`, `formal/lean/**`) do not exist until
+their stage lands.
 
 Tasks are ordered by dependency. Each line names the work, the owning RFC (if
 any), and the rough layer. "ICE" entries are compiler crashes observed on
@@ -471,6 +475,13 @@ in-repo corpus that must become source diagnostics.
   mechanism. `DynamicArray` and generic or open generic `dyn` drop glue remain
   fail-closed per RFC 0069 and are deferred to F3 and E1 respectively.
 - G5. Static initializers / module init execution semantics.
+- Exit criteria (RFC 0071): G1-G4 runtime units have Layer 1 CBMC harnesses
+  with `--unwinding-assertions`, `__CPROVER_cover` reachability, and seeded
+  mutation passing; `runtime/freestanding-alloc.c`, `runtime/refcount.h`,
+  `runtime/panic.c`, and `runtime/task/*` have Layer 2 GenMC RC11 and IMM
+  harnesses passing; panic-101 transitions are covered by the Layer 4
+  protocol model; the unversioned assurance manifest records bounds, tool
+  identity digests, and TCB entries discharged.
 
 ## Phase H -- Concurrency (chapter 15, design only today)
 
@@ -480,6 +491,13 @@ in-repo corpus that must become source diagnostics.
 - H3. Channel primitives and Sendable/Sync marker enforcement across capture.
 - H4. Mutex/Shared primitives and their thread-safety proofs.
 - H5. Cancel primitives.
+- Exit criteria (RFC 0071): before RFC 0063 or RFC 0064 primitives change
+  protocol state transitions, Layer 4 TLA+/Apalache or Quint specifications
+  for channels, `select`, futexes, work-stealing, and cancellation pass and
+  runtime trace validation is active; the corresponding Layer 2 GenMC RC11
+  and IMM harnesses pass with sound spin-loop bounds; and module
+  initialization plus panic-101 transitions for pending RFC 0070 are modeled
+  once that draft is accepted.
 
 ## Phase I -- FFI / interop (chapter 18)
 
@@ -499,6 +517,13 @@ in-repo corpus that must become source diagnostics.
   option/result combinators).
 - J3. Collections: Vector, String, HashMap implemented in ZOM.
 - J4. Core distribution packaging/install and std stability ladder.
+- Exit criteria (RFC 0071): J1-J4 core library and base containers carry
+  RFC 0067 native contracts at Level 1 and Level 2 plus the contract lock;
+  core ownership, borrowing, linear consumption, or drop semantic changes
+  update the Layer 5 Lean 4 Core Calculus and its obligation bridge; and
+  Track A harnesses verify the runtime and lowering mechanisms these
+  containers rely on without substituting ordinary unit tests for formal
+  evidence.
 
 ## Phase K -- IDE / tooling (RFC 0023)
 
@@ -520,6 +545,81 @@ in-repo corpus that must become source diagnostics.
 - L3. Re-record the IR/process parity baseline once remaining checker ICEs
   reach zero (currently 9/61 sample ICE).
 - L4. Coverage CI lane with backend-enabled instrumented build.
+- Exit criteria (RFC 0071): Stage 0 through Stage 5 gates are recorded with
+  ROI and stop-loss decisions; the separate Stage 0 implementation follow-up
+  commit owned by `verification` makes `codecov.yml` set `after_n_builds` for
+  `linux-sandbox`, `unittests`, and `backend-llvm`; CI Tier 0 stays within
+  5-10 minutes for triggered layers and Tier 1 runs post-merge or nightly;
+  every harness has cover or reachability evidence and seeded mutation; and
+  the unversioned assurance manifest and TCB ledger are deterministic and
+  fail closed on missing or mismatched tools.
+
+## Formal Verification Track (RFC 0071)
+
+Track A (RFC 0071) is staged behind ROI and stop-loss gates. Each stage lands
+its harnesses, cover and mutation evidence, tool identity pinning, assurance
+manifest entries, and CI wiring together. Track B (RFC 0067) owns user-program
+contracts and the Level 0 through Level 4 ladder; RFC 0053 remains structural
+LIR verification only.
+
+- Stage 0 (guidance, contracts, and coverage flags): delivered in two separate
+  commits. The Stage 0 documentation and contract landing accepts RFC 0071,
+  updates `AGENTS.md`, `.codex/rules/testing.md`, subagent guidance,
+  `tests/README.md`, RFC 0067 and RFC 0053 cross-references, and this task
+  list, and defines the unversioned assurance manifest and TCB ledger
+  contract without editing `.codex/subagents/manifest.yaml` or `codecov.yml`.
+  The separate Stage 0 implementation follow-up commit owned by `verification`
+  sets `codecov.yml` `after_n_builds` for `linux-sandbox`, `unittests`, and
+  `backend-llvm` so Codecov waits for the single expected upload per flag, and
+  registers the planned globs (`docs/formal/**`, `formal/lean/**`,
+  `codecov.yml` under `verification`; `.codex/rules/**` under `task-router`)
+  in `.codex/subagents/manifest.yaml` before those paths are created. Pin
+  tool identity digests. Exit gate: documentation and repository gates pass
+  and no unlanded harness, CMake target, or CI job is claimed. Stop-loss: stop
+  before any harness path exists.
+- Stage 1 (Layer 1, CBMC): add `tests/formal/cbmc/` harnesses for
+  `runtime/freestanding-alloc.c`, `runtime/refcount.h`, `runtime/panic.c`,
+  `runtime/alloc.c`, `runtime/entry.c`, `runtime/process.c`, and
+  `runtime/task/*`; require `--unwinding-assertions`, `__CPROVER_cover`
+  anti-vacuity, seeded mutation, and fail-closed missing-tool behavior; wire
+  Tier 0 and Tier 1 once harnesses land. Stop-loss: stop after landed
+  harnesses and record the rest as explicit TCB entries if maintenance cost
+  or modeling gaps exceed budget.
+- Stage 2 (Layer 2, GenMC): add `tests/formal/genmc/` harnesses for free-list
+  CAS, refcount acquire/release barrier, panic spin lock, RFC 0063 `Atomic*`,
+  `MemoryOrdering`, futex, channels, `select`, and RFC 0064 work-stealing and
+  cancellation under RC11 and IMM; require ARM64 and RISC-V reorderings, sound
+  spin-loop bounding, DRF, ABA and UAF freedom, linearizability, and
+  fail-closed bound exhaustion. Stop-loss: keep proven primitives and record
+  unexplored ones as unverified TCB entries without loosening bounds silently.
+- Stage 3 (Layer 3, translation validation and differential oracle): add
+  `tests/formal/alive2/` with Alive2 `-O0` and `-O2` equivalence, zero
+  `undef`/`poison`/UB in admitted functions, the fail-closed
+  MIR-to-LIR-to-LLVM contract for x86-64 and AArch64, and an independent
+  mismatch checker bound to RFC 0067 `ErasedMirRevisionId`, `CoverageDigest`,
+  `CanonicalVerificationInput`, `VerificationArtifactBinding`, and
+  `verify-manifest.json` identities, satisfying criteria (a) through (d);
+  add `tests/formal/differential/` with the operational MIR reference
+  interpreter (Tree-Borrows-inspired aliasing, RFC 0069 reverse drop, RFC 0046
+  panic-101) and type/ownership-directed differential fuzzing to close RFC
+  0053's behavioral gap. Stop-loss: admit only the subset that can be stated
+  without major compiler restructuring and report backend equivalence as
+  partial.
+- Stage 4 (Layer 4, protocol specs and trace validation): add
+  `docs/formal/specs/` TLA+/Apalache or Quint specifications for pending RFC
+  0070 module initialization DAG and panic-101, RFC 0063, RFC 0064, RFC
+  0007/0069 NLL and drop lifecycle, and RFC 0017 QueryDB red-green
+  memoization and cancellation; add runtime trace validation; require the
+  model check before concurrency, lifecycle, memory-model, or
+  module-initialization RFCs move to `ACCEPTED`. Stop-loss: gate active RFCs
+  first and mark unmaintained specs as process gaps.
+- Stage 5 (Layer 5, Lean 4 Core Calculus and certificates): add
+  `formal/lean/` with Copy and Linear ownership, NLL borrowing, reverse drop,
+  dual-exit `raises`/panic-101, the RustBelt/Iris soundness obligation bridge
+  to Layers 1 and 2, shared pinned Lean 4 kernel and minimal axiom whitelist
+  with RFC 0067 Level 4, and Alethe/Carcara checkable SMT certificates.
+  Stop-loss: stop after the feasibility spike if the kernel-budget exceeds the
+  ROI gate and keep explicit TCB entries.
 
 ## Suggested critical path
 

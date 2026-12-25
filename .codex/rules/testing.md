@@ -8,15 +8,17 @@ paths:
 
 # Testing Strategy
 
-ZOM uses two mandatory test layers and one optional (but strongly recommended)
-fuzz layer. Every non-documentation change must add coverage or explain why the
-existing coverage is already sufficient.
+ZOM uses two mandatory test layers, one optional (but strongly recommended)
+fuzz layer, and a staged formal verification family defined by RFC 0071.
+Every non-documentation change must add coverage or explain why the existing
+coverage is already sufficient.
 
 | Layer | Tool | Purpose | Runs With |
 |---|---|---|---|
 | **Unit tests** | `ztest` (harness in-tree) | Low-level behavior of lexer, parser visitors, binder, zc types, utilities | `ctest --preset default -L unittest` |
 | **AST / integration tests** | **LLVM lit + FileCheck** (+ regen helper) | End-to-end frontend: compile a `.zom` source and assert on AST dump / diagnostics / bindings | `ctest --preset default -L lit` |
 | **Fuzz tests** | `libFuzzer` + checked-in corpora and dictionaries | Lexer, parser, diagnostic fact/provenance/collector/materializer/consumer robustness | CI regression run plus pre-landing stress run |
+| **Formal verification (staged RFC 0071)** | CBMC, GenMC, Alive2, TLA+/Apalache or Quint, Lean 4 | Runtime C safety, weak-memory concurrency, lowering equivalence, protocol state machines, core calculus | Staged by RFC 0071 Stage 1 through Stage 5; CI Tier 0 and Tier 1 once each stage lands |
 
 ---
 
@@ -162,6 +164,61 @@ make coverage
 
 ---
 
+## Formal Verification Contract And Review Red Lines
+
+RFC 0071 Track A defines five staged implementation-verification layers:
+Layer 1 CBMC (`tests/formal/cbmc/`), Layer 2 GenMC RC11 and IMM
+(`tests/formal/genmc/`), Layer 3 Alive2 and MIR-to-LIR-to-LLVM validation plus
+the operational MIR reference interpreter and differential fuzzing
+(`tests/formal/alive2/`, `tests/formal/differential/`), Layer 4 TLA+/Apalache
+or Quint protocol specifications and trace validation (`docs/formal/specs/`),
+and Layer 5 Lean 4 Core Calculus with Alethe/Carcara SMT certificates
+(`formal/lean/`). RFC 0067 Track B covers user-program contracts and the
+Level 0 through Level 4 ladder; RFC 0053 stays structural LIR verification
+only.
+
+These paths, their CMake targets, the unversioned assurance manifest
+(canonical path `tests/formal/assurance-manifest.json`), and the
+CI Tier 0 (pull request, 5-10 minute lightweight bundles and key Alive2
+sampling) and Tier 1 (post-merge and nightly deep runs) jobs do not exist on
+`develop` until their RFC 0071 stage lands. Do not describe a staged harness,
+target, or job as current until it lands. Planned ownership globs
+(`docs/formal/**`, `formal/lean/**`, `codecov.yml` for `verification`;
+`.codex/rules/**` for `task-router`) require an authorized
+`.codex/subagents/manifest.yaml` update before those paths are created.
+
+Change triggers:
+
+- `runtime/**` requires the Layer 1 CBMC bundle for changed C units.
+- Atomics, memory orderings, futex, channels, `select`, scheduler, task
+  lifecycle, or cancellation require Layer 2 GenMC under RC11 and IMM, plus
+  Layer 4 when a protocol state transition changes.
+- MIR, LIR, or LLVM lowering requires Layer 3a Alive2 and admitted
+  MIR-to-LIR-to-LLVM validation plus the Layer 3b differential oracle.
+- Concurrency, lifecycle, memory-model, or module-initialization RFCs require
+  Layer 4 protocol model checking before `ACCEPTED`.
+- Core ownership, borrowing, linear consumption, or drop semantics require a
+  Layer 5 Core Calculus update.
+- Phase J core library and base containers require RFC 0067 Level 1 and Level 2
+  contracts plus the contract lock.
+
+Review red lines (block on violation):
+
+1. **Anti-vacuity and mutation:** every harness has explicit cover or
+   reachability properties and a seeded mutation suite that makes the harness
+   fail when the verified source is defective.
+2. **Explicit TCB and bounds:** every harness, spec, or proof records
+   unwinding depth, object assumptions, thread count, memory model, spin or
+   step bound, kernel identity, and tool identity digest, and declares its
+   modeled stubs.
+3. **Fail-closed and zero silent skip:** missing tools, identity mismatches,
+   unsupported shapes, timeouts, and bound exhaustion fail or report `unknown`
+   with nonzero status. No silent skip or timeout-as-pass.
+4. **No substitution:** unit tests, sanitizer runs, lit expectations, and log
+   regular expressions are not formal verification evidence.
+
+---
+
 ## Test Anti-Patterns (Block on Review)
 
 1. ❌ Tests that assert only on human-readable diagnostic text. Assert on the
@@ -176,3 +233,13 @@ make coverage
    assertion or delete the whole test. No half-alive tests.
 6. ❌ Treating `ZOM9900-ZOM9999` as user diagnostics. Those values are
    unassigned; compiler invariants use the internal incident rail.
+7. ❌ Presenting a passing bounded harness, model check, or interpreter run as
+   unconditional proof without its declared bounds, modeled stubs, tool
+   identity digest, and TCB entries.
+8. ❌ A formal harness with no cover or reachability evidence, no seeded
+   mutation negative test, or a silently skipped tool when the verifier is
+   missing.
+9. ❌ Claiming `tests/formal/**`, `docs/formal/**`, `formal/lean/**`, CMake
+   targets, or CI Tier 0 and Tier 1 jobs exist before their RFC 0071 stage
+   lands, or substituting unit tests or log regular expressions for formal
+   verification evidence.

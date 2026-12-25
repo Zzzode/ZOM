@@ -138,6 +138,7 @@ not reused.
 | [RFC 0067](0067-native-contracts-and-formal-verification.md) | Native Contracts And Formal Verification | DRAFT | language | language | rfc | TBD | TBD |
 | [RFC 0068](0068-hosted-heap-allocator-abi-and-executable-verification.md) | Hosted Heap Allocator ABI And Executable Verification | ACCEPTED | runtime | runtime | rfc | [Review Tracker](tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md) | [Implementation Tracker](tracking/0068-hosted-heap-allocator-abi-and-executable-verification-review.md#implementation-tracker) |
 | [RFC 0069](0069-all-shape-non-unwind-drop-glue-and-runtime-abi.md) | All-Shape Non-Unwind Drop Glue And Runtime Drop ABI | ACCEPTED | runtime | runtime | rfc | [Review Tracker](tracking/0069-all-shape-non-unwind-drop-glue-and-runtime-abi-review.md) | [Implementation Tracker](tracking/0069-all-shape-non-unwind-drop-glue-and-runtime-abi-review.md#implementation-tracker) |
+| [RFC 0071](0071-compiler-runtime-and-protocol-formal-verification.md) | Compiler Runtime And Protocol Formal Verification | DRAFT | testing | testing | rfc | TBD | TBD |
 
 ## Status Values
 

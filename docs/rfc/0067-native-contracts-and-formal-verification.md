@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [task-router, rfc, lexer-parser, binder-checker, module-system, error-system, ir-backend, runtime-memory, tooling-lsp, spec-audit, verification]
 approvers: []
 created: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-26
 area: language
 requires: [2, 4, 5, 6, 7, 10, 13, 17, 18, 21, 22, 23, 25, 28, 47, 48, 52, 53, 61, 62]
 supersedes: []
@@ -297,6 +297,79 @@ boundaries remain explicit.
   proof-backed bounds-check elimination rule, the enumerated assumption
   manifest, and the AI-native repair workflow.
 - Primary source: <https://github.com/anthropics/rattle>.
+
+### Aeneas
+
+Aeneas translates Rust programs into a functional model in Lean 4 so
+verification tools can prove properties over a pure representation while
+preserving the operational behavior of the source program.
+
+- Borrow: functional translation of ownership-bearing programs into a pure
+  Lean 4 model; explicit handling of borrowing and mutation through functional
+  state and prophecy-style inputs and outputs; a small kernel-checked target
+  with minimal axioms.
+- Avoid: treating translation as automatic proof without checking the
+  translated semantics against the source; hiding a trusted translation step
+  or assuming all Rust shapes are modeled; requiring functional translation
+  for ordinary Level 0-3 compilation.
+- Relevance: informs Level 4 Lean 4 export and the RFC 0071 Layer 5 core
+  calculus for Copy and Linear ownership, non-lexical borrowing, and drop
+  behavior.
+- References: <https://github.com/AeneasVerif/aeneas>.
+
+### RustBelt And Iris
+
+RustBelt uses the Iris separation logic framework to mechanize a soundness
+proof of Rust's ownership, borrowing, and concurrency rules over an
+operational semantics.
+
+- Borrow: separation-logic invariants for ownership and lifetimes; explicit
+  treatment of aliasing and shared mutable state through disjointness and
+  lifetime tokens; a clear boundary between the trusted proof assistant kernel
+  and the modeled language.
+- Avoid: a monolithic full-language proof when a progressive ladder and
+  translation validation provide adequate practical assurance; implicit trust
+  assumptions about the implementation not reflected in the manifest.
+- Relevance: informs the ownership and borrowing soundness obligations in the
+  RFC 0071 Layer 5 calculus and its bridge to runtime Layers 1 and 2.
+- References: <https://plv.mpi-sws.org/rustbelt/>, <https://iris-project.org/>.
+
+### Tree Borrows
+
+Tree Borrows is an aliasing model implemented in Miri that tracks per-location
+borrow permissions as a tree and updates permissions on reference creation,
+reborrow, and access to detect undefined behavior.
+
+- Borrow: an operational aliasing model with explicit permission states and
+  access rules; differential checking of optimized code against an interpreter
+  carrying the aliasing state; clear reporting of aliasing violations.
+- Avoid: applying Rust-specific permission rules to ZOM without documenting
+  the mapping; treating the interpreter as a proof of the optimizer or
+  lowering pipeline.
+- Relevance: informs the RFC 0071 Layer 3b operational MIR reference
+  interpreter and the Layer 5 borrow model.
+- References: <https://github.com/rust-lang/miri>,
+  <https://plv.mpi-sws.org/rustbelt/stacked-borrows/>.
+
+### Checkable SMT Proof Certificates (Alethe And Carcara)
+
+Alethe is a proof format for SMT solvers, and Carcara is an independent proof
+checker that validates Alethe proofs and can produce checkable certificates
+for solver answers.
+
+- Borrow: independently checkable certificates for solver results; explicit
+  proof goal, axiom, and rule checking decoupled from the solver; certificate
+  identity bound to the proof goal or verification condition digest so a
+  certificate cannot authorize another obligation.
+- Avoid: treating an unchecked solver answer as a certificate; accepting a
+  certificate whose axiom set, import list, goal digest, or checker identity
+  differs; silently downgrading a certificate failure to an ordinary solver
+  result.
+- Relevance: informs `certificate_status: "checked"` for solver answers that
+  authorize bounds-check elimination, the certificate record fields, and the
+  RFC 0071 Layer 5 Alethe/Carcara certificate path.
+- References: <https://verit.loria.fr/documentation/alethe-spec.pdf>,
+  <https://github.com/ufmg-smite/carcara>.
 
 ## Guide-Level Explanation
 
@@ -4912,7 +4985,10 @@ never silently omitted.
 **Certificate supply and fixed tool identity.** Each exported proof is produced
 from the canonical VC and a supplied proof certificate, not from solver traces.
 A certificate may come from the solver adapter when the backend emits a
-checkable proof log, from a user-authored proof hint/script in the admitted
+checkable proof log (an Alethe proof log independently checked by a pinned
+Carcara checker is a checkable certificate under the same digest, axiom,
+import, and tool identity rules; RFC 0071 Layer 5 defines this shared
+certificate path), from a user-authored proof hint/script in the admitted
 fragment supplied through `--certificate=<path>`, or from a prior checked
 certificate bound to the same VC digest and pinned tool identity. The
 certificate record includes the original VC digest, the exported theorem name
@@ -5018,8 +5094,9 @@ equivalence proof on a claimed slice.
 
 **Backend-equivalence follow-up and stop-loss.** Backend equivalence requires a
 separate follow-up RFC defining a fail-closed MIR-to-LIR/LLVM
-translation-validation relation; RFC 0053 provides structural verification
-only and explicitly excludes translation equivalence proofs. That follow-up is
+translation-validation relation; RFC 0071 Layer 3 defines that follow-up
+contract, while RFC 0053 provides structural verification only and explicitly
+excludes translation equivalence proofs. That follow-up is
 complete only when it (a) defines the admitted MIR-to-LIR/LLVM relation and
 target profile for the x86-64/AArch64 object-emission slice, (b) provides an
 independent checker with seeded mismatch rejection, (c) associates each
@@ -5030,8 +5107,9 @@ implemented; if the follow-up is not accepted or implemented, the mode stays
 unavailable (`ZOM5802`/not implemented) and Phase 3 stops at Lean 4 kernel
 export without claiming machine-code verification. Neither mode changes the
 Level 0-3 verdicts; the machine-code TCB (LLVM, linker, runtime, OS, hardware)
-remains explicit. If a solver returns a checked proof certificate, that
-certificate is verified and recorded; without one, solver UNSAT is a recorded
+remains explicit. If a solver returns a checked proof certificate, including an
+Alethe proof log verified by a pinned Carcara checker, that certificate is
+verified and recorded; without one, solver UNSAT is a recorded
 trusted-backend TCB entry and never authorizes bounds elimination. The manifest
 records the Level 4 mode, identity digest, artifact manifest digest, and
 checked VC digests, and a Level 4 check never upgrades an obligation outside
@@ -6244,3 +6322,4 @@ None.
 | Date | Status | Notes |
 |---|---|---|
 | 2026-12-22 | DRAFT | Initial draft. |
+| 2026-12-26 | DRAFT | Added prior-art subsections for Aeneas, RustBelt and Iris, Tree Borrows, and checkable SMT proof certificates (Alethe and Carcara); cross-referenced RFC 0071 for backend equivalence and Level 5 certificate checking. |
