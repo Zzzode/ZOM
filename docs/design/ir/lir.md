@@ -201,15 +201,17 @@ instance.
   and abort signal.
 - The structural verifier authenticates the closed runtime symbol set:
   `__zom_panic`, `__zom_abort_panic`, `__zom_task_spawn`, `__zom_task_join`,
-  `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`, `__zom_heap_realloc`,
-  `__zom_heap_dealloc`, and `__zom_runtime_exit`. Normal-path drop cleanup
-  lowers to compiler-side structured glue or a module-local vtable drop thunk;
-  no runtime drop declaration is authenticated. The allocator
+  `__zom_alloc`, `__zom_free`, `__zom_heap_alloc`, `__zom_heap_alloc_zeroed`,
+  `__zom_heap_realloc`, `__zom_heap_dealloc`, and `__zom_runtime_exit`.
+  Normal-path drop cleanup lowers to compiler-side structured glue or a
+  module-local vtable drop thunk; no runtime drop declaration is authenticated.
+  The RFC 0063 freestanding allocator declarations use `ptr(i64)` for
+  `__zom_alloc` and `void(ptr, i64)` for `__zom_free`. The hosted allocator
   declarations use `ptr(i64, i64)` for `__zom_heap_alloc` and
   `__zom_heap_alloc_zeroed`, `ptr(ptr, i64, i64, i64)` for
   `__zom_heap_realloc`, and `void(ptr, i64, i64)` for `__zom_heap_dealloc`.
-  The `__zom_heap_*` family is deliberately distinct from the RFC 0063/0064
-  freestanding `__zom_alloc(size)`/`__zom_free(ptr, size)` contract. An
+  The `__zom_heap_*` family remains the hosted managed heap ABI distinct from
+  the freestanding `__zom_alloc(size)`/`__zom_free(ptr, size)` entries. An
   unknown runtime symbol fails with `ExternSymbolNotInRuntimeDomain`; a
   malformed allocator signature fails with `CarrierMismatch`. The same
   verifier reserves the `__zom_` prefix against every module-defined function

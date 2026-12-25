@@ -70,22 +70,30 @@ bool isKnownRuntimeSymbol(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   return symbol == "__zom_panic"_zc || symbol == "__zom_abort_panic"_zc ||
          symbol == "__zom_task_spawn"_zc || symbol == "__zom_task_join"_zc ||
+         symbol == "__zom_alloc"_zc || symbol == "__zom_free"_zc ||
          symbol == "__zom_heap_alloc"_zc || symbol == "__zom_heap_alloc_zeroed"_zc ||
          symbol == "__zom_heap_realloc"_zc || symbol == "__zom_heap_dealloc"_zc ||
          symbol == "__zom_runtime_exit"_zc;
 }
 
-/// \brief Validates the managed heap allocator ABI.
+/// \brief Validates the allocator runtime ABI.
 ///
-/// Managed heap allocator calls carry explicit byte sizes and alignments as i64
-/// values and return opaque address-space-zero pointers; `__zom_heap_dealloc`
-/// returns unit. The `__zom_heap_*` family is distinct from the RFC 0063/0064
-/// freestanding `__zom_alloc`/`__zom_free` entries.
+/// The RFC 0063 freestanding allocator entries take an explicit byte size and
+/// return an opaque address-space-zero pointer or unit. The hosted
+/// `__zom_heap_*` family carries explicit byte sizes and alignments as i64
+/// values; `__zom_heap_dealloc` returns unit.
 bool matchesAllocatorRuntimeSignature(const ExternalSymbol& declaration) noexcept {
   const auto symbol = declaration.symbol();
   const auto i64 = ZC_ASSERT_NONNULL(ValueType::integer(IntegerBitWidth::Bit64));
   const auto pointer = ValueType::pointer(0);
   const auto parameters = declaration.parameterCarriers();
+  if (symbol == "__zom_alloc"_zc) {
+    return declaration.returnCarrier() == pointer && parameters.size() == 1 && parameters[0] == i64;
+  }
+  if (symbol == "__zom_free"_zc) {
+    return declaration.returnCarrier() == ValueType::unit() && parameters.size() == 2 &&
+           parameters[0] == pointer && parameters[1] == i64;
+  }
   if (symbol == "__zom_heap_alloc"_zc || symbol == "__zom_heap_alloc_zeroed"_zc) {
     return declaration.returnCarrier() == pointer && parameters.size() == 2 &&
            parameters[0] == i64 && parameters[1] == i64;

@@ -1301,27 +1301,77 @@ ZC_TEST("LIR structural verifier rejects function symbols outside the safe symbo
   }
 }
 
-ZC_TEST("LIR structural verifier rejects the RFC 0063 allocator names as unauthenticated") {
+ZC_TEST("LIR structural verifier accepts the RFC 0063 freestanding allocator ABI") {
+  const auto i64 = carrier(IntegerBitWidth::Bit64);
+  const auto pointer = ValueType::pointer(0);
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(i64);
+    ZC_EXPECT(LirStructuralVerifier::verify(runtimeSymbolModule(zc::str("__zom_alloc"), pointer,
+                                                                zc::mv(parameters))) == zc::none);
+  }
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(pointer);
+    parameters.add(i64);
+    ZC_EXPECT(LirStructuralVerifier::verify(runtimeSymbolModule(
+                  zc::str("__zom_free"), ValueType::unit(), zc::mv(parameters))) == zc::none);
+  }
+}
+
+ZC_TEST("LIR structural verifier rejects malformed freestanding allocator declarations") {
   const auto i64 = carrier(IntegerBitWidth::Bit64);
   const auto pointer = ValueType::pointer(0);
   {
     zc::Vector<ValueType> parameters;
     parameters.add(i64);
     auto finding = LirStructuralVerifier::verify(
+        runtimeSymbolModule(zc::str("__zom_alloc"), i64, zc::mv(parameters)));
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(pointer);
+    auto finding = LirStructuralVerifier::verify(
         runtimeSymbolModule(zc::str("__zom_alloc"), pointer, zc::mv(parameters)));
     ZC_REQUIRE(finding != zc::none);
-    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
-              LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(i64);
+    parameters.add(i64);
+    auto finding = LirStructuralVerifier::verify(
+        runtimeSymbolModule(zc::str("__zom_alloc"), pointer, zc::mv(parameters)));
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
   }
   {
     zc::Vector<ValueType> parameters;
     parameters.add(pointer);
     parameters.add(i64);
     auto finding = LirStructuralVerifier::verify(
+        runtimeSymbolModule(zc::str("__zom_free"), pointer, zc::mv(parameters)));
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(i64);
+    parameters.add(pointer);
+    auto finding = LirStructuralVerifier::verify(
         runtimeSymbolModule(zc::str("__zom_free"), ValueType::unit(), zc::mv(parameters)));
     ZC_REQUIRE(finding != zc::none);
-    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault ==
-              LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ValueType> parameters;
+    parameters.add(pointer);
+    auto finding = LirStructuralVerifier::verify(
+        runtimeSymbolModule(zc::str("__zom_free"), ValueType::unit(), zc::mv(parameters)));
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
   }
 }
 

@@ -461,6 +461,97 @@ lir::Module buildAllocatorPublicationProbeModule() {
   return lir::Module({}, zc::mv(functions), {}, {}, zc::mv(externals));
 }
 
+// Phase G2.1: a verified LIR probe for the RFC 0063 Slice 0 freestanding
+// allocator. It allocates 64 bytes, stores and checks a value, and releases
+// the block before returning success.
+lir::Module buildFreestandingAllocatorPublicationProbeModule() {
+  const auto i64 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit64));
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto i1 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit1));
+  const auto pointer = lir::ValueType::pointer(0);
+  const auto i64Constant = [&](uint64_t bits) {
+    auto value = lir::IntegerConstant::from(i64, bits);
+    ZC_REQUIRE(value != zc::none);
+    return ZC_REQUIRE_NONNULL(value);
+  };
+  const auto i32Constant = [&](uint64_t bits) {
+    auto value = lir::IntegerConstant::from(i32, bits);
+    ZC_REQUIRE(value != zc::none);
+    return ZC_REQUIRE_NONNULL(value);
+  };
+  const auto block = [](uint32_t ordinal) {
+    auto id = lir::LirBlockId::fromOrdinal(ordinal);
+    ZC_REQUIRE(id != zc::none);
+    return ZC_REQUIRE_NONNULL(id);
+  };
+
+  const auto block1 = block(1);
+  const auto block2 = block(2);
+  const auto block3 = block(3);
+  const auto block4 = block(4);
+  const auto block5 = block(5);
+
+  zc::Vector<lir::ExternalSymbol> externals;
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_alloc"), pointer, zc::mv(parameters)));
+  }
+  {
+    zc::Vector<lir::ValueType> parameters;
+    parameters.add(pointer);
+    parameters.add(i64);
+    externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::Runtime,
+                                      zc::heapString("__zom_free"), lir::ValueType::unit(),
+                                      zc::mv(parameters)));
+  }
+
+  zc::Vector<lir::BasicBlock> blocks;
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    auto call = lir::Terminator::externCall(1, /*destinationOrdinal=*/1, zc::mv(arguments), block2);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block1, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  {
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::storeField(
+        /*basePointerOrdinal=*/1, lir::Operand::constant(i32Constant(0x11223344)), 0));
+    statements.add(
+        lir::Statement::loadField(/*destinationOrdinal=*/2, /*basePointerOrdinal=*/1, 0));
+    statements.add(lir::Statement::compare(3, lir::ComparisonOp::Eq, lir::Operand::localUse(2),
+                                           lir::Operand::constant(i32Constant(0x11223344))));
+    blocks.add(lir::BasicBlock(block2, zc::mv(statements),
+                               lir::Terminator::condBranch(3, block3, block5)));
+  }
+  {
+    zc::Vector<lir::Operand> arguments;
+    arguments.add(lir::Operand::localUse(1));
+    arguments.add(lir::Operand::constant(i64Constant(64)));
+    auto call = lir::Terminator::externCall(2, /*destinationOrdinal=*/0, zc::mv(arguments), block4);
+    ZC_REQUIRE(call != zc::none);
+    blocks.add(
+        lir::BasicBlock(block3, zc::Vector<lir::Statement>(), ZC_ASSERT_NONNULL(zc::mv(call))));
+  }
+  blocks.add(lir::BasicBlock(block4, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(i32Constant(42))));
+  blocks.add(lir::BasicBlock(block5, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(i32Constant(1))));
+
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, pointer));
+  locals.add(lir::Local(2, i32));
+  locals.add(lir::Local(3, i1));
+
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::heapString("zom.module_init"), i32,
+                              zc::Vector<lir::Local>(), zc::mv(locals), zc::mv(blocks)));
+  return lir::Module({}, zc::mv(functions), {}, {}, zc::mv(externals));
+}
+
 zc::Array<zc::byte> readHostFile(const zc::Filesystem& filesystem, zc::StringPtr path) {
   ZC_REQUIRE(path.size() > 1 && path[0] == '/');
   return filesystem.getRoot().openFile(zc::Path::parse(path.slice(1)))->readAllBytes();
@@ -538,6 +629,35 @@ ZC_TEST("Verified allocator LIR probe links, publishes, and executes at O0 and O
     ZC_EXPECT(execution.output().code == 42,
               zc::str("published allocator probe exited with ", execution.output().code, ": ",
                       execution.output().capturedStderr.asChars()));
+    removeRunRoot(*fixture.filesystem, attempt.runRoot);
+  }
+}
+
+ZC_TEST("Verified freestanding allocator LIR probe links, publishes, and executes at O0 and O2") {
+  auto module = buildFreestandingAllocatorPublicationProbeModule();
+  ZC_EXPECT(lir::LirStructuralVerifier::verify(module) == zc::none);
+  auto fixture = loadRuntimeAssets();
+  auto verified = verifiedTarget(hostTestTarget());
+  const auto& targetSpec = verified.targetSpec();
+  for (const auto level : {OptLevel::O0, OptLevel::O2}) {
+    auto translated = LlvmTranslator().translate(module, verified, level);
+    ZC_REQUIRE(translated.verified(), translated.diagnostic());
+    const auto required = translated.requiredRuntimeSymbols();
+    ZC_REQUIRE(required.size() == 2);
+    ZC_EXPECT(required[0].asPtr() == "__zom_alloc"_zc);
+    ZC_EXPECT(required[1].asPtr() == "__zom_free"_zc);
+
+    auto attempt = publishAllocatorProbe(fixture, targetSpec, translated.objectCode(), required);
+    ZC_ASSERT(attempt.outcome.isPublished());
+    auto published = zc::mv(attempt.outcome).takePublished();
+    zc::SubprocessCommand command(published.finalDestination());
+    command.envPolicy(zc::SubprocessEnvPolicy::Inherit);
+    auto execution = command.run();
+    ZC_REQUIRE(execution.spawned(), execution.spawnErrno());
+    ZC_EXPECT(execution.output().terminationKind == zc::SubprocessTerminationKind::Exited);
+    ZC_EXPECT(execution.output().code == 42,
+              zc::str("published freestanding allocator probe exited with ",
+                      execution.output().code, ": ", execution.output().capturedStderr.asChars()));
     removeRunRoot(*fixture.filesystem, attempt.runRoot);
   }
 }

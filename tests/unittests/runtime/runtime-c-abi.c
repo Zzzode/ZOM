@@ -10,6 +10,7 @@
 #endif
 
 #include "runtime/alloc.h"
+#include "runtime/freestanding-alloc.h"
 #include "runtime/panic.h"
 #include "runtime/task/task.h"
 
@@ -60,5 +61,27 @@ int32_t zomModuleInit(int32_t argc, char** argv, char** envp) {
     return 10;
   }
   __zom_heap_dealloc(sentinel, 0, 32);
+
+  const uint64_t freestandingSizes[] = {16, 1536, 4096, 4097, 65537};
+  for (uint64_t index = 0; index < sizeof(freestandingSizes) / sizeof(freestandingSizes[0]);
+       ++index) {
+    const uint64_t size = freestandingSizes[index];
+    unsigned char* block = (unsigned char*)__zom_alloc(size);
+    if (block == NULL || ((uintptr_t)block % 16) != 0) { return 11; }
+    for (uint64_t byte = 0; byte < size; ++byte) {
+      block[byte] = (unsigned char)(byte * 5 + index);
+    }
+    for (uint64_t byte = 0; byte < size; ++byte) {
+      if (block[byte] != (unsigned char)(byte * 5 + index)) { return 12; }
+    }
+    __zom_free(block, size);
+  }
+  void* const freestandingSentinel = __zom_alloc(0);
+  if (freestandingSentinel == NULL || ((uintptr_t)freestandingSentinel % 16) != 0 ||
+      freestandingSentinel != ZOM_FREESTANDING_ALLOC_ZERO_SIZE_SENTINEL) {
+    return 13;
+  }
+  __zom_free(freestandingSentinel, 0);
+  __zom_free(NULL, 0);
   return 0;
 }
