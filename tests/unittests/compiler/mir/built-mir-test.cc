@@ -1636,6 +1636,21 @@ ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar i
   ZC_EXPECT(digest.bytes().size() == 32);
 }
 
+ZC_TEST("Built MIR builder retains every module initializer beside a named function") {
+  MirPipelineFixture fixture(
+      "let first = 1;\nconst second: i32 = 2;\nfn main() -> i32 { return 42; }\n"_zc);
+  const auto& functions = fixture.builtMir().functions();
+  ZC_REQUIRE(functions.size() == 3);
+  size_t initializers = 0;
+  size_t namedFunctions = 0;
+  for (const auto& function : functions) {
+    if (function.kind == MirFunctionKind::ModuleInitializer) ++initializers;
+    if (function.kind == MirFunctionKind::Function) ++namedFunctions;
+  }
+  ZC_EXPECT(initializers == 2);
+  ZC_EXPECT(namedFunctions == 1);
+}
+
 ZC_TEST("Built MIR scope calls and enclosing returns retain their source scopes") {
   MirPipelineFixture fixture(
       "fn produce() -> i64 { return 5; }\n"
@@ -1736,6 +1751,33 @@ ZC_TEST("Pipeline probe surfaces a known checker diagnostic") {
   MirPipelineProbe probe("fn entry() -> i64 {\n    return true;\n}\n"_zc);
   ZC_EXPECT(!probe.checked());
   ZC_EXPECT(probe.diagnosticCount(diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+}
+
+ZC_TEST("Pipeline rejects module initializer array mismatches without an incident") {
+  const zc::StringPtr sources[] = {
+      "let values = [1, 4294967296];\n"_zc,
+      "let values: [i32; 2] = [1, true];\n"_zc,
+  };
+  for (const auto source : sources) {
+    MirPipelineProbe probe(source);
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::ArrayElementTypeMismatch));
+  }
+}
+
+ZC_TEST("Pipeline rejects normalized float overflow without an incident") {
+  const zc::StringPtr sources[] = {
+      "let overflow = 1.0e999;\n"_zc,
+      "let overflow: f32 = 1.0e999;\n"_zc,
+      "fn entry() -> f64 { return 1.0e999; }\n"_zc,
+  };
+  for (const auto source : sources) {
+    MirPipelineProbe probe(source);
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::BodyLiteralOutOfRange));
+  }
 }
 
 ZC_TEST("Pipeline diagnoses a mutable array length read as unsupported source") {

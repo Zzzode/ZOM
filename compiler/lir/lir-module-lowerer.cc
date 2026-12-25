@@ -877,6 +877,7 @@ bool ModuleLowerer::isMainArgumentEntry(const Callable& callable) const {
 
 zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   zc::Maybe<uint32_t> namedEntry;
+  zc::Maybe<uint32_t> moduleInitializerEntry;
   zc::Maybe<uint32_t> freeEntry;
   zc::Maybe<uint32_t> staticMethodEntry;
   bool invalidNamedEntry = false;
@@ -910,7 +911,13 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
       if (namedProcessEntry) { invalidNamedEntry = true; }
       continue;
     }
-    if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) { return i; }
+    // A module initializer is a fallback producer, not an explicit process
+    // entry: retain the first eligible one and let a named main or entry, or
+    // that named entry's invalid signature, decide the selection first.
+    if (candidate.body.kind == mir::MirFunctionKind::ModuleInitializer) {
+      if (moduleInitializerEntry == zc::none) moduleInitializerEntry = i;
+      continue;
+    }
     const uint32_t parameters = entryParameterCount(candidate);
     if (parameters != 0) {
       if (parameters != 3 || !isMainArgumentEntry(candidate) || !isFunction) {
@@ -935,6 +942,7 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
   }
   if (namedEntry != zc::none) { return namedEntry; }
   if (invalidNamedEntry) { return zc::none; }
+  if (moduleInitializerEntry != zc::none) { return moduleInitializerEntry; }
   if (freeEntry != zc::none) { return freeEntry; }
   return staticMethodEntry;
 }

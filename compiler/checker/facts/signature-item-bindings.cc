@@ -19,6 +19,7 @@
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/checker/facts/signature-facts-build-internal.h"
+#include "compiler/type/semantic-type-data.h"
 
 namespace zomlang::compiler::checker::signature {
 
@@ -292,13 +293,28 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
             }
           }
         }
-      } else if (initializerSyntax.kind == ast::SyntaxKind::ArrayLiteral && valueType == zc::none) {
+      } else if (initializerSyntax.kind == ast::SyntaxKind::ArrayLiteral) {
+        zc::Maybe<identity::SemanticTypeId> elementType;
+        bool checkElements = true;
+        if (valueType != zc::none) {
+          checkElements = false;
+          auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(valueType));
+          if (lookup.is<type::SemanticTypeLookup>()) {
+            const auto& data = lookup.get<type::SemanticTypeLookup>().data();
+            if (data.is<type::semantic::FixedArrayTypeData>()) {
+              elementType = data.get<type::semantic::FixedArrayTypeData>().element;
+              checkElements = true;
+            }
+          }
+        }
         const ast::NodeList elements{
             initializerSyntax.payload.words[ast::kArrayLiteralElemsFirstWord],
             initializerSyntax.payload.words[ast::kArrayLiteralElemsSizeWord]};
-        if (tree.contains(elements)) {
+        if (checkElements && tree.contains(elements)) {
+          // A fixed-array annotation supplies the element hint. An unannotated
+          // array infers from the first emitted element and compares every
+          // later element's actual type against that type.
           zc::Maybe<identity::SemanticTypeId> firstType;
-          zc::Vector<ast::SyntaxKind> seenKinds;
           for (const auto element : tree.list(elements)) {
             if (!tree.contains(element)) break;
             const auto kind = tree.node(element).kind;
@@ -306,30 +322,25 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
                 kind == ast::SyntaxKind::NullLiteral) {
               break;
             }
-            bool seen = false;
-            for (const auto previous : seenKinds) {
-              if (previous == kind) seen = true;
-            }
-            if (seen) continue;
-            seenKinds.add(kind);
             auto elementKey = checkedNodeKey(input.boundModule, element);
             if (elementKey == zc::none) break;
             auto emitted = scalar_literal::FactEmitter::emit(scalar_literal::FactEmissionInput{
                 context, module, tree, element, ZC_ASSERT_NONNULL(elementKey),
                 input.boundModule.parsedModule().source(), input.identities, input.semanticTypes,
-                zc::none});
+                elementType});
             if (!emitted.is<scalar_literal::EmittedFacts>()) break;
-            const auto elementType = emitted.get<scalar_literal::EmittedFacts>().nodeType.value;
-            if (firstType != zc::none && ZC_ASSERT_NONNULL(firstType) != elementType) {
+            const auto actualType = emitted.get<scalar_literal::EmittedFacts>().nodeType.value;
+            const auto expectedType = elementType != zc::none ? elementType : firstType;
+            if (expectedType != zc::none && ZC_ASSERT_NONNULL(expectedType) != actualType) {
               initializerDiagnostic = SignatureSourceDiagnostic::ArrayElementTypeMismatch;
+              initializerArguments.add(SignatureSourceArgument(
+                  SignatureTypeDisplayArg{ZC_ASSERT_NONNULL(expectedType)}));
               initializerArguments.add(
-                  SignatureSourceArgument(SignatureTypeDisplayArg{ZC_ASSERT_NONNULL(firstType)}));
-              initializerArguments.add(
-                  SignatureSourceArgument(SignatureTypeDisplayArg{elementType}));
+                  SignatureSourceArgument(SignatureTypeDisplayArg{actualType}));
               diagnosticNode = element;
               break;
             }
-            firstType = elementType;
+            if (firstType == zc::none) firstType = actualType;
           }
         }
       }

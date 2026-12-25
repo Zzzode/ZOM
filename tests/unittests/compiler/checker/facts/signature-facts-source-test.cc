@@ -904,6 +904,44 @@ let outOfRange: u8 = 256;
   expectSignatureDiagnostics(source, zc::arrayPtr(expected));
 }
 
+ZC_TEST("SignatureFactsBuilder compares array element types rather than syntax kinds") {
+  const zc::StringPtr mismatches[] = {
+      "class RecoveryOwner {}\nlet values = [1, 4294967296];\n"_zc,
+      "class RecoveryOwner {}\nlet values: [i32; 2] = [1, true];\n"_zc,
+  };
+  constexpr SignatureSourceDiagnostic mismatchExpected[] = {
+      SignatureSourceDiagnostic::ArrayElementTypeMismatch};
+  for (const auto source : mismatches) {
+    expectSignatureDiagnostics(source, zc::arrayPtr(mismatchExpected));
+  }
+
+  const zc::StringPtr unsupported[] = {
+      "class RecoveryOwner {}\nlet values = [];\n"_zc,
+      "class RecoveryOwner {}\nlet values = [(1, 2), (3, 4)];\n"_zc,
+      "class RecoveryOwner {}\nlet values = [null];\n"_zc,
+      "class RecoveryOwner {}\nlet values = [1, 18446744073709551616];\n"_zc,
+      "class RecoveryOwner {}\nlet values: [i32; 2] = [1, 2];\n"_zc,
+      "class RecoveryOwner {}\nlet values: [i32] = [1, 2];\n"_zc,
+      "class RecoveryOwner {}\nlet values: [u8; 2] = [1, 256];\n"_zc,
+      "class RecoveryOwner {}\nlet values = ();\n"_zc,
+  };
+  constexpr SignatureSourceDiagnostic unsupportedExpected[] = {
+      SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable};
+  for (const auto source : unsupported) {
+    expectSignatureDiagnostics(source, zc::arrayPtr(unsupportedExpected));
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder source-rejects normalized floating literal overflow") {
+  const zc::StringPtr sources[] = {
+      "class RecoveryOwner {}\nlet overflow = 1.0e999;\n"_zc,
+      "class RecoveryOwner {}\nlet overflow: f32 = 1.0e999;\n"_zc,
+  };
+  constexpr SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::BodyLiteralOutOfRange};
+  for (const auto source : sources) { expectSignatureDiagnostics(source, zc::arrayPtr(expected)); }
+}
+
 // Exact duplicate ordinary impl heads share one canonical ImplId. The later
 // source occurrence is a ZOM4017 source rejection with the earlier declaration
 // attached as PreviousImplHere.
