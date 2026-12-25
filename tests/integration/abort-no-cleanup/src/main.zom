@@ -1,0 +1,31 @@
+import core::marker::{Copy};
+
+extern "C" {
+  fn write(fd: i32, buf: *const u8, count: u64) -> i64;
+}
+
+// The declared deinitializer emits a stderr sentinel on the normal drop path.
+struct Guard {
+  sentinel: *const u8,
+  count: u64,
+
+  deinit() {
+    unsafe {
+      let ignored = write(2, this.sentinel, this.count);
+    };
+  }
+}
+impl !Copy for Guard;
+
+fn fetch() -> i32 raises str {
+  return "boom";
+}
+
+fn entry() -> i32 raises bool {
+  let bytes: [u8; 16] =
+      [100, 101, 105, 110, 105, 116, 45, 115, 101, 110, 116, 105, 110, 101, 108, 10];
+  let arrayPtr = &bytes as *const [u8; 16];
+  let pointer = unsafe { arrayPtr as *const u8 };
+  let guard = Guard { sentinel: pointer, count: 16 };
+  return fetch()!!;
+}

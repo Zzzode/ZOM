@@ -330,20 +330,28 @@ in-repo corpus that must become source diagnostics.
   cleanup and residual re-tagging; `!!` lowers to the forced-unwrap panic
   edge. Raising destructors, closures, dyn dispatch, and C ABI calls remain
   fail-closed.
-- D3. try/catch surface and panic boundaries. PARTIAL 2026-12-15 (PR #94):
-  the abort-only panic boundary is implemented. Forced unwraps call
-  `__zom_panic` with the verified logical filename, line, column, and byte
-  range, the surviving runtime import is checked in the native inspection
-  profile, and signal termination relays the child error report. Unwinding is
-  rejected and no try/catch surface exists yet.
+- D3. try/catch surface and panic boundaries. PARTIAL 2026-12-15 (PR #94),
+  updated for RFC 0046 G3.1: the abort-only panic boundary is implemented.
+  Forced unwraps call `__zom_panic` with the verified logical filename, line,
+  column, and byte range; the abort renderer writes one bounded canonical
+  single-line record to stderr under a process-wide spin lock and terminates
+  with exit code 101 without unwinding or running user cleanup. On Linux the
+  stderr write and termination use raw `write(2)` and `zomExitGroup(101)` for
+  the main thread and raw-clone tasks. The surviving runtime import is checked
+  in the native inspection profile. Unwinding is rejected and no try/catch
+  surface exists yet.
 - D4. Error lowering: landing pads / return-code ABI choice across MIR/LIR;
-  forced-error panic/abort ABI (RFC 0046, DRAFT). PARTIAL 2026-12-15
-  (PR #93, PR #94, PR #95): the error-union return-code carrier is implemented
-  across MIR, LIR, and LLVM for single- and multi-residual unions with
-  canonical tag order, physical payload field mapping, and alias-safe
-  construction. Forced-unwrap panics use the abort-only `__zom_panic` path.
-  Unwinding, landing pads, and forced-cast panic parity remain open, and
-  RFC 0046 remains DRAFT.
+  forced-error panic/abort ABI (RFC 0046, ACCEPTED). PARTIAL 2026-12-15
+  (PR #93, PR #94, PR #95), updated for RFC 0046 G3.1: the error-union
+  return-code carrier is implemented across MIR, LIR, and LLVM for single- and
+  multi-residual unions with canonical tag order, physical payload field
+  mapping, and alias-safe construction. Forced-unwrap panics use the abort-only
+  `__zom_panic` path with the fixed single-line record, exit code 101, and no
+  G4 cleanup on the abort edge. Forced-cast panic parity (`as!` lowering) is
+  G3.2 and remains gated on RFC 0005 `CastMode::ForcedChecked` production and
+  validator admission; unwinding, landing pads, and try/catch remain open. Any
+  unwind strategy must reuse RFC 0069 G4 normal-path drop actions rather than
+  defining a second cleanup semantics.
 - D5. Error-region output relationships in borrow.
 
 ## Phase E -- Generics / monomorphization (gate to general codegen)
@@ -445,7 +453,13 @@ in-repo corpus that must become source diagnostics.
   lowering remains fail-closed pending an RFC 0052 contract for syntax,
   ownership, deterministic cleanup, and any closed-enum extensions.
 - G2. GC or ownership runtime hooks for the Copy/Linear model.
-- G3. Panic/unwind runtime ABI (currently a fixed abort shim).
+- G3. Panic/unwind runtime ABI. RFC 0046 is accepted; G3.1 delivers the
+  abort-mode panic renderer with the canonical single-line stderr record, fixed
+  8,192-byte stack buffer, process-wide atomic spin lock, raw Linux `write(2)`
+  plus `exit_group(101)` path for main and raw-clone tasks, and exit code 101
+  without unwinding or cleanup. Forced-cast (`as!`) panic lowering is G3.2,
+  gated on RFC 0005 `ForcedChecked`; unwind remains open and must reuse the
+  RFC 0069 G4 normal-path drop actions.
 - [x] G4. Normal-path drop glue for all representable admitted shapes and
   runtime __zom_* ABI completion (with deferred shapes). DONE 2026-12-24:
   G4.1 covers object and tagged union/error-union cleanup in reverse canonical

@@ -15,7 +15,6 @@
 #include "runtime/alloc.h"
 
 #include <errno.h>
-#include <signal.h>
 #include <stdint.h>
 #if !_WIN32
 #include <sys/wait.h>
@@ -81,7 +80,7 @@ bool checkZeroed(const void* pointer, uint64_t size) {
 
 #if !_WIN32
 template <typename Fn>
-void expectAbortsWith(Fn&& fn, zc::StringPtr message) {
+void expectPanicsWith(Fn&& fn, zc::StringPtr message) {
   int pipeFds[2]{};
   ZC_SYSCALL(zc::miniposix::pipe(pipeFds));
 
@@ -109,12 +108,10 @@ void expectAbortsWith(Fn&& fn, zc::StringPtr message) {
 
   int status;
   ZC_SYSCALL(waitpid(child, &status, 0));
-  const bool signaled = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+  const bool exited = WIFEXITED(status) && WEXITSTATUS(status) == 101;
   const auto actual = zc::str(stderrOutput.getArray().asChars());
-  const auto expected =
-      zc::str("panic(kind=runtime, file=<unknown>, line=0, column=0, bytes=0..0, message=", message,
-              ", task=0)\n");
-  ZC_EXPECT(signaled);
+  const auto expected = zc::str("zom: panic: runtime: <unknown>:0:0: ", message, "\n");
+  ZC_EXPECT(exited);
   ZC_EXPECT(actual == expected);
 }
 #endif
@@ -211,13 +208,13 @@ ZC_TEST("Runtime.ReallocHandlesNullSentinelAndZeroNewSize") {
 #if !_WIN32
 ZC_TEST("Runtime.AllocatorRejectsInvalidAlignment") {
   constexpr auto message = "allocation alignment must be a nonzero power of two"_zc;
-  expectAbortsWith([] { (void)__zom_heap_alloc(16, 0); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc(16, 3); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc(16, 6); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc(16, 12); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc_zeroed(16, 3); }, message);
-  expectAbortsWith([] { (void)__zom_heap_realloc(nullptr, 0, 16, 3); }, message);
-  expectAbortsWith([] { __zom_heap_dealloc(nullptr, 0, 3); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(16, 0); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(16, 3); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(16, 6); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(16, 12); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc_zeroed(16, 3); }, message);
+  expectPanicsWith([] { (void)__zom_heap_realloc(nullptr, 0, 16, 3); }, message);
+  expectPanicsWith([] { __zom_heap_dealloc(nullptr, 0, 3); }, message);
 }
 
 ZC_TEST("Runtime.AllocatorRejectsInvalidLayout") {
@@ -233,34 +230,34 @@ ZC_TEST("Runtime.AllocatorRejectsInvalidLayout") {
   // Limited validation rejects sentinel-shape, low-address, and misaligned
   // inputs before reading any metadata. A foreign aligned pointer is outside
   // the live-allocation precondition and is not probed.
-  expectAbortsWith([sentinel] { __zom_heap_dealloc(sentinel, 16, 16); }, layoutMessage);
-  expectAbortsWith([otherSentinel] { __zom_heap_dealloc(otherSentinel, 0, 16); }, layoutMessage);
-  expectAbortsWith([otherSentinel] { __zom_heap_dealloc(otherSentinel, 16, 16); }, layoutMessage);
-  expectAbortsWith([otherSentinel] { (void)__zom_heap_realloc(otherSentinel, 0, 32, 16); },
+  expectPanicsWith([sentinel] { __zom_heap_dealloc(sentinel, 16, 16); }, layoutMessage);
+  expectPanicsWith([otherSentinel] { __zom_heap_dealloc(otherSentinel, 0, 16); }, layoutMessage);
+  expectPanicsWith([otherSentinel] { __zom_heap_dealloc(otherSentinel, 16, 16); }, layoutMessage);
+  expectPanicsWith([otherSentinel] { (void)__zom_heap_realloc(otherSentinel, 0, 32, 16); },
                    layoutMessage);
-  expectAbortsWith([lowPointer] { __zom_heap_dealloc(lowPointer, 16, 16); }, layoutMessage);
-  expectAbortsWith([lowPointer] { (void)__zom_heap_realloc(lowPointer, 16, 32, 16); },
+  expectPanicsWith([lowPointer] { __zom_heap_dealloc(lowPointer, 16, 16); }, layoutMessage);
+  expectPanicsWith([lowPointer] { (void)__zom_heap_realloc(lowPointer, 16, 32, 16); },
                    layoutMessage);
-  expectAbortsWith([] { __zom_heap_dealloc(nullptr, 16, 16); }, layoutMessage);
-  expectAbortsWith([] { (void)__zom_heap_realloc(nullptr, 16, 32, 16); }, layoutMessage);
-  expectAbortsWith([sentinel] { (void)__zom_heap_realloc(sentinel, 16, 32, 16); }, layoutMessage);
-  expectAbortsWith([misaligned] { __zom_heap_dealloc(misaligned, 16, 16); }, alignmentMessage);
-  expectAbortsWith([misaligned] { (void)__zom_heap_realloc(misaligned, 16, 32, 16); },
+  expectPanicsWith([] { __zom_heap_dealloc(nullptr, 16, 16); }, layoutMessage);
+  expectPanicsWith([] { (void)__zom_heap_realloc(nullptr, 16, 32, 16); }, layoutMessage);
+  expectPanicsWith([sentinel] { (void)__zom_heap_realloc(sentinel, 16, 32, 16); }, layoutMessage);
+  expectPanicsWith([misaligned] { __zom_heap_dealloc(misaligned, 16, 16); }, alignmentMessage);
+  expectPanicsWith([misaligned] { (void)__zom_heap_realloc(misaligned, 16, 32, 16); },
                    alignmentMessage);
   void* overAligned = __zom_heap_alloc(32, 4096);
   ZC_EXPECT(overAligned != nullptr);
-  expectAbortsWith([overAligned] { __zom_heap_dealloc(overAligned, 32, 16); }, layoutMessage);
-  expectAbortsWith([overAligned] { (void)__zom_heap_realloc(overAligned, 32, 64, 16); },
+  expectPanicsWith([overAligned] { __zom_heap_dealloc(overAligned, 32, 16); }, layoutMessage);
+  expectPanicsWith([overAligned] { (void)__zom_heap_realloc(overAligned, 32, 64, 16); },
                    layoutMessage);
-  expectAbortsWith([overAligned] { __zom_heap_dealloc(overAligned, 16, 4096); }, layoutMessage);
+  expectPanicsWith([overAligned] { __zom_heap_dealloc(overAligned, 16, 4096); }, layoutMessage);
   __zom_heap_dealloc(overAligned, 32, 4096);
 }
 
 ZC_TEST("Runtime.AllocatorRejectsSizeOverflow") {
   constexpr auto message = "allocation size overflow"_zc;
-  expectAbortsWith([] { (void)__zom_heap_alloc(UINT64_MAX, 4096); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc_zeroed(UINT64_MAX - 8, 4096); }, message);
-  expectAbortsWith([] { (void)__zom_heap_realloc(nullptr, 0, UINT64_MAX, 4096); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(UINT64_MAX, 4096); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc_zeroed(UINT64_MAX - 8, 4096); }, message);
+  expectPanicsWith([] { (void)__zom_heap_realloc(nullptr, 0, UINT64_MAX, 4096); }, message);
 }
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
@@ -310,9 +307,9 @@ ZC_TEST("Runtime.AllocatorPanicsOnOutOfMemory") {
   // reaches the host allocator and fails there instead of tripping the
   // total-size overflow check on both 32-bit and 64-bit hosts.
   const uint64_t request = static_cast<uint64_t>(SIZE_MAX - 4096);
-  expectAbortsWith([] { (void)__zom_heap_alloc(request, 16); }, message);
-  expectAbortsWith([] { (void)__zom_heap_alloc_zeroed(request, 16); }, message);
-  expectAbortsWith([] { (void)__zom_heap_realloc(nullptr, 0, request, 16); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc(request, 16); }, message);
+  expectPanicsWith([] { (void)__zom_heap_alloc_zeroed(request, 16); }, message);
+  expectPanicsWith([] { (void)__zom_heap_realloc(nullptr, 0, request, 16); }, message);
 }
 #endif
 #endif

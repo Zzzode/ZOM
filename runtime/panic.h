@@ -26,14 +26,15 @@ extern "C" {
 
 typedef uint8_t ZomPanicKind;
 enum {
-  ZOM_PANIC_FORCED_UNWRAP,
-  ZOM_PANIC_EXPLICIT,
-  ZOM_PANIC_UNREACHABLE,
-  ZOM_PANIC_TODO,
-  ZOM_PANIC_ASSERTION,
-  ZOM_PANIC_BOUNDS,
-  ZOM_PANIC_OVERFLOW,
-  ZOM_PANIC_RUNTIME,
+  ZOM_PANIC_FORCED_UNWRAP = 0,
+  ZOM_PANIC_EXPLICIT = 1,
+  ZOM_PANIC_UNREACHABLE = 2,
+  ZOM_PANIC_TODO = 3,
+  ZOM_PANIC_ASSERTION = 4,
+  ZOM_PANIC_BOUNDS = 5,
+  ZOM_PANIC_OVERFLOW = 6,
+  ZOM_PANIC_RUNTIME = 7,
+  ZOM_PANIC_FORCED_CAST = 8,
 };
 
 typedef struct ZomSourceSpan {
@@ -53,7 +54,10 @@ typedef struct ZomPanicInfo {
   uint64_t taskId;
 } ZomPanicInfo;
 
-/// Reports panic metadata to stderr and terminates the process with SIGABRT.
+/// Reports panic metadata as one bounded single-line record to stderr and
+/// terminates the process with exit code 101 without unwinding or running user
+/// cleanup. The entry point and its process-wide lock are non-reentrant and not
+/// async-signal-safe.
 ZOM_PANIC_NORETURN void __zom_panic(const ZomPanicInfo* info);
 ZOM_PANIC_NORETURN void __zom_abort_panic(const ZomPanicInfo* info);
 

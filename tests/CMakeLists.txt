@@ -192,6 +192,16 @@ if(ZOM_ENABLE_LLVM_BACKEND)
     if(ZOM_ENABLE_COVERAGE)
       add_coverage_to_test(error-panic)
     endif()
+    add_test(
+      NAME abort-no-cleanup
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-abort-no-cleanup.py"
+              "$<TARGET_FILE:zomc>"
+              "${CMAKE_CURRENT_SOURCE_DIR}/integration/abort-no-cleanup/Zom.toml"
+              "${CMAKE_C_COMPILER}" "$<TARGET_FILE:runtime>")
+    set_tests_properties(abort-no-cleanup PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 120)
+    if(ZOM_ENABLE_COVERAGE)
+      add_coverage_to_test(abort-no-cleanup)
+    endif()
   endif()
   add_test(
     NAME phase-b-closeout-native

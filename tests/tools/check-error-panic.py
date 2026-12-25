@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Link the emitted object with the installed entry ABI and check the abort report."""
+"""Link the emitted object with the installed entry ABI and check the panic record."""
 
-import signal
 import subprocess
 import sys
 import tempfile
@@ -38,10 +37,10 @@ def main() -> None:
             raise RuntimeError(f"runtime archive did not resolve {symbol}")
         result = subprocess.run([program], cwd=directory, capture_output=True, text=True)
         expected = (
-            "panic(kind=forced_unwrap, file=main.zom, line=9, column=12, "
-            "bytes=316..325, message=<none>, task=0)\n"
+            "zom: panic: forced-unwrap: main.zom:9:12: "
+            "residual = <panic payload unavailable>\n"
         )
-        if result.returncode != -signal.SIGABRT or result.stdout or result.stderr != expected:
+        if result.returncode != 101 or result.stdout or result.stderr != expected:
             raise RuntimeError(f"unexpected forced-unwrap result: {result}")
 
 

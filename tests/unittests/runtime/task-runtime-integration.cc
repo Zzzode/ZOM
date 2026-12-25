@@ -27,16 +27,23 @@
 // fault. The assertions over their results run in the original, registered
 // joining thread.
 
+#include <errno.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include "runtime/panic.h"
 #include "runtime/task/task.h"
+#include "zc/core/exception.h"
 #include "zc/core/function.h"
+#include "zc/core/io.h"
+#include "zc/core/miniposix.h"
 #include "zc/ztest/test.h"
 
 namespace zomlang {
@@ -88,6 +95,20 @@ ZOM_TASK_THUNK int64_t trapThunk(int64_t /*ignored*/) {
 #else
   __builtin_trap();
 #endif
+  return 0;  // Unreachable.
+}
+
+// Enters the abort panic renderer from a raw-clone task. Termination must use
+// whole-process exit_group(101) so the joining thread never observes a result.
+ZOM_TASK_THUNK int64_t panicThunk(int64_t /*ignored*/) {
+  ZomPanicInfo info{};
+  info.kind = ZOM_PANIC_FORCED_UNWRAP;
+  info.span.file = "task-panic.zom";
+  info.span.line = 4;
+  info.span.column = 9;
+  info.span.byteStart = 20;
+  info.span.byteEnd = 22;
+  __zom_panic(&info);
   return 0;  // Unreachable.
 }
 
@@ -156,6 +177,39 @@ ZC_TEST("TaskRuntime.TaskTrapTerminatesTheProcess") {
     const int64_t task = __zom_task_spawn(&trapThunk, 0);
     (void)__zom_task_join(task);
   });
+}
+
+ZC_TEST("TaskRuntime.TaskPanicExitsWholeProcessWithStatus101") {
+  int pipeFds[2]{};
+  ZC_SYSCALL(zc::miniposix::pipe(pipeFds));
+  pid_t child;
+  ZC_SYSCALL(child = fork());
+  if (child == 0) {
+    zc::resetCrashHandlers();
+    zc::miniposix::close(pipeFds[0]);
+    if (dup2(pipeFds[1], STDERR_FILENO) < 0) { _exit(127); }
+    zc::miniposix::close(pipeFds[1]);
+    const int64_t task = __zom_task_spawn(&panicThunk, 0);
+    (void)__zom_task_join(task);
+    _exit(0);
+  }
+  zc::miniposix::close(pipeFds[1]);
+  zc::VectorOutputStream stderrOutput;
+  zc::byte buffer[256];
+  for (;;) {
+    zc::miniposix::ssize_t bytesRead = zc::miniposix::read(pipeFds[0], buffer, sizeof(buffer));
+    if (bytesRead < 0 && errno == EINTR) continue;
+    if (bytesRead <= 0) break;
+    stderrOutput.write(zc::arrayPtr(buffer).first(static_cast<size_t>(bytesRead)));
+  }
+  zc::miniposix::close(pipeFds[0]);
+  int status;
+  ZC_SYSCALL(waitpid(child, &status, 0));
+  ZC_EXPECT(WIFEXITED(status));
+  ZC_EXPECT(WEXITSTATUS(status) == 101);
+  ZC_EXPECT(zc::str(stderrOutput.getArray().asChars()) ==
+            "zom: panic: forced-unwrap: task-panic.zom:4:9: "
+            "residual = <panic payload unavailable>\n"_zc);
 }
 
 ZC_TEST("TaskRuntime.SpawnFailureAbortsWithFixedStatus") {

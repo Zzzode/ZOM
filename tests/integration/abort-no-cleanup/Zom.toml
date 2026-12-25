@@ -1,0 +1,12 @@
+[package]
+name = "abort_no_cleanup"
+version = "0.1.0"
+edition = "2026"
+
+[[bin]]
+name = "abort_no_cleanup"
+path = "src/main.zom"
+
+[[bin]]
+name = "normal_drop"
+path = "src/normal.zom"

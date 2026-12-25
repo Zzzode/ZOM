@@ -52,16 +52,36 @@ runtime namespace.
 ## Panic and drop
 
 The static archive is built from C and assembly and carries no C++ library
-dependency. Panic writes directly to stderr, formats numeric fields with a fixed stack
-buffer, and terminates with SIGABRT. The runtime archive provides no drop entry;
-normal-path drop cleanup is compiler-side structured glue or a module-local
-vtable drop thunk. Unwind remains outside this runtime slice.
+dependency. Under the abort panic strategy, `__zom_panic` and
+`__zom_abort_panic` format one bounded single-line record
+`zom: panic: <kind>: <file>:<line>:<column>: <detail>\n` into a fixed 8,192-byte
+stack buffer under a process-wide static atomic spin lock (GCC/Clang atomic
+exchange on Linux, macOS, and MinGW; MSVC `_InterlockedExchange` otherwise),
+write it to standard error, and terminate with exit code `101` without
+unwinding or running user cleanup. The file component is bounded to 1,024
+output bytes and the detail component to 7,104 output bytes. On Linux, stderr
+is written with the direct raw `write(2)` syscall and
+termination uses `zomExitGroup(101)` (`exit_group(101)`) for the main thread and
+raw-clone tasks alike, so a raw-clone panic touches no libc TLS, `errno`, stdio,
+or profile state and terminates the whole process rather than a single thread.
+The Linux raw path blocks `SIGPIPE` for the panicking thread with the raw
+signal-mask syscall before writing; non-Linux POSIX ignores `SIGPIPE`, so a
+closed stderr yields `EPIPE` and the exit code remains `101` rather than signal
+exit. Non-Linux POSIX uses `write` and `_Exit(101)`; Windows uses `_write` and
+`_exit(101)`. The panic entry point and its lock are non-reentrant and not
+async-signal-safe; signal handlers and fault contexts must not call them. The
+runtime archive provides no drop entry; normal-path drop cleanup is
+compiler-side structured glue or a module-local vtable drop thunk. The abort
+path runs none of that cleanup, including declared `deinit` bodies (RFC 0069
+G4). Unwind remains outside this runtime slice; any future unwind strategy
+reuses the same G4 normal-path drop actions.
 
 ## Verification
 
 - `runtime-c-abi` links as C and exercises the runtime archive.
 - The Linux privileged task suite verifies stack alignment, guard faults,
-  consuming joins, and injected allocation failures.
+  consuming joins, injected allocation failures, and whole-process exit `101`
+  with one canonical stderr record when a raw-clone task panics.
 - `alloc-test` verifies that a raw Linux task calling the hosted allocator
   terminates with the fixed raw-task abort status.
 - `native-run-cli` and `native-backend-cli` execute generated task programs.

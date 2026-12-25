@@ -3,9 +3,8 @@
 > **Normative**
 >
 > This chapter defines the source-level `raises` effect and the checked
-> postfix error operators. It does not define target layout, runtime panic
-> strategy, cleanup lowering, process exit behavior, or a standard-library
-> error interface.
+> postfix error operators. It does not define target layout, unwind strategy,
+> cleanup lowering, or a standard-library error interface.
 
 ## 11.1 Function Error Effects
 
@@ -113,8 +112,36 @@ a panic edge rather than a recoverable return edge. The source span of `!!` is
 retained for panic metadata by lowering paths that support the surrounding
 checked source shape.
 
-This chapter does not define panic formatting, backtraces, unwind behavior,
-abort behavior, or FFI containment.
+Under the abort panic strategy (the only implemented strategy), taking the
+error branch writes exactly one record to standard error and terminates the
+process with exit code `101`. The record layout is:
+
+```text
+zom: panic: <kind>: <file>:<line>:<column>: <detail>
+```
+
+followed by one newline. `<kind>` is a fixed hyphenated ASCII token:
+`forced-unwrap`, `explicit-panic`, `unreachable`, `todo`, `assertion`,
+`bounds`, `overflow`, `runtime`, or `forced-cast`. For `!!`, `<kind>` is
+`forced-unwrap`. `<file>` is the logical source path, or `<unknown>` when
+unavailable; an empty path renders as an empty component. `<line>` and
+`<column>` are unsigned decimal coordinates, with `0` meaning unknown. For
+`forced-unwrap`, `<detail>` is `residual = <payload-summary>`; when no summary
+is available it is `residual = <panic payload unavailable>`.
+
+Borrowed file and detail bytes are UTF-8; CR and LF bytes render as the
+two-byte escapes `\r` and `\n`. The record is bounded to 8,192 output bytes:
+the fixed skeleton is never truncated, the file component is limited to 1,024
+output bytes, the detail output component is limited to 7,104 output bytes,
+and the detail input scan stops after 4,096 bytes and never splits a UTF-8
+scalar or an escape sequence. The single write is serialized by a process-wide
+lock, and stderr write failure does not change the exit code.
+The abort path performs no unwinding and runs no user destructor, drop glue,
+`atexit` handler, or standard I/O flush. The panic entry point and its lock are
+non-reentrant and not async-signal-safe; calling panic from a signal handler or
+reentering it on the same thread is outside the contract. Forced-cast panic
+behavior is defined separately and is not part of this chapter's implemented
+operator surface.
 
 ## 11.4 Diagnostics
 
@@ -143,7 +170,6 @@ The conformance suite covers:
 - `!!` on union and non-union operands;
 - postfix AST precedence.
 
-Claims about cleanup graphs, multi-layer IR, runtime panic entry points,
-unwinding, native code generation, and FFI boundaries require their own
-implemented and verified contracts before they may appear in this normative
-chapter.
+Claims about cleanup graphs, multi-layer IR, unwind strategy, native code
+generation, and FFI boundaries require their own implemented and verified
+contracts before they may appear in this normative chapter.

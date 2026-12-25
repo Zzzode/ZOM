@@ -141,14 +141,14 @@ def check_reject_case(zomc: str, manifest: str, package: str, binary: str) -> No
 def check_panic_case(
     zomc: str, manifest: str, package: str, binary: str, source_name: str
 ) -> None:
-    """Check the published program's runtime metadata and signal."""
+    """Check the published program's runtime record and exit status."""
     exit_code, output = run(zomc, manifest, package, binary)
     expected = (
-        f"panic(kind=forced_unwrap, file={source_name}, line=9, column=12, "
-        "bytes=316..325, message=<none>, task=0)"
+        f"zom: panic: forced-unwrap: {source_name}:9:12: "
+        "residual = <panic payload unavailable>"
     )
-    if exit_code == 0 or expected not in output or "terminated by signal 6." not in output:
-        raise RuntimeError(f"expected a forced-unwrap abort, got {exit_code}:\n{output}")
+    if exit_code != 101 or output != expected + "\n":
+        raise RuntimeError(f"expected a forced-unwrap panic exit, got {exit_code}:\n{output}")
 
 
 def check_target_reject_case(zomc: str, manifest: str, package: str, binary: str) -> None:
