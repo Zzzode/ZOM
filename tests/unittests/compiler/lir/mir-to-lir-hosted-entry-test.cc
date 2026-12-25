@@ -289,6 +289,95 @@ fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 { retu
   ZC_REQUIRE(main.parameters().size() == 3u);
 }
 
+ZC_TEST("Module initializers do not shadow a named main or entry") {
+  struct Case final {
+    const char* source;
+    const char* selectedName;
+  };
+  const Case cases[] = {
+      {R"zom(
+let seed = 1;
+fn main() -> i32 { return 42; }
+)zom",
+       "main"},
+      {R"zom(
+fn main() -> i32 { return 42; }
+let seed = 1;
+)zom",
+       "main"},
+      {R"zom(
+let seed = 1;
+fn entry() -> i32 { return 42; }
+)zom",
+       "entry"},
+      {R"zom(
+fn entry() -> i32 { return 42; }
+let seed = 1;
+)zom",
+       "entry"},
+  };
+  for (const auto& item : cases) {
+    const zc::StringPtr sourceText(item.source);
+    const mir::MirPipelineFixture fixture(sourceText);
+    const auto module = requireModule(lowerSource(fixture));
+    const zc::StringPtr selectedName(item.selectedName);
+    const auto& selected = sourceFunction(fixture, module, selectedName);
+    const auto& initializer = sourceFunction(fixture, module, "seed"_zc);
+    ZC_EXPECT(selected.symbolName() == "zom.module_init"_zc);
+    ZC_EXPECT(initializer.symbolName() != "zom.module_init"_zc);
+  }
+}
+
+ZC_TEST("Multiple module initializers remain non-entry functions beside main") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let first = 1;
+const second: i32 = 2;
+fn main() -> i32 { return 42; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& main = sourceFunction(fixture, module, "main"_zc);
+  const auto& first = sourceFunction(fixture, module, "first"_zc);
+  const auto& second = sourceFunction(fixture, module, "second"_zc);
+  ZC_EXPECT(main.symbolName() == "zom.module_init"_zc);
+  ZC_EXPECT(first.symbolName() != "zom.module_init"_zc);
+  ZC_EXPECT(second.symbolName() != "zom.module_init"_zc);
+}
+
+ZC_TEST("Invalid named entries block module initializer fallback in either function order") {
+  const char* sources[] = {
+      R"zom(
+let seed = 1;
+fn main(argc: i64) -> i32 { return 9; }
+)zom",
+      R"zom(
+fn main(argc: i64) -> i32 { return 9; }
+let seed = 1;
+)zom",
+  };
+  for (const char* source : sources) {
+    const zc::StringPtr sourceText(source);
+    const mir::MirPipelineFixture fixture(sourceText);
+    const auto module = requireModule(lowerSource(fixture));
+    for (const auto& function : module.functions()) {
+      ZC_EXPECT(function.symbolName() != "zom.module_init"_zc);
+    }
+    const auto& initializer = sourceFunction(fixture, module, "seed"_zc);
+    ZC_EXPECT(initializer.symbolName() != "zom.module_init"_zc);
+  }
+}
+
+ZC_TEST("Module initializer remains the fallback ahead of a zero-argument helper") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let seed = 1;
+fn helper() -> i32 { return 7; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& initializer = sourceFunction(fixture, module, "seed"_zc);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(initializer.symbolName() == "zom.module_init"_zc);
+  ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+}
+
 ZC_TEST("Entry takes priority over main in either function order") {
   const char* sources[] = {
       R"zom(

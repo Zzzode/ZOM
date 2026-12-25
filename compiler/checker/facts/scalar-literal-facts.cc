@@ -586,7 +586,11 @@ FactEmissionResult FactEmitter::emit(const FactEmissionInput& input) {
     bool accepted = false;
     zc::Maybe<checked::CanonicalLiteral> outOfRangeLiteral;
     ZC_IF_SOME(value, text) {
-      if (hasValidDecimalFloatSyntax(value)) {
+      // The lexer normalizes a finite decimal that overflows the host double
+      // to "inf". It is still a source literal out of the target range, not a
+      // malformed AST payload, so route it to the same ZOM4077 rejection.
+      const bool normalizedInfinity = value == "inf"_zc || value == "-inf"_zc;
+      if (hasValidDecimalFloatSyntax(value) || normalizedInfinity) {
         if (effectiveWidth == 32) {
           ZC_IF_SOME(parsed, value.tryParseAs<float>()) {
             static_assert(sizeof(float) == sizeof(uint32_t));

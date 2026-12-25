@@ -1265,6 +1265,22 @@ ZC_TEST("HIR pipeline lowers one module-scope scalar let without AST identity") 
   ZC_IF_SOME(text, dump) { ZC_EXPECT(!text.contains("NodeId"_zc)); }
 }
 
+ZC_TEST("HIR pipeline retains module-scope values beside a named entry function") {
+  HirPipelineFixture fixture(
+      "let first = 1;\nconst second: i32 = 2;\nfn main() -> i32 { return 42; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 2);
+  ZC_REQUIRE(module.functions().size() == 1);
+  bool sawStatic = false;
+  bool sawConstant = false;
+  for (const auto& declaration : module.declarations()) {
+    sawStatic = sawStatic || declaration.definitionKind == identity::DefinitionKind::Static;
+    sawConstant = sawConstant || declaration.definitionKind == identity::DefinitionKind::Constant;
+  }
+  ZC_EXPECT(sawStatic);
+  ZC_EXPECT(sawConstant);
+}
+
 ZC_TEST("HIR pipeline retains the exact canonical scalar const value") {
   HirPipelineFixture fixture("const value = 42;"_zc);
   const auto& module = fixture.hirModule();
