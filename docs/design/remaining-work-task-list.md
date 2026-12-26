@@ -546,9 +546,11 @@ in-repo corpus that must become source diagnostics.
   reach zero (currently 9/61 sample ICE).
 - L4. Coverage CI lane with backend-enabled instrumented build.
 - Exit criteria (RFC 0071): Stage 0 through Stage 5 gates are recorded with
-  ROI and stop-loss decisions; the separate Stage 0 implementation follow-up
-  commit owned by `verification` makes `codecov.yml` set `after_n_builds` for
-  `linux-sandbox`, `unittests`, and `backend-llvm`; CI Tier 0 stays within
+  ROI and stop-loss decisions; the Stage 0 implementation follow-up commit
+  (cf3778d8) owned by `verification` has set top-level
+  `codecov.notify.after_n_builds: 3` in `codecov.yml` for `linux-sandbox`,
+  `unittests`, and `backend-llvm` and has registered the formal-verification
+  ownership globs in `.codex/subagents/manifest.yaml`; CI Tier 0 stays within
   5-10 minutes for triggered layers and Tier 1 runs post-merge or nightly;
   every harness has cover or reachability evidence and seeded mutation; and
   the unversioned assurance manifest and TCB ledger are deterministic and
@@ -563,17 +565,18 @@ contracts and the Level 0 through Level 4 ladder; RFC 0053 remains structural
 LIR verification only.
 
 - Stage 0 (guidance, contracts, and coverage flags): delivered in two separate
-  commits. The Stage 0 documentation and contract landing accepts RFC 0071,
-  updates `AGENTS.md`, `.codex/rules/testing.md`, subagent guidance,
-  `tests/README.md`, RFC 0067 and RFC 0053 cross-references, and this task
-  list, and defines the unversioned assurance manifest and TCB ledger
-  contract without editing `.codex/subagents/manifest.yaml` or `codecov.yml`.
-  The separate Stage 0 implementation follow-up commit owned by `verification`
-  sets `codecov.yml` `after_n_builds` for `linux-sandbox`, `unittests`, and
-  `backend-llvm` so Codecov waits for the single expected upload per flag, and
-  registers the planned globs (`docs/formal/**`, `formal/lean/**`,
-  `codecov.yml` under `verification`; `.codex/rules/**` under `task-router`)
-  in `.codex/subagents/manifest.yaml` before those paths are created. Pin
+  commits. The Stage 0 documentation and contract landing lands RFC 0071 in
+  `DRAFT` status, updates `AGENTS.md`, `.codex/rules/testing.md`, subagent
+  guidance, `tests/README.md`, RFC 0067 and RFC 0053 cross-references, and this
+  task list, and defines the unversioned assurance manifest and TCB ledger
+  contract. The Stage 0 implementation commit (cf3778d8) owned by `verification`
+  sets top-level `codecov.notify.after_n_builds: 3` in `codecov.yml` for the
+  three upload flags `linux-sandbox`, `unittests`, and `backend-llvm` so Codecov
+  waits for all three expected uploads, and registers the ownership globs
+  (`docs/formal/**`, `formal/lean/**`, `codecov.yml` under `verification`;
+  `.codex/rules/**` under `task-router`) in `.codex/subagents/manifest.yaml`.
+  Those directories, formal harnesses, CMake targets, and CI Tier 0 and Tier 1
+  jobs remain staged and uncreated until their owning RFC 0071 stages land. Pin
   tool identity digests. Exit gate: documentation and repository gates pass
   and no unlanded harness, CMake target, or CI job is claimed. Stop-loss: stop
   before any harness path exists.

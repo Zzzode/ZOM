@@ -182,10 +182,13 @@ These paths, their CMake targets, the unversioned assurance manifest
 CI Tier 0 (pull request, 5-10 minute lightweight bundles and key Alive2
 sampling) and Tier 1 (post-merge and nightly deep runs) jobs do not exist on
 `develop` until their RFC 0071 stage lands. Do not describe a staged harness,
-target, or job as current until it lands. Planned ownership globs
-(`docs/formal/**`, `formal/lean/**`, `codecov.yml` for `verification`;
-`.codex/rules/**` for `task-router`) require an authorized
-`.codex/subagents/manifest.yaml` update before those paths are created.
+target, or job as current until it lands. Stage 0 (commit cf3778d8) registered
+the ownership globs (`docs/formal/**`, `formal/lean/**`, `codecov.yml` for
+`verification`; `.codex/rules/**` for `task-router`) in
+`.codex/subagents/manifest.yaml`; `tests/formal/**` remains covered by the
+registered `tests/**` glob. Those directories, formal harnesses, CMake targets,
+and CI jobs remain staged and uncreated until their owning RFC 0071 stages
+land.
 
 Change triggers:
 

@@ -162,9 +162,11 @@ with measurable stop conditions.
 - This RFC does not modify `.codex/subagents/manifest.yaml`, CI workflow files,
   CMake files, C or C++ sources, or `codecov.yml` in the Stage 0 documentation
   landing; those edits belong to the owning stages and owners. The separate
-  Stage 0 implementation follow-up commit owned by `verification` may apply
-  the `codecov.yml` `after_n_builds` fix as described in Operational
-  Readiness; it is not part of this documentation landing.
+  Stage 0 implementation follow-up commit (cf3778d8) owned by `verification`
+  set top-level `codecov.notify.after_n_builds: 3` in `codecov.yml` and
+  registered the formal-verification ownership globs in
+  `.codex/subagents/manifest.yaml` as described in Operational Readiness; that
+  commit is not part of this documentation landing.
 - This RFC does not introduce versioned internal schemas, version fields,
   compatibility aliases, or parallel verification pipelines. Artifacts,
   manifests, and paths use unversioned names.
@@ -923,14 +925,16 @@ technically passes.
 | Design and planning docs | `docs/design/remaining-work-task-list.md`, `docs/design/**` | `spec-audit` |
 
 The owners above are review owners for this RFC; `.codex/subagents/manifest.yaml`
-remains the single owner register and this documentation commit does not edit
-it. Currently registered manifest `owns` globs that cover this work are:
+remains the single owner register. Stage 0 (commit cf3778d8) registered the
+formal-verification ownership globs. Currently registered manifest `owns`
+globs that cover this work are:
 
 - `rfc`: `docs/rfc/**`, `.codex/skills/rfc/**`.
-- `verification`: `tests/**` (which already covers `tests/formal/**`,
-  `tests/formal/assurance-manifest.json`, and `tests/README.md`) and
-  `.github/workflows/**`.
-- `task-router`: `.codex/subagents/**`, `AGENTS.md`.
+- `verification`: `tests/**` (which covers `tests/formal/**`,
+  `tests/formal/assurance-manifest.json`, and `tests/README.md`),
+  `.github/workflows/**`, `docs/formal/**`, `formal/lean/**`, and
+  `codecov.yml`.
+- `task-router`: `.codex/subagents/**`, `AGENTS.md`, and `.codex/rules/**`.
 - `ir-backend`: `compiler/mir/**`, `compiler/lir/**`, `compiler/backend/**`,
   `compiler/target/**`.
 - `runtime-memory`: `runtime/**` (excluding the task globs), `compiler/ownership/**`,
@@ -938,23 +942,12 @@ it. Currently registered manifest `owns` globs that cover this work are:
 - `concurrency`: `runtime/**/task*`, `docs/spec/chapters/15-concurrency.md`.
 - `spec-audit`: `docs/design/**` (except `docs/design/tooling/**`).
 
-Planned `owns` globs not yet registered in `.codex/subagents/manifest.yaml`
-and required in an authorized manifest update before Stage 0 implementation
-creates or claims those paths:
-
-- `verification`: `docs/formal/**`, `formal/lean/**`, `codecov.yml`.
-- `task-router`: `.codex/rules/**`.
-
 `tests/formal/**` does not require a new `manifest.yaml` glob because the
-registered `tests/**` glob under `verification` already covers it. This RFC's
-Stage 0 documentation and guidance change does not add
-`.codex/subagents/manifest.yaml` entries, CMake targets, CI jobs, `codecov.yml`
-changes, or runtime source changes. When a later stage or Stage 0
-implementation commit adds the planned paths above, the owning change updates
-`.codex/subagents/manifest.yaml` in the same authorized change, following the
-`task-router` ownership rules; no such manifest update is claimed by this
-draft, and until it lands those globs are documented here as planned rather
-than registered.
+registered `tests/**` glob under `verification` already covers it. The
+`tests/formal/**`, `docs/formal/**`, and `formal/lean/**` directories and their
+formal harnesses, CMake targets, and CI Tier 0 and Tier 1 jobs remain staged
+and uncreated until their owning RFC 0071 stages land; do not claim they exist
+yet. This RFC remains in `DRAFT` status.
 
 ## Security And Safety Impact
 
@@ -1070,9 +1063,11 @@ gate after each stage:
   accepts the model, updates project guidance, `tests/README.md`, the
   remaining-work task list, and RFC 0067 and RFC 0053 cross-references, and
   defines the assurance manifest contract and tool pinning policy. The
-  separate Stage 0 implementation follow-up commit owned by `verification`
-  applies the `codecov.yml` `after_n_builds` fix for `linux-sandbox`,
-  `unittests`, and `backend-llvm`; that change is not part of the
+  separate Stage 0 implementation follow-up commit (cf3778d8) owned by
+  `verification` set top-level `codecov.notify.after_n_builds: 3` in
+  `codecov.yml` for the three upload flags `linux-sandbox`, `unittests`, and
+  `backend-llvm`, and registered the formal-verification ownership globs in
+  `.codex/subagents/manifest.yaml`; that commit is not part of the
   documentation landing. Stop-loss: if RFC review does not accept the staged
   model, no harness path or CI job is created.
 - Stage 1 (Layer 1): add `tests/formal/cbmc/` harnesses for `runtime/` C
@@ -1146,16 +1141,13 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   is CBMC, GenMC, Alive2, TLA+/Apalache or Quint, Lean 4, and Carcara for
   certificates; the Stage 4 spike selects the TLA+ tool and records both
   alternatives' identity digests.
-- Coverage upload readiness: `codecov.yml` currently defines project and patch
-  status without per-flag wait rules, while `.github/workflows/CI.yml` uploads
-  three flags: `linux-sandbox` from `check-linux-sandbox-integration`,
-  `unittests` from `generate-coverage`, and `backend-llvm` from
-  `check-backend-llvm`. A separate Stage 0 implementation follow-up commit
-  owned by `verification` (not this documentation landing) applies
-  `flag_management` entries in `codecov.yml` for those three flags setting
-  `after_n_builds: 1` (each flag has one upload job) so Codecov waits for the
-  single expected upload per flag and reports missing uploads instead of
-  waiting on unrelated flags or posting incomplete status.
+- Coverage upload readiness: `.github/workflows/CI.yml` uploads three flags:
+  `linux-sandbox` from `check-linux-sandbox-integration`, `unittests` from
+  `generate-coverage`, and `backend-llvm` from `check-backend-llvm`. Stage 0
+  (commit cf3778d8) set top-level `codecov.notify.after_n_builds: 3` in
+  `codecov.yml`, so Codecov waits for all three expected uploads before
+  reporting status and reports missing uploads instead of posting incomplete
+  status.
 - Determinism: harness results, assurance manifest entries, cover evidence,
   and mutation summaries are canonically ordered and digest-bound. Repeated
   runs produce byte-identical manifests for identical inputs, tools, and
@@ -1188,12 +1180,16 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   symbolic links; repository gates pass; no unlanded harness, CMake target, or
   CI job is claimed to exist; `.codex/subagents/manifest.yaml` and
   `codecov.yml` are unchanged by this landing.
-- Stage 0 implementation follow-up evidence (separate commit owned by
-  `verification`, not part of this documentation landing): `codecov.yml` sets
-  `after_n_builds` for `linux-sandbox`, `unittests`, and `backend-llvm`, the
-  owning manifest update registers the planned `docs/formal/**`,
-  `formal/lean/**`, `codecov.yml`, and `.codex/rules/**` globs when those
-  paths are created, and the follow-up commit carries its own gate output.
+- Stage 0 implementation follow-up evidence (landed as separate commit
+  cf3778d8 owned by `verification`, not part of this documentation landing):
+  `codecov.yml` sets top-level `codecov.notify.after_n_builds: 3` matching the
+  three upload flags `linux-sandbox`, `unittests`, and `backend-llvm`, and
+  `.codex/subagents/manifest.yaml` registers the formal-verification
+  ownership globs (`docs/formal/**`, `formal/lean/**`, `codecov.yml` under
+  `verification`; `.codex/rules/**` under `task-router`); that commit carries
+  its own gate output. The `tests/formal/**`, `docs/formal/**`, and
+  `formal/lean/**` directories and their harnesses, CMake targets, and CI jobs
+  remain staged and uncreated until their owning stages land.
 - Stage 1 evidence: `tests/formal/cbmc/` contains harnesses for every required
   runtime C unit in Layer 1, each with declared bounds, `--unwinding-assertions`,
   `__CPROVER_cover` reachability, a seeded mutation suite, and manifest
@@ -1238,10 +1234,12 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   report each harness with tool identity digest, model bounds, source
   revision, cover and mutation evidence, verdict, and TCB entries discharged;
   repeated runs are deterministic; missing tools or mismatched digests fail
-  closed. The `codecov.yml` `after_n_builds` fix for `linux-sandbox`,
-  `unittests`, and `backend-llvm` is evidence of the separate Stage 0
-  implementation follow-up commit owned by `verification`, not of this
-  documentation landing.
+  closed. Top-level `codecov.notify.after_n_builds: 3` in `codecov.yml` for
+  `linux-sandbox`, `unittests`, and `backend-llvm`, together with the
+  registered formal-verification ownership globs in
+  `.codex/subagents/manifest.yaml`, is landed evidence of the separate Stage 0
+  implementation follow-up commit (cf3778d8) owned by `verification`, not of
+  this documentation landing.
 - Repository hygiene evidence: all files and commit messages are ASCII-English;
   no internal version tokens appear; symlinks remain intact; no C, C++, CMake,
   CI, or manifest changes land in the documentation stage; and the six
@@ -1255,13 +1253,15 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
    `.codex/subagents/manifest.yaml`, CI, CMake, and `codecov.yml` unchanged.
    Verification: repository gates, RFC checks, documentation review, symlink
    check, and honesty check that no unlanded harness is claimed.
-2. Stage 0 implementation follow-up (separate commit owned by `verification`):
-   apply the `codecov.yml` flag wait fix for `linux-sandbox`, `unittests`, and
-   `backend-llvm`, and register the planned `docs/formal/**`,
-   `formal/lean/**`, `codecov.yml`, and `.codex/rules/**` globs in
-   `.codex/subagents/manifest.yaml` in the same authorized change when those
-   paths are created. Verification: repository gates and coverage
-   configuration checks recorded on that follow-up commit.
+2. Stage 0 implementation follow-up (landed as separate commit cf3778d8 owned
+   by `verification`): set top-level `codecov.notify.after_n_builds: 3` in
+   `codecov.yml` for `linux-sandbox`, `unittests`, and `backend-llvm`, and
+   register the ownership globs `docs/formal/**`, `formal/lean/**`, and
+   `codecov.yml` under `verification` plus `.codex/rules/**` under
+   `task-router` in `.codex/subagents/manifest.yaml`; the matching
+   directories and harnesses are created only when their owning stages land.
+   Verification: repository gates and coverage configuration checks recorded
+   on that commit.
 3. Stage 1: implement Layer 1 CBMC harnesses under `tests/formal/cbmc/`,
    the initial assurance manifest, seeded mutation manifests, harness READMEs,
    and Tier 0 and Tier 1 CI wiring. Add manifest ownership in the same landing
