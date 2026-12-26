@@ -25,6 +25,7 @@ subagents:
     owns:
       - ".codex/subagents/**"
       - "AGENTS.md"
+      - ".codex/rules/**"
     triggers: [ "route", "assign", "split", "owner", "delegate", "task split", "workflow", "forced cast", "as!" ]
     required-skills: [ build-ci ]
     escalation-to: [ spec-audit ]
@@ -238,6 +239,9 @@ subagents:
       - "cmake/utils/common.cmake"
       - "cmake/utils/coverage.cmake"
       - "cmake/utils/unittests.cmake"
+      - "docs/formal/**"
+      - "formal/lean/**"
+      - "codecov.yml"
     triggers: [ "test", "coverage", "lit", "FileCheck", "ztest", "fuzz", "XFAIL", "regen", "verify", "prove", "cast", "as!", "incremental query gate", "query benchmark", "projection shielding", "negative compile", "request decoder", "race gate", "identity-site provenance" ]
     required-skills: [ build-ci, lit-testing ]
     escalation-to: [ spec-audit ]

@@ -29,13 +29,10 @@ Do **not** route here when:
 ```
 .codex/subagents/**
 AGENTS.md
+.codex/rules/**
 ```
 
-These two globs are currently registered in `.codex/subagents/manifest.yaml`.
-`.codex/rules/**` is a planned `task-router` manifest `owns` addition that
-requires an authorized manifest update before Stage 0 implementation creates
-or claims new `.codex/rules/**` formal-verification guidance. This
-documentation change does not edit `.codex/subagents/manifest.yaml`.
+All three globs are registered in `.codex/subagents/manifest.yaml`.
 
 The router owns routing governance documents only and delegates
 implementation of product, build, CI, test, and repository-gate paths to the
@@ -69,11 +66,8 @@ owner declared by `manifest.yaml`.
       route to `verification`.
 - [ ] `compiler/cst/**` routes to `lexer-parser`; `compiler/ide/**` and
       `compiler/lsp/**` route to `tooling-lsp`; `.codex/rules/**` routes to
-      `task-router` and is a planned manifest `owns` registration addition
-      that requires an authorized `.codex/subagents/manifest.yaml` update
-      before Stage 0 implementation creates or claims new
-      `.codex/rules/**` formal-verification guidance; `docs/package-system.md`
-      routes to `module-system`; and `docs/plan/**` routes to `spec-audit`.
+      `task-router`; `docs/package-system.md` routes to `module-system`; and
+      `docs/plan/**` routes to `spec-audit`.
 - [ ] RFC 0047 implementation work follows its subsystem ownership and staged
       dependency plan. Architecture evidence comes from compiled boundaries,
       native tests, sanitizer builds, and real CLI/IDE behavior rather than an
