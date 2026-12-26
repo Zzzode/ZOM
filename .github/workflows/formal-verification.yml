@@ -12,8 +12,6 @@ jobs:
     name: RFC 0070 Layer 4 TLA+ Tier 0
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,6 +47,8 @@ jobs:
 
       - name: Run Layer 4 Tier 0 gate
         shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
         run: bash tests/formal/rfc-0070/run-layer4.sh --tier0
 
       - name: Upload Tier 0 failure artifacts
@@ -64,8 +64,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     if: github.event_name != 'pull_request'
-    env:
-      ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -101,6 +99,8 @@ jobs:
 
       - name: Run Layer 4 Tier 1 gate
         shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
         run: bash tests/formal/rfc-0070/run-layer4.sh --tier1
 
       - name: Upload Tier 1 failure artifacts
