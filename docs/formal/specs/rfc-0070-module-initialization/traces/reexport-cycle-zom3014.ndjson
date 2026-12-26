@@ -1,0 +1,2 @@
+{"event":"begin","scenario":"reexport_cycle","expectedStage":"import_rejected","expectedExitCode":-1,"expectedDiagnostic":"ZOM3014"}
+{"event":"diagnostic:ZOM3014","code":"ZOM3014","gate":"pre-scc","foreignReexportEdge":true,"internalIncidents":0}

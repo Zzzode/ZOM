@@ -1,0 +1,2 @@
+{"event":"begin","scenario":"import_cycle","expectedStage":"import_rejected","expectedExitCode":-1,"expectedDiagnostic":"ZOM3011"}
+{"event":"diagnostic:ZOM3011","code":"ZOM3011","gate":"pre-scc","internalIncidents":0}

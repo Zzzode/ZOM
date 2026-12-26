@@ -1,0 +1,156 @@
+{
+  "manifest": "zom-formal-assurance-manifest",
+  "stage": "Stage 4",
+  "evidence_class": "golden-protocol",
+  "live_implementation_trace": "not-emitted-before-acceptance",
+  "specifications": [
+    {
+      "id": "rfc-0070-module-initialization",
+      "stage": "Stage 4",
+      "evidence_class": "golden-protocol",
+      "specification_directory": "docs/formal/specs/rfc-0070-module-initialization",
+      "model": "TLA+",
+      "properties": [
+        "DependencyOrder",
+        "ModuleKeyTieBreak",
+        "WithinModuleSourceOrdinal",
+        "CoordinatorCallSequence",
+        "DomainSeparatedInitSymbols",
+        "ImportCycleRejectionZOM3011",
+        "ReexportCycleRejectionZOM3014",
+        "InitializationCycleRejectionZOM4185",
+        "ExactlyOnceModuleAndActionExecution",
+        "NamedEntryPrecedence",
+        "InvalidNamedEntryBlocksFallback",
+        "FallbackInitializerNotRepeated",
+        "InitOnlyDynamicCoordinator",
+        "NoDynamicNoCoordinator",
+        "Panic101AbortPrefix",
+        "NoCleanupAtexitOrStdioFlushAfterPanic",
+        "ValidGraphTermination",
+        "CycleTermination"
+      ],
+      "bounds": {
+        "tier0": {
+          "max_modules": 4,
+          "max_dynamic_actions_per_module": 2,
+          "max_total_dynamic_actions": 8,
+          "max_model_depth": 32,
+          "fairness": "weak fairness over sequential progress"
+        },
+        "tier1": {
+          "max_modules": 5,
+          "max_dynamic_actions_per_module": 2,
+          "max_total_dynamic_actions": 8,
+          "max_model_depth": 64,
+          "fairness": "weak fairness over sequential progress"
+        }
+      },
+      "cover_evidence": {
+        "required": 10,
+        "hit": 10,
+        "additional_variant_covers": 3,
+        "additional_variant_cover_names": [
+          "CoverFallbackMut",
+          "CoverConstFallback",
+          "CoverBaselineFallback"
+        ],
+        "method": "TLC counterexample to each zero-argument NotCover invariant",
+        "covers": [
+          "CoverDiamondCompletes",
+          "CoverIndependentKeyOrder",
+          "CoverImportCycle",
+          "CoverReexportCycle",
+          "CoverInitSelfCycle",
+          "CoverPanicMidDag",
+          "CoverConstOnlyNoDynamic",
+          "CoverInitOnlyCoordinator",
+          "CoverFallbackLet",
+          "CoverInvalidNamedBlocksFallback"
+        ]
+      },
+      "mutation_evidence": {
+        "protocol_mutations": 6,
+        "trace_mutations": 3,
+        "surviving_mutations": 0,
+        "protocol_mutation_names": [
+          "dependency-direction",
+          "removed-cycle-gate",
+          "panic-continues",
+          "duplicate-coordinator-call",
+          "invalid-entry-uses-fallback",
+          "fallback-reinit"
+        ],
+        "trace_mutation_names": [
+          "dropped-event",
+          "duplicate-action",
+          "post-panic-entry"
+        ]
+      },
+      "trace_evidence": {
+        "golden_traces": 10,
+        "trace_mutations": 3,
+        "replay": "Structural NDJSON-to-TLA+ constant conversion followed by TraceReplay.tla transition checking",
+        "live_compiler_runtime_trace": "not-emitted-before-acceptance"
+      },
+      "tla-plus-tlc": {
+        "name": "tla2tools",
+        "release": "1.8.0",
+        "source_url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar",
+        "sha256": "9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1",
+        "java_runtime": "temurin-23"
+      },
+      "tcb": [
+        "TLC and the pinned tla2tools.jar identity digest; the JVM and its standard library are part of the execution environment.",
+        "Finite model bounds: module count, dynamic action count, source-order fixture size, and model depth declared above.",
+        "ModuleKey and orderingKey are modeled as finite unsigned byte sequences; filename, hash-table, discovery, and link-order behavior is outside the model.",
+        "The coordinator and module initializers are modeled as one sequential process; thread interleaving, tasks, and scheduler behavior are outside this protocol model.",
+        "Compiler pipeline stages are abstracted as pre-SCC import/re-export gating, initialization-plan validation, lowering, and coordinator emission; no actual HIR, MIR, LIR, LLVM, linker, or object-layout execution is modeled.",
+        "RFC 0046 panic behavior is modeled as immediate exit code 101 with no later action, entry, or fallback transition; cleanup, atexit, and stdio-flush observations are intentionally empty model fields because those mechanisms are outside the state machine. The actual panic renderer, syscall path, libc, and kernel behavior remain implementation TCB.",
+        "Entry and fallback selection is modeled at the declaration-order and value-source level; status conversion arithmetic and ABI lowering are not executed.",
+        "Golden NDJSON records are design-time protocol traces converted structurally into TLA+ constants; they are not live traces emitted by the compiler or runtime.",
+        "NDJSON parsing and TLA+ constant generation are trusted harness code; the TLC transition checker independently validates the generated event sequence.",
+        "Residual TCB includes LLVM code generation, linking, ELF/Mach-O loader behavior, the OS, heap and TLS implementation, and the runtime panic implementation."
+      ],
+      "honesty": {
+        "evidence_class": "golden-protocol",
+        "live_implementation_trace": "not-emitted-before-acceptance",
+        "milestone3_live_trace_gate": "deferred",
+        "claim_boundary": "This evidence validates the RFC 0070 protocol state machine and design-time golden traces. It does not claim that production compiler or runtime traces have been emitted or replayed."
+      }
+    }
+  ],
+  "harnesses": [],
+  "deferred_components": [
+    {
+      "component": "Stage 1 CBMC runtime memory harness",
+      "status": "not implemented by this Stage 4 entry",
+      "scope": "runtime C units, including panic and allocator behavior when changed"
+    },
+    {
+      "component": "Stage 2 GenMC weak-memory harness",
+      "status": "not implemented by this Stage 4 entry",
+      "scope": "atomic, lock-free, task, futex, and scheduler concurrency"
+    },
+    {
+      "component": "Stage 3 Alive2 translation validation",
+      "status": "not implemented by this Stage 4 entry",
+      "scope": "MIR-to-LLVM lowering equivalence and undefined behavior"
+    },
+    {
+      "component": "Stage 3 differential reference oracle",
+      "status": "not implemented by this Stage 4 entry",
+      "scope": "operational MIR reference semantics and type-aware differential fuzzing"
+    },
+    {
+      "component": "Stage 5 Lean kernel proof",
+      "status": "not implemented by this Stage 4 entry",
+      "scope": "core ownership, borrowing, drop, and panic-abort semantic proof"
+    },
+    {
+      "component": "Milestone 3 live implementation trace gate",
+      "status": "not-emitted-before-acceptance",
+      "scope": "live compiler and runtime NDJSON traces from the implemented initialization path"
+    }
+  ]
+}

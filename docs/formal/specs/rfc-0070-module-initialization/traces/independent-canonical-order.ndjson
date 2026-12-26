@@ -1,0 +1,16 @@
+{"event":"begin","scenario":"independent","expectedStage":"complete","expectedExitCode":0,"expectedDiagnostic":""}
+{"event":"gate:import:pass"}
+{"event":"gate:init:pass"}
+{"event":"plan:verified"}
+{"event":"coordinator:emit","coordinator":"zom.module_init"}
+{"event":"module:call:2","module":2,"symbol":"zom.module.init.digest-2"}
+{"event":"action:complete:3","action":3,"sourceOrdinal":0,"byteStart":200}
+{"event":"module:complete:2","module":2}
+{"event":"module:call:1","module":1,"symbol":"zom.module.init.digest-1"}
+{"event":"action:complete:2","action":2,"sourceOrdinal":0,"byteStart":100,"orderingKeyBytes":[129]}
+{"event":"action:complete:1","action":1,"sourceOrdinal":1,"byteStart":100,"orderingKeyBytes":[200]}
+{"event":"module:complete:1","module":1}
+{"event":"module:call:3","module":3,"symbol":"zom.module.init.digest-3"}
+{"event":"action:complete:4","action":4,"sourceOrdinal":0,"byteStart":300,"orderingKeyBytes":[200]}
+{"event":"module:complete:3","module":3}
+{"event":"entry:call:main","entry":"main"}

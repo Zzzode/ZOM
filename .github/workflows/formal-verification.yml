@@ -1,0 +1,112 @@
+name: formal-verification
+
+on:
+  pull_request:
+  push:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  layer4-rfc0070-tier0:
+    name: RFC 0070 Layer 4 TLA+ Tier 0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin Java 23
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+
+      - name: Restore pinned TLC artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zom-formal/tla
+          key: zom-formal-tla-${{ hashFiles('tests/formal/assurance-manifest.json') }}
+
+      - name: Download pinned TLC if absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/zom-formal/tla"
+          if [ ! -f "$HOME/.cache/zom-formal/tla/tla2tools.jar" ]; then
+            url="$(python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          print(entry["tla-plus-tlc"]["source_url"])
+          PY
+            )"
+            curl -fsSL "$url" -o "$HOME/.cache/zom-formal/tla/tla2tools.jar"
+          fi
+
+      - name: Run Layer 4 Tier 0 gate
+        shell: bash
+        run: bash tests/formal/rfc-0070/run-layer4.sh --tier0
+
+      - name: Upload Tier 0 failure artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: layer4-rfc0070-tier0-logs
+          path: ${{ runner.temp }}/zom-formal-layer4
+          if-no-files-found: error
+
+  layer4-rfc0070-tier1:
+    name: RFC 0070 Layer 4 TLA+ Tier 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request'
+    env:
+      ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin Java 23
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+
+      - name: Restore pinned TLC artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zom-formal/tla
+          key: zom-formal-tla-${{ hashFiles('tests/formal/assurance-manifest.json') }}
+
+      - name: Download pinned TLC if absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/zom-formal/tla"
+          if [ ! -f "$HOME/.cache/zom-formal/tla/tla2tools.jar" ]; then
+            url="$(python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          print(entry["tla-plus-tlc"]["source_url"])
+          PY
+            )"
+            curl -fsSL "$url" -o "$HOME/.cache/zom-formal/tla/tla2tools.jar"
+          fi
+
+      - name: Run Layer 4 Tier 1 gate
+        shell: bash
+        run: bash tests/formal/rfc-0070/run-layer4.sh --tier1
+
+      - name: Upload Tier 1 failure artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: layer4-rfc0070-tier1-logs
+          path: ${{ runner.temp }}/zom-formal-layer4
+          if-no-files-found: error
