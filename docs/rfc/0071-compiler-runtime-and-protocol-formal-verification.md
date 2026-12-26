@@ -44,12 +44,19 @@ organized into five layers:
 Track A discharges named trusted-computing-base (TCB) entries recorded by
 Track B's `verify-manifest.json`, without inventing a second verification
 language, a second compiler semantics, or versioned internal contracts. Every
-layer lands behind explicit, measurable ROI and stop-loss gates; none of the
-proposed harnesses (`tests/formal/**`, `docs/formal/**`, `formal/lean/**`),
-build targets, or CI Tier 0 and Tier 1 jobs exists on `develop` before its
-stage lands. A pending RFC 0070 draft for module initialization and panic-101
-is not part of this RFC's `requires` list and is referenced only as pending
-track input.
+layer lands behind explicit, measurable ROI and stop-loss gates. Except for the
+landed RFC 0070 Layer 4 slice described below, proposed harnesses
+(`tests/formal/**`, `docs/formal/**`, `formal/lean/**`), build targets, and CI
+Tier 0 and Tier 1 jobs that have not landed do not exist on `develop` until
+their stage lands. On current develop
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC 0070
+Layer 4 slice has landed under the Stage 4 early-slicing rule:
+`docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+`tests/formal/assurance-manifest.json`, and
+`.github/workflows/formal-verification.yml`. RFC 0070 has merged in `REVIEW`
+status and is referenced as landed track input; its targeted Layer 4
+specification is the first landed Stage 4 slice, while Layers 1-3, Layer 5, and
+the remaining Layer 4 specifications remain staged and unlanded.
 
 ## Motivation
 
@@ -119,10 +126,11 @@ with measurable stop conditions.
   drive type/ownership-directed differential fuzzing to close RFC 0053's
   behavioral gap.
 - Layer 4: define protocol specs under `docs/formal/specs/` in TLA+/Apalache or
-  Quint for pending RFC 0070 (multi-module DAG initialization and panic-101),
-  RFC 0063, RFC 0064, RFC 0007/0069 non-lexical loan and drop lifecycle, and
-  RFC 0017 query red-green memoization and cancellation, with runtime trace
-  validation and a pre-`ACCEPTED` protocol gate.
+  Quint for RFC 0070 (multi-module DAG initialization and panic-101; targeted
+  specification and harness landed in PR #117), RFC 0063, RFC 0064, RFC
+  0007/0069 non-lexical loan and drop lifecycle, and RFC 0017 query red-green
+  memoization and cancellation, with two-stage trace validation and a
+  pre-`ACCEPTED` protocol gate.
 - Layer 5: define the Lean 4 ZOM Core Calculus in `formal/lean/` covering Copy
   and Linear ownership, non-lexical borrowing, reverse drop, and dual-exit
   `raises`/panic-101, sharing a pinned Lean 4 kernel and minimal axiom
@@ -143,7 +151,7 @@ with measurable stop conditions.
   obligations, ghost code, and the `ZOM5000-ZOM5999` diagnostic partition.
 - This RFC does not change ZOM language semantics, ownership rules, error
   lowering, runtime ABI symbols, diagnostics, or build targets. It adds
-  verification evidence and staged harnesses around them.
+  verification evidence and stage-gated harnesses around them.
 - This RFC does not claim end-to-end machine-code correctness: LLVM, the
   linker, the C runtime linked by the host, the operating system, and hardware
   remain explicit TCB entries unless a specific admitted hop is proved and
@@ -394,13 +402,25 @@ checking before the RFC can move to `ACCEPTED`; a contributor changing core
 ownership, borrowing, or drop semantics must evolve the Layer 5 Core Calculus
 in the same change.
 
-Staged landing is explicit. Today `tests/formal/`, `docs/formal/`,
-`formal/lean/`, and the assurance manifest do not exist on `develop`, and no
-CMake target or CI job invokes CBMC, GenMC, Alive2, TLA+/Apalache, Quint, or
-Lean 4. Each stage of this RFC lands its harnesses, negative anti-vacuity
-mutation tests, toolchain identity pinning, and CI tier wiring together. Until
-a stage lands, project guidance and task lists must describe the capability as
-staged rather than present.
+Staged landing is explicit. At the Stage 0 landing on `develop`,
+`tests/formal/`, `docs/formal/`, `formal/lean/`, and the assurance manifest did
+not exist, and no CMake target or CI job invoked CBMC, GenMC, Alive2,
+TLA+/Apalache, Quint, or Lean 4. On current develop
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC 0070
+Layer 4 slice has landed: `docs/formal/specs/rfc-0070-module-initialization/`,
+`tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, and
+`.github/workflows/formal-verification.yml` (TLA+/TLC Tier 0 and Tier 1 jobs).
+Layers 1-3, Layer 5, and the remaining Layer 4 RFC specifications, harnesses,
+CMake targets, and CI jobs under `tests/formal/cbmc/`,
+`tests/formal/genmc/`, `tests/formal/alive2/`, `tests/formal/differential/`,
+`formal/lean/`, and the remaining `docs/formal/specs/` entries for RFC 0063,
+RFC 0064, RFC 0007/0069, and RFC 0017 remain staged and unlanded. Each stage of
+this RFC lands its harnesses, negative anti-vacuity mutation tests, toolchain
+identity pinning, and CI tier wiring together; targeted Layer 4 specifications
+may land early under the Stage 4 early-slicing rule to unblock an active RFC's
+`ACCEPTED` gate without waiving Stages 1-3 or claiming broader Stage 4
+completion. Until a stage lands, project guidance and task lists must describe
+the capability as staged rather than present.
 
 A change-triggered entry for the planned paths looks like this:
 
@@ -414,10 +434,11 @@ docs/formal/specs/        Layer 4 TLA+/Apalache or Quint specifications
 formal/lean/              Layer 5 Lean 4 Core Calculus and certificate checks
 ```
 
-Each path is proposed by this RFC and is created only when its stage lands.
-File and directory names stay unversioned; stages and layers are recorded in
-the assurance manifest and documentation, not as revision suffixes in internal
-names.
+Each path is proposed by this RFC and is created only when its stage lands, or
+for a targeted Layer 4 protocol specification under the Stage 4 early-slicing
+rule. File and directory names stay unversioned; stages and layers are recorded
+in the assurance manifest and documentation, not as revision suffixes in
+internal names.
 
 ## Reference-Level Design
 
@@ -473,9 +494,11 @@ flowchart TD
 ```
 
 The assurance manifest is deterministic, canonical, unversioned JSON. Its one
-canonical path is `tests/formal/assurance-manifest.json`, which is created only
-when its owning stage lands (contract defined in Stage 0 implementation, file
-landed with the Stage 1 harnesses); it is not mirrored at another path. It
+canonical path is `tests/formal/assurance-manifest.json`, which is created when
+its first harness or specification lands (contract defined in Stage 0
+implementation; on current develop
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee` it landed with the targeted RFC 0070
+Layer 4 slice in PR #117); it is not mirrored at another path. It
 contains no numeric version fields and no internal version suffixes. For each
 harness or specification it records:
 
@@ -770,15 +793,27 @@ specification, selected in the Stage 4 spike and recorded in the assurance
 manifest. Every concurrency, lifecycle, memory-model, or module-initialization
 RFC must pass its protocol model check before moving to `ACCEPTED`.
 
+Under the owner-approved Stage 4 early-slicing rule, a targeted Layer 4
+protocol specification may land ahead of Stages 1-3 to unblock an active RFC's
+`ACCEPTED` gate, without waiving Stages 1-3 requirements or claiming broader
+Stage 4 completion. On current develop
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC 0070
+module-initialization specification, trace harness, assurance manifest, and CI
+Tier 0 and Tier 1 jobs have landed under the early-slicing rule.
+
 Required specifications:
 
-- Pending RFC 0070 draft (module initialization, DAG ordering, globals, and
-  panic-101; not yet merged and excluded from this RFC's `requires` and index):
-  model multi-module initialization dependency DAG, deterministic initialization
-  order, cycle rejection, re-entrancy or partial-initialization visibility,
-  and the transition to panic-101 on initialization failure. The model is a
-  gate for RFC 0070's acceptance and must be revisited if that draft's
-  contract changes.
+- RFC 0070 (merged in `REVIEW` status; targeted specification, harness,
+  assurance manifest, and CI Tier 0 and Tier 1 jobs landed in PR #117 under
+  `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+  `tests/formal/assurance-manifest.json`, and
+  `.github/workflows/formal-verification.yml`): model multi-module
+  initialization dependency DAG, deterministic initialization order, cycle
+  rejection, re-entrancy or partial-initialization visibility, and the
+  transition to panic-101 on initialization failure. The model is a gate for
+  RFC 0070's acceptance and must be revisited if that contract changes; its
+  Stage B live-implementation trace replay remains deferred until RFC 0070
+  Milestone 3.
 - RFC 0063: channel ring buffer producers and consumers, two futex generation
   words, blocking and closed-channel behavior, `select` arm readiness and
   fairness, and `MemoryOrdering` happens-before relations at the model level.
@@ -793,11 +828,23 @@ Required specifications:
   cancellation safety.
 
 Trace validation: the specification is checked alone for safety and stated
-liveness properties under bounded configurations, and real runtime or
-compiler event traces from the implementation are replayed against the
-specification transitions to detect drift. A specification that no scheduled
-harness exercises, or a trace format not emitted by the implementation, is an
-explicit gap recorded in the assurance manifest rather than implied coverage.
+liveness properties under bounded configurations. Layer 4 trace validation has
+two stages. Stage A (pre-implementation `ACCEPTED` design gate) permits
+replaying committed golden-protocol traces (`evidence_class: "golden-protocol"`)
+against the specification transitions alongside the checked specification,
+bounded exhaustive model checking, anti-vacuity cover or reachability checks,
+seeded protocol and trace mutation negatives, and a pinned NDJSON trace schema,
+only when `live_implementation_trace: "not-emitted-before-acceptance"` is
+explicitly recorded in `tests/formal/assurance-manifest.json`; unit, lit,
+native, or log-matching tests never substitute for this evidence and no stage is
+silently skipped. Stage B (owning implementation milestone gate) requires the
+implementation to emit test-only runtime or compiler event traces conforming to
+the pinned schema and pass live trace replay
+(`evidence_class: "live-implementation"`) before the owning implementation
+milestone closes, retiring the deferred gap. A specification that no scheduled
+harness exercises, or a trace format not emitted by the implementation once its
+Stage B gate applies, is an explicit gap recorded in the assurance manifest
+rather than implied coverage.
 
 ### Layer 5: Lean 4 Core Calculus And Proof Certificates
 
@@ -883,9 +930,13 @@ surface. A change spanning multiple triggers runs the union of their evidence.
   validation, and Layer 5 Lean 4 kernel and certificate checks once their
   stages land.
 
-Neither Tier 0 nor Tier 1 jobs exist on `develop` today. Stage 1 and Stage 2
-introduce their jobs together with the harnesses; until then, this section is
-a contract for the owning stage, not a description of active CI.
+RFC 0070's targeted Layer 4 Tier 0 and Tier 1 jobs have landed and run on
+`develop` in `.github/workflows/formal-verification.yml` (PR #117,
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee`). Tier 0 and Tier 1 jobs for
+Layers 1-3, Layer 5, and the remaining Layer 4 RFC specifications remain staged
+and exist on `develop` only after their owning stages land; until then, under
+the Stage 4 early-slicing rule, this section is a contract for those owning
+stages rather than a description of active CI.
 
 ### Review Red Lines
 
@@ -943,11 +994,16 @@ globs that cover this work are:
 - `spec-audit`: `docs/design/**` (except `docs/design/tooling/**`).
 
 `tests/formal/**` does not require a new `manifest.yaml` glob because the
-registered `tests/**` glob under `verification` already covers it. The
-`tests/formal/**`, `docs/formal/**`, and `formal/lean/**` directories and their
-formal harnesses, CMake targets, and CI Tier 0 and Tier 1 jobs remain staged
-and uncreated until their owning RFC 0071 stages land; do not claim they exist
-yet. This RFC remains in `DRAFT` status.
+registered `tests/**` glob under `verification` already covers it. On current
+develop `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC
+0070 Layer 4 slice has landed under `docs/formal/specs/rfc-0070-module-initialization/`,
+`tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, and
+`.github/workflows/formal-verification.yml`. Layers 1-3, Layer 5, and the
+remaining Layer 4 specifications, harnesses, CMake targets, and CI Tier 0 and
+Tier 1 jobs under `tests/formal/cbmc/`, `tests/formal/genmc/`,
+`tests/formal/alive2/`, `tests/formal/differential/`, `formal/lean/`, and the
+remaining `docs/formal/specs/` entries remain staged and unlanded; do not claim
+they exist yet. This RFC remains in `DRAFT` status.
 
 ## Security And Safety Impact
 
@@ -1008,11 +1064,15 @@ mitigate that risk.
   unreachable branch or ignores the production function is worse than no
   harness. Cover properties, seeded mutation, and red-line review address
   this directly.
-- Pending RFC dependency. RFC 0070 is an unmerged draft for module
-  initialization; Layer 4's initialization spec depends on its final contract.
-  If RFC 0070 changes before merge, the spec and its acceptance gate must be
-  updated in the same review cycle. RFC 0070 is not listed in this draft's
-  `requires`, index entry, or metadata.
+- RFC 0070 dependency. RFC 0070 is now merged in `REVIEW` status on `develop`
+  (`docs/rfc/README.md:141`), and its targeted Layer 4 Stage A specification
+  slice has landed in `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117).
+  Layer 4's initialization specification depends on RFC 0070's contract; while
+  RFC 0070 advances toward `ACCEPTED` and through Milestone 3, the
+  specification and its acceptance gate must be updated in the same review
+  cycle if that contract changes, and the normative wording must remain
+  consistent. RFC 0071 remains in `DRAFT` status and continues not to list
+  RFC 0070 in its `requires`, index entry, or metadata.
 
 ## Alternatives Considered
 
@@ -1047,9 +1107,9 @@ mitigate that risk.
   Rejected: formal harnesses need distinct toolchains, longer tiered run times,
   cover and mutation evidence, and a separate assurance manifest; mixing them
   into unit or fuzz suites would hide the verification contract and risk
-  treating formal evidence as ordinary test coverage. A staged `tests/formal/`
-  family with its own README and CTest or script entry points keeps the
-  boundary explicit.
+  treating formal evidence as ordinary test coverage. A stage-gated
+  `tests/formal/` family with its own README and CTest or script entry points
+  keeps the boundary explicit.
 
 ## Compatibility And Rollout
 
@@ -1086,11 +1146,21 @@ gate after each stage:
   Stop-loss: if the admitted relation cannot be stated without major compiler
   restructuring, stop at Layer 3a for the subset that can be admitted and
   report backend equivalence as partial in `verify-manifest.json`.
-- Stage 4 (Layer 4): add TLA+/Apalache or Quint specs and trace validation,
-  starting with RFC 0063 and RFC 0064 and the pending RFC 0070 draft once
-  merged. Stop-loss: if a spec cannot be maintained with the implementation
-  cadence, keep the specs that gate active RFCs and mark the rest as
-  unverified process gaps.
+- Stage 4 (Layer 4): add TLA+/Apalache or Quint specs and two-stage trace
+  validation. Under the owner-approved Stage 4 early-slicing rule, a targeted
+  Layer 4 protocol specification may land ahead of Stages 1-3 to unblock an
+  active RFC's `ACCEPTED` gate, without waiving Stages 1-3 or claiming broader
+  Stage 4 completion. On current develop
+  `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC 0070
+  module-initialization specification, trace harness, assurance manifest, and
+  CI Tier 0 and Tier 1 jobs have landed under
+  `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+  `tests/formal/assurance-manifest.json`, and
+  `.github/workflows/formal-verification.yml`; the remaining specifications for
+  RFC 0063, RFC 0064, RFC 0007/0069, and RFC 0017 remain staged and unlanded.
+  Stop-loss: if a spec cannot be maintained with the implementation cadence,
+  keep the specs that gate active RFCs and mark the rest as unverified process
+  gaps.
 - Stage 5 (Layer 5): build the Lean 4 Core Calculus and Alethe/Carcara
   certificate path. Stop-loss: if the effort exceeds the kernel-budget or
   blocks language changes, stop after the feasibility spike and retain the
@@ -1106,8 +1176,8 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
 
 - `AGENTS.md` gains a Formal Verification Mandate that states the dual-track
   model, the change-triggered triggers, the four review red lines, toolchain
-  pinning, and the honest staged status of `tests/formal/`, `docs/formal/`,
-  and `formal/lean/`. `CLAUDE.md` remains its symbolic link.
+  pinning, and the honest landed-versus-staged status of `tests/formal/`,
+  `docs/formal/`, and `formal/lean/`. `CLAUDE.md` remains its symbolic link.
 - `.codex/rules/testing.md` adds formal verification to the test layer table,
   defines the Formal Verification Contract and review red lines, and lists
   anti-patterns there and in the anti-pattern list.
@@ -1115,8 +1185,8 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   describe routing and evidence for formal harnesses, specifications,
   assurance manifest, and anti-vacuity review. `.codex/subagents/manifest.yaml`
   is not edited by this documentation change.
-- `tests/README.md` documents the staged `tests/formal/` family and states
-  clearly that its paths and toolchains land by RFC 0071 stage.
+- `tests/README.md` documents the stage-gated `tests/formal/` family and states
+  clearly that each path and toolchain lands with its RFC 0071 stage.
 - `docs/design/remaining-work-task-list.md` records the Stage 0 through
   Stage 5 Formal Verification Track with ROI and stop-loss gates and adds
   exit-criteria bullets to Phase G, H, J, and L.
@@ -1139,8 +1209,10 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   key, so changed tools invalidate results. Missing tools are operational
   failures with actionable messages, never silent skips. The initial tool list
   is CBMC, GenMC, Alive2, TLA+/Apalache or Quint, Lean 4, and Carcara for
-  certificates; the Stage 4 spike selects the TLA+ tool and records both
-  alternatives' identity digests.
+  certificates. The Stage 4 spike selected TLA+ with TLC release 1.8.0 for
+  RFC 0070 and recorded its identity digest in
+  `tests/formal/assurance-manifest.json`; each remaining specification records
+  its selected tool identity at its own Stage 4 spike.
 - Coverage upload readiness: `.github/workflows/CI.yml` uploads three flags:
   `linux-sandbox` from `check-linux-sandbox-integration`, `unittests` from
   `generate-coverage`, and `backend-llvm` from `check-backend-llvm`. Stage 0
@@ -1187,9 +1259,16 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   `.codex/subagents/manifest.yaml` registers the formal-verification
   ownership globs (`docs/formal/**`, `formal/lean/**`, `codecov.yml` under
   `verification`; `.codex/rules/**` under `task-router`); that commit carries
-  its own gate output. The `tests/formal/**`, `docs/formal/**`, and
-  `formal/lean/**` directories and their harnesses, CMake targets, and CI jobs
-  remain staged and uncreated until their owning stages land.
+  its own gate output. As of that Stage 0 commit, the `tests/formal/**`,
+  `docs/formal/**`, and `formal/lean/**` directories and their harnesses, CMake
+  targets, and CI jobs remained staged and uncreated; they land only with their
+  owning stages. On current develop
+  `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC 0070
+  Layer 4 slice has landed under
+  `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+  `tests/formal/assurance-manifest.json`, and
+  `.github/workflows/formal-verification.yml`; Layers 1-3, Layer 5, and the
+  remaining Layer 4 specifications remain staged and unlanded.
 - Stage 1 evidence: `tests/formal/cbmc/` contains harnesses for every required
   runtime C unit in Layer 1, each with declared bounds, `--unwinding-assertions`,
   `__CPROVER_cover` reachability, a seeded mutation suite, and manifest
@@ -1216,13 +1295,27 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   type/ownership-directed differential fuzzing with deterministic seeds,
   minimization, and a checked-in regression corpus, closing RFC 0053's
   behavioral gap.
-- Stage 4 evidence: `docs/formal/specs/` contains checked TLA+/Apalache or
-  Quint specifications for pending RFC 0070 initialization and panic-101, RFC
-  0063, RFC 0064, RFC 0007/0069 NLL and drop lifecycle, and RFC 0017 query
-  red-green memoization and cancellation; each specification has bounded model
-  check evidence, invariants stated, and trace validation against real
-  implementation event traces; the pre-`ACCEPTED` protocol gate is documented
-  in the owning RFC process and routing guidance.
+- Stage 4 evidence: Layer 4 has a two-stage evidence gate. Stage A
+  (`ACCEPTED` design gate) requires a checked TLA+/TLC (or Apalache/Quint)
+  protocol specification under `docs/formal/specs/` with declared bounds and
+  pinned tool identities, anti-vacuity cover or reachability checks, seeded
+  protocol and trace mutation negatives, a pinned NDJSON trace schema, and
+  golden-protocol trace replay (`evidence_class: "golden-protocol"`), while
+  explicitly recording `live_implementation_trace: "not-emitted-before-acceptance"`
+  in `tests/formal/assurance-manifest.json`. Stage B (owning implementation
+  milestone gate) requires live trace replay
+  (`evidence_class: "live-implementation"`) over test-only compiler or runtime
+  traces emitted by the implementation before that milestone closes. On current
+  develop `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), the targeted RFC
+  0070 Layer 4 slice has landed and passed Tier 0 and Tier 1 CI:
+  `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+  `tests/formal/assurance-manifest.json`, and
+  `.github/workflows/formal-verification.yml`. Layers 1-3, Layer 5, and
+  specifications for RFC 0063, RFC 0064, RFC 0007/0069 NLL and drop lifecycle,
+  and RFC 0017 query red-green memoization and cancellation remain staged and
+  unlanded, and the Stage B live-implementation trace gate for RFC 0070 remains
+  deferred until RFC 0070 Milestone 3; the pre-`ACCEPTED` protocol gate is
+  documented in the owning RFC process and routing guidance.
 - Stage 5 evidence: `formal/lean/` contains the ZOM Core Calculus covering
   Copy and Linear ownership, non-lexical borrowing, reverse drop, and dual-exit
   `raises`/panic-101; it shares the pinned Lean 4 kernel identity and minimal
@@ -1283,11 +1376,20 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
    Verification: differential oracle mismatches, panic-101 and reverse-drop
    behaviors, deterministic reproduction, corpus regression.
 7. Stage 4: write and model-check TLA+/Apalache or Quint specifications for RFC
-   0063, RFC 0064, RFC 0007/0069, RFC 0017, and pending RFC 0070 once merged;
-   add trace validation from implementation event traces and document the
-   pre-`ACCEPTED` protocol gate. Verification: model-check invariants and
-   stated liveness, trace acceptance and rejection tests, spec-to-change
-   trigger review.
+   0070, RFC 0063, RFC 0064, RFC 0007/0069, and RFC 0017, and add two-stage
+   trace validation with the Stage A golden-protocol design gate and the Stage
+   B live-implementation gate for the owning implementation milestone,
+   documenting the pre-`ACCEPTED` protocol gate. Under the Stage 4 early-slicing rule, the
+   targeted RFC 0070 Layer 4 specification, trace harness, assurance manifest,
+   and CI Tier 0 and Tier 1 jobs have landed in PR #117
+   (`59bcf422ccb0fbb19d5c51ef379131d1187b40ee`) under
+   `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
+   `tests/formal/assurance-manifest.json`, and
+   `.github/workflows/formal-verification.yml`; the remaining specifications
+   and the Stage B live-implementation trace gate remain open. Verification:
+   model-check invariants and stated liveness, cover satisfaction, trace
+   acceptance and rejection tests, protocol and trace mutation kills, and
+   spec-to-change trigger review.
 8. Stage 5: implement the Lean 4 ZOM Core Calculus, shared kernel identity and
    axiom whitelist checks, obligation bridge to Layers 1 and 2, and
    Alethe/Carcara certificate checking. Verification: pinned kernel check,
@@ -1345,10 +1447,12 @@ acceptance criteria.
 
 ## Open Questions
 
-- Which primary tool should each Layer 4 specification use: Apalache for
-  symbolic TLA+ checking or Quint for specification authoring and model
-  checking? The Stage 4 spike records the decision and tool identity per spec;
-  this is non-blocking for the draft.
+- Which primary tool should each remaining Layer 4 specification use: Apalache
+  for symbolic TLA+ checking or Quint for specification authoring and model
+  checking? RFC 0070 uses TLA+ with TLC release 1.8.0 as recorded in
+  `tests/formal/assurance-manifest.json`; the Stage 4 spike records the
+  decision and tool identity per remaining spec, and this is non-blocking for
+  the draft.
 - What exact Tier 0 time budget and Alive2 sampling count keeps pull-request
   checks within 5-10 minutes after Stage 3a lands? Measure in Stage 3a rather
   than guessing now.
@@ -1362,3 +1466,4 @@ acceptance criteria.
 | Date | Status | Notes |
 |---|---|---|
 | 2026-12-26 | DRAFT | Initial draft of Track A compiler, runtime, concurrency, and protocol formal verification. |
+| 2026-12-26 | DRAFT | Gate-status revision on baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117): codified the owner-approved two-stage Layer 4 evidence gate and Stage 4 early-slicing rule, recorded the landed targeted RFC 0070 Layer 4 slice (`docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, `.github/workflows/formal-verification.yml`), and kept Layers 1-3, Layer 5, and the remaining Layer 4 specifications staged and unlanded. |
