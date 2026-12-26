@@ -2,21 +2,21 @@
 rfc: 70
 title: Module Initialization Mutable Globals And Const Evaluation
 type: language
-status: DRAFT
+status: REVIEW
 author: ZOM Compiler Team
 review-manager: rfc
 required-owners: [rfc, lexer-parser, binder-checker, module-system, error-system, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 approvers: []
 created: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 area: language
-requires: [6, 7, 21, 43, 46, 56, 62, 63, 68, 69]
+requires: [4, 6, 7, 8, 21, 43, 46, 56, 62, 63, 68, 69, 71]
 supersedes: []
 superseded-by: []
-discussion: TBD
+discussion: docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#discussion-record
 decision: TBD
 implementation: TBD
-tracking-issue: TBD
+tracking-issue: docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md
 ---
 
 # RFC 0070: Module Initialization Mutable Globals And Const Evaluation
@@ -30,8 +30,11 @@ deterministic initialization plan that runs all module initializers before
 that make those globals sound in safe code.
 
 It is written on the real baseline
-`79c41de14a8255ff1bc7d77a7ade0d48ff19c641` (the develop head that includes the
-G5.1 module-initializer alignment change). On that baseline ZOM accepts
+`5a557de21b813a1a6e0035c4553da6f0d90bd66b` (the develop head that includes the
+baseline module-initializer alignment change, the RFC 0046 abort panic renderer
+and exit code `101` landed by PR #112 in commit `8488200d`, and the RFC 0071
+formal verification framework document landed in commit `1fd7ac60`). On that
+baseline ZOM accepts
 module-scope `let`, `mut`, and `const` declarations, classifies scalar literal
 initializers, lowers each declaration to a standalone
 `MirFunctionKind::ModuleInitializer` function that returns a constant value,
@@ -40,8 +43,15 @@ does not allocate global storage, does not execute initialization actions
 before a named `main` or `entry`, does not fold constant expressions, and
 cannot schedule multiple initializers or order them across modules.
 
+The RFC 0071 Layer 4 protocol model check and trace-validation evidence remains
+a mandatory P0 blocker before this proposal can advance from `REVIEW` to
+`ACCEPTED`. RFC 0071 is already on develop as a DRAFT framework; its Layer 4
+specifications under `docs/formal/specs/` and its Layer 3a/Layer 3b harnesses
+under `tests/formal/**` are staged and not yet created, and this RFC does not
+claim they exist.
+
 The decision this RFC asks reviewers to accept is a phased contract
-(G5.2a through G5.2d):
+(Milestone 1 through Milestone 4):
 
 1. Module-scope `const` is a compile-time value with no addressable storage;
    immutable module `let` is addressable read-only static data; mutable module
@@ -63,7 +73,7 @@ The decision this RFC asks reviewers to accept is a phased contract
    contract, and reports every user-reachable failure (overflow, non-finite
    float, division by zero, bounds, size or step budget) as a deterministic
    source diagnostic rather than a checker invariant.
-4. The three residual G5.1 gaps are closed in G5.2a: array element range
+4. The three residual baseline gaps are closed in Milestone 1: array element range
    errors propagate as their exact source diagnostic (`ZOM4077` for
    `let values: [u8; 2] = [1, 256];` instead of collapsing to the generic
    `ZOM4104`), invalid UTF-8 escape payloads are rejected at the lexer source
@@ -139,9 +149,9 @@ to `__zom_runtime_exit` (`runtime/entry.c:7-21`). LLVM adapts a nullary or
 non-`i32` integer-returning `zom.module_init` into the fixed
 `i32(i32, ptr, ptr)` ABI (`compiler/backend/llvm/llvm-translator.cc:409-441`),
 and `docs/design/ir/lir.md:289-304` describes the entry wrappers but not the
-G5.1 module-initializer priority or fallback rules.
+baseline module-initializer priority or fallback rules.
 
-Three G5.1 review residuals remain in the baseline and block a clean module
+Three review residuals remain in the baseline and block a clean module
 initialization contract:
 
 1. The module-scope array element classifier discards a non-`EmittedFacts`
@@ -151,7 +161,7 @@ initialization contract:
    `CheckedFactsSourceRejected` with `BodyLiteralOutOfRange`
    (`compiler/checker/facts/scalar-literal-facts.cc:522-558`), but the loop
    drops it and the initializer falls through to `ZOM4104`
-   (`compiler/checker/facts/signature-item-bindings.cc:347-350`). The G5.1 test
+   (`compiler/checker/facts/signature-item-bindings.cc:347-350`). The baseline test
    records `let values: [u8; 2] = [1, 256];` as
    `ModuleInitializerSemanticsUnavailable`
    (`tests/unittests/compiler/checker/facts/signature-facts-source-test.cc:918-932`),
@@ -168,7 +178,7 @@ initialization contract:
    (`:662-666`) and characters (`:676-680`). A user typo therefore surfaces as
    a compiler incident instead of a source diagnostic.
 3. `docs/design/ir/lir.md:289-304` does not describe the module-initializer
-   fallback order that G5.1 implemented, and
+   fallback order that the baseline implemented, and
    `compiler/checker/facts/scalar-literal-facts.cc:592` tests
    `value == "-inf"_zc`. The lexer parses only unsigned numeric token text and
    normalizes it with `parseAs<double>` (`compiler/lexer/lexer.cc:1046-1064`);
@@ -179,7 +189,7 @@ These questions are observable and hard to reverse: globals become part of the
 native object layout and symbol contract, initialization order becomes a
 program-visible guarantee, and `const` evaluation becomes a canonical fact
 family consumed by HIR and MIR. They must be designed before implementation
-rather than discovered slice by slice.
+rather than discovered milestone by milestone.
 
 ## Goals
 
@@ -195,12 +205,12 @@ rather than discovered slice by slice.
 - Define a layered, pure, deterministic, bounded constant evaluation contract
   covering scalars, fixed arrays, structs, and enums, with source diagnostics
   for every deterministic failure mode and canonical dependency facts.
-- Fix the three residual G5.1 items: array element error propagation on the
+- Fix the three residual baseline items: array element error propagation on the
   signature rail, invalid UTF-8 escape payload normalization at the lexer
   boundary, and the entry-priority documentation plus unreachable `"-inf"`
   branch cleanup.
-- Split the implementation into independently reviewable slices (G5.2a through
-  G5.2d) with concrete repository paths, test lanes, and acceptance evidence.
+- Split the implementation into independently reviewable milestones (Milestone 1 through
+  Milestone 4) with concrete repository paths, test lanes, and acceptance evidence.
 
 ## Non-Goals
 
@@ -229,13 +239,13 @@ rather than discovered slice by slice.
 - No thread-local storage, dynamic loader registration, or lazy first-access
   initialization.
 - No function calls, allocation, I/O, spawning, `await`, or unsafe blocks in
-  module initializer expressions in G5.2c; those need a separate purity and
+  module initializer expressions in Milestone 3; those need a separate purity and
   call-graph contract.
-- No cross-crate dynamic initialization coordinator in G5.2c; dynamic module
+- No cross-crate dynamic initialization coordinator in Milestone 3; dynamic module
   initializers in non-root crates fail closed until a package-DAG coordinator
   lands.
 - No synchronized mutable globals (`Mutex<T>`, `Atomic*`) before RFC 0063
-  lands those types; G5.2d defines the fail-closed gate and the future
+  lands those types; Milestone 4 defines the fail-closed gate and the future
   extension point.
 
 ## Prior Art
@@ -256,7 +266,7 @@ already states, the `Sync` requirement for sharing a global reference across
 tasks, the purity and deterministic-error requirements for constant
 evaluation, and the no-destructor-at-exit rule. ZOM does not adopt bare
 `static mut`: safe ZOM code must not be able to race on a mutable global, so
-G5.2d admits mutable globals only for non-task-capable programs and leaves
+Milestone 4 admits mutable globals only for non-task-capable programs and leaves
 cross-task mutation to synchronized `Sync` containers from RFC 0063.
 
 ### Go package initialization
@@ -344,7 +354,7 @@ image) or a restricted runtime initializer executed during the module
 initialization phase. Assignment updates the global slot; ordinary code in the
 main thread can read and write it. Because direct global mutation has no
 borrow or lock synchronization, a program that contains task constructs cannot
-contain mutable module bindings in G5.2d; mutable state shared with tasks must
+contain mutable module bindings in Milestone 4; mutable state shared with tasks must
 later be wrapped in the explicitly `Sync` containers defined by RFC 0063.
 
 Module-scope declarations execute in source order within a module:
@@ -375,7 +385,7 @@ and `const`) selected in source order; the fallback value is loaded from its
 global slot for storage-backed `let`/`mut` or materialized without storage for
 `const`, and each initializer executes once as part of the initialization plan.
 A program with no dynamic initialization action keeps the single-callable
-G5.1 wrapper shape.
+baseline wrapper shape.
 
 If an initializer panics, execution stops immediately: the process writes the
 RFC 0046 panic record, exits with status `101`, and never calls `main` or any
@@ -383,28 +393,31 @@ later module initializer.
 
 ## Reference-Level Design
 
-### Baseline Status At 79c41de1
+### Baseline Status At 5a557de2
 
-The baseline commit `79c41de14a8255ff1bc7d77a7ade0d48ff19c641` includes the
-G5.1 module-initializer alignment change. The following table pins what exists
+The baseline commit `5a557de21b813a1a6e0035c4553da6f0d90bd66b` includes the
+baseline module-initializer alignment change, the landed RFC 0046 abort panic
+renderer and exit code `101` (`runtime/panic.c`), and the RFC 0071 formal
+verification framework document. The following table pins what exists
 today and what this RFC changes.
 
-| Concern | Baseline evidence at `79c41de1` | Contract in this RFC |
+| Concern | Baseline evidence at `5a557de2` | Contract in this RFC |
 |---|---|---|
 | Module value syntax and categories | `mut`/`let`/`const` at module scope, Chapter 6 (`docs/spec/chapters/06-declarations.md:86-110`); missing initializer `ZOM4087` (`compiler/checker/facts/signature-item-bindings.cc:198-220`); member `const` `ZOM4134` (`:109-131`); destructuring `ZOM4135` (`:139-166`) | Same syntax and existing rejections; `const`, immutable `let`, and mutable `mut` gain distinct storage and evaluation contracts |
-| Module-scope executable statements | Every module-scope executable statement or bare anonymous top-level expression reports `ZOM4105 ModuleStatementSemanticsUnavailable` (`compiler/checker/facts/signature-facts-builder.cc:539-579`, `compiler/diagnostics/defs/diagnostics-checker.def:137-138`); conformance fixture `tests/conformance/corpus/13-modules/module_executable_statement_neg_27.zom` asserts `ZOM4105` | Unchanged in every slice: remains rejected with `ZOM4105`, never a module initializer or fallback candidate; fallback candidates are only named module-scope `let`/`mut`/`const` binding declarations |
+| Module-scope executable statements | Every module-scope executable statement or bare anonymous top-level expression reports `ZOM4105 ModuleStatementSemanticsUnavailable` (`compiler/checker/facts/signature-facts-builder.cc:539-579`, `compiler/diagnostics/defs/diagnostics-checker.def:137-138`); conformance fixture `tests/conformance/corpus/13-modules/module_executable_statement_neg_27.zom` asserts `ZOM4105` | Unchanged in every milestone: remains rejected with `ZOM4105`, never a module initializer or fallback candidate; fallback candidates are only named module-scope `let`/`mut`/`const` binding declarations |
 | Signature initializer admission | Scalar literals, scalar binary type rules, array element type classification only (`compiler/checker/facts/signature-item-bindings.cc:221-411`); everything else `ZOM4104` (`:347-350`) | Layered const evaluation for `const` and immutable `let`; restricted runtime initializers for `mut`; array element errors propagate exactly |
 | Constant facts | `evaluateScalar` copies one literal with an empty dependency map (`compiler/checker/facts/constant-evaluation.cc:10-22`); HIR requires empty dependencies (`compiler/hir/build/hir-builder.cc:1053-1056`) | Evaluator folds scalar operations and aggregates into canonical values with transitive `DefId` dependency digests; HIR verifies the exact closure |
-| HIR value declaration | `HirValueDeclaration` (`compiler/hir/hir-module.h:862-877`); requires scalar literal initializer (`compiler/hir/build/hir-builder.cc:969-976`); materializes `HirScalarLiteralExpression` (`compiler/hir/build/hir-builder-materialize.cc:42-56`) | Retains declaration kind, storage class, initializer expression/value, source ordinal, and dependency closure; aggregate constants and runtime initializer expression nodes are admitted by slice |
+| HIR value declaration | `HirValueDeclaration` (`compiler/hir/hir-module.h:862-877`); requires scalar literal initializer (`compiler/hir/build/hir-builder.cc:969-976`); materializes `HirScalarLiteralExpression` (`compiler/hir/build/hir-builder-materialize.cc:42-56`) | Retains declaration kind, storage class, initializer expression/value, source ordinal, and dependency closure; aggregate constants and runtime initializer expression nodes are admitted by milestone |
 | Built MIR module initializers | One `MirFunctionKind::ModuleInitializer` per HIR value declaration (`compiler/mir/built-mir.cc:1004-1008`); single-block constant return (`compiler/mir/build/recursive-mir-builder.cc:863-887`); functions sorted by owner bytes (`compiler/mir/built-mir.cc:197-201`) | Explicit initialization manifest/ordinal and action records; global write actions and module initialization function symbols; source order no longer inferred from function vector order |
 | LIR entry selection | Named `entry`/`main` first; invalid named entry blocks fallback; first eligible module initializer is fallback ahead of a free function (`compiler/lir/lir-module-lowerer.cc:878-948`); one selected callable renamed `zom.module_init` or wrapped (`:1228-1244,1316-1390`) | Named entry stays first; all module init actions run before the named entry through a synthetic coordinator; fallback module initializer is selected by source ordinal and executes once |
-| Global data | `GlobalData`/`GlobalStorageClass` model (`compiler/lir/lir-module.h:993-1002,1298-1324`); every source/global `GlobalData` produced by LIR is read-only (`compiler/lir/lir-fat-pointers.cc:166-180,915-944`); separately, per-function zero-sized frame sentinel globals may be `Writable` when they back a mutable zero-sized receiver/local (`compiler/lir/lir-function-lowerer.cc:138-151`, `compiler/lir/lir-drop-glue.cc:663-673`); LLVM emits private `.global` with `isConstant` from storage class (`compiler/backend/llvm/llvm-translator.cc:524-544`) | Immutable module bindings map to read-only `GlobalData`; mutable module bindings map to writable `GlobalData` only in G5.2d; source-module globals carry identity provenance; frame sentinels remain compiler-generated zero-sized helpers and are not module globals |
+| Global data | `GlobalData`/`GlobalStorageClass` model (`compiler/lir/lir-module.h:993-1002,1298-1324`); every source/global `GlobalData` produced by LIR is read-only (`compiler/lir/lir-fat-pointers.cc:166-180,915-944`); separately, per-function zero-sized frame sentinel globals may be `Writable` when they back a mutable zero-sized receiver/local (`compiler/lir/lir-function-lowerer.cc:138-151`, `compiler/lir/lir-drop-glue.cc:663-673`); LLVM emits private `.global` with `isConstant` from storage class (`compiler/backend/llvm/llvm-translator.cc:524-544`) | Immutable module bindings map to read-only `GlobalData`; mutable module bindings map to writable `GlobalData` only in Milestone 4; source-module globals carry identity provenance; frame sentinels remain compiler-generated zero-sized helpers and are not module globals |
 | Runtime startup | `runtime/entry.c:7-21` calls `zom.module_init(argc, argv, envp)` then `__zom_runtime_exit(status)`; `runtime/process.c:10-15` uses libc `exit`; LLVM adapts entry ABI (`compiler/backend/llvm/llvm-translator.cc:409-441`) | Runtime entry and link contract stay unchanged; coordinator is generated in LIR; no `.init_array` or `llvm.global_ctors` producer exists or is added |
-| Native multi-module emission | `buildNativeObject` requires exactly one checked MIR module (`tools/zomc/zomc-native.cc:193-198`) | G5.2c supports multi-module per-module emission with a crate coordinator and deterministic init/global symbols |
-| Panic path | Baseline `runtime/panic.c:88-94` still renders the legacy `panic(kind=...)` record and calls `abort()`; RFC 0046 is ACCEPTED with implementation TBD | Initialization panic follows RFC 0046: deterministic stderr record and exit code `101`, no cleanup, no `main`, no later initializer; G5.2c exit-`101` evidence is gated on RFC 0046 G3.1 |
-| Array element error path | Element loop breaks on any non-`EmittedFacts` result (`compiler/checker/facts/signature-item-bindings.cc:327-331`); G5.1 test expects `ZOM4104` for `[u8; 2] = [1, 256]` (`tests/unittests/compiler/checker/facts/signature-facts-source-test.cc:918-932`) | G5.2a propagates the element's source rejection (`ZOM4077` for out-of-range, `ZOM4050` for type mismatch) at the element span |
-| Invalid UTF-8 escapes | Lexer accepts high-byte `\xNN` (including `\xC3\xA9`-style byte sequences) and surrogates via `\u`/`\u{}` (`compiler/lexer/lexer.cc:1395-1423,1443-1487`); checker returns invariant rejection (`compiler/checker/facts/scalar-literal-facts.cc:652-680`) | G5.2a rejects all high-byte `\xNN` and surrogate escapes in the lexer as source diagnostics (`ZOM2115`/`ZOM2116`); checker keeps its UTF-8 check only as defense in depth for non-lexer ASTs |
-| Entry/global documentation | `docs/design/ir/lir.md:289-304` omits module-initializer priority; `"-inf"` branch at `compiler/checker/facts/scalar-literal-facts.cc:592` is unreachable from the lexer | G5.2a aligns `lir.md` entry priority and deletes the dead branch |
+| Native multi-module emission | `buildNativeObject` requires exactly one checked MIR module (`tools/zomc/zomc-native.cc:193-198`) | Milestone 3 supports multi-module per-module emission with a crate coordinator and deterministic init/global symbols |
+| Panic path | Landed by PR #112 (commit `8488200d`): `runtime/panic.c` renders the RFC 0046 single-line record with fixed `kPanicBufferSize = 8192` (fixed stack buffer `char buffer[kPanicBufferSize]` at `:255`), a process-wide atomic spin lock, and exit code `101` (`kPanicExitStatus = 101`, `:44`; `zomExitGroup(101)` at `:269`, `_exit(101)` at `:271`, `_Exit(101)` at `:273`); `runtime/panic.h:57-62` states the bounded single-line and exit-`101` contract; `docs/spec/chapters/11-error-handling.md:115-142` already documents the record, 8,192-byte bound, and no-cleanup abort path; RFC 0046 forced-cast lowering remains separate and is not required by this RFC | Initialization panic follows the landed RFC 0046 abort path: deterministic stderr record and exit code `101`, no cleanup, no `main`, no later initializer; Milestone 3 native tests assert the landed renderer and status `101` |
+| Formal verification framework | RFC 0071 DRAFT is present on develop (commit `1fd7ac60`), defining Track A Layers 1-5, the change-triggered matrix, and the staged plan; `tests/formal/**`, `docs/formal/**`, `formal/lean/**`, and `tests/formal/assurance-manifest.json` do not exist yet | RFC 0071 Layer 4 protocol model checking and trace validation is a mandatory P0 blocker before `ACCEPTED`; Layer 3a Alive2/translation validation and Layer 3b MIR reference differential oracle are required for lowering milestones; Layer 1 CBMC applies only if a milestone changes `runtime/**` C units; staged honesty and fail-closed gates apply |
+| Array element error path | Element loop breaks on any non-`EmittedFacts` result (`compiler/checker/facts/signature-item-bindings.cc:327-331`); baseline test expects `ZOM4104` for `[u8; 2] = [1, 256]` (`tests/unittests/compiler/checker/facts/signature-facts-source-test.cc:918-932`) | Milestone 1 propagates the element's source rejection (`ZOM4077` for out-of-range, `ZOM4050` for type mismatch) at the element span |
+| Invalid UTF-8 escapes | Lexer accepts high-byte `\xNN` (including `\xC3\xA9`-style byte sequences) and surrogates via `\u`/`\u{}` (`compiler/lexer/lexer.cc:1395-1423,1443-1487`); checker returns invariant rejection (`compiler/checker/facts/scalar-literal-facts.cc:652-680`) | Milestone 1 rejects all high-byte `\xNN` and surrogate escapes in the lexer as source diagnostics (`ZOM2115`/`ZOM2116`); checker keeps its UTF-8 check only as defense in depth for non-lexer ASTs |
+| Entry/global documentation | `docs/design/ir/lir.md:289-304` omits module-initializer priority; `"-inf"` branch at `compiler/checker/facts/scalar-literal-facts.cc:592` is unreachable from the lexer | Milestone 1 aligns `lir.md` entry priority and deletes the dead branch |
 
 ### Module-Scope Storage Classes
 
@@ -415,15 +428,15 @@ forms are distinct:
 | Property | `const` | Immutable module `let` | Mutable module `mut` |
 |---|---|---|---|
 | Semantic role | Compile-time value | Addressable immutable static slot | Addressable mutable global storage |
-| Initializer requirement | Must be constant-evaluable; runtime calls, allocation, I/O, non-deterministic operations, ordinary calls rejected | Must be constant-evaluable in G5.2b/G5.2c; no hidden runtime initialization | Constant-evaluable image initialization or restricted runtime initializer in G5.2c |
+| Initializer requirement | Must be constant-evaluable; runtime calls, allocation, I/O, non-deterministic operations, ordinary calls rejected | Must be constant-evaluable in Milestone 2/Milestone 3; no hidden runtime initialization | Constant-evaluable image initialization or restricted runtime initializer in Milestone 3 |
 | Runtime storage | None; value substituted at use sites and materialized transiently if an application ABI needs a value in memory | One read-only `GlobalData` slot with stable address | One writable `GlobalData` slot with stable address |
-| Addressability | Not a place; borrow, assignment, or address-of rejected by place rules | Place; `&BINDING` allowed; `&mut BINDING` and assignment rejected (`ZOM4024` family) | Place; read and write allowed in non-task code; `&mut` allowed in non-task code |
-| Visibility | Existing `export` surface rules; exported `const` substitutes the verified value for importers | `export` exposes read-only data through the existing module interface | G5.2d rejects `export mut` (fail-closed) until synchronized globals exist |
-| Ownership type constraint | Layered to Copy/value types in G5.2b; no drop obligations | Requires `T: Copy` and no drop obligations; otherwise proposed `ModuleStorageTypeUnsupported` | Same `Copy`/no-drop constraint in G5.2d |
-| Cross-task use | Value copied at use; no shared storage address | `&BINDING` crosses only when `T: Sync`; direct read in task context requires `T: Sync` | Rejected in task-capable programs by the G5.2d gate |
+| Addressability | Not a place; any shared or mutable borrow or explicit address-of expression reports proposed `ZOM4191` (`ConstantAddressUnavailable`), and assignment reports existing `ZOM4024` (`CannotMutateImmutableVariable`) | Place; `&BINDING` allowed; `&mut BINDING` and assignment rejected with `ZOM4024` (`CannotMutateImmutableVariable`) | Place; read and write allowed in non-task code; `&mut` allowed in non-task code |
+| Visibility | Existing `export` surface rules; exported `const` substitutes the verified value for importers | `export` exposes read-only data through the existing module interface | Milestone 4 rejects `export mut` (fail-closed) until synchronized globals exist |
+| Ownership type constraint | Layered to Copy/value types in Milestone 2; no drop obligations | Requires `T: Copy` and no drop obligations; otherwise proposed `ModuleStorageTypeUnsupported` | Same `Copy`/no-drop constraint in Milestone 4 |
+| Cross-task use | Value copied at use; no shared storage address | `&BINDING` crosses only when `T: Sync`; direct read in task context requires `T: Sync` | Rejected in task-capable programs by the Milestone 4 gate |
 | Exit behavior | No storage, no cleanup | Never dropped at exit | Never dropped or deinitialized at exit |
 
-The `Copy` requirement is conservative for the first slices: every type admitted
+The `Copy` requirement is conservative for the first milestones: every type admitted
 by scalar literals and the fixed-array/aggregate constant layers has only
 value fields. Module-scope storage of a `Linear` type or a type with declared
 `deinit` or structural drop components is rejected with the proposed
@@ -464,7 +477,7 @@ Every storage-backed module binding has a natural target layout:
   frame sentinels of mutable zero-sized receivers, which have no source
   `DefId` provenance and are not initialization plan targets. Immutable module
   storage lowers to `GlobalData` with `GlobalStorageClass::ReadOnly`; mutable
-  source module storage in G5.2d lowers to `GlobalStorageClass::Writable` with
+  source module storage in Milestone 4 lowers to `GlobalStorageClass::Writable` with
   `DefId` identity provenance, and the verifier distinguishes the two cases by
   that provenance. The LLVM translator continues to set `isConstant` from the
   verified storage class (`compiler/backend/llvm/llvm-translator.cc:536-539`).
@@ -474,7 +487,8 @@ Every storage-backed module binding has a natural target layout:
   one initialization action before any user code observes it.
 - A `GlobalData` entry for a source binding carries its declaring `DefId`
   identity provenance and a deterministic symbol name. The symbol is
-  `zom.global.` followed by the lowercase hex SHA-256 of the canonical
+  `zom.global.` followed by the lowercase hex SHA-256 of the domain-separated
+  input: ASCII domain `"zom.global"`, one NUL byte, then the canonical
   `DefinitionKey` bytes. Consumer and producer agree because both derive the
   name from the same canonical target definition identity. The name is safe
   ASCII (`[a-z0-9.]` in the suffix), never starts with `__zom_`, and is
@@ -482,17 +496,28 @@ Every storage-backed module binding has a natural target layout:
   module-private bindings use internal linkage. A missing or ambiguous
   identity fails closed before emission.
 - Module initialization functions use `zom.module.init.` followed by the
-  lowercase hex SHA-256 of the canonical `ModuleKey` bytes. The crate entry
-  coordinator keeps the existing `zom.module_init` symbol and the exact
-  `i32(i32, ptr(0), ptr(0))` ABI consumed by `runtime/entry.c`.
+  lowercase hex SHA-256 of the domain-separated input: ASCII domain
+  `"zom.module.init"`, one NUL byte, then the canonical `ModuleKey` encoded
+  bytes. Each emitted `zom.module.init.<digest>` function has `external`
+  linkage and `hidden` visibility so the crate coordinator in another object
+  can resolve it at static link time without exporting it in the dynamic
+  symbol table; it is emitted once per module with runtime actions. The crate
+  entry coordinator keeps the existing `zom.module_init` symbol with external
+  default visibility and the exact `i32(i32, ptr(0), ptr(0))` ABI consumed by
+  `runtime/entry.c`.
 - `LirStructuralVerifier` gains checks for global symbol validity and
   uniqueness, one-based global ordinals, storage-class legality, alignment
   (zero or power-of-two; zero-sized sentinel alignment 1), layout ownership,
   and that a writable global's initializer is either its constant image or the
-  canonical zero value when an initialization action writes it. The closed
-  runtime `__zom_` domain is unchanged; module init and global symbols live in
-  the `zom.` namespace and remain subject to the existing safe function-symbol
-  charset and reserved-domain checks (`docs/design/ir/lir.md:202-229,312-323`).
+  canonical zero value when an initialization action writes it. It also
+  requires every `zom.module.init.<digest>` function to be unique, to carry
+  `external` linkage and `hidden` visibility, and to be called only by the
+  verified coordinator in plan order; the LLVM translator must emit that
+  linkage and hidden visibility and reject a mismatch before object emission.
+  The closed runtime `__zom_` domain is unchanged; module init and global symbols
+  live in the `zom.` namespace and remain subject to the existing safe
+  function-symbol charset and reserved-domain checks
+  (`docs/design/ir/lir.md:202-229,312-323`).
 
 ### Ownership, Drop, And Process-Exit Boundary
 
@@ -542,18 +567,18 @@ that contradicts them:
   memory where one task writes is undefined behavior and must be unreachable in
   safe code because only explicitly `Sync` interior-mutability types permit
   shared mutation (`docs/rfc/0063-channels-select-synchronized-memory-model.md:446-452`).
-  G5.2d therefore enforces a fail-closed capability gate:
+  Milestone 4 therefore enforces a fail-closed capability gate:
   - a module containing a mutable module binding cannot contain a task
     construct (`spawn`, `scope`, task intrinsics, or async constructs);
-  - mutable module bindings are private to the owning crate in G5.2d;
+  - mutable module bindings are private to the owning crate in Milestone 4;
     `export mut` is rejected;
   - a crate that contains a mutable module binding cannot be imported by a
-    task-capable crate or linked into a task-capable program in G5.2d; the
+    task-capable crate or linked into a task-capable program in Milestone 4; the
     capability summary propagates through module and package graphs;
   - violation reports the proposed `MutableGlobalAcrossTasks` source
     diagnostic anchored at the mutable binding or the task construct,
     whichever is introduced second in the capability summary.
-- Once RFC 0063 delivers `Mutex<T>`, `RwLock<T>`, and `Atomic*`, a later slice
+- Once RFC 0063 delivers `Mutex<T>`, `RwLock<T>`, and `Atomic*`, a later milestone
   admits globals only through those synchronized `Sync` types with explicit
   lock guards or memory orderings. Raw `mut` globals remain unavailable to
   task-capable programs.
@@ -566,11 +591,17 @@ HIR/MIR construction.
 
 Each module-scope value declaration has a deterministic source ordinal:
 
-- The primary key is the declaration's `declarationSpan.byteStart`, then the
-  schema preorder of the declarator, then the canonical `DefinitionKey` bytes
-  as a tie-break. This matches the HIR materialization sort
-  (`compiler/hir/build/hir-builder-materialize.cc:28-34`) and makes ordering
-  independent of hash-map iteration or discovery order.
+- The primary key is the declaration's `declarationSpan.byteStart` ascending,
+  then the canonical `DefinitionKey` encoded bytes (`orderingKey`) compared
+  unsigned bytewise as the tie-break, matching the baseline HIR
+  materialization comparator `sortPending`
+  (`compiler/hir/build/hir-builder-materialize.cc:28-39`: `byteStart`, then
+  `lessBytes(left.orderingKey, right.orderingKey)` over
+  `definition.key.encode()` at `compiler/hir/build/hir-builder.cc:883,1073-1074`).
+  Schema preorder is not part of the baseline comparator and is not claimed to
+  exist here; adding it later requires changing the comparator and adding
+  tests for equal-`byteStart` declarations in that milestone. This tie-break makes
+  ordering independent of hash-map iteration or discovery order.
 - Multiple declarators in one `VariableDeclList`
   (`docs/spec/chapters/06-declarations.md:95-99`) are ordered left to right by
   their source positions and execute in that order. A later declarator may
@@ -589,7 +620,7 @@ Each module-scope value declaration has a deterministic source ordinal:
   a writable static image) or restricted runtime initializers. A runtime
   initializer is scheduled at the declaration's source ordinal among the
   module's runtime actions.
-- A runtime initializer expression in G5.2c is restricted to the following
+- A runtime initializer expression in Milestone 3 is restricted to the following
   closed subset: literals; unary and binary primitive operations admitted by
   the body checker; reads of earlier-initialized module bindings and
   constant-eligible bindings; and fixed-array, struct, or enum construction
@@ -622,7 +653,7 @@ Module initialization spans a crate's modules:
   dependency edge `B -> A` (B must initialize before A). Constant dependency
   edges from the constant graph contribute the same direction. Future dynamic
   initializer calls, if ever admitted, must contribute edges from every module
-  whose globals the callee can observe; calls are rejected in G5.2c.
+  whose globals the callee can observe; calls are rejected in Milestone 3.
 - **Order.** A deterministic topological order executes dependencies before
   dependents. Among all modules whose dependencies are satisfied, the next
   module is the one with the smallest canonical `ModuleKey` encoded bytes,
@@ -658,9 +689,12 @@ Module initialization spans a crate's modules:
     initialization dependencies that are not import cycles (for example a
     local self-reference or a forward dynamic read before initialization) and
     report `ZOM4185` from the checker/plan validation before HIR/MIR/LIR.
-  - `ZOM3011`/`ZOM3014` are existing spec-listed codes claimed by RFC
-    0004/0008, not new codes allocated by this RFC. G5.2c adds their binder
-    diagnostic definitions/projectors and the pre-SCC gate so the reachable
+  - `ZOM3011`/`ZOM3014` are existing Chapter 13.9 spec-listed codes claimed by
+    RFC 0004/0008, not new codes allocated by this RFC; both are currently
+    spec-only and absent from `compiler/diagnostics/defs/diagnostics-module.def`
+    and the module-graph source projector. Milestone 3 registers them in the
+    module partition, adds module-graph source projector coverage for the
+    pre-SCC gate, and tests them before any emission, so the reachable
     cross-module cycle path is source-diagnosed rather than an internal
     incident; broader Chapter 13.9 registry/witness completeness remains with
     the owning module-system follow-up.
@@ -673,21 +707,39 @@ Module initialization spans a crate's modules:
   by actions, and that the coordinator's call order matches the verified plan
   exactly.
 
-Multi-module emission in G5.2c lifts the single-module native gate
+Multi-module emission in Milestone 3 lifts the single-module native gate
 (`tools/zomc/zomc-native.cc:193-198`) as follows:
 
 - Each module lowers to its own LIR/LLVM object with its deterministic
   `zom.global.<digest>` globals and `zom.module.init.<digest>` initialization
-  function (when the module has runtime actions).
+  function (when the module has runtime actions). Each
+  `zom.module.init.<digest>` function has `external` linkage and `hidden`
+  visibility and uses the domain-separated digest names above.
 - The crate containing the executable entry emits the coordinator
   `zom.module_init` and calls the module initialization functions in verified
   plan order. Modules with no runtime actions require no call; their constant
   data is present in the object image before execution starts.
+- When a crate being emitted as an executable or native run target has dynamic
+  initialization actions but no valid named `entry`/`main` and no eligible
+  fallback value producer (no eligible root-module binding declaration and no
+  unreferenced zero-argument free function or static-method candidate), the
+  lowerer emits an init-only `zom.module_init` coordinator with the same
+  `i32(i32, ptr(0), ptr(0))` ABI: it calls every `zom.module.init.<digest>`
+  function exactly once in verified plan order and returns `0`. This satisfies
+  `runtime/entry.c:7-21`, which always calls `zom.module_init` and forwards its
+  status to `__zom_runtime_exit`, and `tools/zomc/zomc-native.cc:312,620-622`,
+  which treats the presence of `zom.module_init` as run eligibility. An
+  explicit invalid named `entry`/`main` still blocks fallback and prevents
+  `zom.module_init` emission as in the baseline; object-only emission of a
+  module with dynamic actions still emits `zom.module.init.<digest>` without a
+  coordinator. When zero dynamic initialization actions exist and no entry or
+  fallback exists, the baseline object-only behavior without `zom.module_init`
+  is retained.
 - Crate-private and exported global symbol rules follow the identity-based
   naming above. Link plan and executable inspection treat `zom.` symbols as
   ordinary user symbols; the `__zom_` runtime domain remains closed.
 - Cross-crate dynamic initialization is rejected fail-closed with the proposed
-  `CrossCrateInitializationUnsupported` diagnostic in G5.2c. A crate with
+  `CrossCrateInitializationUnsupported` diagnostic in Milestone 3. A crate with
   runtime initialization actions is not admitted as a non-root dependency until
   a package-DAG coordinator is defined in a follow-up; constant-initialized
   data needs no coordinator.
@@ -722,7 +774,7 @@ production:
   first in source ordinal order (the plan order, never Built MIR identity-key
   function order). A valid named `entry` or `main` always wins over fallback;
   an explicit invalid named `entry` or `main` blocks fallback and prevents
-  `zom.module_init` emission exactly as in G5.1
+  `zom.module_init` emission exactly as in baseline
   (`compiler/lir/lir-module-lowerer.cc:909-913,943-944`).
 - **Module initialization functions produce effects only.** When the plan
   contains at least one dynamic initialization action, each module with
@@ -739,9 +791,13 @@ production:
   2. **Entry phase.** If a valid named `entry` or `main` was selected, call it
      after the initialization phase, forwarding `argc`, `argv`, and `envp`
      when it declares the three-parameter hosted signature. Otherwise select
-     the fallback candidate (or, when none is eligible, the existing
-     unreferenced zero-argument free function and static-method order) and
-     produce its status value as follows:
+     the fallback candidate; when no eligible module-scope binding fallback
+     exists, use the existing unreferenced zero-argument free function and
+     static-method order. When neither a valid named entry, an eligible
+     fallback candidate, nor a zero-argument free function or static-method
+     candidate exists, the coordinator is init-only: it runs the
+     initialization phase only and returns `0`. When a fallback value producer
+     is selected, produce its status value as follows:
      - A storage-backed immutable `let` fallback: after the initialization
        phase, load the value from its read-only `zom.global.<digest>` slot and
        apply the status conversion. A zero-sized value is materialized as a
@@ -757,17 +813,17 @@ production:
        directly. A zero-sized constant materializes without any storage.
      - No other fallback value source exists. Module-scope executable
        statements and bare anonymous top-level expressions remain rejected with
-       `ZOM4105` in every slice; this RFC adds no anonymous initializer
+       `ZOM4105` in every milestone; this RFC adds no anonymous initializer
        fallback branch and no storage slot, symbol, or ABI for such statements.
-  3. **Status.** The coordinator returns the selected entry status from the
-     produced value: an `i32` integer result passes through; non-`i32` integer
-     results zero-extend or truncate as today; unit and string results return
-     `0`; raising results return the success integer payload or `0` for
-     zero-sized success, and return `1` for a residual
-     (`docs/design/ir/lir.md:289-304`).
+  3. **Status.** For a selected value-producing entry the coordinator returns
+     the entry status from the produced value: an `i32` integer result passes
+     through; non-`i32` integer results zero-extend or truncate as today; unit
+     and string results return `0`; raising results return the success integer
+     payload or `0` for zero-sized success, and return `1` for a residual
+     (`docs/design/ir/lir.md:289-304`). An init-only coordinator returns `0`.
 - **Zero-dynamic-action compatibility specialization.** When the plan has zero
   dynamic initialization actions, there is no initialization phase and no
-  synthesized void function call. The lowerer keeps the G5.1 single-callable
+  synthesized void function call. The lowerer keeps the baseline single-callable
   selection and wrapper shapes with the source-ordinal fallback rule above:
   the selected valid named entry or selected eligible fallback declaration is
   adapted as `zom.module_init` with the same status conversion. For a module
@@ -781,8 +837,10 @@ production:
 Object-only modules with no entry and no dynamic initialization actions still
 lower without `zom.module_init` (`docs/design/ir/lir.md:300-304`). A module
 with dynamic initialization actions but no entry emits its
-`zom.module.init.<digest>` function for the crate coordinator; object-only
-output without `zom.module_init` remains valid.
+`zom.module.init.<digest>` function for the crate coordinator; when that module
+is emitted as the crate's executable or native run target, the init-only
+`zom.module_init` coordinator calls it in verified plan order and returns `0`.
+Object-only output without `zom.module_init` remains valid.
 
 The compiler must not use ELF `.init_array`, Mach-O `__mod_init_func`, or
 `llvm.global_ctors` as an ordering mechanism. Those sections have
@@ -806,13 +864,18 @@ process must terminate under the RFC 0046 abort contract:
   (`docs/rfc/0046-forced-error-operator-panic-abort-abi.md:635-654`).
 - A panic in module initialization must not be catchable by user code; the
   abort strategy has no unwinding and no `catch_unwind` boundary.
-- The baseline runtime still implements the legacy `panic(kind=...)` plus
-  `SIGABRT` shim (`runtime/panic.c:88-94`), and RFC 0046 G3.1 is not yet
-  implemented. G5.2c's native exit-`101` test is gated on RFC 0046 G3.1 and
-  must assert the canonical record and status `101` once that landing occurs.
-  Before G3.1, G5.2c may land the ordering/coordinator contract with unit and
-  LIR-level tests that prove later steps and the entry are not reached; it
-  must not publish a contradictory exit-status contract or weaken RFC 0046.
+- The RFC 0046 abort panic renderer and exit code `101` are already landed on
+  develop by PR #112 (commit `8488200d`): `runtime/panic.c` defines
+  `kPanicBufferSize = 8192` (`:39`), `kPanicExitStatus = 101` (`:44`), the
+  bounded `char buffer[kPanicBufferSize]` (`:255`) rendered by
+  `__zom_abort_panic` (`:254-275`) under the process-wide atomic spin lock, and
+  exits with `101` via `zomExitGroup(101)` (`:269`), `_exit(101)` (`:271`), or
+  `_Exit(101)` (`:273`); `runtime/panic.h:57-62` states the contract and
+  `docs/spec/chapters/11-error-handling.md:115-142` documents the same record,
+  bound, and no-cleanup rule. Milestone 3 native tests assert the landed
+  renderer output and status `101` for an initialization panic; no additional
+  runtime panic implementation gate is required. Contract or test changes must not
+  weaken RFC 0046 or publish a contradictory exit-status contract.
 
 ### Constant Evaluation Contract
 
@@ -828,12 +891,12 @@ The evaluator admits a closed subset and grows it in layers. Any expression
 outside the admitted layer reports a source diagnostic at the offending
 subexpression; it never becomes a compiler invariant.
 
-| Layer | Values and operations | Constant forms | Slice |
+| Layer | Values and operations | Constant forms | Milestone |
 |---|---|---|---|
-| L0 | Unit, bool, signed/unsigned fixed-width integers (`i8`-`i64`, `u8`-`u64`), finite `f32`/`f64`, `char`, `str`; the literal forms already emitted by `scalar-literal-facts.cc:374-389` | Scalar literal constants and immutable `let` static data | G5.2b |
-| L1 | Unary and binary primitive operations admitted by the body checker (`ZOM4028`/`ZOM4029` type rules, `ZOM4103` operator availability); reads of constant-eligible module bindings (`const` and immutable module `let`); comparison results of primitive sort | Scalar computed constants with transitive dependency digests | G5.2b |
-| L2 | Fixed arrays with every element constant and length matching the annotation (or inferred from a non-empty literal), including zero-length `[T; 0]`, the empty `[]` literal under an expected fixed-array type, and nested empty arrays; struct literals with constant fields and known nominal type, including empty `S {}` for a zero-field struct; enum variant construction with a known variant and constant fields, including a payload-free variant `E::V` | Read-only aggregate data and aggregate constant values, including zero-sized aggregates with no observable bytes | G5.2b |
-| Deferred | Tuples, error unions, references/raw pointers to constants, generic instantiation, trait/method calls, closures, dynamic arrays/slices, allocations, I/O, any runtime call, `const` generic arguments, `isize`/`usize` literal hints | Rejected with `ZOM4104` or the exact type diagnostic | Later slice / separate RFC |
+| L0 | Unit, bool, signed/unsigned fixed-width integers (`i8`-`i64`, `u8`-`u64`), finite `f32`/`f64`, `char`, `str`; the literal forms already emitted by `scalar-literal-facts.cc:374-389` | Scalar literal constants and immutable `let` static data | Milestone 2 |
+| L1 | Unary and binary primitive operations admitted by the body checker (`ZOM4028`/`ZOM4029` type rules, `ZOM4103` operator availability); reads of constant-eligible module bindings (`const` and immutable module `let`); comparison results of primitive sort | Scalar computed constants with transitive dependency digests | Milestone 2 |
+| L2 | Fixed arrays with every element constant and length matching the annotation (or inferred from a non-empty literal), including zero-length `[T; 0]`, the empty `[]` literal under an expected fixed-array type, and nested empty arrays; struct literals with constant fields and known nominal type, including empty `S {}` for a zero-field struct; enum variant construction with a known variant and constant fields, including a payload-free variant `E::V` | Read-only aggregate data and aggregate constant values, including zero-sized aggregates with no observable bytes | Milestone 2 |
+| Deferred | Tuples, error unions, references/raw pointers to constants, generic instantiation, trait/method calls, closures, dynamic arrays/slices, allocations, I/O, any runtime call, `const` generic arguments, `isize`/`usize` literal hints | Rejected with `ZOM4104` or the exact type diagnostic | Later milestone / separate RFC |
 
 Empty aggregate semantics are explicit:
 
@@ -842,7 +905,7 @@ Empty aggregate semantics are explicit:
   fixed-array layout recipe, and it contributes no bytes to static data. The
   empty literal `[]` is admitted only when the expected fixed-array type is
   known and has length 0; `[]` with no expected element type has no inferable
-  element type and remains `ZOM4104` in G5.2b. An empty literal against a
+  element type and remains `ZOM4104` in Milestone 2. An empty literal against a
   non-zero fixed length, or a non-empty literal against `[T; 0]`, reports
   `ConstantArrayLengthMismatch` (`ZOM4188`). Any constant index into `[T; 0]`
   is out of bounds and reports `ConstantIndexOutOfBounds` (`ZOM4189`). Nested
@@ -899,8 +962,8 @@ existing diagnostic covers it.
   `ConstantArrayLengthMismatch`.
 - Evaluation is bounded by fixed, deterministic, host-independent limits:
   1,048,576 evaluation steps per constant, maximum aggregate nesting depth 64,
-  and maximum encoded constant value size 1 MiB for G5.2b (initial proposed
-  values; final constants are pinned by tests in the G5.2b slice). Exceeding a
+  and maximum encoded constant value size 1 MiB for Milestone 2 (initial proposed
+  values; final constants are pinned by tests in Milestone 2). Exceeding a
   limit reports the proposed `ConstantEvaluationLimitExceeded` source
   diagnostic and never allocates unbounded memory or becomes an internal
   incident.
@@ -913,7 +976,7 @@ existing diagnostic covers it.
   `ConstantEvaluationFact.dependencies` records every transitively referenced
   constant-eligible `DefId` with its canonical digest in deterministic map
   order. HIR currently rejects any non-empty dependency map
-  (`compiler/hir/build/hir-builder.cc:1053-1056`); G5.2b updates that check to
+  (`compiler/hir/build/hir-builder.cc:1053-1056`); Milestone 2 updates that check to
   require the exact transitive closure, reject cycles and unresolved entries,
   and keep the canonical evaluation revision deterministic. The canonical
   codec/verifier round-trips the populated dependency map with no version
@@ -939,9 +1002,9 @@ existing diagnostic covers it.
   rules; a block-local `const` may use the same evaluator but never allocates
   module storage.
 
-### G5.1 Residual Gaps And Their Closure
+### baseline Residual Gaps And Their Closure
 
-G5.2a closes the three residual items without changing the admission surface
+Milestone 1 closes the three residual items without changing the admission surface
 beyond fixing diagnostics and documentation.
 
 #### Array Element Error Propagation On The Signature Rail
@@ -956,7 +1019,7 @@ and returns an invariant rejection only for malformed AST payloads. Breaking
 on both result kinds loses the source rejection and lets the initializer fall
 through to `ZOM4104` (`:347-350`).
 
-G5.2a requires:
+Milestone 1 requires:
 
 - For each element, map `CheckedFactsSourceRejected` from
   `FactEmitter::emit` to a signature source failure using the same conversion
@@ -968,18 +1031,18 @@ G5.2a requires:
   invariant rejection, not to a silent break.
 - Preserve `ZOM4050` for element type mismatches such as
   `let values = [1, 4294967296];` and
-  `let values: [i32; 2] = [1, true];` (G5.1 tests
+  `let values: [i32; 2] = [1, true];` (baseline tests
   `tests/unittests/compiler/checker/facts/signature-facts-source-test.cc:907-916`
   and `tests/unittests/compiler/mir/built-mir-test.cc:1756-1767`).
 - Route `let values: [u8; 2] = [1, 256];` to `ZOM4077` anchored at the `256`
-  element, not to `ZOM4104`. Update the G5.1 source test that currently lists
+  element, not to `ZOM4104`. Update the baseline source test that currently lists
   this case in `unsupported` (`signature-facts-source-test.cc:918-932`) and
   add a pipeline test asserting zero incidents and only `ZOM4077`, parallel to
   the existing normalized-float test (`built-mir-test.cc:1769-1781`). The same
   propagation applies to an unannotated array whose later element is itself
   unrepresentable (for example `let values = [1, 18446744073709551616];`).
-- Keep `let values: [i32; 2] = [1, 2];` as `ZOM4104` in G5.2a (it has no
-  element error and lacks aggregate emission); G5.2b admits it as read-only
+- Keep `let values: [i32; 2] = [1, 2];` as `ZOM4104` in Milestone 1 (it has no
+  element error and lacks aggregate emission); Milestone 2 admits it as read-only
   aggregate static data.
 
 #### Invalid UTF-8 Escape Payload Normalization
@@ -990,7 +1053,7 @@ high-byte `\xNN` with `NN` in `[0x80, 0xFF]` is rejected in the lexer, including
 a sequence of high-byte escapes that would happen to form a valid UTF-8 byte
 sequence if concatenated (for example `"\xC3\xA9"` for U+00E9 or `"\xE2\x82\xAC"`
 for U+20AC). An escape is validated as one ASCII byte, not as a UTF-8 fragment;
-raw UTF-8 spelling of the same scalar (for example `"é"`) and `\u`/`\u{...}`
+raw UTF-8 spelling of the same scalar (for example U+00E9) and `\u`/`\u{...}`
 Unicode escapes remain the valid forms. A Unicode escape in the surrogate range
 `U+D800` through `U+DFFF` is not a valid Unicode scalar value in either fixed
 (`\uDDDD`) or braced (`\u{...}`) form. The baseline lexer accepts high-byte
@@ -999,7 +1062,7 @@ Unicode escapes remain the valid forms. A Unicode escape in the surrogate range
 (`compiler/checker/facts/scalar-literal-facts.cc:652-680`), producing a checker
 invariant.
 
-G5.2a moves validation to the lexer source boundary:
+Milestone 1 moves validation to the lexer source boundary:
 
 - In `compiler/lexer/lexer.cc`, reject `\xNN` string/character/template
   escapes with `NN > 0x7F` at the escape range, including every high-byte
@@ -1021,7 +1084,7 @@ G5.2a moves validation to the lexer source boundary:
   `scalar-literal-facts.cc` as defense in depth for non-lexer or programmatic
   AST construction; user source can no longer reach the invariant rejection
   through these escape forms.
-- Align the spec, canonical grammar, and grammar oracle in the same slice:
+- Align the spec, canonical grammar, and grammar oracle in the same milestone:
   - `docs/spec/chapters/02-lexical-structure.md`: the escape table and prose
     state that `\xHH` admits only ASCII bytes `00`-`7F` and reject every
     `80`-`FF` value, explicitly including consecutive high-byte escapes that
@@ -1045,26 +1108,26 @@ G5.2a moves validation to the lexer source boundary:
     `let s = "\u{D800}";`, `let s = "\u{DFFF}";`, and template surrogate
     escapes, each asserting `ZOM2115` or `ZOM2116`, the escape span, and
     `CHECK-NOT: internal compiler error`; keep positive fixtures for `\x00`,
-    `\x41`, `\x7F`, `"é"`, `"\u{1F600}"`, and raw UTF-8 `"é"`, plus the
+    `\x41`, `\x7F`, `"\u{00E9}"`, `"\u{1F600}"`, and raw UTF-8 U+00E9, plus the
     existing raw-source invalid-byte lexical cases. Run the grammar oracle
     validation tests against the same positive and negative corpus and keep
     existing `string_escapes_pos_01.zom` (`\x41`) green.
 
 #### Entry Priority Documentation And Unreachable `-inf` Cleanup
 
-- Update `docs/design/ir/lir.md:289-304` in G5.2a to state the exact entry
+- Update `docs/design/ir/lir.md:289-304` in Milestone 1 to state the exact entry
   selection order implemented by
   `compiler/lir/lir-module-lowerer.cc:878-948`: named `entry`/`main` first;
   an invalid named entry blocks fallback; otherwise first eligible module
   initializer, then unreferenced zero-argument free function, then static
   method; parameter/result admissibility and wrapper rules as implemented.
   State that the baseline first-eligible module initializer follows Built MIR
-  function order (owner key bytes) and that G5.2c changes fallback selection
+  function order (owner key bytes) and that Milestone 3 changes fallback selection
   to source ordinal as part of the initialization plan.
 - In `compiler/checker/facts/scalar-literal-facts.cc:592`, remove the
   unreachable `value == "-inf"_zc` clause and keep only the lexer-normalized
   `"inf"` form, with a comment that numeric lexing never includes a leading
-  sign (`compiler/lexer/lexer.cc:1046-1064`). Keep the G5.1 normalized-float
+  sign (`compiler/lexer/lexer.cc:1046-1064`). Keep the baseline normalized-float
   tests `let overflow = 1.0e999;` and `let overflow: f32 = 1.0e999;`
   (`ZOM4077`, zero incidents). If a future lexer normalizes signed float text, that change
   restores sign handling together with its own tests; no dead branch is kept
@@ -1076,6 +1139,7 @@ Existing diagnostics reused with their current meaning:
 
 | Code | Name | Use in this contract |
 |---|---|---|
+| `ZOM2038` | `ExtendedUnicodeEscapeValueOutOfRange` | Extended Unicode escape value above `0x10FFFF` (unchanged; surrogate values move to proposed `ZOM2116`) |
 | `ZOM4009` | `TypeCheckerTypeMismatch` | General declared/inferred type mismatch on admitted initializer forms where no more specific code applies |
 | `ZOM4024` | `CannotMutateImmutableVariable` | Assignment to immutable module `let` or `const` |
 | `ZOM4028` / `ZOM4029` | `InvalidBinaryOperands` / `InvalidComparisonOperands` | Ill-typed scalar binary/comparison initializer operands |
@@ -1085,6 +1149,7 @@ Existing diagnostics reused with their current meaning:
 | `ZOM4087` | `ModuleBindingInitializerRequired` | Module-scope binding without an initializer (unchanged) |
 | `ZOM4103` | `BinaryOperatorSemanticsUnavailable` | Binary operator with no admitted semantic contract yet |
 | `ZOM4104` | `ModuleInitializerSemanticsUnavailable` | Well-typed initializer outside the admitted constant or runtime initializer subset |
+| `ZOM4127` | `ExternDeclarationSemanticsUnavailable` | Extern variable declarations at module scope (unchanged) |
 | `ZOM4134` | `MemberConstantSemanticsUnavailable` | Member-scoped `const` (unchanged) |
 | `ZOM4135` | `DestructuringBindingSemanticsUnavailable` | Module-scope destructuring (unchanged) |
 
@@ -1093,6 +1158,114 @@ registry confirmation. The highest allocated lexer/parser diagnostic in
 `compiler/diagnostics/defs/diagnostics-parse.def` is `ZOM2113` (line 154), and
 the highest allocated checker diagnostic in
 `compiler/diagnostics/defs/diagnostics-checker.def` is `ZOM4158` (line 272).
+
+Complete catalog, projector, and producer mapping for every diagnostic this RFC
+allocates, reuses as a contract boundary, or registers for the pre-SCC gate.
+Both checker source projection rails are listed explicitly: signature-stage
+failures travel through `SignatureSourceDiagnostic`
+(`compiler/checker/facts/signature-facts.h:1208-1271`) and the direct branch of
+`projectSignatureSourceDiagnostics`
+(`compiler/checker/diagnostics/checker-source-diagnostic-projector.cc:777-851`,
+which projects `static_cast<diagnostics::DiagID>(failure.diagnostic)` at
+`:838`); checked-facts body and constant-evaluation failures travel through
+`checked::CheckerErrorId`, instantiated from
+`compiler/checker/checker-source-diagnostics.def:4-59` by
+`compiler/checker/diagnostics/checker-diagnostic-id.{h,cc}`, then
+`projectCheckedFactsSourceFailures` (`:878-913`). The projector's
+`bodyProjection` branch (`:788-800`) verifies matching diagnostic id, primary
+node, and primary span before re-projecting a wrapped checked-facts failure
+through `projectCheckedFactsSourceFailures`.
+
+| Code | Name | `.def` catalog | Projector | Producer | Milestone and status |
+|---|---|---|---|---|---|
+| `ZOM2038` | `ExtendedUnicodeEscapeValueOutOfRange` | `compiler/diagnostics/defs/diagnostics-parse.def:47-48` (existing) | Shared lexer `diagnostics::SourceDiagnosticSink` via `errorAt` in `compiler/lexer/lexer.cc` (`:1466-1475`); no separate projector | `compiler/lexer/lexer.cc` `lexUnicodeEscape` extended `\u{...}` range check (`:1466-1475`, `errorAt` at `:1471`) | Baseline and every milestone; existing, preserved unchanged for values above `0x10FFFF` while surrogate values report proposed `ZOM2116` |
+| `ZOM2115` | `InvalidUtf8Escape` | `compiler/diagnostics/defs/diagnostics-parse.def` (lexer/parser partition; next after `ZOM2113`; `ZOM2114` is claimed by RFC 0067) | Shared lexer `diagnostics::SourceDiagnosticSink` via `errorAt`/`error` templates in `compiler/lexer/lexer.cc`; no separate projector | `compiler/lexer/lexer.cc` string, character, and template escape validation (`lexString`/`lexUnicodeEscape`, `:1395-1423,1443-1487`) | Milestone 1; proposed, registry confirmation before emission |
+| `ZOM2116` | `UnicodeEscapeSurrogate` | `compiler/diagnostics/defs/diagnostics-parse.def` (same lexer block) | Same shared lexer `SourceDiagnosticSink` | `compiler/lexer/lexer.cc` `lexUnicodeEscape` (`:1443-1487`) | Milestone 1; proposed, registry confirmation before emission |
+| `ZOM3011` | `CircularImport` | `compiler/diagnostics/defs/diagnostics-module.def` (module partition; currently not registered) | `compiler/binder/diagnostics/module-graph-source-diagnostic-projector.{h,cc}` | Pre-SCC cycle gate in `compiler/driver/session/package-workspace.cc` and `compiler/workspace/query/module-graph/**` before SCC publication (`compiler/workspace/query/module-graph/materialized-module-graph-query.cc:530`) | Milestone 3; currently spec-only (`docs/spec/chapters/13-modules-and-imports.md:83`), pending registration and projection before emission |
+| `ZOM3014` | `CircularReexport` | `compiler/diagnostics/defs/diagnostics-module.def` (same module partition) | `compiler/binder/diagnostics/module-graph-source-diagnostic-projector.{h,cc}` | Same pre-SCC gate, classifying a foreign re-export edge in the cycle witness | Milestone 3; currently spec-only (`docs/spec/chapters/13-modules-and-imports.md:86`), pending registration and projection before emission |
+| `ZOM4009` | `TypeCheckerTypeMismatch` | `compiler/diagnostics/defs/diagnostics-checker.def:34` (existing) | Checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) after argument-schema and production validation (`compiler/checker/inference/checked-facts-validation.cc:877-1150`; `Type`, `Type` at `:913,1051`, `Body`/`Inference`/`TypeMismatch` at `:1051-1053`), with `CHECKER_ERROR(TypeCheckerTypeMismatch)` at `compiler/checker/checker-source-diagnostics.def:12`; the `bodyProjection` branch (`:788-800`) applies only if a signature failure wraps a verified body projection; not in `SignatureSourceDiagnostic` | `compiler/checker/body/body-diagnostics.cc:45-71` `rejectTypeMismatch` (body inference, statement, expression, and call rails, e.g. `compiler/checker/body/body-checker.cc:232,353`) | Baseline and every milestone; existing, reused where no more specific code applies; a future signature-rail emitter must add `SignatureSourceDiagnostic::TypeCheckerTypeMismatch = 4009` and its projection argument schema before emission |
+| `ZOM4024` | `CannotMutateImmutableVariable` | `compiler/diagnostics/defs/diagnostics-checker.def:47` (existing) | Checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:22` and `checked-facts-validation.cc:896,1080` (`Identifier` argument, `Body`/`Mutation`/`InvalidOperation`); not in `SignatureSourceDiagnostic` because module-scope assignment is rejected as `ZOM4105` on the signature rail | `compiler/checker/body/body-diagnostics.cc:1046-1068` `rejectCannotMutateImmutableVariable` and redundant-write construction at `:1181`, called from `compiler/checker/body/body-borrows.cc:170`, `body-calls.cc:122,207,1054`, and `body-statements.cc:300,328,374` | Baseline and every milestone; existing, used for assignment to immutable module `let` or `const` in body code |
+| `ZOM4028` | `InvalidBinaryOperands` | `compiler/diagnostics/defs/diagnostics-checker.def:51-52` (existing) | Both rails: signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:25` and `checked-facts-validation.cc:952,1092` (`Operator`/`Type`/`Type`, `Body`/`Operator`/`InvalidOperation`); `bodyProjection` branch `:788-800` only for wrapped verified body failures | Signature rail `compiler/checker/facts/signature-item-bindings.cc:283-284` emitted at `:353` (`SignatureSourceDiagnostic::InvalidBinaryOperands = 4028` at `signature-facts.h:1222`); body rail `compiler/checker/body/body-diagnostics.cc:422-451` `rejectInvalidBinaryOperands` called from `body-expressions.cc:406`; operator display schema validated by `operator-kind.cc:559-577` (`OperatorDiagnostic` at `operator-kind.h:154-159`) | Baseline and every milestone; existing, both rails |
+| `ZOM4029` | `InvalidComparisonOperands` | `compiler/diagnostics/defs/diagnostics-checker.def:53-54` (existing) | Both rails: signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:26` and `checked-facts-validation.cc:953,1093`; `bodyProjection` branch `:788-800` only for wrapped verified body failures | Signature rail `signature-item-bindings.cc:283-284` emitted at `:353` (`signature-facts.h:1223`); body rail `body-diagnostics.cc:422-451` (comparison selection at `:438`) called from `body-expressions.cc:406`; `operator-kind.h:157` and `operator-kind.cc:559-577` | Baseline and every milestone; existing, both rails |
+| `ZOM4050` | `ArrayElementTypeMismatch` | `compiler/diagnostics/defs/diagnostics-checker.def:68-69` (existing) | Both rails: signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:38` and `checked-facts-validation.cc:917,1131` (`Type`/`Type`, `Body`/`Aggregate`/`TypeMismatch`) | Signature rail `signature-item-bindings.cc:335` emitted at `:353` (`signature-facts.h:1225`); body rail `body-diagnostics.cc:601-624` called from `body-arrays.cc:86` | Baseline and every milestone; existing, both rails; Milestone 1 preserves the signature-rail code while propagating element range errors as `ZOM4077` |
+| `ZOM4077` | `BodyLiteralOutOfRange` | `compiler/diagnostics/defs/diagnostics-checker.def:92` (existing) | Both rails: signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`; the module-binding transfer at `signature-item-bindings.cc:396-401` creates a direct `SignatureSourceFailureRef` with no `bodyProjection`); checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:42` and `checked-facts-validation.cc:968,1140` (`Literal`/`PrimitiveType`, `Body`/`Constant`/`FailedInference`); `bodyProjection` branch `:788-800` for wrapped verified body failures | `compiler/checker/facts/scalar-literal-facts.cc:40-62` `rejectLiteralOutOfRange` (`checked::CheckerErrorId::BodyLiteralOutOfRange` at `:51`); signature transfer at `signature-item-bindings.cc:372-402` (`SignatureSourceDiagnostic::BodyLiteralOutOfRange` at `:397`, enum at `signature-facts.h:1229`); body callers reach it through `scalar_literal::FactEmitter::emit` | Baseline and every milestone; existing, both rails; Milestone 1 reuses the signature transfer for element literals |
+| `ZOM4081` | `ConstantArithmeticFailure` | `compiler/diagnostics/defs/diagnostics-checker.def:94-95` (existing) | Checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:44` and `checked-facts-validation.cc:970,1143` (`Operator`, `ConstantEvaluation`/`Constant`/`InvalidOperation`); not in `SignatureSourceDiagnostic` | `compiler/checker/body/body-diagnostics.cc:626-648` `rejectConstantArithmeticFailure` called from `body-expressions.cc:460`; operator display schema validated by `operator-kind.h:158` and `operator-kind.cc:559-577` | Baseline and every milestone; existing, body and constant-evaluation rail; a future signature-rail constant evaluator must register `SignatureSourceDiagnostic::ConstantArithmeticFailure = 4081` and its projection validation before emission |
+| `ZOM4087` | `ModuleBindingInitializerRequired` | `compiler/diagnostics/defs/diagnostics-checker.def:105-106` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); no `checker-source-diagnostics.def` entry and no `checked::CheckerErrorId` member | `signature-item-bindings.cc:198-220` emitted at `:212` (`SignatureSourceDiagnostic::ModuleBindingInitializerRequired = 4087` at `signature-facts.h:1231`) | Baseline and every milestone; existing, signature rail only, unchanged |
+| `ZOM4103` | `BinaryOperatorSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:134` (existing) | Both rails: signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); checked-facts rail `projectCheckedFactsSourceFailures` (`:878-913`) with `checker-source-diagnostics.def:46` and `checked-facts-validation.cc:957,1097` (`Operator`, `Body`/`Operator`/`InvalidOperation`) | Signature rail `signature-item-bindings.cc:275` emitted at `:353` (`signature-facts.h:1239`); body rail `body-diagnostics.cc:509-530` called from `body-expressions.cc:430,884` | Baseline and every milestone; existing, both rails |
+| `ZOM4104` | `ModuleInitializerSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:135-136` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); no `checker-source-diagnostics.def` entry and no `checked::CheckerErrorId` member | `signature-item-bindings.cc:347-353` (`SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable = 4104` at `signature-facts.h:1240`) | Baseline and every milestone; existing, signature rail only, unchanged |
+| `ZOM4105` | `ModuleStatementSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:137-138` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}:777-851`, projecting `static_cast<diagnostics::DiagID>(failure.diagnostic)` at `:838`); no `checker-source-diagnostics.def` entry and no `checked::CheckerErrorId` member | `compiler/checker/facts/signature-facts-builder.cc:539-579` emitted at `:569` via `SignatureSourceDiagnostic::ModuleStatementSemanticsUnavailable` (`compiler/checker/facts/signature-facts.h:1241`) | Baseline and every milestone; existing, signature rail only, preserved unchanged |
+| `ZOM4127` | `ExternDeclarationSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:180-181` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); no `checker-source-diagnostics.def` entry and no `checked::CheckerErrorId` member | `compiler/checker/facts/signature-item-bindings.cc:79-94` emitted at `:86` (`SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable = 4127` at `compiler/checker/facts/signature-facts.h:1259`) | Baseline and every milestone; existing, signature rail only, unchanged |
+| `ZOM4134` | `MemberConstantSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:208-209` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); registered in `checker-source-diagnostics.def:54` (`checked::CheckerErrorId` member exists) but baseline produces it only on the signature rail; no body-rail producer | `signature-item-bindings.cc:109-128` emitted at `:120` (`SignatureSourceDiagnostic::MemberConstantSemanticsUnavailable = 4134` at `signature-facts.h:1263`) | Baseline and every milestone; existing, signature rail only, unchanged |
+| `ZOM4135` | `DestructuringBindingSemanticsUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def:214-215` (existing) | Signature direct branch `projectSignatureSourceDiagnostics` (`:777-851`, cast at `:838`); registered in `checker-source-diagnostics.def:55` (`checked::CheckerErrorId` member exists) but baseline produces it only on the signature rail; no body-rail producer | `signature-item-bindings.cc:139-166` emitted at `:157` (`SignatureSourceDiagnostic::DestructuringBindingSemanticsUnavailable = 4135` at `signature-facts.h:1264`) | Baseline and every milestone; existing, signature rail only, unchanged |
+| `ZOM4184` | `ModuleStorageTypeUnsupported` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition, proposed after `ZOM4183`) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | `compiler/checker/facts/signature-item-bindings.cc` module storage type classification (Copy and no drop/deinit obligations) | Milestone 4; proposed, registry confirmation before emission |
+| `ZOM4185` | `InitializationDependencyCycle` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | Checker initialization-plan validation consuming the typed plan failure from the module-system plan builder (`compiler/workspace/**`, `compiler/driver/**`) | Milestone 3; proposed, registry confirmation before emission |
+| `ZOM4186` | `MutableGlobalAcrossTasks` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | Checker capability gate over module and crate task-capability facts (mutable binding, task construct, export) | Milestone 4; proposed, registry confirmation before emission |
+| `ZOM4187` | `ConstantEvaluationLimitExceeded` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | `compiler/checker/facts/constant-evaluation.cc` deterministic step, depth, and value-size budgets | Milestone 2; proposed, registry confirmation before emission |
+| `ZOM4188` | `ConstantArrayLengthMismatch` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | `compiler/checker/facts/signature-item-bindings.cc` and `compiler/checker/facts/constant-evaluation.cc` fixed-array length validation | Milestone 2; proposed, registry confirmation before emission |
+| `ZOM4189` | `ConstantIndexOutOfBounds` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | `compiler/checker/facts/constant-evaluation.cc` constant index bounds check | Milestone 2; proposed, registry confirmation before emission |
+| `ZOM4190` | `CrossCrateInitializationUnsupported` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | Checker capability gate over the verified cross-crate initialization capability summary produced by module-system/package graph validation; module-system computes the fact, binder-checker emits | Milestone 3; proposed, registry confirmation before emission |
+| `ZOM4191` | `ConstantAddressUnavailable` | `compiler/diagnostics/defs/diagnostics-checker.def` (checker partition, proposed after `ZOM4190`) | `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}` with `compiler/checker/checker-source-diagnostics.def` | `compiler/checker/body/body-borrows.cc` `checkBorrow` and place analysis when a shared or mutable borrow or explicit address-of operand is a `const` binding; assignment to `const` stays existing `ZOM4024` | Milestone 2; proposed, registry confirmation before emission |
+
+Partition ownership notes:
+
+- **Checker source projection rails.** Checker source failures reach the
+  frontend pipeline through exactly two rail contracts in
+  `compiler/checker/diagnostics/checker-source-diagnostic-projector.{h,cc}`
+  (call sites `compiler/driver/session/frontend-pipeline.cc:764,842,1059,1221`
+  for signature failures and `:1270,1317` for checked-facts failures). The
+  signature rail serializes a `SignatureSourceDiagnostic`
+  (`compiler/checker/facts/signature-facts.h:1208-1271`) whose enumerator
+  values equal catalog `DiagID` values; `projectSignatureSourceDiagnostics`
+  (`:777-851`) does not require a `CHECKER_ERROR` entry for direct failures
+  and projects the enum with `static_cast<diagnostics::DiagID>` at `:838`.
+  The checked-facts rail uses `checked::CheckerErrorId`, instantiated from
+  `compiler/checker/checker-source-diagnostics.def:4-59` by
+  `compiler/checker/diagnostics/checker-diagnostic-id.{h,cc}`, and
+  `projectCheckedFactsSourceFailures` (`:878-913`) after
+  `validArgumentSchema` and `validDiagnosticProduction`
+  (`compiler/checker/inference/checked-facts-validation.cc:877-1150`)
+  validate the failure. `ZOM4009`, `ZOM4024`, and `ZOM4081` are currently
+  checked-facts-rail codes only; `ZOM4087`, `ZOM4104`, and `ZOM4105` are
+  signature-rail codes only with no `checker-source-diagnostics.def` entry;
+  `ZOM4028`, `ZOM4029`, `ZOM4050`, `ZOM4077`, and `ZOM4103` have producers on
+  both rails; `ZOM4134` and `ZOM4135` have `CheckerErrorId` registry entries
+  (`checker-source-diagnostics.def:54-55`) but only the signature-rail producer
+  exists on this baseline. The derived `OperatorDiagnostic` enum
+  (`compiler/checker/operator-kind.h:154-159`) mirrors `ZOM4028`, `ZOM4029`,
+  and `ZOM4081` for operator display validation (`operator-kind.cc:559-577`)
+  and must move with any name or argument change. Proposed checker codes must
+  pick their rail explicitly at registry confirmation: signature-rail codes add
+  a `SignatureSourceDiagnostic` enumerator and signature projection validation,
+  while checked-facts-rail codes add a `CHECKER_ERROR` entry plus
+  `validArgumentSchema` and `validDiagnosticProduction` cases. A signature-only
+  code must not claim a `CHECKER_ERROR` entry, and a checked-facts-only code
+  must not claim a `SignatureSourceDiagnostic` enumerator.
+- `ZOM4185` and `ZOM4190` both belong to the checker partition
+  (`compiler/diagnostics/defs/diagnostics-checker.def`, `4xxx`) and are
+  projected through the checker source diagnostic projector and
+  `compiler/checker/checker-source-diagnostics.def`. `ZOM4185` is a
+  checker-owned initialization-plan semantic rejection after the module graph
+  is acyclic; module import and re-export cycles remain module-partition
+  `ZOM3011`/`ZOM3014` emitted through the module-graph source diagnostic
+  projector. `ZOM4190` is emitted by binder-checker from a verified
+  cross-crate capability fact computed by module-system; it is not a
+  module-graph source-failure code, so it stays in the checker partition with
+  the rest of the `ZOM4184`-`ZOM4191` block. If the diagnostics owner moves
+  `ZOM4190` to another partition during registry confirmation, the code,
+  registry entry, rail-specific `SignatureSourceDiagnostic` or
+  `checker-source-diagnostics.def` entry, projector validation, and tests move
+  together before emission.
+- `ZOM3011` and `ZOM3014` are currently spec-only: they appear in
+  `docs/spec/chapters/13-modules-and-imports.md` and are claimed by RFC
+  0004/0008, but neither is registered in any `.def` catalog (including
+  `compiler/diagnostics/defs/diagnostics-module.def`) and neither has a
+  projector case. Milestone 3 must register both in
+  `diagnostics-module.def`, add module-graph source projector coverage and
+  conformance tests, and only then emit them. `ZOM4105` is existing and
+  unchanged; its producer (`compiler/checker/facts/signature-facts-builder.cc:539-579`,
+  emit at `:569`) and its direct signature-rail projection
+  (`projectSignatureSourceDiagnostics`, `:777-851`, cast at `:838`) are
+  already live, and it has no `checker-source-diagnostics.def` entry.
 
 Adjacent claims and conflict-free allocation:
 
@@ -1106,37 +1279,21 @@ Adjacent claims and conflict-free allocation:
   `ZOM4171`-`ZOM4173`; RFC 0063 claims `ZOM4169`; ACCEPTED RFC 0064 claims
   `ZOM4174`-`ZOM4182`; and RFC 0024/0005/0015 claim `ZOM4183`
   (`CopyImplConflictsWithLogicalDrop`). The first conflict-free contiguous
-  block above all claims is `ZOM4184`-`ZOM4190`.
+  block above all claims is `ZOM4184`-`ZOM4191`.
 - A repository search over `compiler/diagnostics/**`, `docs/**` (including all
   RFC statuses and tracking files), and `tests/**` for `ZOM2115`, `ZOM2116`,
-  and `ZOM4184`-`ZOM4190` returns occurrences only in
-  `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md` and
-  zero occurrences outside it; none of the newly proposed numbers is claimed
-  elsewhere in the repository.
-- `ZOM3011` (`CircularImport`) and `ZOM3014` (`CircularReexport`) are existing
-  Chapter 13.9 spec-listed codes claimed by RFC 0004/0008, not new numbers
-  proposed here. G5.2c adds their pre-SCC source projection described in the
-  cross-module cycle contract above.
+  and `ZOM4184`-`ZOM4191` returns occurrences only in
+  `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`
+  and `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md`;
+  none of the newly proposed numbers is claimed elsewhere in the repository.
 - A future registry change must confirm the numbers and names before emission.
   If the registry owner assigns a different block, the whole block moves
   together and must not overlap any existing or RFC-claimed range.
 
-| Proposed code | Proposed name | Emitted for | Slice |
-|---|---|---|---|
-| Lexer block after `ZOM2114` (proposed `ZOM2115`) | `InvalidUtf8Escape` | `\xNN` with `NN > 0x7F` in string, character, or template literal, including high-byte escapes that would form a valid UTF-8 byte sequence if concatenated | G5.2a |
-| Lexer block after `ZOM2115` (proposed `ZOM2116`) | `UnicodeEscapeSurrogate` | `\uDDDD` or `\u{...}` in `[0xD800, 0xDFFF]` | G5.2a |
-| Checker block after `ZOM4183` (proposed `ZOM4184`) | `ModuleStorageTypeUnsupported` | Module-scope storage type is not `Copy` or has drop/deinit obligations | G5.2d |
-| Checker block after `ZOM4184` (proposed `ZOM4185`) | `InitializationDependencyCycle` | Self or within-module initialization dependency cycle, including forward runtime read before initialization (import/re-export module cycles are preempted by `ZOM3011`/`ZOM3014`) | G5.2c |
-| Checker block after `ZOM4185` (proposed `ZOM4186`) | `MutableGlobalAcrossTasks` | Mutable module binding in a task-capable program/crate, or exported mutable global | G5.2d |
-| Checker block after `ZOM4186` (proposed `ZOM4187`) | `ConstantEvaluationLimitExceeded` | Deterministic step, depth, or value-size budget exceeded | G5.2b |
-| Checker block after `ZOM4187` (proposed `ZOM4188`) | `ConstantArrayLengthMismatch` | Fixed-array constant length does not match its type or inferred element count, including non-empty literals against `[T; 0]` and empty literals against non-zero length | G5.2b |
-| Checker block after `ZOM4188` (proposed `ZOM4189`) | `ConstantIndexOutOfBounds` | Constant array index outside the fixed length, including any index into `[T; 0]` | G5.2b |
-| Checker block after `ZOM4189` (proposed `ZOM4190`) | `CrossCrateInitializationUnsupported` | Dynamic module initializer in a non-root crate before package-DAG coordinator exists | G5.2c |
-
 `ZOM4081` currently prints one operator argument
 (`compiler/diagnostics/defs/diagnostics-checker.def:94`); if the diagnostics
 owner decides overflow and non-finite results need distinct headlines, those
-become additional proposed codes after `ZOM4190`, after verifying the next free
+become additional proposed codes after `ZOM4191`, after verifying the next free
 block, rather than overloading `ZOM4081`.
 
 ## Repository Impact
@@ -1152,7 +1309,7 @@ block, rather than overloading `ZOM4081`.
 | HIR/MIR/LIR global storage, initialization manifest, coordinator, LLVM emission, and multi-module native path | `compiler/hir/**`, `compiler/mir/**`, `compiler/lir/**`, `compiler/backend/**`, `compiler/artifact/**`, `tools/zomc/**` | `ir-backend` |
 | Runtime entry/process contract, exit and drop boundary, core-facing built-ins | `runtime/entry.c`, `runtime/process.c`, `runtime/panic.h`, `runtime/panic.c`, `core/src/**`, `docs/spec/chapters/14-memory-management.md` | `runtime-memory` |
 | Specification and design-note alignment | `docs/spec/chapters/**`, `docs/design/ir/lir.md`, `docs/design/ir/built-mir.md`, `docs/design/language/**`, `docs/design/remaining-work-task-list.md`, `docs/plan/**` | `spec-audit` |
-| Unit, lit, conformance, native, coverage, and repository gate evidence | `tests/**`, `scripts/**`, `.github/workflows/**` | `verification` |
+| Unit, lit, conformance, native, coverage, and repository gate evidence, plus staged RFC 0071 Layer 3/4 harnesses and specs | `tests/**`, `tests/formal/**`, `docs/formal/specs/**`, `scripts/**`, `.github/workflows/**` | `verification` |
 
 ## Security And Safety Impact
 
@@ -1171,7 +1328,7 @@ the existing safe symbol charset, and module symbols cannot enter the reserved
 Concurrency safety: this contract completes the safe-code data-race barrier
 for module storage. Shared references to immutable globals obey RFC 0062
 `Sync` proofs; `&mut` never crosses a task boundary; mutable globals are
-rejected in task-capable programs and never exported in G5.2d. A data race on
+rejected in task-capable programs and never exported in Milestone 4. A data race on
 non-atomic memory where one task writes remains unreachable in safe admitted
 code, matching RFC 0063. Future synchronized globals must use RFC 0063
 `Mutex`/`RwLock`/`Atomic*` types with explicit lock guards or orderings and
@@ -1197,36 +1354,42 @@ layout or toolchain defaults.
 
 - **Scope and sequencing risk.** Multi-module native emission, initialization
   planning, aggregate constant evaluation, and writable globals touch four
-  layers (checker, module planner, MIR/LIR/LLVM, tooling). The slice split
-  (G5.2a-d) and fail-closed diagnostics limit the blast radius, but G5.2c is
-  the largest slice and must not combine with G5.2b or G5.2d.
-- **Behavior change for module initializers.** G5.1 selects at most one
+  layers (checker, module planner, MIR/LIR/LLVM, tooling). The milestone split
+  (Milestones 1 through 4) and fail-closed diagnostics limit the blast radius,
+  but Milestone 3 is the largest milestone and must not combine with Milestone 2
+  or Milestone 4.
+- **Behavior change for module initializers.** The baseline selects at most one
   module initializer as fallback and skips module initializers when a named
-  entry exists. Under G5.2c all module initialization actions execute before
+  entry exists. Under Milestone 3 all module initialization actions execute before
   `main`, and fallback selection follows source order instead of Built MIR
   identity-key order. This is an intentional pre-1.0 semantic change; tests
-  and docs migrate in the same slice with no dual behavior.
+  and docs migrate in the same milestone with no dual behavior.
 - **Conservative admission.** Immutable module `let` is restricted to
   compile-time evaluable initializers; non-Copy and drop-bearing globals are
-  rejected; runtime initializers cannot call functions in G5.2c; mutable
+  rejected; runtime initializers cannot call functions in Milestone 3; mutable
   globals are restricted to non-task programs. This limits expressiveness but
   keeps ownership, drop, and data-race semantics sound until dedicated
   contracts exist.
-- **Dependency on accepted but unlanded RFCs.** The exit-`101` panic evidence
-  depends on RFC 0046 G3.1, and synchronized mutable globals depend on RFC
-  0063 `Mutex`/`Atomic*` types. G5.2c and G5.2d keep those boundaries explicit
-  and do not fork contradictory semantics.
+- **Dependency on unlanded RFCs and staged formal evidence.** Synchronized
+  mutable globals depend on RFC 0063 `Mutex`/`Atomic*` types. The RFC 0046 abort
+  panic renderer and exit-`101` contract are already landed on develop (PR #112,
+  commit `8488200d`), so Milestone 3 is not gated on unlanded RFC 0046
+  implementation work. RFC 0071 is present on develop as a DRAFT
+  framework, but its Layer 4 protocol model check is still a mandatory P0
+  blocker before `ACCEPTED`, and its Layer 3a/Layer 3b lowering harnesses are
+  staged and not yet created; Milestones 2-4 must keep those gates explicit and
+  fail-closed rather than claiming verification that has not landed.
 - **Constant evaluator fidelity.** Cross-target constant evaluation must use
   target widths and IEEE 754 rounding identically to runtime execution.
   Golden ztests cover signed/unsigned boundaries, overflow, non-finite
   results, and array/aggregate shapes; the chosen budgets and aggregate limits
   are fixed and tested rather than host-dependent.
 - **Specification drift during rollout.** Chapter 6 already shows aggregate
-  and computed `const` examples that only become admitted in G5.2b. Per the
-  spec-alignment rule, each slice updates the spec only for constructs it
+  and computed `const` examples that only become admitted in Milestone 2. Per the
+  spec-alignment rule, each milestone updates the spec only for constructs it
   actually ships; the RFC itself records the target contract, and readers must
   not treat unimplemented examples as current behavior until the landing
-  slice.
+  milestone.
 
 ## Alternatives Considered
 
@@ -1265,73 +1428,76 @@ layout or toolchain defaults.
   invariants.
 - **Admitting function calls in module initializers immediately.** Rejected:
   calls require purity/effect summaries, cross-module call-graph edges, and
-  recursion/order rules. G5.2c keeps the initializer subset closed and
+  recursion/order rules. Milestone 3 keeps the initializer subset closed and
   fail-closed until a dedicated contract exists.
-- **Retaining only G5.1's single module-initializer behavior.** Rejected: it
+- **Retaining only the baseline's single module-initializer behavior.** Rejected: it
   cannot represent immutable and mutable storage, skips initialization when a
   named entry exists, and has no cross-module story.
 
 ## Compatibility And Rollout
 
 This is a pre-1.0 contract with no released compatibility surface to preserve.
-Each slice changes producers, consumers, verifiers, tests, and affected spec or
+Each milestone changes producers, consumers, verifiers, tests, and affected spec or
 design text in the same change; no dual code path, legacy syntax, or versioned
 internal type is introduced.
 
 User-visible migration on acceptance:
 
-- G5.2a changes `let values: [u8; 2] = [1, 256];` from `ZOM4104` to `ZOM4077`
+- Milestone 1 changes `let values: [u8; 2] = [1, 256];` from `ZOM4104` to `ZOM4077`
   at the `256` element, and changes invalid escape payloads such as `"\xFF"`,
   `"\xC3\xA9"`, `"\u{D800}"`, and `'\x80'` from a checker incident to lexer
   source diagnostics (proposed `ZOM2115`/`ZOM2116`). Array type mismatches
   remain `ZOM4050`; normalized float overflow remains `ZOM4077`.
-- G5.2b makes scalar computed and aggregate `const`/immutable `let`
+- Milestone 2 makes scalar computed and aggregate `const`/immutable `let`
   initializers accepted where they were rejected with `ZOM4104` or
   `ZOM4050`; previously rejected forms now either produce their exact source
   diagnostic or lower to read-only global data.
-- G5.2c changes module initialization from "at most one fallback entry
+- Milestone 3 changes module initialization from "at most one fallback entry
   function" to "all module initialization actions in deterministic plan order
   before the named entry". Multiple module initializers now all execute;
-  fallback selection uses source order. Existing G5.1 entry selection tests
+  fallback selection uses source order. Existing baseline entry selection tests
   remain valid for named-entry priority and invalid-named-entry blocking and
   are extended for source-order fallback and coordinator execution.
-- G5.2d admits writable globals in non-task programs and rejects non-Copy or
+- Milestone 4 admits writable globals in non-task programs and rejects non-Copy or
   exported mutable globals and mutable globals in task-capable programs with
   the proposed diagnostics.
 
 Persisted artifacts: the checker canonical facts codec covers
 `ConstantEvaluationFact.dependencies`; populating it requires codec and
-verifier round-trip updates in G5.2b. No on-disk file format, package manifest,
+verifier round-trip updates in Milestone 2. No on-disk file format, package manifest,
 or command-line interface changes. Generated objects gain deterministic
 `zom.global.<digest>` and `zom.module.init.<digest>` symbols; the executable
 inspector and runtime domain remain unchanged except that ordinary `zom.`
 symbols are permitted and inspected like other user symbols.
 
-Rollback is slice-local: G5.2a is independent and can be reverted alone;
-G5.2b depends on G5.2a diagnostics; G5.2c depends on G5.2b constant data and
-the module initialization plan; G5.2d depends on G5.2c storage and capability
-facts. Reverting a slice restores the previous compiler behavior with no
-persisted migration and no compatibility shim. G5.2c's native exit-`101`
-panic evidence requires RFC 0046 G3.1; if G3.1 has not landed when G5.2c is
-implemented, the coordinator/order tests land first and the exit-status
-acceptance item stays open until G3.1 lands.
+Rollback is milestone-local: Milestone 1 is independent and can be reverted
+alone; Milestone 2 depends on Milestone 1 diagnostics; Milestone 3 depends on
+Milestone 2 constant data and the module initialization plan; Milestone 4
+depends on Milestone 3 storage and capability facts. Reverting a milestone
+restores the previous compiler behavior with no persisted migration and no
+compatibility shim. Milestone 3's native exit-`101` panic evidence uses the
+already landed RFC 0046 abort renderer on develop (`runtime/panic.c`, PR #112,
+commit `8488200d`), so it has no unlanded runtime dependency; the P0
+`ACCEPTED` gate remains RFC 0071 Layer 4 model checking and trace validation,
+and the staged Layer 3a/Layer 3b lowering gates remain fail-closed until those
+harnesses land.
 
 ## Documentation And Teaching Plan
 
-- `docs/spec/chapters/06-declarations.md`: after each accepting slice, state
+- `docs/spec/chapters/06-declarations.md`: after each accepting milestone, state
   the module storage classes, addressability, `Copy` constraint, source order,
   constant evaluator layers, and the no-exit-drop rule. Keep examples aligned
-  with what the slice actually accepts; do not present L2 aggregate or computed
-  examples as current behavior before G5.2b lands.
+  with what the milestone actually accepts; do not present L2 aggregate or computed
+  examples as current behavior before Milestone 2 lands.
 - `docs/spec/chapters/13-modules-and-imports.md`: document cross-module
   initialization dependency order, canonical module-key tie-break,
   `InitializationDependencyCycle`, and the single-crate scope / cross-crate
-  rejection in G5.2c. G5.2c also documents the pre-SCC source cycle gate that
+  rejection in Milestone 3. Milestone 3 also documents the pre-SCC source cycle gate that
   emits existing `ZOM3011`/`ZOM3014` for reachable import/re-export cycles;
   broader Chapter 13.9 registry/witness completeness remains with the owning
   module-system follow-up.
 - `docs/spec/chapters/02-lexical-structure.md`, `docs/spec/chapters/17-grammar-reference.md`,
-  and `docs/spec/ZomLexer.g4`: document in G5.2a that `\xNN` escapes in string,
+  and `docs/spec/ZomLexer.g4`: document in Milestone 1 that `\xNN` escapes in string,
   character, and template literals admit only ASCII bytes `00`-`7F`, that every
   high-byte `80`-`FF` escape is rejected even when consecutive escapes would
   spell valid UTF-8, and that Unicode escapes exclude surrogates, with exact
@@ -1339,21 +1505,30 @@ acceptance item stays open until G3.1 lands.
   Unicode/template escape validation with the C++ lexer and the same corpus.
 - `docs/spec/chapters/03-types.md`, `14-memory-management.md`, and
   `15-concurrency.md`: document module storage lifetime, no exit drop, `Sync`
-  sharing, and the mutable-global task gate in G5.2d. Update
-  `11-error-handling.md` for the initialization-panic abort boundary when RFC
-  0046 G3.1 lands.
-- `docs/design/ir/lir.md`: in G5.2a align entry priority and fallback text
+  sharing, and the mutable-global task gate in Milestone 4.
+  `docs/spec/chapters/11-error-handling.md:115-142` already specifies the
+  landed RFC 0046 abort panic record, the 8,192-byte output bound, exit code
+  `101`, and the no-unwind/no-cleanup rule. Milestone 3 aligns the
+  initialization-panic documentation with that existing Section 11.3.2 text by
+  adding only the module-initialization call-site note that an initialization
+  panic follows the same abort path without calling `main` or later
+  initializers; it introduces no new record layout, bound, or exit status.
+- `docs/design/ir/lir.md`: in Milestone 1 align entry priority and fallback text
   with the implementation and note the baseline identity-key first-eligible
-  order; in G5.2b/c document read-only/writable globals, deterministic
-  symbol names, initialization functions, and the `zom.module_init`
-  coordinator; in G5.2d document writable initializer records and concurrency
-  capability rejection.
+  order; in Milestones 2 and 3 document read-only/writable globals,
+  deterministic domain-separated symbol names, external-linkage hidden-visibility
+  `zom.module.init.<digest>` functions, the init-only coordinator rule, and the
+  `zom.module_init` coordinator; in Milestone 4 document writable initializer
+  records and concurrency capability rejection.
 - `docs/design/ir/built-mir.md`: document the initialization manifest/ordinal
-  and dynamic action representation once G5.2c introduces it.
+  and dynamic action representation once Milestone 3 introduces it.
 - `docs/design/language/values-places-and-evaluation.md` and
   `docs/design/remaining-work-task-list.md`: replace the scalar-only module
-  initializer claims with the landed phases and record G5 completion per
-  slice.
+  initializer claims with the landed milestones and record completion per
+  milestone.
+- `docs/formal/specs/`: when RFC 0071 Layer 4 lands, carry the protocol model
+  and trace-validation record for this RFC's DAG initialization and panic-`101`
+  contract; this RFC does not claim that path exists today.
 - Teach the decision rule: use `const` for substitution values, immutable
   `let` for addressable read-only data, and `mut` only for main-thread mutable
   state; share read-only data across tasks only when the type is `Sync`; wrap
@@ -1375,18 +1550,39 @@ acceptance item stays open until G3.1 lands.
   with 75% patch-line coverage for changed production files as an RFC-local
   target only. Neither `codecov.yml` (which keeps its project/patch
   configuration defaults) nor `scripts/check-coverage-lcov.py` (which validates
-  required source records) enforces this 75% number; slices report measured
+  required source records) enforces this 75% number; milestones report measured
   patch-line coverage against the target and run
   `python3 scripts/check-coverage-lcov.py unittests <source> <output>` for
   required source validation.
 - Runtime assets: `runtime/entry.c` already calls `zom.module_init` and
   `__zom_runtime_exit` (`runtime/entry.c:7-21`); no runtime archive ABI change
-  is required for the coordinator. The closed LIR runtime symbol domain and
-  executable inspector continue to reject `__zom_` impersonation; new `zom.`
-  symbols are verified by the existing symbol-charset and placement rules.
+  is required for the coordinator. `runtime/panic.c` already implements the
+  RFC 0046 abort renderer with the fixed 8,192-byte buffer and exit code `101`
+  (PR #112, commit `8488200d`), and `runtime/process.c` keeps the normal exit
+  path. No planned milestone modifies `runtime/**` C units, so the RFC 0071
+  Layer 1 CBMC trigger is not engaged by this RFC's contract; if an
+  implementation milestone changes any `runtime/**` C file, it must run the
+  RFC 0071 Layer 1 CBMC bundle for every changed runtime C unit before
+  landing. The closed LIR runtime symbol domain and executable inspector
+  continue to reject `__zom_` impersonation; new `zom.` symbols are verified by
+  the existing symbol-charset and placement rules.
 - Diagnostics registry owner (`error-system`) must confirm the proposed code
-  numbers and names before any slice emits them; CI's diagnostic coverage gate
-  checks registration, emission, and conformance coverage per code.
+  numbers and names before any milestone emits them; CI's diagnostic coverage
+  gate checks registration, emission, and conformance coverage per code.
+  Registry confirmation also fixes each proposed code's projection rail
+  (`SignatureSourceDiagnostic` for signature-stage failures and
+  `CHECKER_ERROR` for checked-facts failures), argument schema, and producer
+  mapping before any emitter lands.
+- Formal verification staging: RFC 0071 Layer 4 protocol model checking and
+  trace validation under `docs/formal/specs/` are a mandatory P0 blocker before
+  `ACCEPTED`; Layer 3a Alive2 translation validation under `tests/formal/alive2/`
+  and Layer 3b MIR reference differential oracle under
+  `tests/formal/differential/` are required for the lowering milestones; the
+  unversioned assurance manifest at `tests/formal/assurance-manifest.json`
+  records tool identities, bounds, verdicts, and TCB entries. Those paths are
+  staged by RFC 0071 and do not exist yet; missing tools, specs, or harnesses
+  fail closed with nonzero status and are never silently skipped or replaced by
+  unit tests or log matching.
 - Performance: constant evaluation is bounded per constant; modules with only
   constant-initialized data emit no runtime initialization step; the
   coordinator executes one call per module with dynamic actions and one entry
@@ -1402,7 +1598,22 @@ acceptance item stays open until G3.1 lands.
 
 ## Acceptance Criteria
 
-- G5.2a:
+- Pre-`ACCEPTED` P0 gate (mandatory before any `REVIEW` to `ACCEPTED`
+  transition): RFC 0071 Layer 4 TLA+/Apalache or Quint protocol model checking
+  and trace validation must be present and passing for this RFC's
+  cross-module initialization DAG and panic-`101` contract. The checked
+  properties are: deterministic topological order over the cross-module
+  dependency DAG, rejection of every cycle (including self-cycles) before code
+  generation, exactly-once single execution of every module initialization
+  action and no duplicate or re-entrant execution, and termination with exit
+  code `101` on an initialization panic with no entry call and no later
+  initializer execution. Trace validation must replay concrete compiler/runtime
+  execution traces against the specification transitions. RFC 0071 Layer 4 is
+  defined on develop but its `docs/formal/specs/` artifacts and harnesses are
+  staged and do not exist yet; this gate is currently OPEN and blocks
+  `ACCEPTED` until that evidence lands and passes with declared bounds, pinned
+  tool identities, and anti-vacuity mutation checks.
+- Milestone 1:
   - `let values: [u8; 2] = [1, 256];` reports `ZOM4077` at the `256` element
     with zero internal incidents; existing `ZOM4050` array mismatches and
     `ZOM4077` normalized float overflow stay green; unit and pipeline tests
@@ -1421,19 +1632,25 @@ acceptance item stays open until G3.1 lands.
   - `docs/design/ir/lir.md` entry priority matches
     `selectEntry`; `compiler/checker/facts/scalar-literal-facts.cc` no longer
     contains the unreachable `"-inf"` branch; unit tests and gates pass on the
-    frozen slice commit.
-- G5.2b:
+    frozen milestone commit.
+- Milestone 2:
   - Constant evaluator admits L0-L2 values, folds scalar operations with
     target-width two's-complement/integer rules and IEEE 754 finite floats,
     populates transitive dependency digests, and enforces deterministic step,
     depth, and size budgets with source diagnostics.
-  - `const` values are substituted/non-addressable; immutable module `let`
-    lowers to read-only `GlobalData` with natural layout and deterministic
-    symbol names; no runtime initialization action is emitted for them.
+  - `const` values are substituted/non-addressable; any shared or mutable
+    borrow or explicit address-of expression on a `const` binding reports
+    proposed `ZOM4191` (`ConstantAddressUnavailable`), assignment to `const`
+    reports existing `ZOM4024` (`CannotMutateImmutableVariable`), and neither
+    emits a `zom.global.<digest>` symbol; immutable module `let` lowers to
+    read-only `GlobalData` with natural layout and deterministic
+    domain-separated `zom.global.<digest>` symbol names; no runtime
+    initialization action is emitted for `const` or immutable `let`.
   - Overflow, non-finite float, division/remainder by zero, array length
     mismatch, and bounds failures produce the exact existing or confirmed new
-    source diagnostics with zero incidents; canonical codec and verifier
-    round-trip the populated dependency map.
+    source diagnostics (`ZOM4187`, `ZOM4188`, `ZOM4189`, `ZOM4191`) with zero
+    incidents; canonical codec and verifier round-trip the populated dependency
+    map.
   - Empty aggregate semantics are covered by unit and pipeline tests:
     `[T; 0]` with `[]`, nested `[[u8; 0]; 0]`, zero-field struct `S {}`, and
     payload-free enum variant `E::V` succeed and lower as zero-sized values;
@@ -1441,7 +1658,7 @@ acceptance item stays open until G3.1 lands.
     empty literals against non-zero length report `ZOM4188`; any constant
     index into `[T; 0]` reports `ZOM4189`; zero-variant enum construction is
     rejected with the existing source diagnostic and zero incidents.
-- G5.2c:
+- Milestone 3:
   - Within a module, multiple declarations and declarators initialize in
     strict source ordinal order; constant-eligible forward references resolve
     through the acyclic constant graph.
@@ -1457,27 +1674,34 @@ acceptance item stays open until G3.1 lands.
     emitted.
   - The crate coordinator `zom.module_init` runs every void
     `zom.module.init.<digest>` function in verified plan order before invoking
-    a named `entry`/`main`; invalid named entries still block fallback;
-    fallback candidates are strictly named root-module binding declarations
-    (`let`/`mut`/`const`) selected by source ordinal, storage-backed `let`/`mut`
-    fallback values are loaded from their global slots after the
-    initialization phase, addressless `const` fallback values are materialized
-    directly with no `GlobalData` address or symbol, and each declaration
-    initializes once; zero-dynamic-action programs retain the G5.1
-    single-callable symbol shape; object-only modules remain valid without a
-    coordinator. Module-scope executable statements and bare anonymous
-    top-level expressions remain rejected with baseline `ZOM4105` in every
-    slice, with no anonymous initializer fallback branch or extra initializer
-    symbol; existing `module_executable_statement_neg_27.zom` expectations
-    remain unchanged.
+    a named `entry`/`main`; each `zom.module.init.<digest>` carries `external`
+    linkage and `hidden` visibility, uses the domain-separated digest name,
+    and has exactly one definition; invalid named entries still block fallback
+    and prevent `zom.module_init` emission; fallback candidates are strictly
+    named root-module binding declarations (`let`/`mut`/`const`) selected by
+    source ordinal, storage-backed `let`/`mut` fallback values are loaded from
+    their global slots after the initialization phase, addressless `const`
+    fallback values are materialized directly with no `GlobalData` address or
+    symbol, and each declaration initializes once; when dynamic initialization
+    actions exist with no valid named entry, no eligible fallback, and no
+    zero-argument free function or static-method candidate, an init-only
+    `zom.module_init` coordinator runs the initialization phase and returns `0`
+    (matching `runtime/entry.c` and `tools/zomc/zomc-native.cc`); zero-dynamic-action
+    programs retain the baseline single-callable symbol shape; object-only
+    modules remain valid without a coordinator. Module-scope executable
+    statements and bare anonymous top-level expressions remain rejected with
+    baseline `ZOM4105` in every milestone, with no anonymous initializer
+    fallback branch or extra initializer symbol; existing
+    `module_executable_statement_neg_27.zom` expectations remain unchanged.
+    LIR verifier tests cover the required linkage/visibility/name contract and
+    the init-only coordinator path.
   - Multi-module native emission and linking succeed for the admitted subset
     with deterministic global/init symbols; cross-crate dynamic initialization
     fails closed.
-  - After RFC 0046 G3.1 lands, an initialization-time panic produces the
-    canonical RFC 0046 record and process exit status `101` with no `main` and
-    no later initializer executed; before G3.1, order/no-later-step tests pass
-    and the exit-status item remains open.
-- G5.2d:
+  - An initialization-time panic produces the landed RFC 0046 single-line
+    record and process exit status `101` through `runtime/panic.c` with no
+    `main` and no later initializer executed, verified by native tests.
+- Milestone 4:
   - Mutable module bindings lower to writable `GlobalData` with source `DefId`
     identity provenance, static initial image or canonical zero image plus
     ordered initialization action; reads and writes work from non-task code;
@@ -1492,21 +1716,31 @@ acceptance item stays open until G3.1 lands.
   - Synchronized global wrappers remain fail-closed until RFC 0063 types and
     their `Sync` proofs land; no raw global mutation path is admitted for
     tasks.
-- All slices:
+- All milestones:
+  - Lowering milestones (Milestones 2, 3, and 4) require RFC 0071 Layer 3a
+    Alive2 LLVM IR translation validation with zero `undef`, `poison`, or
+    undefined behavior for the admitted emitted functions and RFC 0071 Layer 3b
+    operational MIR reference-semantics differential oracle for admitted
+    shapes, with seeded mutation negatives and recorded tool identities and
+    bounds. The RFC 0071 Layer 3a/Layer 3b paths are staged and do not exist
+    yet; until they land, each lowering milestone records the requirement as
+    OPEN and cannot claim lowering verification complete, and no failure may
+    be silently skipped. Layer 1 CBMC is required only if a milestone changes
+    `runtime/**` C units; this RFC's planned contract does not change them.
   - Targeted unit, lit, conformance, native, sanitizer, coverage, and
-    repository gates pass on the frozen slice commit; measured patch-line
+    repository gates pass on the frozen milestone commit; measured patch-line
     coverage of changed production files meets the RFC-local 75% target
-    (reported per slice; not enforced by current `codecov.yml` or
+    (reported per milestone; not enforced by current `codecov.yml` or
     `scripts/check-coverage-lcov.py`).
   - `python3 scripts/check-rfc.py`, `python3 scripts/check-format.py`,
     `python3 scripts/check-english-only.py --check`,
     `python3 scripts/check-diff-hygiene.py --check`,
     `python3 scripts/check-no-internal-versioning.py --check`, and
-    `scripts/run-repo-lint.sh` pass for each landed slice.
+    `scripts/run-repo-lint.sh` pass for each landed milestone.
 
 ## Implementation Plan
 
-1. **Slice G5.2a: Diagnostics and escape normalization.**
+1. **Milestone 1: Diagnostics and escape normalization.**
    - Fix array element error propagation in
      `compiler/checker/facts/signature-item-bindings.cc` (`:327-331`) and
      update `tests/unittests/compiler/checker/facts/signature-facts-source-test.cc:907-943`
@@ -1515,9 +1749,10 @@ acceptance item stays open until G3.1 lands.
      sequences) and surrogate Unicode escapes in
      `compiler/lexer/lexer.cc` (`:1395-1423,1443-1487`), register the confirmed
      diagnostics in `compiler/diagnostics/defs/diagnostics-parse.def`
-     (proposed `ZOM2115`/`ZOM2116`), and add lexer and conformance fixtures
-     under `tests/conformance/` for `"\xFF"`, `"\xC3\xA9"`, `"\u{D800}"`,
-     `'\x80'`, and template equivalents.
+     (proposed `ZOM2115`/`ZOM2116`) using the shared lexer
+     `SourceDiagnosticSink` mapping above, and add lexer and conformance
+     fixtures under `tests/conformance/` for `"\xFF"`, `"\xC3\xA9"`,
+     `"\u{D800}"`, `'\x80'`, and template equivalents.
    - Delete the unreachable `"-inf"` clause in
      `compiler/checker/facts/scalar-literal-facts.cc:592`.
    - Align `docs/design/ir/lir.md:289-304` entry priority and baseline
@@ -1530,7 +1765,7 @@ acceptance item stays open until G3.1 lands.
      `hir-module-test`, `built-mir-test`, lexer unit tests, conformance
      lexical/diagnostic lit suites, grammar oracle validation tests, and
      repository gates.
-2. **Slice G5.2b: Constant evaluation and read-only aggregate static data.**
+2. **Milestone 2: Constant evaluation and read-only aggregate static data.**
    - Extend `compiler/checker/facts/constant-evaluation.{h,cc}` into the
      layered evaluator with canonical values, dependency digests, deterministic
      budgets, and source diagnostics; adapt
@@ -1541,14 +1776,18 @@ acceptance item stays open until G3.1 lands.
      initializers, including `[T; 0]`/empty literal, zero-field struct, and
      payload-free enum variant cases plus zero-variant rejection, and exact
      error propagation; keep `ZOM4104` for deferred forms and unannotated
-     empty arrays.
+     empty arrays. Register and emit `ZOM4187`, `ZOM4188`, `ZOM4189`, and
+     `ZOM4191` per the diagnostic mapping table above; reject any borrow or
+     address-of operand on `const` with `ZOM4191` in
+     `compiler/checker/body/body-borrows.cc`, and keep assignment to `const`
+     on existing `ZOM4024`.
    - Update `compiler/hir/hir-module.h`, `compiler/hir/build/hir-builder.cc`
      (`:947-1093`), and HIR verification to retain constant values, source
      ordinals, and dependency closures for `const` and immutable `let`, and to
      accept aggregate constants without re-evaluation.
    - Lower immutable module `let` constants and aggregate constants to
      read-only `GlobalData` with natural layout and deterministic
-     `zom.global.<digest>` symbols through
+     domain-separated `zom.global.<digest>` symbols through
      `compiler/lir/lir-module-lowerer.cc`, `lir-module.h`, and
      `compiler/backend/llvm/llvm-translator.cc`; extend
      `LirStructuralVerifier` for global identity, alignment, and storage
@@ -1556,31 +1795,44 @@ acceptance item stays open until G3.1 lands.
    - Required verification: new `constant-evaluation-test` (or the existing
      checker facts target expanded), signature/HIR/MIR/LIR/LLVM unit tests,
      lit constants suite, native object emission checks, coverage of changed
-     files cover 75% per RFC-local target, repository gates.
-3. **Slice G5.2c: Multi-initializer DAG scheduling and pre-`main` execution.**
+     files cover 75% per RFC-local target, repository gates, and the RFC 0071
+     Layer 3a Alive2 translation validation plus Layer 3b MIR reference
+     differential oracle for the admitted lowering (staged and fail-closed; if
+     the RFC 0071 harnesses have not landed, record the Layer 3 item as OPEN
+     and do not claim lowering verification complete).
+3. **Milestone 3: Multi-initializer DAG scheduling and pre-`main` execution.**
    - Add the deterministic initialization plan (module nodes, dependency
      edges, canonical `ModuleKey` topological order, source action ordinals,
      cycle diagnostic) in the module/driver layer
      (`compiler/workspace/**`, `compiler/driver/**`,
      `compiler/package/**`) and carry it through HIR/MIR as an explicit
      manifest rather than deriving order from function vectors.
-   - Add the pre-SCC module source cycle gate ahead of module-graph SCC
+   - Register `ZOM3011` in `compiler/diagnostics/defs/diagnostics-module.def`
+     and add the pre-SCC module source cycle gate ahead of module-graph SCC
      publication (`compiler/driver/session/package-workspace.cc:1171`,
      `compiler/workspace/query/module-graph/materialized-module-graph-query.cc:530`),
-     projecting reachable import/re-export cycles to existing
-     `ZOM3011`/`ZOM3014` with canonical witness selection and zero internal
-     incidents; keep checker `ZOM4185` for non-import initialization cycles.
+     extending `compiler/binder/diagnostics/module-graph-source-diagnostic-projector.{h,cc}`
+     to project reachable import/re-export cycles to `ZOM3011`/`ZOM3014` with
+     canonical witness selection and zero internal incidents; register
+     `ZOM3014`, `ZOM4185`, and `ZOM4190` with their checker/module projector
+     entries and keep checker `ZOM4185` for non-import initialization cycles
+     and checker `ZOM4190` for cross-crate dynamic initialization from the
+     verified capability summary.
    - Extend `compiler/mir/build/recursive-mir-builder.cc` and
      `compiler/mir/built-mir.h` for restricted runtime initializer actions
      and void module initialization functions; extend
      `compiler/lir/lir-module-lowerer.cc` to emit `zom.module.init.<digest>`
-     effect functions and the `zom.module_init` coordinator implementing the
-     single fallback value-production contract (global-slot load for
-     `let`/`mut`, direct constant materialization for `const` with no storage,
-     source-ordinal root-module fallback selection restricted to named
-     `let`/`mut`/`const` declarations, named-entry priority, invalid
-     named-entry blocking, and the zero-dynamic-action compatibility
-     specialization). Keep module-scope executable statement rejection at
+     effect functions with `external` linkage, `hidden` visibility, and the
+     domain-separated digest name, and the `zom.module_init` coordinator
+     implementing the single fallback value-production contract (global-slot
+     load for `let`/`mut`, direct constant materialization for `const` with no
+     storage, source-ordinal root-module fallback selection restricted to
+     named `let`/`mut`/`const` declarations, named-entry priority, invalid
+     named-entry blocking, the init-only coordinator returning `0` when dynamic
+     actions exist with no valid named entry, fallback, or zero-argument
+     free/static candidate, and the zero-dynamic-action compatibility
+     specialization); extend the LLVM translator to emit the required linkage
+     and hidden visibility. Keep module-scope executable statement rejection at
      `compiler/checker/facts/signature-facts-builder.cc:539-579` emitting
      baseline `ZOM4105`; add no anonymous initializer fallback or extra
      initializer symbol.
@@ -1588,30 +1840,57 @@ acceptance item stays open until G3.1 lands.
      admitted modules; wire per-module objects, deterministic global/init
      symbols, link plan, and executable inspection; add object symbol checks
      and multi-module native fixtures.
-   - Add initialization-panic ordering tests; gate native exit-`101` evidence
-     on RFC 0046 G3.1.
+   - Add initialization-panic ordering tests asserting the landed RFC 0046
+     renderer record and process exit status `101` through `runtime/panic.c`
+     (PR #112, commit `8488200d`); no RFC 0046 implementation gate is
+     open.
    - Update `docs/design/ir/lir.md`, `docs/design/ir/built-mir.md`,
      `docs/design/language/values-places-and-evaluation.md`, and
      `docs/spec/chapters/13-modules-and-imports.md`.
    - Required verification: initialization plan ztests,
-     `mir-to-lir-hosted-entry-test`, `hir-module-test`, `built-mir-test`,
-     LLVM translation tests, multi-module native run fixture, panic-ordering
-     fixture, lit diagnostics for cycles, repository gates.
-4. **Slice G5.2d: Mutable global storage and concurrency safety gate.**
+     `mir-to-lir-hosted-entry-test` including init-only coordinator and no
+     fallback cases, `lir-verifier-test` linkage/visibility/unique-definition
+     tests, `hir-module-test`, `built-mir-test`, LLVM translation tests,
+     multi-module native run fixture, panic-ordering fixture with exit `101`,
+     lit diagnostics for cycles, registry diagnostics for `ZOM3011` and
+     `ZOM3014`, repository gates, and the RFC 0071 Layer 3a Alive2 translation
+     validation plus Layer 3b MIR reference differential oracle for the
+     admitted lowering (staged and fail-closed; record OPEN if harnesses have
+     not landed rather than claiming completion).
+4. **Milestone 4: Mutable global storage and concurrency safety gate.**
    - Admit writable `GlobalData` lowering for `mut` bindings in
      `compiler/checker/**`, `compiler/hir/**`, `compiler/mir/**`,
      `compiler/lir/**`, and `compiler/backend/llvm/**`, with static image or
-     zero-plus-action initialization in the G5.2c plan; keep source globals
+     zero-plus-action initialization in the Milestone 3 plan; keep source globals
      distinguishable from compiler-generated writable zero-sized frame
      sentinels by `DefId` identity provenance in the verifier.
    - Enforce `Copy`/no-drop storage types and the task-capability/export gate in
-     the checker and capability facts; register the confirmed diagnostics.
+     the checker and capability facts; register and emit `ZOM4184` and
+     `ZOM4186` per the diagnostic mapping table above.
    - Update design/spec semantics (`14-memory-management.md`,
      `15-concurrency.md`), add native read/write and compile-fail fixtures,
      and leave synchronized globals gated on RFC 0063.
    - Required verification: mutable global native fixtures, marker/Sync
      sharing tests, compile-fail diagnostics with `CHECK-NOT: internal compiler
-     error`, sanitizer/LLVM/coverage lanes, repository gates.
+     error`, sanitizer/LLVM/coverage lanes, repository gates, and the RFC 0071
+     Layer 3a Alive2 translation validation plus Layer 3b MIR reference
+     differential oracle for the admitted lowering (staged and fail-closed;
+     record OPEN if harnesses have not landed rather than claiming completion).
+5. **Pre-`ACCEPTED` P0 gate: RFC 0071 Layer 4 protocol model checking and trace
+   validation.**
+   - Before any transition from `REVIEW` to `ACCEPTED`, land and pass the
+     RFC 0071 Layer 4 TLA+/Apalache or Quint specification under
+     `docs/formal/specs/` for this RFC's cross-module initialization DAG and
+     panic-`101` termination, proving deterministic topological order, cycle
+     rejection, exactly-once execution, and exit-`101` termination under
+     declared bounds and pinned tool identities, with anti-vacuity cover
+     properties, seeded mutation negatives, and trace validation against
+     concrete compiler/runtime execution traces.
+   - RFC 0071 is present on develop only as a DRAFT framework and
+     `docs/formal/specs/` does not exist yet; until this evidence lands and
+     passes, the gate remains OPEN and blocks `ACCEPTED`. The gate is never
+     waived by unit, lit, native, or log-matching tests and never silently
+     skipped.
 
 ## Test Plan
 
@@ -1632,26 +1911,36 @@ acceptance item stays open until G3.1 lands.
     zero-field struct `S {}`, payload-free enum variant `E::V`, zero-variant
     enum rejection, unannotated `[]`, length/index bounds, dependency digests,
     canonical codec round-trips, overflow, division by zero, non-finite floats,
-    budgets, and zero incidents.
+    budgets, `ZOM4187`/`ZOM4188`/`ZOM4189`, zero incidents, and `const`
+    addressability tests where `&CONST`, `&mut CONST`, and explicit address-of
+    report `ZOM4191 ConstantAddressUnavailable` while assignment reports
+    `ZOM4024 CannotMutateImmutableVariable`.
   - Lexer: lexer token/UTF-8 unit tests for every high-byte `\xNN`
     representative values `\x80`, `\xFF`, and multi-escape valid UTF-8 byte
     sequences `"\xC3\xA9"`/`"\xE2\x82\xAC"`; surrogate `\uD800`/`\uDFFF` and
     `\u{D800}`/`\u{DFFF}`; character and template equivalents; valid `\x00`,
-    `\x41`, `\x7F`, raw UTF-8 `"é"`, `\u{1F600}`, and exact escape spans.
+    `\x41`, `\x7F`, raw UTF-8 U+00E9 spelling (written directly as a UTF-8
+    scalar in source fixtures), `\u{1F600}`, and exact escape spans.
   - HIR/MIR: `hir-module-test`, `built-mir-test`, and new initialization-plan
     tests for source ordinals, dependency edges, self/initialization cycle
     detection, reachable cross-module import-cycle source projection before
     SCC publication, aggregate constants, and compile-fail no-incident checks.
   - LIR/LLVM: `lir-module-test`, `lir-verifier-test` (source-global
-    `ReadOnly` vs G5.2d `Writable` provenance, writable frame-sentinel
+    `ReadOnly` vs Milestone 4 `Writable` provenance, writable frame-sentinel
     distinction for mutable zero-sized receivers, symbols, alignment,
-    writable initializers, coordinator calls), `mir-to-lir-hosted-entry-test`
+    writable initializers, coordinator calls, and every
+    `zom.module.init.<digest>` carrying `external` linkage, `hidden`
+    visibility, a unique definition, and the domain-separated digest name),
+    `mir-to-lir-hosted-entry-test`
     (named entry precedence, invalid named blocking, source-order root-module
     fallback restricted to named `let`/`mut`/`const` declarations, no anonymous
     fallback or extra initializer symbol, storage-backed `let`/`mut` slot load,
-    addressless `const` materialization with no global symbol,
-    zero-dynamic-action compatibility symbols, single execution), and
-    `llvm-translation-test` (global symbol/linkage, constant vs writable
+    addressless `const` materialization with no global symbol, zero-dynamic-action
+    compatibility symbols, single execution, and the init-only coordinator
+    returning `0` when dynamic actions exist with no named entry, fallback, or
+    zero-argument free/static candidate), and
+    `llvm-translation-test` (global symbol/linkage, external-plus-hidden
+    `zom.module.init.<digest>` emission, constant vs writable
     emission, `zom.module_init` wrapper/coordinator compatibility).
   - Run targeted unit suites with
     `ctest --preset default -L unittest -R '^(facts-signature-facts-source-test|facts-signature-facts-test|hir-module-test(-shard[0-9]+)?|built-mir-test|mir-to-lir-hosted-entry-test|lir-module-test|lir-verifier-test|llvm-translation-test)$' --output-on-failure`
@@ -1665,12 +1954,46 @@ acceptance item stays open until G3.1 lands.
     fixed/braced escapes, character and template forms), grammar oracle
     acceptance/rejection agreement, module-scope scalar/aggregate constants
     including empty arrays/structs/payload-free variants, element range
-    errors, module initialization order, reachable cross-module import-cycle
-    `ZOM3011`/`ZOM3014` before HIR/MIR/LIR and self-cycle `ZOM4185`, entry
-    fallback value production, and mutable global gates. Keep existing
+    errors, const addressability (`ZOM4191` for borrow/address-of and `ZOM4024`
+    for assignment), module initialization order, reachable cross-module
+    import-cycle `ZOM3011`/`ZOM3014` before HIR/MIR/LIR after registry
+    registration and module-graph projector coverage, self-cycle `ZOM4185`,
+    entry fallback value production, init-only coordinator behavior, and
+    mutable global gates. Keep existing
     `13-modules/module_executable_statement_neg_27.zom` and its expectations
     unchanged for baseline `ZOM4105`, and add a bare anonymous top-level
     expression negative fixture asserting the same `ZOM4105` rejection.
+  - Diagnostic registry coverage tests assert that `ZOM2038`, `ZOM2115`,
+    `ZOM2116`, `ZOM3011`, `ZOM3014`, the reused `ZOM4009`, `ZOM4024`,
+    `ZOM4028`, `ZOM4029`, `ZOM4050`, `ZOM4077`, `ZOM4081`, `ZOM4087`,
+    `ZOM4103`, `ZOM4104`, `ZOM4105`, `ZOM4127`, `ZOM4134`, `ZOM4135`, and
+    proposed `ZOM4184`-`ZOM4191` map to the exact `.def` catalog, projector
+    rail, argument-schema and production validation, and producer listed in
+    the diagnostic mapping table; signature-only codes have no `CHECKER_ERROR`
+    entry and checked-facts-only codes have no `SignatureSourceDiagnostic`
+    enumerator; `ZOM3011`/`ZOM3014` are not emitted until registered in
+    `diagnostics-module.def` and projected by the module-graph source
+    projector.
+  - Add a combined diagnostic-boundary regression test in the real frontend
+    pipeline that exercises the full signature-to-checked-facts failure
+    sequence in one multi-diagnostic module and asserts each exact code,
+    primary span, expected projection rail, and
+    `CHECK-NOT: internal compiler error`: member `const` `ZOM4134`,
+    module-scope destructuring `ZOM4135`, missing module initializer
+    `ZOM4087`, module-scope executable statement and bare anonymous
+    top-level expression `ZOM4105`, unsupported module initializer `ZOM4104`,
+    unsupported binary operator `ZOM4103`, ill-typed scalar
+    binary/comparison `ZOM4028`/`ZOM4029`, array element type mismatch
+    `ZOM4050`, element literal out of range propagated from
+    `scalar-literal-facts.cc:40-62` into
+    `SignatureSourceDiagnostic::BodyLiteralOutOfRange` `ZOM4077`, body
+    assignment to immutable `ZOM4024`, constant arithmetic failure `ZOM4081`,
+    and general type mismatch `ZOM4009`. The test also exercises the
+    `projectSignatureSourceDiagnostics` `bodyProjection` branch
+    (`:788-800`) and asserts fail-closed rejection when the wrapped
+    diagnostic id, primary node, or primary span disagrees, and it pins
+    `OperatorDiagnostic` (`operator-kind.h:154-159`) validation for
+    `ZOM4028`/`ZOM4029`/`ZOM4081`.
   - Every diagnostic lit check asserts the exact concrete `ZOMxxxx` code (no
     `ZOM41xx` wildcard), the primary span, and
     `CHECK-NOT: internal compiler error`.
@@ -1679,16 +2002,19 @@ acceptance item stays open until G3.1 lands.
     `(error-panic|native-run-cli|native-backend-cli)` plus new native fixtures
     under `tests/integration/` that execute initialization order, read
     globals, exercise fallback status from storage-backed `let`/`mut` and
-    addressless `const` without a const global symbol, observe
-    panic-before-main after RFC 0046 G3.1, and verify process exit statuses.
+    addressless `const` without a const global symbol, exercise the init-only
+    coordinator with no fallback candidate, observe panic-before-main through
+    the landed RFC 0046 renderer (`runtime/panic.c`, PR #112) with exit code
+    `101`, and verify process exit statuses.
   - Object-inspection tests verify deterministic `zom.global.*` and
-    `zom.module.init.*` symbols, readonly vs writable sections, no
+    `zom.module.init.*` symbols, external linkage plus hidden visibility for
+    `zom.module.init.*`, readonly vs writable sections, no
     `.init_array`/`__mod_init_func`/`llvm.global_ctors` producer, and no
     `.rodata` alias for mutated globals.
 - Generated files:
   - Checked-fact codec or schema changes are covered by canonical codec
     round-trip ztests and verifier tests; generated AST schema is unchanged
-    unless a slice adds a new AST node (none is planned), and
+    unless a milestone adds a new AST node (none is planned), and
     `python3 scripts/codegen/gen-ast.py --check` plus the repository lint
     suite verify freshness.
 - Coverage:
@@ -1696,10 +2022,10 @@ acceptance item stays open until G3.1 lands.
     `ctest --preset coverageCollectionTests`, generate LCOV, validate with
     `python3 scripts/check-coverage-lcov.py unittests <source> <output>`, and
     report patch-line coverage of changed production files against the
-    RFC-local 75% target per slice. This 75% target is not enforced by current
-    `codecov.yml` or `scripts/check-coverage-lcov.py`; the slice records the
-    measured number and any shortfall in its evidence.
-- Format and repository gates (final frozen commit per slice):
+    RFC-local 75% target per milestone. This 75% target is not enforced by
+    current `codecov.yml` or `scripts/check-coverage-lcov.py`; the milestone
+    records the measured number and any shortfall in its evidence.
+- Format and repository gates (final frozen commit per milestone):
   - `python3 scripts/check-rfc.py`
   - `python3 scripts/check-format.py`
   - `python3 scripts/check-english-only.py --check`
@@ -1712,16 +2038,68 @@ acceptance item stays open until G3.1 lands.
     deterministic symbol spelling and global emission; host native execution
     only on a matching host per RFC 0043.
 
+### Formal Verification Gates (RFC 0071)
+
+- **Mandatory P0 `ACCEPTED` gate (RFC 0071 Layer 4).** Before this RFC moves
+  from `REVIEW` to `ACCEPTED`, a TLA+/Apalache or Quint protocol specification
+  under `docs/formal/specs/` must exist and pass model checking plus trace
+  validation for the cross-module initialization DAG and panic-`101` contract:
+  deterministic topological order; rejection of every cycle, including
+  self-cycles; exactly-once single execution of every initialization action
+  with no duplicate or re-entrant execution; and exit-`101` termination on an
+  initialization panic with no entry call and no later initializer. Trace
+  validation must replay concrete compiler/runtime execution traces against
+  the specification transitions. The proof must declare model bounds and
+  pinned tool identities, carry anti-vacuity cover or reachability properties
+  and seeded mutation negative tests, and fail closed on missing tools,
+  unsupported shapes, timeouts, or bound exhaustion. Unit, lit, native, or
+  log-matching tests are not substitutes. RFC 0071 is present on develop only
+  as a DRAFT framework and `docs/formal/specs/` does not exist yet; this gate
+  is currently OPEN and blocks `ACCEPTED` until that evidence lands and passes.
+- **Lowering milestones (RFC 0071 Layer 3a and Layer 3b).** Milestones 2, 3,
+  and 4 change MIR/LIR/LLVM lowering or global/entry emission. Each lowering
+  milestone requires:
+  - Layer 3a Alive2 `-O0`/`-O2` translation validation for every admitted
+    emitted function on x86-64 and AArch64 with zero `undef`, `poison`, or
+    undefined behavior, plus the fail-closed MIR-to-LIR-to-LLVM admitted
+    relation and independent mismatch checker with seeded rejection.
+  - Layer 3b operational MIR reference-semantics differential oracle comparing
+    the MIR reference interpreter against native execution at `-O0` and `-O0`
+    against `-O2` for admitted shapes, with type/ownership-directed differential
+    fuzzing.
+  - Staged honesty: `tests/formal/alive2/` and `tests/formal/differential/`
+    are defined by RFC 0071 and do not exist yet. If a milestone lands before
+    those harnesses exist, it must record the Layer 3a and Layer 3b items as
+    OPEN in its evidence and cannot claim lowering verification complete;
+    unadmitted or unsupported shapes and missing tools fail closed with
+    nonzero status and are never silently skipped.
+- **Layer 1 CBMC scope.** RFC 0070's planned contract does not change
+  `runtime/**` C units; `runtime/panic.c` already contains the landed RFC 0046
+  renderer. Layer 1 CBMC therefore applies only if a milestone changes a
+  `runtime/**` C file, in which case the RFC 0071 Layer 1 CBMC bundle for every
+  changed runtime C unit is required before landing.
+
 ## Open Questions
 
+- **P0 `ACCEPTED` blocker (RFC 0071 Layer 4):** RFC 0070 must not move from
+  `REVIEW` to `ACCEPTED` until RFC 0071 Layer 4 TLA+/Apalache or Quint protocol
+  model checking and trace validation land and pass for the cross-module
+  initialization DAG and panic-`101` contract: deterministic topological order,
+  cycle rejection (including self-cycles), exactly-once single execution, and
+  exit-`101` termination on initialization panic with no entry call or later
+  initializer execution, validated against concrete execution traces. RFC 0071
+  is present on develop as a DRAFT framework; its Layer 4 specs and harnesses
+  under `docs/formal/specs/` are staged and not yet created. This is a blocking
+  gate to be resolved by landing and passing that evidence, not a non-blocking
+  follow-up, and it is not waived by unit, lit, native, or log-matching tests.
 - Exact constant evaluation budgets (steps, depth, value bytes) and the L2
   aggregate definition: Non-blocking for draft review and assigned to
-  G5.2b follow-up; the proposed initial values are 1,048,576 steps, depth 64,
-  and 1 MiB value bytes, pinned by tests when the slice lands.
+  Milestone 2 follow-up; the proposed initial values are 1,048,576 steps, depth 64,
+  and 1 MiB value bytes, pinned by tests when Milestone 2 lands.
 - Cross-crate dynamic initialization coordinator and crate initialization
   symbols over the package graph: Non-blocking and assigned to a follow-up
-  slice after G5.2c; G5.2c rejects cross-crate dynamic initialization
-  fail-closed.
+  milestone after Milestone 3; Milestone 3 rejects cross-crate dynamic
+  initialization fail-closed.
 - Whether immutable module `let` should ever admit a runtime initializer or
   remain compile-time evaluable only: Non-blocking and assigned to follow-up;
   this RFC keeps immutable `let` constant-evaluable and writable `mut`
@@ -1730,18 +2108,19 @@ acceptance item stays open until G3.1 lands.
   separate future RFC; this RFC admits `Copy` storage only and explicitly runs
   no drop or `deinit` at exit.
 - Synchronized mutable globals (`Mutex<T>`, `RwLock<T>`, `Atomic*`) once RFC
-  0063 lands those types: Non-blocking and assigned to a G5.2d follow-up
+  0063 lands those types: Non-blocking and assigned to a Milestone 4 follow-up
   extension; raw `mut` globals stay unavailable to task-capable programs.
 - Diagnostic number confirmation for proposed `ZOM2115`/`ZOM2116` and
-  `ZOM4184`-`ZOM4190`: Non-blocking and assigned to the diagnostics registry
-  owner in the owning slice; no emission lands before confirmation. The block
-  is chosen above all existing and RFC-claimed numbers (`ZOM2114`, through
-  `ZOM4183`); registry confirmation must reject any conflicting claim rather
-  than partially reusing the block.
+  `ZOM4184`-`ZOM4191`: Non-blocking and assigned to the diagnostics registry
+  owner in the owning milestone; no emission lands before confirmation. The
+  block is chosen above all existing and RFC-claimed numbers (`ZOM2114`
+  through `ZOM4183`); registry confirmation must reject any conflicting claim
+  rather than partially reusing the block.
 - Chapter 13.9 circular-import diagnostic registry/witness completeness
-  (`ZOM3011`, `ZOM3014` listed in the spec table and claimed by RFC
-  0004/0008 but absent from `diagnostics-binder.def`): G5.2c adds the pre-SCC
-  source gate and registry projection for reachable import/re-export cycles;
+  (`ZOM3011`, `ZOM3014` listed in the spec table and claimed by RFC 0004/0008
+  but currently spec-only and absent from `diagnostics-module.def` and all
+  `.def` catalogs): Milestone 3 registers both in `diagnostics-module.def` and
+  adds module-graph source projector coverage and tests before emission;
   broader witness and registry completeness remains assigned to the
   module-system/spec-audit follow-up.
 - Admitting module-scope executable statements or bare anonymous top-level
@@ -1756,4 +2135,5 @@ acceptance item stays open until G3.1 lands.
 
 | Date | Status | Notes |
 |---|---|---|
-| 2026-12-25 | DRAFT | Initial draft on baseline `79c41de14a8255ff1bc7d77a7ade0d48ff19c641`: module storage classes, deterministic module initialization DAG and pre-`main` coordinator, RFC 0046 exit-`101` initialization panic boundary, layered bounded constant evaluation, G5.1 residual closure, slices G5.2a-G5.2d, and test/acceptance plans. |
+| 2026-12-25 | DRAFT | Initial draft on earlier baseline `79c41de14a8255ff1bc7d77a7ade0d48ff19c641`: module storage classes, deterministic module initialization DAG and pre-`main` coordinator, RFC 0046 exit-`101` initialization panic boundary, layered bounded constant evaluation, baseline residual closure, milestones Milestone 1 through Milestone 4, and test/acceptance plans. |
+| 2026-12-26 | REVIEW | Revised on baseline `5a557de21b813a1a6e0035c4553da6f0d90bd66b`: closed all seven non-Layer-4 Round 1 review findings (review tracker and README synchronization, landed RFC 0046 panic-101 alignment, RFC 0071 Layer 3 lowering gates, init symbol linkage and init-only coordinator contract, complete diagnostic mapping, `requires` additions, and source ordinal comparator alignment), added RFC 0071 Layer 4 protocol model checking as a mandatory P0 gate before `ACCEPTED`, and advanced from DRAFT to REVIEW with all ten owners PENDING and `approvers: []`. |
