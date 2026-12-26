@@ -1,0 +1,5 @@
+{"event":"begin","scenario":"const_only","expectedStage":"object_only","expectedExitCode":-1,"expectedDiagnostic":""}
+{"event":"gate:import:pass"}
+{"event":"gate:init:pass"}
+{"event":"plan:verified"}
+{"event":"object:no-coordinator","dynamicActions":0,"coordinatorEmitted":false}

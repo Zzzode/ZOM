@@ -1,0 +1,5 @@
+{"event":"begin","scenario":"invalid_named","expectedStage":"entry_blocked","expectedExitCode":-1,"expectedDiagnostic":""}
+{"event":"gate:import:pass"}
+{"event":"gate:init:pass"}
+{"event":"plan:verified"}
+{"event":"entry:invalid:blocked","entry":"main","fallbackBlocked":true,"coordinatorEmitted":false}

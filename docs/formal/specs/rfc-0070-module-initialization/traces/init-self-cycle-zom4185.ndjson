@@ -1,0 +1,3 @@
+{"event":"begin","scenario":"init_self_cycle","expectedStage":"init_rejected","expectedExitCode":-1,"expectedDiagnostic":"ZOM4185"}
+{"event":"gate:import:pass"}
+{"event":"diagnostic:ZOM4185","code":"ZOM4185","gate":"initialization-plan","internalIncidents":0}
