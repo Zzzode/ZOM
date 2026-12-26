@@ -106,23 +106,18 @@ tests/performance/incremental-query-baseline.json
 cmake/utils/common.cmake
 cmake/utils/coverage.cmake
 cmake/utils/unittests.cmake
-```
-
-`tests/**` is already registered in `.codex/subagents/manifest.yaml` and
-covers `tests/formal/**`, `tests/formal/assurance-manifest.json`, and
-`tests/README.md`. The following planned globs are **not yet registered** in
-`.codex/subagents/manifest.yaml`; they require an authorized manifest update
-before Stage 0 implementation creates or claims those paths:
-
-```
 docs/formal/**
 formal/lean/**
 codecov.yml
 ```
 
-`.codex/rules/**` is a planned `task-router` manifest addition requiring the
-same authorized update. This documentation change does not edit
-`.codex/subagents/manifest.yaml`.
+`tests/**` (which covers `tests/formal/**`, `tests/formal/assurance-manifest.json`,
+and `tests/README.md`), `docs/formal/**`, `formal/lean/**`, and `codecov.yml` are
+registered in `.codex/subagents/manifest.yaml`; `.codex/rules/**` is registered
+under `task-router`. The `tests/formal/**`, `docs/formal/**`, and `formal/lean/**`
+directories and their formal harnesses, CMake targets, and CI jobs remain staged
+and uncreated until their owning RFC 0071 stages land; do not claim they exist
+yet.
 
 ## Review Checklist (applies to every PR this subagent touches)
 
@@ -181,12 +176,12 @@ same authorized update. This documentation change does not edit
       `docs/formal/**`, `formal/lean/**`, their CMake targets, and CI Tier 0
       and Tier 1 jobs as staged until the owning stage lands; no unlanded
       harness or job is claimed to exist.
-- [ ] `codecov.yml` sets `after_n_builds` for `linux-sandbox`, `unittests`,
-      and `backend-llvm` in the separate Stage 0 implementation follow-up
-      commit owned by `verification` (not the documentation landing), matching
-      the three upload jobs in `.github/workflows/CI.yml`; planned globs
-      `docs/formal/**`, `formal/lean/**`, and `codecov.yml` are registered in
-      `.codex/subagents/manifest.yaml` before those paths are created.
+- [ ] `codecov.yml` sets `codecov.notify.after_n_builds: 3`, matching the
+      three upload jobs `linux-sandbox`, `unittests`, and `backend-llvm` in
+      `.github/workflows/CI.yml`, and the planned globs `docs/formal/**`,
+      `formal/lean/**`, and `codecov.yml` are registered in
+      `.codex/subagents/manifest.yaml`; no unlanded formal verification
+      harness or CI job is claimed to exist.
 
 ## Required Evidence Before Closing
 
