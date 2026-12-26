@@ -357,10 +357,12 @@ path), their CMake targets, and CI Tier 0
 Tier 1 (post-merge and nightly deep runs) jobs are staged by RFC 0071
 Stage 0 through Stage 5. Until a stage lands, describe the capability as
 staged and never claim that the harnesses, targets, or jobs already exist.
-Planned ownership globs (`docs/formal/**`, `formal/lean/**`, `codecov.yml`
-for `verification`; `.codex/rules/**` for `task-router`) require an authorized
-`.codex/subagents/manifest.yaml` update before those paths are created;
-`tests/formal/**` is already covered by the registered `tests/**` glob.
+Stage 0 (commit cf3778d8) registered the ownership globs (`docs/formal/**`,
+`formal/lean/**`, `codecov.yml` for `verification`; `.codex/rules/**` for
+`task-router`) in `.codex/subagents/manifest.yaml`; `tests/formal/**` is
+covered by the registered `tests/**` glob. Those directories, formal harnesses,
+CMake targets, and CI Tier 0 and Tier 1 jobs remain staged and uncreated until
+their owning RFC 0071 stages land.
 External verifiers are pinned by identity digest and recorded in the
 unversioned assurance manifest and TCB ledger. Stage and layer names use
 words, not internal version suffixes.
