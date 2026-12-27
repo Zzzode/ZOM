@@ -259,6 +259,12 @@ ModuleReady(s, m, done) ==
     \A e \in EffectiveInitEdges(s) :
         e[2] = m => e[1] \in done
 
+(* Normative readiness reads the un-faulted InitEdges graph so a fault hook
+ * that reverses scheduler edges cannot satisfy safety properties. *)
+NormativeModuleReady(s, m, done) ==
+    \A e \in InitEdges(s) :
+        e[2] = m => e[1] \in done
+
 ReadyCallableModules(s, doneSeq) ==
     {
         m \in CallableModules(s) :
@@ -749,16 +755,16 @@ ActionAtMostOnce ==
 
 DependencyOrder ==
     \A i \in 1..Len(state.moduleCalls) :
-        \A e \in EffectiveInitEdges(state.scenario) :
+        \A e \in InitEdges(state.scenario) :
             e[2] = state.moduleCalls[i]
             => e[1] \in PrefixSet(state.moduleCalls, i)
 
 CanonicalModuleTieBreak ==
     \A i \in 1..Len(state.moduleCalls) :
         LET done == PrefixSet(state.moduleCalls, i) IN
-        ModuleReady(state.scenario, state.moduleCalls[i], done)
+        NormativeModuleReady(state.scenario, state.moduleCalls[i], done)
         /\ \A n \in CallableModules(state.scenario) :
-            ModuleReady(state.scenario, n, done)
+            NormativeModuleReady(state.scenario, n, done)
             /\ ModuleKeyLess(n, state.moduleCalls[i])
             => n \in done
 

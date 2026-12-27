@@ -102,18 +102,39 @@ the corresponding cover state is reachable.  The harness requires all ten covers
 - invalid named entry blocking fallback.
 
 Six protocol mutation wrappers and three trace mutation files must each make TLC
-exit non-zero.  The duplicate-call mutation injects a duplicate
-coordinator-to-module-init call.  Any surviving mutant fails the run.
+exit non-zero.  Safety properties that constrain dependency order read the
+un-faulted normative `InitEdges` graph directly: `DependencyOrder` quantifies
+over `InitEdges`, and `CanonicalModuleTieBreak` uses `NormativeModuleReady`
+rather than the scheduler-side `ModuleReady` over `EffectiveInitEdges`, so a
+dependency-direction fault cannot satisfy safety by reversing scheduler edges.
+Each protocol mutation maps in the harness to one targeted `Safety` conjunct,
+and the harness fails closed when a mutation is unmapped or its targeted
+conjunct is not part of `Safety`: `dependency-direction` maps to
+`DependencyOrder`, `removed-cycle-gate` to `ImportCycleRejected`,
+`panic-continues` to `PanicActionNeverCompletes`,
+`duplicate-coordinator-call` to `ModuleCallAtMostOnce`,
+`invalid-entry-uses-fallback` to `InvalidNamedBlocksFallback`, and
+`fallback-reinit` to `FallbackInitializerNotRepeated`.  TLC must report the
+targeted invariant violation for the mapped conjunct.  Any surviving mutant
+fails the run.
 
 ## Trace Replay Boundary
 
-`trace-to-tla.py` parses NDJSON records with a structural JSON parser and emits
-a TLA+ module containing the event sequence and expected terminal metadata.  It
-does not search logs or source text with regular expressions and does not infer
-transitions.  `TraceReplay.tla` advances only when the next generated event is
-enabled by the same transition relation used by the main model.  Module and
-action identity are encoded in event labels; other structured NDJSON payload
-fields are source annotations rather than separate replay state variables.
+`trace-to-tla.py` parses NDJSON records with a structural JSON parser,
+cross-validates every event label against its structured payload fields fail
+closed, and emits a TLA+ module containing the event sequence and expected
+terminal metadata.  It does not search logs or source text with regular
+expressions and does not infer transitions.  The first record must be `begin`
+with the expected metadata; later `begin` records, malformed numeric suffixes,
+mismatched payload fields, and unrecognized event labels are rejected with a
+`path:line` error.  The `--self-test` mode exercises valid traces and negative
+mismatches in a temporary directory outside the repository, and the harness
+runs it before golden trace replay and fails closed on a non-zero exit.
+`TraceReplay.tla` advances only when the next generated event is enabled by
+the same transition relation used by the main model.  Module and action
+identity are carried by validated event labels; structured NDJSON payload
+fields are validated against those labels rather than replayed as separate
+state variables.
 
 The ten committed NDJSON files are design-time golden protocol traces.  They are
 not live compiler or runtime traces.  The Milestone 3 live implementation trace
