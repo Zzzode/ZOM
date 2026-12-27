@@ -27,11 +27,25 @@ jobs:
           distribution: temurin
           java-version: "23"
 
+      - name: Read pinned TLC identity
+        id: tlc
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          tlc = entry["tla-plus-tlc"]
+          print(f"cache_key=zom-formal-tla-{tlc['release']}-{tlc['sha256']}")
+          PY
+
       - name: Restore pinned TLC artifact
         uses: actions/cache@v4
         with:
           path: ~/.cache/zom-formal/tla
-          key: zom-formal-tla-${{ hashFiles('tests/formal/assurance-manifest.json') }}
+          key: ${{ steps.tlc.outputs.cache_key }}
 
       - name: Download pinned TLC if absent
         shell: bash
@@ -79,11 +93,25 @@ jobs:
           distribution: temurin
           java-version: "23"
 
+      - name: Read pinned TLC identity
+        id: tlc
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          tlc = entry["tla-plus-tlc"]
+          print(f"cache_key=zom-formal-tla-{tlc['release']}-{tlc['sha256']}")
+          PY
+
       - name: Restore pinned TLC artifact
         uses: actions/cache@v4
         with:
           path: ~/.cache/zom-formal/tla
-          key: zom-formal-tla-${{ hashFiles('tests/formal/assurance-manifest.json') }}
+          key: ${{ steps.tlc.outputs.cache_key }}
 
       - name: Download pinned TLC if absent
         shell: bash
