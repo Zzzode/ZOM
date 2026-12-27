@@ -24,6 +24,8 @@ KINDS_H = SYNTAX_DIR / "kinds.h"
 TOKEN_CC = LEXER_DIR / "token.cc"
 LEXER_FILES = {
     LEXER_DIR / "CMakeLists.txt",
+    LEXER_DIR / "escape-sequences.h",
+    LEXER_DIR / "escape-sequences.cc",
     LEXER_DIR / "lexer.h",
     LEXER_DIR / "lexer.cc",
     LEXER_DIR / "token.h",

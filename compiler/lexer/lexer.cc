@@ -22,6 +22,7 @@
 #include "compiler/diagnostics/core/diagnostic-ids.h"
 #include "compiler/diagnostics/fact/source-diagnostic-sink.h"
 #include "compiler/lexer/bigint.h"
+#include "compiler/lexer/escape-sequences.h"
 #include "compiler/lexer/token.h"
 #include "compiler/source/location.h"
 #include "compiler/source/manager.h"
@@ -35,70 +36,6 @@
 namespace zomlang {
 namespace compiler {
 namespace lexer {
-
-enum class EscapeSequenceScanningFlags : uint8_t {
-  String = 1 << 0,
-  ReportErrors = 1 << 1,
-
-  RegularExpression = 1 << 2,
-  AnnexB = 1 << 3,
-  AnyUnicodeMode = 1 << 4,
-  AtomEscape = 1 << 5,
-
-  ReportInvalidEscapeErrors = RegularExpression | ReportErrors,
-  AllowExtendedUnicodeEscape = String | AnyUnicodeMode,
-};
-
-constexpr EscapeSequenceScanningFlags operator|(EscapeSequenceScanningFlags a,
-                                                EscapeSequenceScanningFlags b) {
-  return static_cast<EscapeSequenceScanningFlags>(static_cast<uint8_t>(a) |
-                                                  static_cast<uint8_t>(b));
-}
-
-constexpr EscapeSequenceScanningFlags operator&(EscapeSequenceScanningFlags a,
-                                                EscapeSequenceScanningFlags b) {
-  return static_cast<EscapeSequenceScanningFlags>(static_cast<uint8_t>(a) &
-                                                  static_cast<uint8_t>(b));
-}
-
-constexpr EscapeSequenceScanningFlags operator|=(EscapeSequenceScanningFlags& a,
-                                                 EscapeSequenceScanningFlags b) {
-  return a = a | b;
-}
-
-constexpr bool hasFlag(EscapeSequenceScanningFlags flags, EscapeSequenceScanningFlags flag) {
-  return (static_cast<uint8_t>(flags) & static_cast<uint8_t>(flag)) != 0;
-}
-
-size_t countUtf8Scalars(zc::StringPtr text) {
-  size_t count = 0;
-  const zc::byte* cursor = text.asBytes().begin();
-  const zc::byte* end = text.asBytes().end();
-  while (cursor < end) {
-    auto decoded = charWithSize(cursor, end);
-    if (decoded.second == 0) { break; }
-    ++count;
-    cursor += decoded.second;
-  }
-  return count;
-}
-
-bool isNumericLikeUnderscoreIdentifier(zc::StringPtr text) {
-  if (text.size() < 2 || text[0] != '_') { return false; }
-
-  bool sawDigit = false;
-  for (size_t index = 1; index < text.size(); ++index) {
-    const char current = text[index];
-    if (current >= '0' && current <= '9') {
-      sawDigit = true;
-      continue;
-    }
-    if (current == '_') { continue; }
-    if (current == 'n' && index + 1 == text.size()) { continue; }
-    return false;
-  }
-  return sawDigit;
-}
 
 struct Lexer::Impl {
   struct State {
@@ -1327,6 +1264,8 @@ zc::StringPtr Lexer::Impl::lexEscapeSequence(EscapeSequenceScanningFlags flags) 
   }
   const zc::byte c = ch();
   state.curPtr += escapedSize;
+  const int32_t simpleEscape = simpleEscapeValue(c);
+  if (simpleEscape >= 0) { return stringPool.intern(static_cast<char>(simpleEscape)); }
   switch (c) {
     case '0':
       if (state.curPtr >= bufferEnd || !isdigit(ch())) { return "\0"_zc; }
@@ -1374,39 +1313,27 @@ zc::StringPtr Lexer::Impl::lexEscapeSequence(EscapeSequenceScanningFlags flags) 
       }
       return stringPool.intern(start, state.curPtr);
     }
-    case 'b':
-      return stringPool.intern('\b');
-    case 't':
-      return stringPool.intern('\t');
-    case 'n':
-      return stringPool.intern('\n');
-    case 'v':
-      return stringPool.intern('\v');
-    case 'f':
-      return stringPool.intern('\f');
-    case 'r':
-      return stringPool.intern('\r');
-    case '\\':
-      return stringPool.intern('\\');
-    case '\'':
-      return stringPool.intern('\'');
-    case '"':
-      return stringPool.intern('"');
     case 'u': {
       // '\uDDDD' and '\U{DDDDDD}'
       state.curPtr -= 2;
-      uint32_t codePoint =
-          lexUnicodeEscape(hasFlag(flags, EscapeSequenceScanningFlags::ReportInvalidEscapeErrors));
-      if (codePoint < 0) { return stringPool.intern(start, state.curPtr); }
-      return stringPool.intern(encodeUtf8(codePoint));
+      // Templates scan with String set even when generic invalid-escape
+      // reporting is disabled, because \x and \u payloads are string-like
+      // values in every string, character, and template literal.
+      const bool reportInvalidEscape =
+          hasFlag(flags, EscapeSequenceScanningFlags::ReportInvalidEscapeErrors) ||
+          hasFlag(flags, EscapeSequenceScanningFlags::String);
+      const int32_t codePoint = lexUnicodeEscape(reportInvalidEscape);
+      if (codePoint < 0) { return stringPool.intern(encodeUtf8(0xFFFD)); }
+      return stringPool.intern(encodeUtf8(static_cast<uint32_t>(codePoint)));
     }
     case 'x': {
+      const bool reportInvalidEscape =
+          hasFlag(flags, EscapeSequenceScanningFlags::ReportInvalidEscapeErrors) ||
+          hasFlag(flags, EscapeSequenceScanningFlags::String);
       for (; state.curPtr < start + 4; state.curPtr++) {
         if (!(state.curPtr < bufferEnd && isxdigit(*state.curPtr))) {
           state.tokenFlags |= TokenFlags::ContainsInvalidEscape;
-          if (hasFlag(flags, EscapeSequenceScanningFlags::ReportInvalidEscapeErrors)) {
-            error<diagnostics::DiagID::InvalidCharacter>();
-          }
+          if (reportInvalidEscape) { error<diagnostics::DiagID::InvalidCharacter>(); }
           return stringPool.intern(start, state.curPtr);
         }
       }
@@ -1420,6 +1347,16 @@ zc::StringPtr Lexer::Impl::lexEscapeSequence(EscapeSequenceScanningFlags flags) 
         return h - 'a' + 10;
       };
       code = (hexVal(h1) << 4) | hexVal(h2);
+      if (code > 0x7F) {
+        state.tokenFlags |= TokenFlags::ContainsInvalidEscape;
+        if (reportInvalidEscape) {
+          errorAt<diagnostics::DiagID::InvalidUtf8Escape>(
+              start, static_cast<uint32_t>(state.curPtr - start));
+        }
+        // Keep the recovered token text valid UTF-8 so parser and AST
+        // construction never see a lone high byte.
+        return stringPool.intern(encodeUtf8(0xFFFD));
+      }
       return stringPool.intern(static_cast<char>(code));
     }
     default:
@@ -1441,6 +1378,7 @@ zc::StringPtr Lexer::Impl::lexEscapeSequence(EscapeSequenceScanningFlags flags) 
 }
 
 int32_t Lexer::Impl::lexUnicodeEscape(bool shouldEmitInvalidEscapeError) {
+  const zc::byte* escapeStart = state.curPtr;
   state.curPtr += 2;
   const zc::byte* start = state.curPtr;
   bool extended = ch() == '{';
@@ -1457,20 +1395,22 @@ int32_t Lexer::Impl::lexUnicodeEscape(bool shouldEmitInvalidEscapeError) {
 
   if (hexDigits == ""_zc) {
     state.tokenFlags |= TokenFlags::ContainsInvalidEscape;
+    if (extended && ch() == '}') state.curPtr++;
     if (shouldEmitInvalidEscapeError) {
-      error<diagnostics::DiagID::HexadecimalDigitExpected>();
-      return -1;
+      errorAt<diagnostics::DiagID::HexadecimalDigitExpected>(state.tokenStartPtr, 1);
     }
+    return -1;
   }
 
-  uint32_t hexValue = parseHexValue(hexDigits);
+  const auto unicodeValue = classifyUnicodeEscapeValue(hexDigits);
   if (extended) {
-    if (hexValue > 0x10FFFF) {
+    if (unicodeValue.outOfRange) {
       state.tokenFlags |= TokenFlags::ContainsInvalidEscape;
+      const auto digitsLength = static_cast<uint32_t>(state.curPtr - start - 1);
       if (shouldEmitInvalidEscapeError) {
-        errorAt<diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange>(
-            start + 1, state.curPtr - start - 1);
+        errorAt<diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange>(start + 1, digitsLength);
       }
+      if (ch() == '}') state.curPtr++;
       return -1;
     }
 
@@ -1481,10 +1421,23 @@ int32_t Lexer::Impl::lexUnicodeEscape(bool shouldEmitInvalidEscapeError) {
       }
       return -1;
     }
-    state.curPtr++;
   }
 
-  return hexValue;
+  if (unicodeValue.surrogate) {
+    state.tokenFlags |= TokenFlags::ContainsInvalidEscape;
+    if (extended) state.curPtr++;
+    if (shouldEmitInvalidEscapeError) {
+      errorAt<diagnostics::DiagID::UnicodeEscapeSurrogate>(
+          escapeStart, static_cast<uint32_t>(state.curPtr - escapeStart));
+      // Keep the recovered token text valid UTF-8 and a single scalar so a
+      // rejected character literal reports only the surrogate diagnostic.
+      return 0xFFFD;
+    }
+    return -1;
+  }
+
+  if (extended) state.curPtr++;
+  return static_cast<int32_t>(unicodeValue.codePoint);
 }
 
 void Lexer::Impl::lexInvalidCharacter() {

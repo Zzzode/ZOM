@@ -49,7 +49,7 @@ HIR input is compiled by its paired lit check.
 
 | # | Directory | Purpose | Total |
 |---|-----------|---------|------:|
-| 1 | `02-lexical` | Lexer tokens, literals, identifiers, escapes, whitespace, and comments | 49 |
+| 1 | `02-lexical` | Lexer tokens, literals, identifiers, escapes, whitespace, and comments | 68 |
 | 2 | `03-types` | Type syntax, projections, dynamic types, references, and aliases | 166 |
 | 3 | `04-expressions` | Operators, calls, casts, literals, lambdas, and spawn expressions | 213 |
 | 4 | `05-statements` | Bindings, control flow, borrow syntax, and returns | 180 |
@@ -63,7 +63,7 @@ HIR input is compiled by its paired lit check.
 | 12 | `15-concurrency` | Spawn modifiers and suspend forms | 38 |
 | 13 | `16-attributes` | Outer attributes, inputs, paths, attachment targets, and unavailable paths | 41 |
 | 14 | `20-ffi` | Extern declarations, ABI strings, and unsafe blocks | 16 |
-|   | **Total** | | **1,179** |
+|   | **Total** | | **1,198** |
 
 ## Usage
 
@@ -169,6 +169,6 @@ Each semantic predicate in the grammar has explicit trigger coverage in the suit
 
 ## Batch inventory
 
-The unfiltered suite has 1,179 corpus grammar oracles and 84 local inputs
-(53 diagnostics, 31 HIR and 0 AST), for 1,263 sources. Only corpus YAML
+The unfiltered suite has 1,198 corpus grammar oracles and 111 local inputs
+(68 diagnostics, 43 HIR and 0 AST), for 1,309 sources. Only corpus YAML
 contributes to `Declared parser-rule coverage`.

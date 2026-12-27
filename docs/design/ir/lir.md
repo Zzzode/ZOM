@@ -291,22 +291,33 @@ before a fresh temporary slot holds each product. The final assignment writes
 the destination only after all products, so an aliased base/destination local
 stays intact. Dynamic exponents, negative or unrepresentable exponents, and
 non-integer (including floating-point, `bool`, and `char`) bases or exponents
-fail closed as `UnsupportedFeature`. The process entry wrapper
-`zom.module_init -> i32` also wraps unit-returning entries (`call` then return
-`0`) and raising entries whose success component is `i32` (tag zero returns the
-success payload, residuals return `1`) or zero-sized (tag zero returns `0`,
-residuals return `1`). A source `main` or `entry` function may declare the
-hosted entry signature
-`(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32` (or the
-same three parameters with a unit, string, or raising result). Integer-returning
-hosted entries keep their three parameters and are renamed `zom.module_init`;
-unit, string, and raising entries synthesize a three-parameter
-`zom.module_init` wrapper that forwards locals 1-3 to the source function. An
-explicit `main` or `entry` function with an unsupported signature blocks
-fallback to an unrelated zero-argument function; a module with no explicit
-named entry retains the zero-argument fallback, and object-only modules still
-lower without `zom.module_init`. Other parameterized functions remain
-object-emission-only and are never selected.
+fail closed as `UnsupportedFeature`. Entry selection scans non-instance
+callables in Built MIR function order. A source function named `entry` or
+`main` is a named process entry, with `entry` preferred when both exist. It is
+admissible only when its result carrier is an integer, `str`, unit, or a raising
+error union and its parameters are either empty or the hosted three-parameter
+signature
+`(argc: i32, argv: *const *const u8, envp: *const *const u8)` (or the same
+three parameters with a unit, string, or raising result). If no admissible named
+entry exists, any explicit `main` or `entry` function with an unsupported
+signature blocks every fallback. When no named entry exists, selection takes the
+first eligible module initializer, then the first unreferenced zero-argument
+free function, then the first unreferenced zero-argument static method;
+parameterized functions without the hosted signature remain
+object-emission-only and are never selected. The baseline first-eligible module
+initializer follows Built MIR function order (owner key bytes); RFC 0070
+Milestone 3 changes that fallback to source-ordinal selection in the module
+initialization plan. The process entry `zom.module_init -> i32` for a
+unit-returning entry calls it and returns `0`; for a raising entry whose success
+component is `i32` it returns the tag-zero payload and `1` on a residual, or for
+a zero-sized success it returns `0` on tag zero and `1` on a residual. An
+integer-returning selected entry keeps its parameter list (three parameters for
+the hosted signature or none for a zero-argument fallback) and is renamed
+`zom.module_init`; unit, string, and raising entries synthesize a
+`zom.module_init` wrapper with the selected entry's parameter list (the hosted
+three parameters or none for a zero-argument fallback) that forwards locals 1-3
+when present to the source function. A module with no selected entry lowers
+without `zom.module_init` and remains object-emission-only.
 
 The source construct inventory is [lowerable-constructs.md](lowerable-constructs.md).
 Backend target and execution limits are
@@ -348,8 +359,9 @@ channels.
 - `mir-to-lir-hosted-entry-test.cc` covers hosted `main(argc, argv, envp)`
   selection, argument forwarding in unit wrappers, rejection of unsupported
   parameterized entry signatures, invalid named-entry fallback blocking in
-  either function order, zero-argument helper fallback, and `entry`/`main`
-  priority;
+  either function order, zero-argument helper fallback, module-initializer
+  fallback ahead of a helper, multiple module initializers beside a named
+  entry, and `entry`/`main` priority;
 - `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
   fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
   verification, nominal aggregate and enum constants, alias-safe construction,

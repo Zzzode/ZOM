@@ -1,0 +1,4 @@
+section: "Section 3.6.5 Template escapes - high-byte hex escape"
+covers_rule: "NO_SUBSTITUTION_TEMPLATE_LITERAL"
+expected: "REJECT"
+notes: []

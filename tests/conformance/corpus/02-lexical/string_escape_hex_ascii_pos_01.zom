@@ -1,0 +1,5 @@
+let a = "\x00";
+let b = "\x41";
+let c = "\x7F";
+let d = `\x41`;
+let e = `\x7F`;

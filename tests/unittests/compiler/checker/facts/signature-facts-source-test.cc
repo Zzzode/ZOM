@@ -919,16 +919,34 @@ ZC_TEST("SignatureFactsBuilder compares array element types rather than syntax k
       "class RecoveryOwner {}\nlet values = [];\n"_zc,
       "class RecoveryOwner {}\nlet values = [(1, 2), (3, 4)];\n"_zc,
       "class RecoveryOwner {}\nlet values = [null];\n"_zc,
-      "class RecoveryOwner {}\nlet values = [1, 18446744073709551616];\n"_zc,
       "class RecoveryOwner {}\nlet values: [i32; 2] = [1, 2];\n"_zc,
       "class RecoveryOwner {}\nlet values: [i32] = [1, 2];\n"_zc,
-      "class RecoveryOwner {}\nlet values: [u8; 2] = [1, 256];\n"_zc,
       "class RecoveryOwner {}\nlet values = ();\n"_zc,
   };
   constexpr SignatureSourceDiagnostic unsupportedExpected[] = {
       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable};
   for (const auto source : unsupported) {
     expectSignatureDiagnostics(source, zc::arrayPtr(unsupportedExpected));
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder propagates array element literal range errors") {
+  const zc::StringPtr sources[] = {
+      "class RecoveryOwner {}\nlet values: [u8; 2] = [1, 256];\n"_zc,
+      "class RecoveryOwner {}\nlet values = [1, 18446744073709551616];\n"_zc,
+  };
+  const zc::StringPtr anchors[] = {"256"_zc, "18446744073709551616"_zc};
+  for (size_t index = 0; index < 2; ++index) {
+    auto result = buildSignatures(sources[index]);
+    ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+    const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+    ZC_REQUIRE(failures.size() == 1);
+    ZC_EXPECT(failures[0].diagnostic == SignatureSourceDiagnostic::BodyLiteralOutOfRange);
+    ZC_EXPECT(sources[index].slice(failures[0].primarySpan.byteStart(),
+                                   failures[0].primarySpan.byteEnd()) == anchors[index]);
+    ZC_REQUIRE(failures[0].arguments.size() == 2);
+    ZC_EXPECT(failures[0].arguments[0].variant().is<SignatureLiteralDisplayArg>());
+    ZC_EXPECT(failures[0].arguments[1].variant().is<SignaturePrimitiveTypeDisplayArg>());
   }
 }
 

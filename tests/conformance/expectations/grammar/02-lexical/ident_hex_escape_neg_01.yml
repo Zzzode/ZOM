@@ -1,0 +1,4 @@
+section: "Section 3.3 Identifiers - hexadecimal escape is not a valid identifier escape"
+covers_rule: "IDENTIFIER"
+expected: "REJECT"
+notes: []

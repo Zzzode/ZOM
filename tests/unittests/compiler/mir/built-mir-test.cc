@@ -1766,6 +1766,19 @@ ZC_TEST("Pipeline rejects module initializer array mismatches without an inciden
   }
 }
 
+ZC_TEST("Pipeline rejects module initializer array element range errors without an incident") {
+  const zc::StringPtr sources[] = {
+      "let values: [u8; 2] = [1, 256];\n"_zc,
+      "let values = [1, 18446744073709551616];\n"_zc,
+  };
+  for (const auto source : sources) {
+    MirPipelineProbe probe(source);
+    ZC_EXPECT(!probe.checked());
+    ZC_EXPECT(probe.incidentCount() == 0);
+    ZC_EXPECT(probe.hasOnlyDiagnostic(diagnostics::DiagID::BodyLiteralOutOfRange));
+  }
+}
+
 ZC_TEST("Pipeline rejects normalized float overflow without an incident") {
   const zc::StringPtr sources[] = {
       "let overflow = 1.0e999;\n"_zc,

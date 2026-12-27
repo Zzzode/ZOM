@@ -1,0 +1,11 @@
+// RUN: ! %zomc compile --dump-ast %corpus/02-lexical/string_escape_unicode_surrogate_neg_03.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2116]: Unicode escape cannot be a surrogate code point in the range 0xD800-0xDFFF
+// CHECK-LITERAL:   --> conformance/string_escape_unicode_surrogate_neg_03.zom:1:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let s = "\\u{D800}";
+// CHECK-LITERAL:   |          ^~~~~~~~~
+// CHECK-LITERAL: 1 error generated.
+
+// CHECK-NOT: internal compiler error

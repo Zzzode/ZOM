@@ -26,13 +26,18 @@ namespace lexer {
 
 struct CapturedLexerDiagnostic final {
   diagnostics::DiagID code;
+  source::SourceLoc location;
   zc::Vector<zc::String> arguments;
+  zc::Vector<source::CharSourceRange> highlights;
 };
 
 class CapturedLexerDiagnostics final : public diagnostics::SourceDiagnosticSink {
 public:
-  void addHighlight(diagnostics::SourceDiagnosticDraftHandle,
-                    const source::CharSourceRange&) override {}
+  void addHighlight(diagnostics::SourceDiagnosticDraftHandle draft,
+                    const source::CharSourceRange& range) override {
+    const uint64_t token = handleToken(draft);
+    if (token >= 1 && token <= values.size()) { values[token - 1].highlights.add(range); }
+  }
 
   ZC_NODISCARD bool hasErrors() const {
     for (const auto& diagnostic : values) {
@@ -49,9 +54,10 @@ public:
   }
 
 private:
-  diagnostics::SourceDiagnosticDraftHandle append(diagnostics::DiagID code, source::SourceLoc,
+  diagnostics::SourceDiagnosticDraftHandle append(diagnostics::DiagID code,
+                                                  source::SourceLoc location,
                                                   zc::Vector<zc::String>&& arguments) override {
-    values.add(CapturedLexerDiagnostic{code, zc::mv(arguments)});
+    values.add(CapturedLexerDiagnostic{code, location, zc::mv(arguments), {}});
     return makeHandle(values.size());
   }
 

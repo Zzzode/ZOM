@@ -31,7 +31,6 @@ LEGACY_LARGE_SOURCE_LIMITS: dict[str, int] = {
     "compiler/diagnostics/fact/diagnostic-fact.cc": 1787,
     "compiler/driver/session/package-workspace.cc": 1708,
     "compiler/interface/module-interface.cc": 1955,
-    "compiler/lexer/lexer.cc": 1542,
     "compiler/package/manifest-parser.cc": 1755,
     "compiler/package/package-resolver.cc": 1926,
     "compiler/query/query-database.cc": 2022,

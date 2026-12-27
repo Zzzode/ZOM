@@ -154,6 +154,8 @@ ZC_TEST("DiagnosticTest.ActiveLexerAndParserDiagnosticIdsAreStable") {
       {DiagID::ABigIntLiteralCannotUseExponentialNotation, 2043},
       {DiagID::ABigIntLiteralMustBeAnInteger, 2044},
       {DiagID::TypeParameterDeclarationExpected, 2070},
+      {DiagID::InvalidUtf8Escape, 2115},
+      {DiagID::UnicodeEscapeSurrogate, 2116},
   };
   for (const auto& entry : expected) {
     const auto info = getDiagnosticInfo(entry.id);

@@ -1,0 +1,4 @@
+section: "Section 3.6.2 and 3.6.5 ASCII hex escapes"
+covers_rule: "HEX_ESCAPE"
+expected: "ACCEPT"
+notes: []
