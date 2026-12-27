@@ -257,8 +257,67 @@ if [ "${#MUTATION_FILES[@]}" -ne 6 ]; then
   fail_check "expected 6 protocol mutation files, found ${#MUTATION_FILES[@]}"
 fi
 
+targeted_invariant_for_mutation() {
+  local mutation_name="$1"
+  case "$mutation_name" in
+    dependency-direction) echo "DependencyOrder" ;;
+    removed-cycle-gate) echo "ImportCycleRejected" ;;
+    panic-continues) echo "PanicActionNeverCompletes" ;;
+    duplicate-coordinator-call) echo "ModuleCallAtMostOnce" ;;
+    invalid-entry-uses-fallback) echo "InvalidNamedBlocksFallback" ;;
+    fallback-reinit) echo "FallbackInitializerNotRepeated" ;;
+    *) return 1 ;;
+  esac
+}
+
+SAFETY_CONJUNCTS="$(python3 -I - "$SPEC_DIR/ModuleInitializationCore.tla" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines()
+start = None
+for index, line in enumerate(lines):
+    if line.strip() == "Safety ==":
+        start = index + 1
+        break
+if start is None:
+    raise SystemExit(f"fail-closed: Safety operator not found in {path}")
+names = []
+for offset, line in enumerate(lines[start:]):
+    if not line.strip():
+        break
+    if offset == 0:
+        match = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*", line)
+    else:
+        match = re.fullmatch(r"\s*/\\\s*([A-Za-z_][A-Za-z0-9_]*)\s*", line)
+    if not match:
+        raise SystemExit(
+            f"fail-closed: unexpected line in Safety definition: {line!r}"
+        )
+    names.append(match.group(1))
+if not names:
+    raise SystemExit(f"fail-closed: Safety operator has no conjuncts in {path}")
+print("\n".join(names))
+PY
+)" || {
+  echo "fail-closed: cannot parse Safety conjuncts from ModuleInitializationCore.tla" >&2
+  exit 66
+}
+
 for mutation_path in "${MUTATION_FILES[@]}"; do
   mutation_name="$(basename "$mutation_path" .tla)"
+  EXPECTED_INVARIANT="$(targeted_invariant_for_mutation "$mutation_name")" || {
+    fail_check "unknown protocol mutation without targeted safety invariant: $mutation_name"
+    record_result "protocol-mutation" "$mutation_name" "invalid" "67" "unmapped protocol mutation"
+    continue
+  }
+  if ! printf '%s\n' "$SAFETY_CONJUNCTS" | grep -Fxq "$EXPECTED_INVARIANT"; then
+    fail_check "targeted invariant $EXPECTED_INVARIANT is not a conjunct of Safety for $mutation_name"
+    record_result "protocol-mutation" "$mutation_name" "invalid" "67" "targeted invariant not in Safety"
+    continue
+  fi
   module_name="$(awk '/^---- MODULE / { sub(/^---- MODULE /, ""); sub(/ ----$/, ""); print; exit }' "$mutation_path")"
   if [ -z "$module_name" ]; then
     fail_check "cannot read TLA+ module name from $mutation_path"
@@ -278,21 +337,33 @@ CONSTANTS
     DepthBound = $DEPTH_BOUND
     Fault = "$mutation_name"
 
-INVARIANT Safety
+INVARIANT $EXPECTED_INVARIANT
 
 CHECK_DEADLOCK TRUE
 EOF
   MUTATION_EXIT=0
   run_tlc "$module_name.tla" "$mutation_name.cfg" "$MUTATION_LOG" || MUTATION_EXIT=$?
-  if [ "$MUTATION_EXIT" -ne 0 ] && grep -Fq "Invariant Safety is violated" "$MUTATION_LOG"; then
+  if [ "$MUTATION_EXIT" -ne 0 ] && grep -Fq "Invariant $EXPECTED_INVARIANT is violated" "$MUTATION_LOG"; then
     PROTOCOL_MUTANTS_KILLED=$((PROTOCOL_MUTANTS_KILLED + 1))
-    record_result "protocol-mutation" "$mutation_name" "killed" "$MUTATION_EXIT" "Safety violation"
-    echo "mutation killed: $mutation_name"
+    record_result "protocol-mutation" "$mutation_name" "killed" "$MUTATION_EXIT" "$EXPECTED_INVARIANT violation"
+    echo "mutation killed: $mutation_name ($EXPECTED_INVARIANT)"
   else
-    fail_check "protocol mutation survived or failed for an unrelated reason: $mutation_name (exit $MUTATION_EXIT)"
+    fail_check "protocol mutation survived or failed for an unrelated reason: $mutation_name (exit $MUTATION_EXIT, expected $EXPECTED_INVARIANT violation)"
     record_result "protocol-mutation" "$mutation_name" "survived" "$MUTATION_EXIT" "$(tail -n 12 "$MUTATION_LOG" | tr '\n' ' ')"
   fi
 done
+
+echo "== Trace generator self-test =="
+SELF_TEST_LOG="$LOG_DIR/trace-generator-self-test.log"
+SELF_TEST_EXIT=0
+python3 -I "$TRACE_GENERATOR" --self-test >"$SELF_TEST_LOG" 2>&1 || SELF_TEST_EXIT=$?
+if [ "$SELF_TEST_EXIT" -eq 0 ]; then
+  record_result "trace-generator" "self-test" "passed" "0" "valid and negative cases rejected as expected"
+  echo "trace generator self-test passed"
+else
+  fail_check "trace generator self-test failed (exit $SELF_TEST_EXIT); see $SELF_TEST_LOG"
+  record_result "trace-generator" "self-test" "failed" "$SELF_TEST_EXIT" "$(tail -n 8 "$SELF_TEST_LOG" | tr '\n' ' ')"
+fi
 
 echo "== Golden trace replay: 10 required =="
 TRACE_FILES=()

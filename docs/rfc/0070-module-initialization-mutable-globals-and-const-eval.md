@@ -240,7 +240,9 @@ rather than discovered milestone by milestone.
 - No garbage collection, weak references, finalizers, or runtime object
   headers for globals.
 - No source-level `new`/`delete`, heap allocation, dynamic arrays, slices, or
-  escaped references into module storage.
+  references to local stack values escaping into module storage; borrows of
+  static module storage itself (`&BINDING` and `&mut BINDING`) remain governed
+  by the storage-class and concurrency rules in this RFC.
 - No change to member-scoped `const` (`ZOM4134`), module-scope destructuring
   (`ZOM4135`), extern variable declarations (`ZOM4127`), or module-scope
   missing initializers (`ZOM4087`).

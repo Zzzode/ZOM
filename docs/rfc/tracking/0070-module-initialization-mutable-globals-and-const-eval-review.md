@@ -194,7 +194,42 @@ The owner approved a two-stage Layer 4 evidence gate and Stage 4 early slicing:
    review and decision; all ten owner rows stay `PENDING`, `approvers` stays
    empty, and `decision` stays `TBD`.
 
-| Proposal SHA-256 | `4ce1ba15aff813b935c2bd55fd5f2729ea9434d8879a5cdb04fc946b4a3602ce` |
+### Round 2 remediation (2026-12-27)
+
+A second-round ten-owner read-only review of the Layer 4 evidence raised four
+findings; this remediation addresses them locally on top of the double-audited
+frozen commit `04cc52ca50ebe6455af9becae0ba630b935502ee` without promoting the
+RFC to `ACCEPTED`:
+
+- F70-R2-01 (P2): verified as a false positive.  `diamond-success.ndjson`
+  contains 20 records, and `dropped-event.ndjson` drops the
+  `module:call:4` record and is killed by TLC replay.  No trace file change was
+  required.
+- F70-R2-02 (P1): `ModuleInitializationCore.tla` now keeps
+  `EffectiveInitEdges` and `ModuleReady` on the scheduler and transition side
+  while adding normative `NormativeModuleReady`, so `DependencyOrder` quantifies
+  over the un-faulted `InitEdges` graph and `CanonicalModuleTieBreak` uses
+  `NormativeModuleReady`; `run-layer4.sh` maps each of the six protocol
+  mutations to a targeted `Safety` conjunct (verifying membership fail closed)
+  and requires TLC to report that targeted invariant violation, so
+  `dependency-direction` is killed directly by `DependencyOrder`.
+- F70-R2-03 (P2): the RFC 0070 Non-Goals bullet now excludes references to
+  local stack values escaping into module storage while stating that borrows
+  of static module storage itself (`&BINDING` and `&mut BINDING`) remain
+  governed by the RFC storage-class and concurrency rules.
+- F70-R2-04 (P2): `trace-to-tla.py` now cross-validates every event label
+  against its structured payload fields fail closed with `path:line` errors,
+  adds `--self-test` covering valid traces and negative mismatches, and is
+  wired into `run-layer4.sh` before golden trace replay; the Layer 4 README
+  documents the normative `InitEdges` and `NormativeModuleReady` safety
+  verification, per-mutant targeted safety invariant kills, and the trace
+  cross-validation boundary.  All ten golden traces still replay and all three
+  trace mutations are still killed by TLC.
+
+No owner approval is recorded by this remediation; all ten owner rows remain
+`PENDING`, `approvers` stays empty, and `decision` stays `TBD`.
+
+| Proposal SHA-256 | `67f0b1a35e98a003a177237e730a2ad7f3b1121d388ce700c22757d1df31ec41` |
 |---|---|
 
 ## Review Tracker
