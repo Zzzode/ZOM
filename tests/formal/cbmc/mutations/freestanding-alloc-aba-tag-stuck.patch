@@ -1,0 +1,11 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -280,7 +280,7 @@
+     const uint64_t observedPointer = zomAtomicLoad(&head->pointer);
+     const uint64_t observedTag = zomAtomicLoad(&head->tag);
+     zomStoreBlockLink(blockAddress, observedPointer);
+-    if (zomCompareExchangeHead(head, observedPointer, observedTag, blockAddress, observedTag + 1)) {
++    if (zomCompareExchangeHead(head, observedPointer, observedTag, blockAddress, observedTag)) {
+       return;
+     }
+   }

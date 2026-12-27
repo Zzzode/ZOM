@@ -1,0 +1,11 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -291,7 +291,7 @@
+   if (chunk == NULL) { ZOM_ABORT_LITERAL("zom: freestanding allocation failed: out of memory\n"); }
+   const uint64_t blockCount = (uint64_t)kChunkBytes / classSize;
+   char* const bytes = (char*)chunk;
+-  for (uint64_t index = 1; index < blockCount; ++index) {
++  for (uint64_t index = 0; index < blockCount; ++index) {
+     zomPushBlock(classIndex, (void*)(bytes + index * classSize));
+   }
+   return chunk;

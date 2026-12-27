@@ -1,15 +1,23 @@
-# RFC 0071 Track A Layer 1 Stage 1a-0 CBMC Proof Bundles
+# RFC 0071 Track A Layer 1 Stage 1a-0 and Stage 1a-1 CBMC Proof Bundles
 
 This directory contains the bounded CBMC proof bundles for the RFC 0071 Stage
-1a-0 runtime surface. Each bundle is a real two-pass CBMC run over the
-production runtime source, with explicit trusted computing base (TCB) models
-under `stubs/`, independent mutation patches under `mutations/`, and a
+1a-0 and Stage 1a-1 runtime surface. Each bundle is a real two-pass CBMC run
+over the production runtime source, with explicit trusted computing base (TCB)
+models under `stubs/`, independent mutation patches under `mutations/`, and a
 machine-checked contract in `tests/formal/assurance-manifest.json`.
 
 ## Scope
 
 Modeled runtime components:
 
+- `runtime/freestanding-alloc.c`: zero-size sentinel handling, 16-byte block
+  alignment and 4 KiB page alignment, size-class arithmetic and bounds, block
+  and page rounding overflow guards, the Treiber free-list push and pop with
+  monotonic ABA tag and the sequential 128-bit compare-and-exchange model,
+  refill chunk carving, the Linux futex refill lock including contended wait
+  and wake, double-checked pop under the lock, large allocation mapping and
+  unmapping routing, and the out-of-memory, size-overflow, invalid-free, and
+  munmap-failure aborts.
 - `runtime/refcount.h`: reference count initialization, retain, release,
   underflow, and destroy/free handoff.
 - `runtime/panic.c`: panic record formatting, limits, escaping, write loop,
@@ -21,10 +29,11 @@ Modeled runtime components:
   status forwarding, and coverage flush ordering.
 
 Deferred components are recorded in the manifest under `deferred_components`:
-the freestanding allocator (`runtime/freestanding-alloc.c`), the raw-clone
-task layer (`runtime/task/task-*`, `task-linux.c`, `task-darwin.c`, `task.h`),
-the Linux entry trampoline (`runtime/task/trampoline-linux.S`), and the
-unimplemented RFC 0063 and RFC 0064 primitives.
+the raw-clone task layer (`runtime/task/task-*`, `task-linux.c`, `task-darwin.c`,
+`task.h`), the Linux entry trampoline (`runtime/task/trampoline-linux.S`), the
+unimplemented RFC 0063 and RFC 0064 primitives, Layer 2 GenMC weak-memory
+checking, Layer 3 Alive2 and differential verification, Layer 5 Lean proofs,
+and the live implementation trace gate.
 
 ## Provenance and Tools
 
@@ -61,11 +70,38 @@ are narrow preprocessor branches:
   CBMC's conversion check does not reject the exact byte bit pattern.
 - `runtime/entry.c`: bind `zomModuleInit` as a plain symbol so the stub can
   provide its body instead of the platform assembly symbol alias.
+- `runtime/freestanding-alloc.c`: provide a sequential-consistency CBMC model
+  of `zomCompareExchangeHead` that compares and updates the pointer and tag as
+  one atomic unit, because CBMC cannot parse the inline assembly
+  `lock cmpxchg16b` or `ldaxp`/`stlxp`; bound the refill carve size through
+  `ZOM_FORMAL_CBMC_CHUNK_BYTES` so the carving loop stays within the manifest
+  unwinding limit; and express the canonical zero-size sentinel as
+  `UINTPTR_MAX - 15`, the identical 16-byte-aligned bit pattern, so the CBMC
+  conversion check accepts the constant. Because the reduced 128-byte chunk
+  is smaller than class sizes 144 through 4096, `blockCount` is zero for those
+  classes and the returned chunk is not carved; the size 4096 boundary harness
+  therefore verifies class routing and 16-byte alignment on the returned
+  chunk, while production 64 KiB carve multiplicity and larger carve depths
+  remain declared TCB. Non-CBMC builds keep the 64 KiB chunk and the header
+  sentinel definition unchanged.
 
 No `<stdatomic.h>` dependency is introduced. All stubs live under
 `tests/formal/cbmc/stubs/`. The syscall stub has an explicit fail-closed
 unknown syscall path that executes `__CPROVER_assert(0, ...)` followed by
-`__CPROVER_assume(0)`.
+`__CPROVER_assume(0)`. The freestanding allocator uses
+`freestanding_alloc_stub.c`, an explicit decision table for `write`,
+`exit_group`, `mmap`, `munmap`, and `futex`; `write` returns the full bounded
+length once with no `EINTR`, short-write, or error modeling; `exit_group`
+requires status 70 and an expected diagnostic matching the write payload;
+`mmap` serves a bounded two-slot pool of 128-byte chunks and 8192-byte or
+12288-byte page mappings, honors the failure toggle, and returns failure for
+lengths above 12288 when the large-failure toggle is enabled; `munmap`
+matches a live bounded mapping exactly and honors its failure toggle; and
+`futex` wait models a peer unlock (plus an optional peer free-list push) only
+for the contended lock word while returning `EAGAIN` for a mismatched word.
+The hardware 128-bit CAS instruction equivalence, the reduced chunk bound, the
+sentinel expression seam, the syscall and failure injection semantics, and the
+futex progress model are recorded as explicit manifest TCB entries.
 
 ## Two-Pass Protocol
 
@@ -98,6 +134,21 @@ runner failure. Repository files are never patched in place.
 | `cbmc-panic-abort` | `runtime/panic.c` | `cbmc_harness` | Lock acquire, write length and retry handling, SIGPROCMASK, coverage flush before exit for hosted threads, raw-thread flush suppression, exit status 101 |
 | `cbmc-host-alloc` | `runtime/alloc.c` | 26 bounded scenario functions selected by `ZOM_CBMC_CASE` | Zero-size sentinel, allocation and zeroed allocation, realloc null/grow/shrink/zero, dealloc null and sentinel, raw-task rejection, bad magic/size/alignment/base, overflow, OOM |
 | `cbmc-entry-process` | `runtime/entry.c`, `runtime/process.c` | `cbmc_harness` | argc/argv/envp forwarding, returned status forwarding, module init once, coverage flush before exit |
+| `cbmc-freestanding-alloc-zero-size` | `runtime/freestanding-alloc.c` | `cbmc_fs_zero_size_sentinel` | Zero-size sentinel value and alignment, null and sentinel zero-size free symmetry, no mapping or abort |
+| `cbmc-freestanding-alloc-small` | `runtime/freestanding-alloc.c` | `cbmc_fs_small_lifo_aba`, `cbmc_fs_class_arithmetic` | Carved block LIFO reuse, non-aliasing, monotonic ABA tag on push and pop, link integrity, symbolic size-class index 0 through 255, block and page rounding bounds |
+| `cbmc-freestanding-alloc-refill` | `runtime/freestanding-alloc.c` | `cbmc_fs_refill_carving`, `cbmc_fs_refill_lock_contended`, `cbmc_fs_refill_lock_double_check_pop`, `cbmc_fs_refill_oom_abort` | Repeated refill carve, uncontended lock, contended futex wait and wake, peer-pushed double-checked pop without refill, refill mmap failure OOM abort |
+| `cbmc-freestanding-alloc-limits` | `runtime/freestanding-alloc.c` | `cbmc_fs_alloc_overflow_modes`, `cbmc_fs_page_rounding` | Size overflow on `UINT64_MAX`, `UINT64_MAX - 8`, `INT64_MAX`, `INT64_MAX - 4094`, free with `UINT64_MAX` and `INT64_MAX`, page rounding guard overflow on `UINT64_MAX` and `UINT64_MAX - 8`, page boundary OOM, symbolic block and page rounding bounds |
+| `cbmc-freestanding-alloc-free` | `runtime/freestanding-alloc.c` | `cbmc_fs_free_zero_size_modes`, `cbmc_fs_free_alignment_modes` | Null and sentinel zero-size free acceptance, zero-size and sentinel mismatches, null nonzero size, small unaligned and large non-page-aligned rejects, valid small aligned push |
+| `cbmc-freestanding-alloc-large` | `runtime/freestanding-alloc.c` | `cbmc_fs_large_alloc_free`, `cbmc_fs_large_oom_abort`, `cbmc_fs_large_munmap_fail_abort` | Large mmap and munmap routing and rounded lengths, size 4096 boundary small class, large OOM abort, munmap failure abort |
+
+The freestanding allocator harnesses use 10-bit object addressing because the
+address-taken objects in the bounded mapping pool, harness buffers, and stubs
+exceed the 8-bit object-ID budget, and all seven safety checks remain enabled.
+Their paths are bounded by
+the manifest unwindset: `zomFreestandingAllocAbort` two, `zomRefillClass`
+eight, `zomRefillLock` four, `zomPopBlock` and `zomPushBlock` two, and the
+bounded abort message comparison fifty-six iterations for the longest 55-byte
+diagnostic.
 
 The host allocator harness excludes `unsigned-overflow-check` because
 `runtime/alloc.c` intentionally performs C unsigned modular arithmetic for
@@ -152,6 +203,18 @@ No harness, entry, or mutation is skipped silently.
   from header validation.
 - `entry-process-exit-status.patch`: discards the forwarded status and exits
   with 0.
+- `freestanding-alloc-drop-zero-size-sentinel.patch`: returns null instead of
+  the canonical zero-size sentinel from `__zom_alloc`.
+- `freestanding-alloc-aba-tag-stuck.patch`: drops the ABA tag increment in
+  `zomPushBlock` so a reused block can match a stale tag.
+- `freestanding-alloc-refill-carve-zero.patch`: starts the refill carve at
+  block index zero so the live chunk base is pushed onto the free list.
+- `freestanding-alloc-drop-block-overflow.patch`: removes the `UINT64_MAX`
+  block rounding overflow guard.
+- `freestanding-alloc-drop-free-alignment.patch`: removes the 16-byte pointer
+  alignment guard in `__zom_free`.
+- `freestanding-alloc-ignore-munmap-failure.patch`: discards the
+  `zomUnmapPages` failure result in `__zom_free`.
 
 ## Manifest Contract
 
