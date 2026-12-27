@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [rfc, ir-backend, runtime-memory, concurrency, verification, task-router, spec-audit]
 approvers: []
 created: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
 area: testing
 requires: [6, 7, 10, 17, 21, 46, 47, 52, 53, 61, 62, 63, 64, 67, 68, 69]
 supersedes: []
@@ -53,10 +53,14 @@ their stage lands. On current develop
 Layer 4 slice has landed under the Stage 4 early-slicing rule:
 `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
 `tests/formal/assurance-manifest.json`, and
-`.github/workflows/formal-verification.yml`. RFC 0070 has merged in `REVIEW`
-status and is referenced as landed track input; its targeted Layer 4
-specification is the first landed Stage 4 slice, while Layers 1-3, Layer 5, and
-the remaining Layer 4 specifications remain staged and unlanded.
+`.github/workflows/formal-verification.yml`. RFC 0070 is now `ACCEPTED`
+(2026-12-27) with its Stage A golden-protocol Layer 4 slice landed in
+`59bcf422ccb0fbb19d5c51ef379131d1187b40ee` and strengthened in
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, while its Stage B live
+implementation trace replay is retained as a mandatory Milestone 3 gate; its
+targeted Layer 4 specification is the first landed Stage 4 slice, while
+Layers 1-3, Layer 5, and the remaining Layer 4 specifications remain staged and
+unlanded.
 
 ## Motivation
 
@@ -803,17 +807,19 @@ Tier 0 and Tier 1 jobs have landed under the early-slicing rule.
 
 Required specifications:
 
-- RFC 0070 (merged in `REVIEW` status; targeted specification, harness,
-  assurance manifest, and CI Tier 0 and Tier 1 jobs landed in PR #117 under
+- RFC 0070 (now `ACCEPTED` as of 2026-12-27; targeted Stage A golden-protocol
+  specification, harness, assurance manifest, and CI Tier 0 and Tier 1 jobs
+  landed in PR #117 on `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` under
   `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
   `tests/formal/assurance-manifest.json`, and
-  `.github/workflows/formal-verification.yml`): model multi-module
+  `.github/workflows/formal-verification.yml`, and strengthened in
+  `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`): model multi-module
   initialization dependency DAG, deterministic initialization order, cycle
   rejection, re-entrancy or partial-initialization visibility, and the
-  transition to panic-101 on initialization failure. The model is a gate for
-  RFC 0070's acceptance and must be revisited if that contract changes; its
-  Stage B live-implementation trace replay remains deferred until RFC 0070
-  Milestone 3.
+  transition to panic-101 on initialization failure. The model gated RFC 0070's
+  acceptance and must be revisited if that contract changes; its Stage B
+  live-implementation trace replay remains a mandatory Milestone 3 gate until
+  RFC 0070 Milestone 3.
 - RFC 0063: channel ring buffer producers and consumers, two futex generation
   words, blocking and closed-channel behavior, `select` arm readiness and
   fairness, and `MemoryOrdering` happens-before relations at the model level.
@@ -1064,11 +1070,13 @@ mitigate that risk.
   unreachable branch or ignores the production function is worse than no
   harness. Cover properties, seeded mutation, and red-line review address
   this directly.
-- RFC 0070 dependency. RFC 0070 is now merged in `REVIEW` status on `develop`
-  (`docs/rfc/README.md:141`), and its targeted Layer 4 Stage A specification
-  slice has landed in `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117).
-  Layer 4's initialization specification depends on RFC 0070's contract; while
-  RFC 0070 advances toward `ACCEPTED` and through Milestone 3, the
+- RFC 0070 dependency. RFC 0070 is now `ACCEPTED` (2026-12-27) on `develop`
+  (`docs/rfc/README.md:141`), and its targeted Layer 4 Stage A golden-protocol
+  specification slice landed in `59bcf422ccb0fbb19d5c51ef379131d1187b40ee`
+  (PR #117) and was strengthened in
+  `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`. Layer 4's initialization
+  specification depends on RFC 0070's contract; as RFC 0070 proceeds through
+  Milestones 1-4 and its Stage B live-implementation trace replay gate, the
   specification and its acceptance gate must be updated in the same review
   cycle if that contract changes, and the normative wording must remain
   consistent. RFC 0071 remains in `DRAFT` status and continues not to list
@@ -1310,12 +1318,14 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
   0070 Layer 4 slice has landed and passed Tier 0 and Tier 1 CI:
   `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
   `tests/formal/assurance-manifest.json`, and
-  `.github/workflows/formal-verification.yml`. Layers 1-3, Layer 5, and
+  `.github/workflows/formal-verification.yml`, and was strengthened in
+  `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`. Layers 1-3, Layer 5, and
   specifications for RFC 0063, RFC 0064, RFC 0007/0069 NLL and drop lifecycle,
   and RFC 0017 query red-green memoization and cancellation remain staged and
   unlanded, and the Stage B live-implementation trace gate for RFC 0070 remains
-  deferred until RFC 0070 Milestone 3; the pre-`ACCEPTED` protocol gate is
-  documented in the owning RFC process and routing guidance.
+  a mandatory Milestone 3 gate until RFC 0070 Milestone 3; RFC 0070 is
+  `ACCEPTED` (2026-12-27), and its pre-`ACCEPTED` protocol gate is documented
+  in the owning RFC process and routing guidance.
 - Stage 5 evidence: `formal/lean/` contains the ZOM Core Calculus covering
   Copy and Linear ownership, non-lexical borrowing, reverse drop, and dual-exit
   `raises`/panic-101; it shares the pinned Lean 4 kernel identity and minimal
@@ -1381,8 +1391,10 @@ has no user-facing migration cost. Existing `tests/fuzzing/` and
    B live-implementation gate for the owning implementation milestone,
    documenting the pre-`ACCEPTED` protocol gate. Under the Stage 4 early-slicing rule, the
    targeted RFC 0070 Layer 4 specification, trace harness, assurance manifest,
-   and CI Tier 0 and Tier 1 jobs have landed in PR #117
-   (`59bcf422ccb0fbb19d5c51ef379131d1187b40ee`) under
+   and CI Tier 0 and Tier 1 jobs landed in PR #117
+   (`59bcf422ccb0fbb19d5c51ef379131d1187b40ee`), were strengthened in
+   `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, and RFC 0070 was accepted on
+   2026-12-27 under
    `docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
    `tests/formal/assurance-manifest.json`, and
    `.github/workflows/formal-verification.yml`; the remaining specifications
@@ -1467,3 +1479,4 @@ acceptance criteria.
 |---|---|---|
 | 2026-12-26 | DRAFT | Initial draft of Track A compiler, runtime, concurrency, and protocol formal verification. |
 | 2026-12-26 | DRAFT | Gate-status revision on baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117): codified the owner-approved two-stage Layer 4 evidence gate and Stage 4 early-slicing rule, recorded the landed targeted RFC 0070 Layer 4 slice (`docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, `.github/workflows/formal-verification.yml`), and kept Layers 1-3, Layer 5, and the remaining Layer 4 specifications staged and unlanded. |
+| 2026-12-27 | DRAFT | Status-sync revision: aligned every RFC 0070 reference with RFC 0070's `ACCEPTED` status (2026-12-27), recording the Stage A golden-protocol Layer 4 slice landed in `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` and strengthened in `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, with Stage B live implementation trace replay retained as a mandatory Milestone 3 gate; RFC 0071 remains `DRAFT` with `approvers: []`, `decision: TBD`, and `requires` not listing RFC 0070. |

@@ -190,9 +190,9 @@ The owner approved a two-stage Layer 4 evidence gate and Stage 4 early slicing:
    diagnostics summary table now includes the `ZOM4105`
    `ModuleStatementSemanticsUnavailable` row in numerical order
    (`compiler/diagnostics/defs/diagnostics-checker.def:137-138`).
-5. **Next gate.** The next gate to `ACCEPTED` remains independent ten-owner
-   review and decision; all ten owner rows stay `PENDING`, `approvers` stays
-   empty, and `decision` stays `TBD`.
+5. **Next gate.** At that revision, the next gate to `ACCEPTED` was independent
+   ten-owner review and decision; the ten owner rows were still awaiting
+   review, `approvers` remained empty, and `decision` remained `TBD`.
 
 ### Round 2 remediation (2026-12-27)
 
@@ -226,52 +226,141 @@ RFC to `ACCEPTED`:
   cross-validation boundary.  All ten golden traces still replay and all three
   trace mutations are still killed by TLC.
 
-No owner approval is recorded by this remediation; all ten owner rows remain
-`PENDING`, `approvers` stays empty, and `decision` stays `TBD`.
+No owner approval was recorded by that remediation; at that revision the ten
+owner rows were still awaiting review, `approvers` stayed empty, and `decision`
+stayed `TBD`.
 
-| Proposal SHA-256 | `67f0b1a35e98a003a177237e730a2ad7f3b1121d388ce700c22757d1df31ec41` |
+### Round 2 independent audit and 10/10 approval (2026-12-27)
+
+The Round 2 ten-owner read-only review of the frozen commit
+`04cc52ca50ebe6455af9becae0ba630b935502ee` returned 8/10 `APPROVE`
+(`lexer-parser`, `binder-checker`, `module-system`, `error-system`,
+`concurrency`, `ir-backend`, `runtime-memory`, and `spec-audit` with
+non-blocking P2 `F70-R2-03`) and 2/10 `REQUEST_CHANGES` (`rfc` and
+`verification` on `F70-R2-01`/`F70-R2-02`, plus non-blocking P2 `F70-R2-04`
+from `verification`; `rfc` also raised tracker-claim defects on
+`F70-R2-01`/`F70-R2-02`).
+
+`F70-R2-01` was directly refuted: `diamond-success.ndjson` contains 20 lines,
+while `mutation/dropped-event.ndjson` contains 19 lines and drops line 17
+`module:call:4`, which is killed by TLC in CI. The frozen remediation commit
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` (Proposal SHA-256
+`67f0b1a35e98a003a177237e730a2ad7f3b1121d388ce700c22757d1df31ec41`) closed
+`F70-R2-02` by adding normative `InitEdges` and `NormativeModuleReady`
+invariants independent of `Fault` plus Safety-member-checked targeted mutation
+assertions in `run-layer4.sh`, closed `F70-R2-03` by clarifying the Non-Goals
+local-value reference escape boundary, and closed `F70-R2-04` by adding
+label-payload cross-validation and `--self-test` to `trace-to-tla.py`.
+
+The independent executable adversarial audit of frozen
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` returned GO with 0 P0 / 0 P1 / 0 P2
+and recorded two non-blocking P3 observations transparently for Stage B
+hardening: first, `tests/formal/rfc-0070/trace-to-tla.py:104-124,132-140,157-161`
+leaves several non-identity structured fields optional or loosely constrained;
+second, `tests/formal/rfc-0070/trace-to-tla.py:30` uses
+`INTEGER_SUFFIX = r"-?[0-9]+"`, which accepts leading zeros or `-0`. Neither
+observation affects safety invariants, mutation killing, or byte-exact golden
+replay.
+
+Independent re-review of `verification`, `rfc`, and `spec-audit` on
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` returned `APPROVE` for all three,
+with the remaining seven owner seats unaffected by the six-file remediation
+delta and the non-normative acceptance bookkeeping, completing 10/10
+`APPROVE`. On 2026-12-27 the owner approved advancing RFC 0070 from `REVIEW` to
+`ACCEPTED` with `approvers` covering all ten required owners and `decision`
+pointing to `#decision-record`; `implementation` remains `TBD`, Milestones 1-4
+remain unimplemented, and Stage B live implementation trace replay remains a
+mandatory Milestone 3 blocker.
+
+| Proposal SHA-256 | `95c93eb858a6446a042f29f00e4576cab438d0beea61b01b84b4b46385046993` |
 |---|---|
 
 ## Review Tracker
 
-Status: REVIEW (2026-12-26). Round 1 was a ten-owner read-only review of the
+Status: ACCEPTED (2026-12-27). Round 1 was a ten-owner read-only review of the
 draft that returned REQUEST_CHANGES with seven non-Layer-4 findings and one P0
-Layer 4 finding. The review-readiness revision closed the seven non-Layer-4
-findings. Under the owner-approved two-stage Layer 4 gate, Stage A of F70-03 is
-CLOSED/SATISFIED on develop `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117)
-and Stage B remains OPEN as a Milestone 3 implementation blocker. The RFC
-remains in `REVIEW` with `approvers: []` and `decision: TBD`; independent owner
-review of the revised text is pending, and formal ten-owner review and decision
-is the next gate to `ACCEPTED`. All ten required owners remain `PENDING`; no
-approval is pre-filled.
+Layer 4 finding; the review-readiness revision closed the seven non-Layer-4
+findings. Under the owner-approved two-stage Layer 4 gate, Stage A of F70-03
+was closed/satisfied on develop `59bcf422ccb0fbb19d5c51ef379131d1187b40ee`
+(PR #117) and strengthened in
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, while Stage B remains OPEN as a
+mandatory Milestone 3 implementation blocker. Round 2 ten-owner read-only
+review of frozen `04cc52ca50ebe6455af9becae0ba630b935502ee` returned 8/10
+`APPROVE` and 2/10 `REQUEST_CHANGES`; the frozen remediation commit
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` closed `F70-R2-02`, `F70-R2-03`,
+and `F70-R2-04` with `F70-R2-01` directly refuted. The independent executable
+adversarial audit of `f9d72a52` returned GO (0 P0 / 0 P1 / 0 P2; two
+non-blocking P3 observations recorded in the Discussion Record), and
+independent re-review of `verification`, `rfc`, and `spec-audit` returned
+`APPROVE` with the remaining seven seats unaffected, completing 10/10
+`APPROVE`. On 2026-12-27 the owner approved advancing RFC 0070 to `ACCEPTED`;
+`approvers` lists all ten required owners, `decision` points to
+`#decision-record`, `implementation` remains `TBD`, Milestones 1-4 remain
+unimplemented, and RFC 0071 remains `DRAFT`.
 
-| Owner | Round 1 verdict | Evidence / notes |
+| Owner | Round 2 verdict | Evidence / notes |
 |---|---|---|
-| rfc | PENDING | Round 1 recorded findings F70-01 and F70-07; review-readiness revision creates this tracker, synchronizes README/frontmatter/Status History, and adds `requires` [4, 8, 71]; gate-status revision records the two-stage Layer 4 gate, PR #117 landing, and PR #115 docs-anchor closure; independent owner review pending. |
-| lexer-parser | PENDING | Round 1 recorded no owner approval; review-readiness revision keeps lexer escape diagnostics `ZOM2115`/`ZOM2116` mapped to `diagnostics-parse.def` and `compiler/lexer/lexer.cc`; independent owner review pending. |
-| binder-checker | PENDING | Round 1 recorded findings F70-06 and F70-08; review-readiness revision maps all reused and proposed checker diagnostics to their actual `.def`/projection-rail/producer paths (including `ZOM4105` on the signature rail via `SignatureSourceDiagnostic`), reconciles the source ordinal comparator with `hir-builder-materialize.cc`, and specifies the combined diagnostic-boundary regression test; gate-status revision extends the `checked-facts-validation.cc` range to `877-1198` and adds the `ZOM4105` summary row; independent owner review pending. |
-| module-system | PENDING | Round 1 recorded findings F70-05, F70-06, and F70-07; review-readiness revision defines init symbol linkage, init-only coordinator behavior, diagnostic partition ownership, and `requires`; independent owner review pending. |
-| error-system | PENDING | Round 1 recorded finding F70-06; review-readiness revision adds the complete `.def`/projector/producer mapping for every reused and proposed code, corrects the `ZOM4105` signature-rail projection path (no `checker-source-diagnostics.def` entry), documents both checker projection rails and `OperatorDiagnostic`, adds `ZOM4191`, explains the `ZOM4185`/`ZOM4190` partition, and specifies the combined boundary regression test; independent owner review pending. |
-| concurrency | PENDING | Round 1 recorded no owner approval; review-readiness revision keeps the Milestone 4 mutable-global task gate and RFC 0062/0063 boundaries; independent owner review pending. |
-| ir-backend | PENDING | Round 1 recorded findings F70-03, F70-04, and F70-05; review-readiness revision adds Layer 3a/Layer 3b lowering gates and specifies init symbol linkage and init-only coordinator behavior; gate-status revision records Stage A of F70-03 satisfied by landed PR #117 evidence (`59bcf422`) pending owner review while Stage B remains a Milestone 3 blocker; independent owner review pending. |
-| runtime-memory | PENDING | Round 1 recorded finding F70-02; review-readiness revision records the landed PR #112 panic renderer and exit code `101`, removes stale prerequisite wording, and checks the ownership/exit boundary; independent owner review pending. |
-| spec-audit | PENDING | Round 1 recorded finding F70-02; review-readiness revision aligns baseline, Chapter 11 planning, and specification-update obligations with actual landed text; independent owner review pending. |
-| verification | PENDING | Round 1 recorded findings F70-03 and F70-04; review-readiness revision documents the P0 Layer 4 gate, Layer 3a/Layer 3b staged gates, verifier/LLVM/native tests, and gate evidence obligations; gate-status revision records landed PR #117 Tier 0/Tier 1 evidence closing Stage A of F70-03 and Stage B live-implementation trace replay remaining a Milestone 3 blocker; independent owner review pending. |
+| rfc | APPROVE | Returned `REQUEST_CHANGES` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee` for `F70-R2-01`/`F70-R2-02` tracker claims; re-verified `APPROVE` on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` confirming governance metadata, tracker records, Proposal SHA-256 consistency, and `ACCEPTED` readiness, and approved the 2026-12-27 acceptance bookkeeping. |
+| lexer-parser | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded no owner approval, and the review-readiness revision keeps lexer escape diagnostics `ZOM2115`/`ZOM2116` mapped to `diagnostics-parse.def` and `compiler/lexer/lexer.cc`; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| binder-checker | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded findings F70-06 and F70-08, closed in the review-readiness revision by mapping all reused and proposed checker diagnostics to their actual `.def`/projection-rail/producer paths (including `ZOM4105` on the signature rail via `SignatureSourceDiagnostic`), reconciling the source ordinal comparator with `hir-builder-materialize.cc`, and specifying the combined diagnostic-boundary regression test; the gate-status revision extends the `checked-facts-validation.cc` range to `877-1198` and adds the `ZOM4105` summary row; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| module-system | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded findings F70-05, F70-06, and F70-07, closed in the review-readiness revision by defining init symbol linkage, init-only coordinator behavior, diagnostic partition ownership, and `requires`; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| error-system | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded finding F70-06, closed in the review-readiness revision by adding the complete `.def`/projector/producer mapping for every reused and proposed code, correcting the `ZOM4105` signature-rail projection path (no `checker-source-diagnostics.def` entry), documenting both checker projection rails and `OperatorDiagnostic`, adding `ZOM4191`, explaining the `ZOM4185`/`ZOM4190` partition, and specifying the combined boundary regression test; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| concurrency | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded no owner approval, and the review-readiness revision keeps the Milestone 4 mutable-global task gate and RFC 0062/0063 boundaries; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| ir-backend | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded findings F70-03, F70-04, and F70-05, closed in the review-readiness revision by adding Layer 3a/Layer 3b lowering gates and specifying init symbol linkage and init-only coordinator behavior; the gate-status revision records Stage A of F70-03 satisfied by landed PR #117 evidence (`59bcf422`) while Stage B remains a Milestone 3 blocker; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| runtime-memory | APPROVE | `APPROVE` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee`; Round 1 recorded finding F70-02, closed in the review-readiness revision by recording the landed PR #112 panic renderer and exit code `101`, removing stale prerequisite wording, and checking the ownership/exit boundary; unaffected by the six-file `f9d72a52` remediation delta and non-normative acceptance bookkeeping. |
+| spec-audit | APPROVE | Initially approved frozen `04cc52ca50ebe6455af9becae0ba630b935502ee` with non-blocking P2 `F70-R2-03`; re-verified `APPROVE` on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, confirming `F70-R2-03` closed by the Non-Goals local-value reference escape clarification with no regression. |
+| verification | APPROVE | Returned `REQUEST_CHANGES` on frozen `04cc52ca50ebe6455af9becae0ba630b935502ee` for `F70-R2-01`/`F70-R2-02` plus non-blocking P2 `F70-R2-04`; re-verified `APPROVE` on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, confirming `F70-R2-01` a false positive (`diamond-success.ndjson` 20 lines vs `mutation/dropped-event.ndjson` 19 lines dropping line 17 `module:call:4`, killed by TLC), `F70-R2-02` closed via normative `InitEdges`/`NormativeModuleReady` invariants independent of `Fault` plus Safety-member-checked targeted mutation assertions in `run-layer4.sh`, and `F70-R2-04` closed via `trace-to-tla.py` label-payload cross-validation and `--self-test`, with Stage B deferred to Milestone 3. |
 
 ## Decision Record
 
-Decision remains `TBD` as of 2026-12-26. RFC 0070 advanced from `DRAFT` to
-`REVIEW` after the review-readiness revision that closed the seven non-Layer-4
-Round 1 findings and recorded F70-03 as a P0 `ACCEPTED` blocker. No owner
-approval has been recorded; `approvers` is empty. A future `ACCEPTED` decision
-requires independent owner review of all ten required owners. Under the
-two-stage Layer 4 evidence gate, Stage A of F70-03 is now CLOSED/SATISFIED on
-develop `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117: 30 files landed,
-Tier 0 and Tier 1 verified green in GitHub Actions with 10 required plus 3
-additional variant covers, 6/6 protocol mutations killed, 10/10 golden traces
-passed, and 3/3 trace mutations killed); Stage B live-implementation trace
-replay remains OPEN as a Milestone 3 implementation blocker through
-`live_implementation_trace: "not-emitted-before-acceptance"`.
+Accepted on 2026-12-27. Round 2 ten-owner read-only review of frozen
+`04cc52ca50ebe6455af9becae0ba630b935502ee` returned 8/10 `APPROVE`
+(`lexer-parser`, `binder-checker`, `module-system`, `error-system`,
+`concurrency`, `ir-backend`, `runtime-memory`, and `spec-audit` with
+non-blocking P2 `F70-R2-03`) and 2/10 `REQUEST_CHANGES` (`rfc` and
+`verification` on `F70-R2-01`/`F70-R2-02`, plus non-blocking P2 `F70-R2-04`).
+`F70-R2-01` was directly refuted (`diamond-success.ndjson` 20 lines vs
+`mutation/dropped-event.ndjson` 19 lines dropping line 17 `module:call:4`,
+killed by TLC in CI), and the frozen remediation commit
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` (Proposal SHA-256
+`67f0b1a35e98a003a177237e730a2ad7f3b1121d388ce700c22757d1df31ec41`) closed
+`F70-R2-02` (normative `InitEdges`/`NormativeModuleReady` invariants
+independent of `Fault` plus Safety-member-checked targeted mutation assertions
+in `run-layer4.sh`), `F70-R2-03` (local-value reference escape clarification),
+and `F70-R2-04` (`trace-to-tla.py` label-payload cross-validation and
+`--self-test`).
+
+The independent executable adversarial audit of frozen
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` returned GO (0 P0 / 0 P1 / 0 P2;
+two non-blocking P3 observations recorded in the Discussion Record), and the
+independent re-review of `verification`, `rfc`, and `spec-audit` returned
+`APPROVE` on top of the unaffected seven owner seats, completing 10/10
+`APPROVE` across all ten required owners (`rfc`, `lexer-parser`,
+`binder-checker`, `module-system`, `error-system`, `concurrency`, `ir-backend`,
+`runtime-memory`, `spec-audit`, `verification`). Owner decision: on 2026-12-27
+the owner approved advancing RFC 0070 from `REVIEW` to `ACCEPTED`.
+
+Under the owner-approved two-stage Layer 4 evidence gate, Stage A (`ACCEPTED`
+design gate) is satisfied by the landed RFC 0071 Layer 4 golden-protocol
+TLA+/TLC specification, harness, assurance manifest, and CI Tier 0/Tier 1
+evidence on `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117) and
+strengthened in `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`; Stage B live
+implementation trace replay (`evidence_class: "live-implementation"`) is
+preserved as a mandatory Milestone 3 blocker before Milestone 3 landing and RFC
+`LANDED`, through `live_implementation_trace: "not-emitted-before-acceptance"`
+in `tests/formal/assurance-manifest.json` (it is never waived by unit, lit,
+native, or log-matching tests and never silently skipped).
+
+This decision advances only the document status to `ACCEPTED`: `approvers`
+lists all ten required owners, `decision` points to this `#decision-record`,
+and `implementation` remains `TBD` because Milestones 1-4 remain unimplemented.
+RFC 0071 remains `DRAFT` (`approvers: []`, `decision: TBD`, `requires` not
+listing RFC 0070). Relative to the reviewed frozen
+`f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, acceptance changed only the
+frontmatter, non-normative status wording in the Summary and status-narration
+clauses, the single-line `Open Questions` acceptance formatting, and the
+appended `Status History` row; every normative design contract and the Stage B
+Milestone 3 requirement are unchanged.
 
 ## Implementation Tracker
 
@@ -337,15 +426,21 @@ replay remains OPEN as a Milestone 3 implementation blocker through
   not been added because this revision is docs-only.
 - RFC 0070 implementation is not started. Milestones 1-4 are planned in the
   RFC; Stage A of the Layer 4 gate is satisfied by the landed PR #117 evidence
-  pending formal ten-owner review and decision, and Stage B live-implementation
-  trace replay remains a Milestone 3 implementation blocker;
-  `implementation` remains `TBD`.
+  (`59bcf422`) and strengthened in `f9d72a52`, with ten-owner approval and RFC
+  0070 accepted on 2026-12-27, and Stage B live-implementation trace replay
+  remains a mandatory Milestone 3 implementation blocker; `implementation`
+  remains `TBD`.
 - The review-readiness revision (PR #115) was docs-only: it changed only
   `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`,
   `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md`,
-  and `docs/rfc/README.md`. This gate-status revision is docs-only as well: it
-  changes only
+  and `docs/rfc/README.md`. The gate-status revision was docs-only as well: it
+  changed only
   `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`,
   `docs/rfc/0071-compiler-runtime-and-protocol-formal-verification.md`, and
-  this tracker. It modifies no source code, test, script, or CI workflow and
-  does not claim that any planned Milestone has landed.
+  this tracker. The acceptance revision (2026-12-27) is docs-only too: it
+  changes only
+  `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`,
+  this tracker, `docs/rfc/README.md`, and
+  `docs/rfc/0071-compiler-runtime-and-protocol-formal-verification.md`. None of
+  these revisions modifies source code, tests, scripts, or CI workflows, and
+  none claims that any planned Milestone has landed.
