@@ -1,0 +1,11 @@
+// RUN: ! %zomc compile --dump-ast %corpus/02-lexical/template_escape_hex_high_neg_01.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2115]: Hexadecimal escape must use an ASCII byte in the range 0x00-0x7F
+// CHECK-LITERAL:   --> conformance/template_escape_hex_high_neg_01.zom:1:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let s = `\\xFF`;
+// CHECK-LITERAL:   |          ^~~~~
+// CHECK-LITERAL: 1 error generated.
+
+// CHECK-NOT: internal compiler error

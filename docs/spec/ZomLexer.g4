@@ -72,13 +72,50 @@ options {
         return super.emit();
     }
 
+    private static void rejectUnicodeEscape(String message) {
+        throw new org.antlr.v4.runtime.misc.ParseCancellationException(message);
+    }
+
+    private static boolean isHexDigit(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    private static int hexValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return c - 'A' + 10;
+    }
+
+    /**
+     * Parse and validate one Unicode escape value. Leading zeros are allowed
+     * and do not change the value. Values above U+10FFFF are rejected as soon
+     * as they exceed the bound, so arbitrary digit counts cannot overflow;
+     * surrogates are rejected for both fixed and braced forms.
+     */
+    private static int parseUnicodeScalar(String hex, String tokenText) {
+        if (hex.isEmpty()) rejectUnicodeEscape("invalid unicode escape: " + tokenText);
+        long value = 0;
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            if (!isHexDigit(c)) rejectUnicodeEscape("invalid unicode escape: " + tokenText);
+            value = (value << 4) | hexValue(c);
+            if (value > 0x10FFFF) {
+                rejectUnicodeEscape("unicode escape exceeds U+10FFFF: " + tokenText);
+            }
+        }
+        if (value >= 0xD800 && value <= 0xDFFF) {
+            rejectUnicodeEscape("unicode escape is a surrogate code point: " + tokenText);
+        }
+        return (int) value;
+    }
+
     /**
      * Count Unicode scalar values in a string. Escapes like '\n' count as 1;
      * unescaped multi-byte UTF-16 surrogate pairs count as 1.
      * For CHAR_LITERAL check we only care about the logical count:
      *   - each backslash-X escape counts as 1
      *   - backslash-x HH counts as 1
-     *   - backslash-u HHHH / backslash-u{H+} counts as 1
+     *   - backslash-u HHHH / backslash-u{H+} counts as 1 and rejects surrogates
      *   - a raw (not-escaped) pair of surrogate chars counts as 1 (or 2 if unpaired)
      * Fast path: iterate char-by-char, group escapes into single scalars.
      */
@@ -96,12 +133,28 @@ options {
                 }
                 if (e == '\n' || e == '\u2028' || e == '\u2029') continue;
                 n++;
-                if (e == 'x') { i += 2; }
-                else if (e == 'u') {
+                if (e == 'x') {
+                    i += 2;
+                } else if (e == 'u') {
                     if (i < s.length() && s.charAt(i) == '{') {
-                        while (i < s.length() && s.charAt(i) != '}') i++;
-                        i++; // skip '}'
+                        int end = s.indexOf('}', i + 1);
+                        if (end == -1) break;
+                        parseUnicodeScalar(s.substring(i + 1, end), s.substring(i - 1, end + 1));
+                        i = end + 1;
                     } else {
+                        if (i + 4 <= s.length()) {
+                            String hex = s.substring(i, i + 4);
+                            boolean valid = true;
+                            for (int j = 0; j < hex.length(); j++) {
+                                if (!isHexDigit(hex.charAt(j))) {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                            if (valid) {
+                                parseUnicodeScalar(hex, s.substring(i - 2, i + 4));
+                            }
+                        }
                         i += 4;
                     }
                 } // else single-char escape
@@ -166,24 +219,68 @@ options {
         }
     }
 
-    /** Validate all backslash-u{...} escape sub-sequences in the last-matched token text. */
+    /**
+     * Validate escape payloads in the last-matched token text. HEX escapes
+     * admit only ASCII bytes 0x00-0x7F; Unicode escapes reject surrogate code
+     * points for both fixed and braced forms and preserve the U+10FFFF bound.
+     * Single-character and line-continuation escapes are consumed without
+     * further restriction.
+     */
     static void validateUnicodeEscapes(String text) {
-        int i = 0;
-        while ((i = text.indexOf("\\u{", i)) != -1) {
-            int end = text.indexOf('}', i);
-            if (end == -1) return;
-            String hex = text.substring(i + 3, end);
-            try {
-                int cp = Integer.parseInt(hex, 16);
-                if (cp > 0x10FFFF) {
-                    throw new org.antlr.v4.runtime.misc.ParseCancellationException(
-                        "unicode escape exceeds U+10FFFF: \\" + text.substring(i, end + 1));
-                }
-            } catch (NumberFormatException e) {
-                throw new org.antlr.v4.runtime.misc.ParseCancellationException(
-                    "invalid unicode escape: \\" + text.substring(i, end + 1));
+        for (int i = 0; i < text.length();) {
+            char c = text.charAt(i);
+            if (c != '\\') {
+                i++;
+                continue;
             }
-            i = end + 1;
+            if (i + 1 >= text.length()) return;
+            char e = text.charAt(i + 1);
+            if (e == '\r') {
+                i += 2;
+                if (i < text.length() && text.charAt(i) == '\n') i++;
+                continue;
+            }
+            if (e == '\n' || e == '\u2028' || e == '\u2029') {
+                i += 2;
+                continue;
+            }
+            if (e == 'x') {
+                if (i + 3 >= text.length() || !isHexDigit(text.charAt(i + 2))
+                    || !isHexDigit(text.charAt(i + 3))) {
+                    rejectUnicodeEscape("invalid hex escape: " + text.substring(i));
+                }
+                int value = (hexValue(text.charAt(i + 2)) << 4) | hexValue(text.charAt(i + 3));
+                if (value > 0x7F) {
+                    rejectUnicodeEscape(
+                        "hex escape must be an ASCII byte: " + text.substring(i, i + 4));
+                }
+                i += 4;
+                continue;
+            }
+            if (e == 'u') {
+                if (i + 2 < text.length() && text.charAt(i + 2) == '{') {
+                    int end = text.indexOf('}', i + 3);
+                    if (end == -1) {
+                        rejectUnicodeEscape("unterminated unicode escape: " + text.substring(i));
+                    }
+                    parseUnicodeScalar(text.substring(i + 3, end), text.substring(i, end + 1));
+                    i = end + 1;
+                    continue;
+                }
+                if (i + 6 > text.length()) {
+                    rejectUnicodeEscape("invalid unicode escape: " + text.substring(i));
+                }
+                String hex = text.substring(i + 2, i + 6);
+                for (int j = 0; j < hex.length(); j++) {
+                    if (!isHexDigit(hex.charAt(j))) {
+                        rejectUnicodeEscape("invalid unicode escape: " + text.substring(i, i + 6));
+                    }
+                }
+                parseUnicodeScalar(hex, text.substring(i, i + 6));
+                i += 6;
+                continue;
+            }
+            i += 2;
         }
     }
 }
@@ -261,7 +358,9 @@ fragment HEX_DIGITS             : HEX_DIGIT+;
 fragment HEX_LITERAL_DIGITS     : HEX_DIGIT (NUM_SEP? HEX_DIGIT)*;
 
 fragment HEX_4_DIGITS       : HEX_DIGIT HEX_DIGIT HEX_DIGIT HEX_DIGIT;
-fragment HEX_ESCAPE         : 'x' HEX_DIGIT HEX_DIGIT;
+fragment HEX_ESCAPE         : 'x' [0-7] HEX_DIGIT;
+// The braced form accepts one or more hex digits; leading zeros are allowed
+// and token actions reject surrogates or any value above U+10FFFF.
 fragment UNICODE_ESCAPE
     : 'u' HEX_4_DIGITS
     | 'u{' HEX_DIGITS '}'
@@ -404,18 +503,22 @@ fragment TEMPLATE_ELEMENT
 
 NO_SUBSTITUTION_TEMPLATE_LITERAL
     : '`' TEMPLATE_ELEMENT* '`'
+      { validateUnicodeEscapes(getText()); }
     ;
 
 TEMPLATE_HEAD
-    : '`' TEMPLATE_ELEMENT* '${' { beginTemplateSubstitution(); }
+    : '`' TEMPLATE_ELEMENT* '${'
+      { validateUnicodeEscapes(getText()); beginTemplateSubstitution(); }
     ;
 
 TEMPLATE_MIDDLE
     : { atTemplateBoundary() }? '}' TEMPLATE_ELEMENT* '${'
+      { validateUnicodeEscapes(getText()); }
     ;
 
 TEMPLATE_TAIL
-    : { atTemplateBoundary() }? '}' TEMPLATE_ELEMENT* '`' { endTemplateSubstitution(); }
+    : { atTemplateBoundary() }? '}' TEMPLATE_ELEMENT* '`'
+      { validateUnicodeEscapes(getText()); endTemplateSubstitution(); }
     ;
 
 // ============================================================================
@@ -641,13 +744,13 @@ IDENTIFIER
     : (
           // IdentifierStart
           [\p{ID_Start}$_]
-        | '\\' ( HEX_ESCAPE | UNICODE_ESCAPE )
+        | '\\' UNICODE_ESCAPE
       )
       (
           // IdentifierPart
           [\p{ID_Continue}$]
         | '\u200C' | '\u200D'     // ZWNJ / ZWJ
-        | '\\' ( HEX_ESCAPE | UNICODE_ESCAPE )
+        | '\\' UNICODE_ESCAPE
       )*
       {
           validateUnicodeEscapes(getText());

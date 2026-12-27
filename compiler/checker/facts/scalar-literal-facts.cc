@@ -587,9 +587,11 @@ FactEmissionResult FactEmitter::emit(const FactEmissionInput& input) {
     zc::Maybe<checked::CanonicalLiteral> outOfRangeLiteral;
     ZC_IF_SOME(value, text) {
       // The lexer normalizes a finite decimal that overflows the host double
-      // to "inf". It is still a source literal out of the target range, not a
-      // malformed AST payload, so route it to the same ZOM4077 rejection.
-      const bool normalizedInfinity = value == "inf"_zc || value == "-inf"_zc;
+      // to "inf". Numeric lexing never includes a leading sign, so only the
+      // unsigned normalized spelling is a lexer product. It is still a source
+      // literal out of the target range, not a malformed AST payload, so route
+      // it to the same ZOM4077 rejection.
+      const bool normalizedInfinity = value == "inf"_zc;
       if (hasValidDecimalFloatSyntax(value) || normalizedInfinity) {
         if (effectiveWidth == 32) {
           ZC_IF_SOME(parsed, value.tryParseAs<float>()) {

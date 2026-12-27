@@ -1,0 +1,11 @@
+// RUN: ! %zomc compile --dump-ast %corpus/02-lexical/string_escape_unicode_overflow_neg_01.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2038]: An extended Unicode escape value must be between 0x0 and 0x10FFFF inclusive
+// CHECK-LITERAL:   --> conformance/string_escape_unicode_overflow_neg_01.zom:1:14
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let s = "\\u{100000000}";
+// CHECK-LITERAL:   |              ^~~~~~~~~
+// CHECK-LITERAL: 1 error generated.
+
+// CHECK-NOT: internal compiler error

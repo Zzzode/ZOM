@@ -69,6 +69,37 @@ zc::Maybe<checked::CheckedNodeKey> checkedNodeKey(const CheckerBoundModuleView& 
   return zc::none;
 }
 
+// Convert a scalar-literal range rejection from the checked-facts emitter into
+// the signature rail's direct failure form. Both the top-level initializer and
+// array elements share this conversion so an out-of-range literal keeps
+// ZOM4077 at its own node instead of falling through to
+// ModuleInitializerSemanticsUnavailable.
+zc::Maybe<SignatureSourceFailureRef> signatureLiteralOutOfRangeFailure(
+    const checked::CheckedFactsSourceRejected& rejected, ast::NodeId primaryNode) {
+  if (rejected.failures.size() != 1 ||
+      !(rejected.failures[0].diagnostic == checked::CheckerErrorId::BodyLiteralOutOfRange()) ||
+      rejected.failures[0].arguments.size() != 2 ||
+      !rejected.failures[0].arguments[0].variant().is<checked::LiteralDisplayArg>() ||
+      !rejected.failures[0].arguments[1].variant().is<checked::PrimitiveTypeDisplayArg>()) {
+    return zc::none;
+  }
+  zc::Vector<SignatureSourceArgument> arguments;
+  arguments.add(
+      SignatureSourceArgument(SignatureLiteralDisplayArg{rejected.failures[0]
+                                                             .arguments[0]
+                                                             .variant()
+                                                             .get<checked::LiteralDisplayArg>()
+                                                             .literal.clone()}));
+  arguments.add(SignatureSourceArgument(SignaturePrimitiveTypeDisplayArg{
+      rejected.failures[0].arguments[1].variant().get<checked::PrimitiveTypeDisplayArg>().kind}));
+  return SignatureSourceFailureRef{
+      SignatureSourceDiagnostic::BodyLiteralOutOfRange, primaryNode,
+      rejected.failures[0].primarySpan.clone(), zc::mv(arguments),
+      SignatureEmitterOrdinal{rejected.failures[0].emitterOrdinal.ownerSchemaPreorder,
+                              rejected.failures[0].emitterOrdinal.siteSchemaPreorder,
+                              rejected.failures[0].emitterOrdinal.itemOrdinal}};
+}
+
 }  // namespace
 
 zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBinding(
@@ -328,7 +359,20 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
                 context, module, tree, element, ZC_ASSERT_NONNULL(elementKey),
                 input.boundModule.parsedModule().source(), input.identities, input.semanticTypes,
                 elementType});
-            if (!emitted.is<scalar_literal::EmittedFacts>()) break;
+            if (emitted.is<checked::CheckedFactsInvariantRejected>()) {
+              auto rejected = zc::mv(emitted).get<checked::CheckedFactsInvariantRejected>();
+              return SignatureFactsInvariantRejected{zc::mv(rejected.failures)};
+            }
+            if (emitted.is<checked::CheckedFactsSourceRejected>()) {
+              const auto& rejected = emitted.get<checked::CheckedFactsSourceRejected>();
+              auto failure = signatureLiteralOutOfRangeFailure(rejected, element);
+              if (failure == zc::none) {
+                return buildReject(
+                    checkerInvariant(CheckerInvariantKind::InvalidFact, module, element.value));
+              }
+              ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+              return zc::none;
+            }
             const auto actualType = emitted.get<scalar_literal::EmittedFacts>().nodeType.value;
             const auto expectedType = elementType != zc::none ? elementType : firstType;
             if (expectedType != zc::none && ZC_ASSERT_NONNULL(expectedType) != actualType) {
@@ -371,34 +415,12 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
       }
       if (emitted.is<checked::CheckedFactsSourceRejected>()) {
         const auto& rejected = emitted.get<checked::CheckedFactsSourceRejected>();
-        if (rejected.failures.size() != 1 ||
-            !(rejected.failures[0].diagnostic ==
-              checked::CheckerErrorId::BodyLiteralOutOfRange()) ||
-            rejected.failures[0].arguments.size() != 2 ||
-            !rejected.failures[0].arguments[0].variant().is<checked::LiteralDisplayArg>() ||
-            !rejected.failures[0].arguments[1].variant().is<checked::PrimitiveTypeDisplayArg>()) {
+        auto failure = signatureLiteralOutOfRangeFailure(rejected, initializer);
+        if (failure == zc::none) {
           return buildReject(
               checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
         }
-        zc::Vector<SignatureSourceArgument> arguments;
-        arguments.add(SignatureSourceArgument(
-            SignatureLiteralDisplayArg{rejected.failures[0]
-                                           .arguments[0]
-                                           .variant()
-                                           .get<checked::LiteralDisplayArg>()
-                                           .literal.clone()}));
-        arguments.add(SignatureSourceArgument(
-            SignaturePrimitiveTypeDisplayArg{rejected.failures[0]
-                                                 .arguments[1]
-                                                 .variant()
-                                                 .get<checked::PrimitiveTypeDisplayArg>()
-                                                 .kind}));
-        sourceFailures.add(SignatureSourceFailureRef{
-            SignatureSourceDiagnostic::BodyLiteralOutOfRange, rejected.failures[0].primaryNode,
-            rejected.failures[0].primarySpan.clone(), zc::mv(arguments),
-            SignatureEmitterOrdinal{rejected.failures[0].emitterOrdinal.ownerSchemaPreorder,
-                                    rejected.failures[0].emitterOrdinal.siteSchemaPreorder,
-                                    rejected.failures[0].emitterOrdinal.itemOrdinal}});
+        ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
         return zc::none;
       } else {
         auto literal = zc::mv(emitted).get<scalar_literal::EmittedFacts>();

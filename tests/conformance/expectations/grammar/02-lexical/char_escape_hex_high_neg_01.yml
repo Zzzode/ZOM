@@ -1,0 +1,4 @@
+section: "Section 3.6.4 CharacterLiteral escapes - high-byte hex escape"
+covers_rule: "CHAR_LITERAL"
+expected: "REJECT"
+notes: []

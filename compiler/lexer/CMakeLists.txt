@@ -1,4 +1,5 @@
 set(LEXER_SRC
+  ${CMAKE_CURRENT_SOURCE_DIR}/escape-sequences.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lexer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/token.cc
 )

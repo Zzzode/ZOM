@@ -66,13 +66,20 @@ TemplateMiddle ::= '}' TemplateElement* '${'
 TemplateTail ::= '}' TemplateElement* '`'
 TemplateElement ::= ~[`\\$] | TemplateEscape | NonInterpolationDollar
 TemplateEscape ::= LineContinuation | '\\' [^\n\r\u2028\u2029]
+(* Template `\xHH` and Unicode escape payloads follow the StringLiteral rules:
+   `ZOM2115` for high-byte `\xHH`, `ZOM2116` for surrogates, and `ZOM2038` above U+10FFFF. *)
 NonInterpolationDollar ::= '$' but not when followed by '{'
 
 EscapeSequence ::= CharacterEscapeSequence | HexEscapeSequence | UnicodeEscapeSequence
 CharacterEscapeSequence ::= [\'"\\bfnrtv0]
 (* The `0` escape is not followed by a decimal digit. *)
-HexEscapeSequence ::= 'x' HEX_DIGIT HEX_DIGIT
+HexEscapeSequence ::= 'x' [0-7] HEX_DIGIT
+(* An ASCII byte only: every `\x80`-`\xFF` escape is rejected with ZOM2115. *)
 UnicodeEscapeSequence ::= 'u' HEX_DIGIT HEX_DIGIT HEX_DIGIT HEX_DIGIT | 'u{' HEX_DIGIT+ '}'
+(* Both forms admit Unicode scalar values only: U+D800-U+DFFF is rejected with
+   ZOM2116, and values above U+10FFFF with ZOM2038. The extended form accepts
+   one or more hex digits; leading zeros are allowed, and any overlong value
+   above U+10FFFF is ZOM2038 regardless of digit count. *)
 LineContinuation ::= '\\' LineTerminatorSequence
 
 (* Character Literals *)

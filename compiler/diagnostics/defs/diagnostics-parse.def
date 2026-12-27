@@ -153,3 +153,9 @@ DIAG(2111, IntrinsicRequiresBodylessFunction, kError,
 // and names the '::' form instead.
 DIAG(2113, EnumPatternRequiresColonColonForm, kError,
      "enum pattern must use the '::' form (e.g. {0}::{1}), not '.' qualified", 2)
+// RFC 0070 Milestone 1. String, character, and template \xNN escapes admit
+// only ASCII bytes 0x00-0x7F, and Unicode escapes exclude the surrogate range.
+DIAG(2115, InvalidUtf8Escape, kError,
+     "Hexadecimal escape must use an ASCII byte in the range 0x00-0x7F", 0)
+DIAG(2116, UnicodeEscapeSurrogate, kError,
+     "Unicode escape cannot be a surrogate code point in the range 0xD800-0xDFFF", 0)

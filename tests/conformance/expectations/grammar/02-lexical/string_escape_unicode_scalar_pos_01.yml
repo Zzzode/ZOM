@@ -1,0 +1,4 @@
+section: "Section 3.6.2 and 3.6.5 Unicode scalar escapes and raw UTF-8"
+covers_rule: "UNICODE_ESCAPE"
+expected: "ACCEPT"
+notes: []

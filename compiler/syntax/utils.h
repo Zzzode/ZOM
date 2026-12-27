@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -113,6 +114,12 @@ ast::SyntaxKind getKeywordKind(zc::ArrayPtr<const zc::byte> text);
 /// \return True if the string is a valid identifier, false otherwise.
 bool isValidIdentifier(zc::StringPtr s);
 
+/// \brief Check if an identifier spells a numeric-like underscore sequence.
+/// \param text The identifier text to check.
+/// \return True if text starts with '_' and contains only digits, '_', and an
+/// optional trailing 'n'.
+bool isNumericLikeUnderscoreIdentifier(zc::StringPtr text);
+
 // =======================================================================================
 // Octal escape sequence parsing utilities
 
@@ -145,7 +152,7 @@ zc::String parseOctalAndFormatHex(const zc::ArrayPtr<const zc::byte>& octalDigit
 
 /// \brief Parse a hexadecimal value from a string.
 /// \param hexDigits The hexadecimal digits to parse.
-/// \return The parsed value.
+/// \return The parsed value, saturated at UINT32_MAX instead of wrapping on overflow.
 uint32_t parseHexValue(zc::StringPtr hexDigits);
 
 // =======================================================================================
@@ -167,6 +174,12 @@ std::pair<uint32_t, uint32_t> tryDecodeUtf8CodePoint(const zc::byte* ptr, const 
 /// \param end Pointer to the end of the sequence.
 /// \return A pair containing the code point and its size in bytes.
 std::pair<uint32_t, uint32_t> charWithSize(const zc::byte* ptr, const zc::byte* end);
+
+/// \brief Count the UTF-8 scalar values in a string.
+/// \param text The UTF-8 string to count.
+/// \return The number of decoded values; each invalid byte reports size 1 and
+/// is counted as one value.
+size_t countUtf8Scalars(zc::StringPtr text);
 
 }  // namespace lexer
 }  // namespace compiler

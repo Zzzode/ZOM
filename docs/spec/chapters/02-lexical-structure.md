@@ -283,13 +283,31 @@ literals. Empty or multi-scalar single-quoted forms are lexical errors.
 | `\t` | Horizontal tab |
 | `\v` | Vertical tab |
 | `\0` | Null scalar |
-| `\xHH` | Hexadecimal byte (e.g., `\x41` = 'A') |
+| `\xHH` | Hexadecimal ASCII byte `0x00`-`0x7F` (e.g., `\x41` = 'A') |
 | `\uHHHH` | Unicode code point (e.g., `\u03C0` = 'π') |
-| `\u{HHHHHH}` | Extended Unicode (e.g., `\u{1F600}` = '😀') |
+| `\u{H...}` | Extended Unicode scalar: one or more hexadecimal digits, value at most U+10FFFF (e.g., `\u{1F600}`) |
 
 This table is the complete escape set for both string and character literals.
 An unlisted escape such as `\q` is a lexical error. The `\0` escape cannot be
 followed by a decimal digit; octal escapes are not part of the language.
+
+The `\xHH` form admits only ASCII bytes `0x00` through `0x7F`. Every high-byte
+escape with `HH` in `0x80` through `0xFF` is rejected with `ZOM2115`, including
+consecutive high-byte escapes that would spell a valid UTF-8 sequence if their
+decoded bytes were concatenated (for example `"\xC3\xA9"` and `"\xE2\x82\xAC"`).
+Each escape is validated as one ASCII byte, not as a UTF-8 fragment; spell a
+non-ASCII scalar directly as UTF-8 or with a Unicode escape.
+
+The Unicode escapes `\uHHHH` and `\u{H...}` admit Unicode scalar values only.
+The surrogate range `U+D800` through `U+DFFF` is rejected in both forms with
+`ZOM2116`, while values above `U+10FFFF` remain rejected with `ZOM2038`.
+
+The extended `\u{H...}` form accepts one or more hexadecimal digits. Leading
+zeros are allowed and do not change the value. The decoded value must fit in
+the Unicode scalar range; any value above `U+10FFFF` is rejected with `ZOM2038`
+regardless of digit count, including overlong spellings such as
+`\u{100000000}` and `\u{10000D800}`, and a wrapped lower value never changes the
+diagnostic to `ZOM2116`.
 
 A backslash followed by LF, CRLF, CR, LS, or PS is a line continuation. The
 line-terminator sequence contributes no scalar to the literal value. CRLF is
@@ -326,7 +344,10 @@ the expression do not end the substitution. Template middle and tail tokens exis
 only while a substitution is active, so an ordinary `}` is always punctuation
 outside that state. A template escape consumes one following source character;
 when that character begins a line continuation, CRLF remains one indivisible
-line-terminator sequence.
+line-terminator sequence. Template `\xHH` escapes admit only ASCII bytes
+`0x00`-`0x7F` (`ZOM2115`), and template `\uHHHH`/`\u{HHHHHH}` escapes exclude
+surrogates (`ZOM2116`) and values above `U+10FFFF` (`ZOM2038`) under the same
+rules as string and character literals.
 
 ```zom
 `plain text`

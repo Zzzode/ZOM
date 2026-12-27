@@ -1,0 +1,4 @@
+section: "Section 3.6.2 StringLiteral escapes - overlong extended Unicode escape that wraps to a surrogate"
+covers_rule: "UNICODE_ESCAPE"
+expected: "REJECT"
+notes: []

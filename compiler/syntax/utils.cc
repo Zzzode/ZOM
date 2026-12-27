@@ -44,6 +44,7 @@ zc::String parseOctalAndFormatHex(const zc::ArrayPtr<const zc::byte>& octalDigit
 }
 
 uint32_t parseHexValue(zc::StringPtr hexDigits) {
+  constexpr uint32_t kMaxUint32 = 0xFFFFFFFFu;
   uint32_t value = 0;
   for (char c : hexDigits) {
     uint32_t digit;
@@ -55,6 +56,10 @@ uint32_t parseHexValue(zc::StringPtr hexDigits) {
       digit = c - 'A' + 10;
     } else {
       digit = 0;
+    }
+    if (value > (kMaxUint32 >> 4)) {
+      value = kMaxUint32;
+      continue;
     }
     value = (value << 4) | digit;
   }
@@ -136,6 +141,36 @@ std::pair<uint32_t, uint32_t> tryDecodeUtf8CodePoint(const zc::byte* ptr, const 
 std::pair<uint32_t, uint32_t> charWithSize(const zc::byte* ptr, const zc::byte* end) {
   auto result = tryDecodeUtf8CodePoint(ptr, end);
   return result;
+}
+
+size_t countUtf8Scalars(zc::StringPtr text) {
+  size_t count = 0;
+  const zc::byte* cursor = text.asBytes().begin();
+  const zc::byte* end = text.asBytes().end();
+  while (cursor < end) {
+    auto decoded = charWithSize(cursor, end);
+    if (decoded.second == 0) { break; }
+    ++count;
+    cursor += decoded.second;
+  }
+  return count;
+}
+
+bool isNumericLikeUnderscoreIdentifier(zc::StringPtr text) {
+  if (text.size() < 2 || text[0] != '_') { return false; }
+
+  bool sawDigit = false;
+  for (size_t index = 1; index < text.size(); ++index) {
+    const char current = text[index];
+    if (current >= '0' && current <= '9') {
+      sawDigit = true;
+      continue;
+    }
+    if (current == '_') { continue; }
+    if (current == 'n' && index + 1 == text.size()) { continue; }
+    return false;
+  }
+  return sawDigit;
 }
 
 bool isValidIdentifier(zc::StringPtr s) {

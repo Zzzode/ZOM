@@ -1,0 +1,4 @@
+section: "Section 3.6.2 StringLiteral escapes - fixed surrogate code point"
+covers_rule: "UNICODE_ESCAPE"
+expected: "REJECT"
+notes: []

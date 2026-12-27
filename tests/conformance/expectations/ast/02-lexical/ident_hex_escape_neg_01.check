@@ -1,0 +1,16 @@
+// RUN: ! %zomc compile --dump-ast %corpus/02-lexical/ident_hex_escape_neg_01.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2002]: Invalid character
+// CHECK-LITERAL:   --> conformance/ident_hex_escape_neg_01.zom:1:5
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let \\x41 = 1;
+// CHECK-LITERAL:   |     ^~
+// CHECK-LITERAL: Error [ZOM2062]: Variable declaration expected
+// CHECK-LITERAL:   --> conformance/ident_hex_escape_neg_01.zom:1:5
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let \\x41 = 1;
+// CHECK-LITERAL:   |     ^
+// CHECK-LITERAL: 2 errors generated.
+
+// CHECK-NOT: internal compiler error

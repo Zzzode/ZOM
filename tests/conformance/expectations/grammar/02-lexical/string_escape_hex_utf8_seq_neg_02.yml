@@ -1,0 +1,4 @@
+section: "Section 3.6.2 StringLiteral escapes - high-byte escapes that spell UTF-8"
+covers_rule: "DOUBLE_STRING_LITERAL"
+expected: "REJECT"
+notes: []

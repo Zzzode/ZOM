@@ -1,0 +1,16 @@
+// RUN: ! %zomc compile --dump-ast %corpus/02-lexical/template_escape_hex_utf8_seq_neg_01.zom 2>&1 | %FileCheck %s
+
+
+// CHECK-LITERAL: Error [ZOM2115]: Hexadecimal escape must use an ASCII byte in the range 0x00-0x7F
+// CHECK-LITERAL:   --> conformance/template_escape_hex_utf8_seq_neg_01.zom:1:10
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let s = `\\xC3\\xA9`;
+// CHECK-LITERAL:   |          ^~~~~
+// CHECK-LITERAL: Error [ZOM2115]: Hexadecimal escape must use an ASCII byte in the range 0x00-0x7F
+// CHECK-LITERAL:   --> conformance/template_escape_hex_utf8_seq_neg_01.zom:1:15
+// CHECK-LITERAL:   |
+// CHECK-LITERAL: 1 | let s = `\\xC3\\xA9`;
+// CHECK-LITERAL:   |               ^~~~~
+// CHECK-LITERAL: 2 errors generated.
+
+// CHECK-NOT: internal compiler error

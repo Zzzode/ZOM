@@ -351,6 +351,229 @@ ZC_TEST("LexerLiteralTest.TemplateLiterals") {
   }
 }
 
+namespace {
+
+struct CapturedEscapeExpectation final {
+  diagnostics::DiagID code;
+  unsigned offset;
+  unsigned length;
+};
+
+}  // namespace
+
+ZC_TEST("LexerLiteralTest.RejectsInvalidEscapePayloadsWithExactSpans") {
+  const auto expectEscapes = [](zc::StringPtr source,
+                                zc::ArrayPtr<const CapturedEscapeExpectation> expected) {
+    auto& sourceManager = getSourceManager();
+    auto bufferId = sourceManager.addMemBufferCopy(source.asBytes(), "test.zom");
+    basic::StringPool stringPool;
+    CapturedLexerDiagnostics sink;
+    Lexer lexer(sourceManager, sink, basic::LangOptions(), stringPool, bufferId);
+    Token token;
+    do { lexer.lex(token); } while (token.getKind() != ast::SyntaxKind::EndOfFile);
+    const auto captured = sink.diagnostics();
+    ZC_REQUIRE(captured.size() == expected.size());
+    for (size_t index = 0; index < expected.size(); ++index) {
+      ZC_EXPECT(captured[index].code == expected[index].code);
+      ZC_REQUIRE(captured[index].highlights.size() == 1);
+      ZC_EXPECT(captured[index].highlights[0].getStart() ==
+                sourceManager.getLocForOffset(bufferId, expected[index].offset));
+      ZC_EXPECT(captured[index].highlights[0].length() == expected[index].length);
+    }
+  };
+
+  const CapturedEscapeExpectation singleHighByte[] = {
+      {diagnostics::DiagID::InvalidUtf8Escape, 1, 4}};
+  for (const auto source :
+       {"\"\\xFF\""_zc, "\"\\x80\""_zc, "\"\\xff\""_zc, "'\\x80'"_zc, "`\\xFF`"_zc}) {
+    expectEscapes(source, zc::arrayPtr(singleHighByte));
+  }
+
+  const CapturedEscapeExpectation twoHighBytes[] = {{diagnostics::DiagID::InvalidUtf8Escape, 1, 4},
+                                                    {diagnostics::DiagID::InvalidUtf8Escape, 5, 4}};
+  expectEscapes("\"\\xC3\\xA9\""_zc, zc::arrayPtr(twoHighBytes));
+  expectEscapes("`\\xC3\\xA9`"_zc, zc::arrayPtr(twoHighBytes));
+
+  const CapturedEscapeExpectation threeHighBytes[] = {
+      {diagnostics::DiagID::InvalidUtf8Escape, 1, 4},
+      {diagnostics::DiagID::InvalidUtf8Escape, 5, 4},
+      {diagnostics::DiagID::InvalidUtf8Escape, 9, 4}};
+  expectEscapes("\"\\xE2\\x82\\xAC\""_zc, zc::arrayPtr(threeHighBytes));
+
+  const CapturedEscapeExpectation templateHeadHighByte[] = {
+      {diagnostics::DiagID::InvalidUtf8Escape, 2, 4}};
+  expectEscapes("`a\\xFF${x}`"_zc, zc::arrayPtr(templateHeadHighByte));
+  const CapturedEscapeExpectation templateTailHighByte[] = {
+      {diagnostics::DiagID::InvalidUtf8Escape, 5, 4}};
+  expectEscapes("`${x}\\xFF`"_zc, zc::arrayPtr(templateTailHighByte));
+
+  const CapturedEscapeExpectation fixedSurrogate[] = {
+      {diagnostics::DiagID::UnicodeEscapeSurrogate, 1, 6}};
+  for (const auto source : {"\"\\uD800\""_zc, "\"\\uDFFF\""_zc, "'\\uD800'"_zc, "`\\uD800`"_zc}) {
+    expectEscapes(source, zc::arrayPtr(fixedSurrogate));
+  }
+  const CapturedEscapeExpectation templateHeadSurrogate[] = {
+      {diagnostics::DiagID::UnicodeEscapeSurrogate, 2, 6}};
+  expectEscapes("`a\\uDFFF${x}`"_zc, zc::arrayPtr(templateHeadSurrogate));
+
+  const CapturedEscapeExpectation bracedSurrogate[] = {
+      {diagnostics::DiagID::UnicodeEscapeSurrogate, 1, 8}};
+  for (const auto source : {"\"\\u{D800}\""_zc, "\"\\u{DFFF}\""_zc, "`\\u{D800}`"_zc}) {
+    expectEscapes(source, zc::arrayPtr(bracedSurrogate));
+  }
+
+  const CapturedEscapeExpectation extendedOutOfRange[] = {
+      {diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 6}};
+  expectEscapes("\"\\u{110000}\""_zc, zc::arrayPtr(extendedOutOfRange));
+  const CapturedEscapeExpectation overlongOutOfRange[] = {
+      {diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9}};
+  expectEscapes("\"\\u{100000000}\""_zc, zc::arrayPtr(overlongOutOfRange));
+  expectEscapes("\"\\u{10000D800}\""_zc, zc::arrayPtr(overlongOutOfRange));
+  const CapturedEscapeExpectation maxHexOutOfRange[] = {
+      {diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 8}};
+  expectEscapes("\"\\u{FFFFFFFF}\""_zc, zc::arrayPtr(maxHexOutOfRange));
+}
+
+ZC_TEST("LexerLiteralTest.RecoversMalformedUnicodeEscapesAsReplacementScalar") {
+  struct RecoveryCase final {
+    zc::StringPtr source;
+    ast::SyntaxKind kind;
+    diagnostics::DiagID code;
+    unsigned offset;
+    unsigned length;
+  };
+  const RecoveryCase cases[] = {
+      {"\"\\u{100000000}\""_zc, ast::SyntaxKind::StringLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"'\\u{100000000}'"_zc, ast::SyntaxKind::CharacterLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"`\\u{100000000}`"_zc, ast::SyntaxKind::NoSubstitutionTemplateLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"\"\\u{10000D800}\""_zc, ast::SyntaxKind::StringLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"'\\u{10000D800}'"_zc, ast::SyntaxKind::CharacterLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"`\\u{10000D800}`"_zc, ast::SyntaxKind::NoSubstitutionTemplateLiteral,
+       diagnostics::DiagID::ExtendedUnicodeEscapeValueOutOfRange, 4, 9},
+      {"\"\\u{}\""_zc, ast::SyntaxKind::StringLiteral,
+       diagnostics::DiagID::HexadecimalDigitExpected, 0, 1},
+      {"'\\u{}'"_zc, ast::SyntaxKind::CharacterLiteral,
+       diagnostics::DiagID::HexadecimalDigitExpected, 0, 1},
+      {"`\\u{}`"_zc, ast::SyntaxKind::NoSubstitutionTemplateLiteral,
+       diagnostics::DiagID::HexadecimalDigitExpected, 0, 1},
+  };
+  for (const auto& test : cases) {
+    auto& sourceManager = getSourceManager();
+    auto bufferId = sourceManager.addMemBufferCopy(test.source.asBytes(), "test.zom");
+    basic::StringPool stringPool;
+    CapturedLexerDiagnostics sink;
+    Lexer lexer(sourceManager, sink, basic::LangOptions(), stringPool, bufferId);
+    Token token;
+    lexer.lex(token);
+    const auto firstKind = token.getKind();
+    const auto firstValue = token.getValue();
+    size_t tokenCount = 1;
+    while (token.getKind() != ast::SyntaxKind::EndOfFile) {
+      lexer.lex(token);
+      if (token.getKind() != ast::SyntaxKind::EndOfFile) ++tokenCount;
+    }
+
+    const auto captured = sink.diagnostics();
+    ZC_REQUIRE(captured.size() == 1);
+    ZC_EXPECT(captured[0].code == test.code);
+    ZC_EXPECT(captured[0].location == sourceManager.getLocForOffset(bufferId, test.offset));
+    ZC_REQUIRE(captured[0].highlights.size() == 1);
+    ZC_EXPECT(captured[0].highlights[0].getStart() ==
+              sourceManager.getLocForOffset(bufferId, test.offset));
+    ZC_EXPECT(captured[0].highlights[0].length() == test.length);
+    ZC_EXPECT(tokenCount == 1);
+    ZC_EXPECT(firstKind == test.kind);
+    ZC_EXPECT(firstValue == "\xEF\xBF\xBD"_zc);
+  }
+}
+
+ZC_TEST("LexerLiteralTest.AcceptsAsciiHexEscapes") {
+  const char hexDigits[] = "0123456789ABCDEF";
+  for (int value = 0; value <= 0x7F; ++value) {
+    char source[] = {'"', '\\', 'x', hexDigits[value >> 4], hexDigits[value & 0xF], '"', '\0'};
+    auto sink = zc::heap<CapturedLexerDiagnostics>();
+    auto tokens = tokenize(zc::StringPtr(source, sizeof(source) - 1), *sink);
+    ZC_EXPECT(!sink->hasErrors());
+    ZC_REQUIRE(tokens.size() == 2);
+    ZC_EXPECT(tokens[0].is(ast::SyntaxKind::StringLiteral));
+  }
+
+  auto sink = zc::heap<CapturedLexerDiagnostics>();
+  auto ascii = tokenize("\"\\x41\""_zc, *sink);
+  ZC_REQUIRE(ascii.size() == 2);
+  ZC_EXPECT(ascii[0].getValue() == "A"_zc);
+  auto maxAscii = tokenize("\"\\x7F\""_zc, *sink);
+  ZC_REQUIRE(maxAscii.size() == 2);
+  ZC_EXPECT(maxAscii[0].getValue().size() == 1);
+  ZC_EXPECT(static_cast<uint8_t>(maxAscii[0].getValue()[0]) == 0x7F);
+
+  for (int value = 0x80; value <= 0xFF; ++value) {
+    char source[] = {'"', '\\', 'x', hexDigits[value >> 4], hexDigits[value & 0xF], '"', '\0'};
+    auto highSink = zc::heap<CapturedLexerDiagnostics>();
+    auto tokens = tokenize(zc::StringPtr(source, sizeof(source) - 1), *highSink);
+    ZC_REQUIRE(tokens.size() == 2);
+    ZC_EXPECT(tokens[0].is(ast::SyntaxKind::StringLiteral));
+    const auto captured = highSink->diagnostics();
+    ZC_REQUIRE(captured.size() == 1);
+    ZC_EXPECT(captured[0].code == diagnostics::DiagID::InvalidUtf8Escape);
+    ZC_REQUIRE(captured[0].highlights.size() == 1);
+    ZC_EXPECT(captured[0].highlights[0].length() == 4);
+  }
+}
+
+ZC_TEST("LexerLiteralTest.AcceptsValidUnicodeScalarEscapesAndTemplateEscapes") {
+  const zc::StringPtr accepted[] = {
+      "\"\\u00E9\""_zc,
+      "\"\\u{00E9}\""_zc,
+      "\"\\u{1F600}\""_zc,
+      "\"\\uD7FF\""_zc,
+      "\"\\uE000\""_zc,
+      "\"\\u{10FFFF}\""_zc,
+      "\"\\u{000010FFFF}\""_zc,
+      "\"\xC3\xA9\""_zc,
+      "'\\u{1F600}'"_zc,
+      "`\\x41`"_zc,
+      "`\\x7F`"_zc,
+      "`\\u{1F600}`"_zc,
+      "`\xC3\xA9`"_zc,
+  };
+  for (const auto source : accepted) {
+    auto sink = zc::heap<CapturedLexerDiagnostics>();
+    auto tokens = tokenize(source, *sink);
+    ZC_EXPECT(!sink->hasErrors());
+    ZC_REQUIRE(tokens.size() == 2);
+  }
+
+  auto sink = zc::heap<CapturedLexerDiagnostics>();
+  auto accented = tokenize("\"\\u00E9\""_zc, *sink);
+  ZC_REQUIRE(accented.size() == 2);
+  ZC_EXPECT(accented[0].getValue() == "\xC3\xA9"_zc);
+  auto bracedAccented = tokenize("\"\\u{00E9}\""_zc, *sink);
+  ZC_REQUIRE(bracedAccented.size() == 2);
+  ZC_EXPECT(bracedAccented[0].getValue() == "\xC3\xA9"_zc);
+  auto rawAccented = tokenize("\"\xC3\xA9\""_zc, *sink);
+  ZC_REQUIRE(rawAccented.size() == 2);
+  ZC_EXPECT(rawAccented[0].getValue() == "\xC3\xA9"_zc);
+  auto emoji = tokenize("\"\\u{1F600}\""_zc, *sink);
+  ZC_REQUIRE(emoji.size() == 2);
+  ZC_EXPECT(emoji[0].getValue() == "\xF0\x9F\x98\x80"_zc);
+  auto maxScalar = tokenize("\"\\u{000010FFFF}\""_zc, *sink);
+  ZC_REQUIRE(maxScalar.size() == 2);
+  ZC_EXPECT(maxScalar[0].getValue() == "\xF4\x8F\xBF\xBF"_zc);
+  auto templateAscii = tokenize("`\\x41`"_zc, *sink);
+  ZC_REQUIRE(templateAscii.size() == 2);
+  ZC_EXPECT(templateAscii[0].getValue() == "A"_zc);
+  auto templateEmoji = tokenize("`\\u{1F600}`"_zc, *sink);
+  ZC_REQUIRE(templateEmoji.size() == 2);
+  ZC_EXPECT(templateEmoji[0].getValue() == "\xF0\x9F\x98\x80"_zc);
+  ZC_EXPECT(!sink->hasErrors());
+}
+
 }  // namespace lexer
 }  // namespace compiler
 }  // namespace zomlang
