@@ -1,0 +1,13 @@
+--- a/runtime/refcount.h
++++ b/runtime/refcount.h
+@@ -63,10 +63,6 @@
+ static inline void zomRefCountRetain(ZomRefCount* ref) {
+   uint64_t current = __atomic_load_n(&ref->count, __ATOMIC_RELAXED);
+   for (;;) {
+-    if (current == UINT64_MAX) {
+-      static const char message[] = "zom: reference count overflow\n";
+-      zomRefCountPanic(message, sizeof(message) - 1);
+-    }
+     if (current == 0) {
+       static const char message[] = "zom: reference count is zero\n";
+       zomRefCountPanic(message, sizeof(message) - 1);

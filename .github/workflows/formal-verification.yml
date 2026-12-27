@@ -1,11 +1,16 @@
 name: formal-verification
 
 on:
-  pull_request:
   push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main", "develop"]
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   layer4-rfc0070-tier0:
@@ -110,3 +115,99 @@ jobs:
           name: layer4-rfc0070-tier1-logs
           path: ${{ runner.temp }}/zom-formal-layer4
           if-no-files-found: error
+
+  manifest-contract:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify assurance manifest contract
+        run: tests/formal/cbmc/run.sh verify-manifest
+
+      - name: List formal harnesses
+        run: tests/formal/cbmc/run.sh list
+
+  cbmc-tier0:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CBMC 6.11.0
+        run: |
+          set -euo pipefail
+          CBMC_CACHE="$HOME/.cache/zom-formal/cbmc"
+          CBMC_DEB="$CBMC_CACHE/ubuntu-24.04-cbmc-6.11.0-Linux.deb"
+          CBMC_ROOT="$CBMC_CACHE/ubuntu-24.04"
+          CBMC_URL="https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb"
+          CBMC_SHA256="b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8"
+          mkdir -p "$CBMC_CACHE" "$CBMC_ROOT"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$CBMC_DEB" "$CBMC_URL"
+          echo "$CBMC_SHA256  $CBMC_DEB" | sha256sum -c -
+          dpkg-deb -x "$CBMC_DEB" "$CBMC_ROOT"
+          echo "CBMC_BIN=$CBMC_ROOT/usr/bin/cbmc" >> "$GITHUB_ENV"
+
+      - name: Run CBMC tier0 proofs and mutations
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/formal-output
+        run: |
+          tests/formal/cbmc/run.sh verify-manifest
+          tests/formal/cbmc/run.sh run --tier tier0 --mutation
+
+      - name: Upload assurance run receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-tier0
+          path: ${{ runner.temp }}/formal-output/assurance-run.json
+
+  cbmc-tier1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CBMC 6.11.0
+        run: |
+          set -euo pipefail
+          CBMC_CACHE="$HOME/.cache/zom-formal/cbmc"
+          CBMC_DEB="$CBMC_CACHE/ubuntu-24.04-cbmc-6.11.0-Linux.deb"
+          CBMC_ROOT="$CBMC_CACHE/ubuntu-24.04"
+          CBMC_URL="https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb"
+          CBMC_SHA256="b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8"
+          mkdir -p "$CBMC_CACHE" "$CBMC_ROOT"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$CBMC_DEB" "$CBMC_URL"
+          echo "$CBMC_SHA256  $CBMC_DEB" | sha256sum -c -
+          dpkg-deb -x "$CBMC_DEB" "$CBMC_ROOT"
+          echo "CBMC_BIN=$CBMC_ROOT/usr/bin/cbmc" >> "$GITHUB_ENV"
+
+      - name: Run CBMC tier1 proofs and mutations
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/formal-output
+        run: |
+          tests/formal/cbmc/run.sh verify-manifest
+          tests/formal/cbmc/run.sh run --tier tier1 --mutation
+
+      - name: Upload assurance run receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-tier1
+          path: ${{ runner.temp }}/formal-output/assurance-run.json
