@@ -2,19 +2,19 @@
 rfc: 70
 title: Module Initialization Mutable Globals And Const Evaluation
 type: language
-status: REVIEW
+status: ACCEPTED
 author: ZOM Compiler Team
 review-manager: rfc
 required-owners: [rfc, lexer-parser, binder-checker, module-system, error-system, concurrency, ir-backend, runtime-memory, spec-audit, verification]
-approvers: []
+approvers: [rfc, lexer-parser, binder-checker, module-system, error-system, concurrency, ir-backend, runtime-memory, spec-audit, verification]
 created: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 area: language
 requires: [4, 6, 7, 8, 21, 43, 46, 56, 62, 63, 68, 69, 71]
 supersedes: []
 superseded-by: []
 discussion: docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#discussion-record
-decision: TBD
+decision: docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#decision-record
 implementation: TBD
 tracking-issue: docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md
 ---
@@ -43,38 +43,38 @@ does not allocate global storage, does not execute initialization actions
 before a named `main` or `entry`, does not fold constant expressions, and
 cannot schedule multiple initializers or order them across modules.
 
-This gate-status revision records the current develop baseline
+This proposal is `ACCEPTED` as of 2026-12-27 with all ten required owners
+approved. The accepted design baseline records develop commit
 `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117, after commit `878cd911`),
-where the targeted RFC 0070 Layer 4 specification and harness have landed; the
+where the targeted RFC 0070 Layer 4 specification and harness landed, and the
+frozen remediation commit `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, which
+strengthens the normative safety invariants and trace cross-validation; the
 historical baseline facts above are preserved as written.
 
-The RFC 0071 Layer 4 protocol model check and trace-validation evidence is a
-mandatory P0 gate before this proposal can advance from `REVIEW` to `ACCEPTED`,
-applied as an owner-approved two-stage evidence gate. Stage A (`ACCEPTED` design
-gate) requires a checked TLA+/TLC (or Apalache/Quint) protocol specification
-under `docs/formal/specs/rfc-0070-module-initialization/` with declared bounds
-and pinned tool identities, anti-vacuity cover and reachability checks, seeded
+The RFC 0071 Layer 4 protocol model check and trace-validation evidence was a
+mandatory P0 gate for `ACCEPTED`, applied as an owner-approved two-stage
+evidence gate. Stage A (`ACCEPTED` design gate) requires a checked TLA+/TLC
+(or Apalache/Quint) protocol specification under
+`docs/formal/specs/rfc-0070-module-initialization/` with declared bounds and
+pinned tool identities, anti-vacuity cover and reachability checks, seeded
 protocol and trace mutation negatives, a pinned NDJSON trace schema, and
 golden-protocol trace replay (`evidence_class: "golden-protocol"`), while
 explicitly recording `live_implementation_trace: "not-emitted-before-acceptance"`
 as a deferred gap in `tests/formal/assurance-manifest.json`; it is never waived
-by unit, lit, native, or log-matching tests and never silently skipped. Stage B
-(Milestone 3 implementation gate) requires Milestone 3 to emit test-only
-compiler/runtime execution traces conforming to the pinned NDJSON schema and
-pass live trace replay (`evidence_class: "live-implementation"`) against
-`TraceReplay.tla`, retiring that deferred gap before Milestone 3 can close, and
-remains OPEN until Milestone 3. On baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee`
-(PR #117), Stage A has landed on develop:
-`docs/formal/specs/rfc-0070-module-initialization/`, `tests/formal/rfc-0070/`,
-`tests/formal/assurance-manifest.json`, and
-`.github/workflows/formal-verification.yml` are CI-verified green (Layer 4 Tier
-0 and Tier 1 passed), satisfying the Stage A `ACCEPTED` design gate pending
-formal ten-owner review and decision. RFC 0071 is present on develop as a DRAFT
-framework; its Layer 3a/Layer 3b harnesses under `tests/formal/**` are staged
-and not yet created, and this RFC does not claim they exist.
+by unit, lit, native, or log-matching tests and never silently skipped. Stage A
+is satisfied on `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117) and
+strengthened on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`: the TLA+/TLC
+specification, harness, assurance manifest, and CI Tier 0 and Tier 1 jobs are
+present and CI-verified green. Stage B (Milestone 3 implementation gate)
+requires Milestone 3 to emit test-only compiler/runtime execution traces
+conforming to the pinned NDJSON schema and pass live trace replay
+(`evidence_class: "live-implementation"`) against `TraceReplay.tla`, retiring
+that deferred gap before Milestone 3 can close; it remains OPEN and is
+preserved as a mandatory Milestone 3 blocker. RFC 0071 remains a DRAFT
+framework on develop; its Layer 3a/Layer 3b harnesses under `tests/formal/**`
+are staged and not yet created, and this RFC does not claim they exist.
 
-The decision this RFC asks reviewers to accept is a phased contract
-(Milestone 1 through Milestone 4):
+The accepted decision is a phased contract (Milestone 1 through Milestone 4):
 
 1. Module-scope `const` is a compile-time value with no addressable storage;
    immutable module `let` is addressable read-only static data; mutable module
@@ -1404,12 +1404,13 @@ layout or toolchain defaults.
   framework. On baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117),
   the Stage A RFC 0070 Layer 4 TLA+/TLC specification, trace harness, assurance
   manifest, and Tier 0/Tier 1 CI jobs have landed and are CI-verified green,
-  satisfying the Stage A `ACCEPTED` design gate pending formal ten-owner review
-  and decision; Stage B live-implementation trace replay remains OPEN until
-  Milestone 3 emits conformant test-only traces, and the Layer 3a/Layer 3b
-  lowering harnesses remain staged and not yet created. Milestones 2-4 must
-  keep the Stage B and lowering gates explicit and fail-closed rather than
-  claiming verification that has not landed.
+  satisfying the Stage A `ACCEPTED` design gate, with ten-owner review
+  completed and RFC 0070 accepted on 2026-12-27; Stage B live-implementation
+  trace replay remains OPEN as a mandatory Milestone 3 blocker until Milestone 3
+  emits conformant test-only traces, and the Layer 3a/Layer 3b lowering
+  harnesses remain staged and not yet created. Milestones 2-4 must keep the
+  Stage B and lowering gates explicit and fail-closed rather than claiming
+  verification that has not landed.
 - **Constant evaluator fidelity.** Cross-target constant evaluation must use
   target widths and IEEE 754 rounding identically to runtime execution.
   Golden ztests cover signed/unsigned boundaries, overflow, non-finite
@@ -1511,9 +1512,11 @@ already landed RFC 0046 abort renderer on develop (`runtime/panic.c`, PR #112,
 commit `8488200d`), so it has no unlanded runtime dependency; the P0
 `ACCEPTED` gate is the two-stage RFC 0071 Layer 4 evidence gate, whose Stage A
 design-gate evidence landed on develop in PR #117 (`59bcf422ccb0fbb19d5c51ef379131d1187b40ee`)
-pending formal ten-owner review and decision, while Stage B live-implementation
-trace replay remains OPEN until Milestone 3 and the staged Layer 3a/Layer 3b
-lowering gates remain fail-closed until those harnesses land.
+and was strengthened in `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`, with
+ten-owner review completed and RFC 0070 accepted on 2026-12-27, while Stage B
+live-implementation trace replay remains OPEN as a mandatory Milestone 3 blocker
+until Milestone 3 and the staged Layer 3a/Layer 3b lowering gates remain
+fail-closed until those harnesses land.
 
 ## Documentation And Teaching Plan
 
@@ -1665,7 +1668,8 @@ lowering gates remain fail-closed until those harnesses land.
     `tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, and
     `.github/workflows/formal-verification.yml` are CI-verified green (Layer 4
     Tier 0 and Tier 1 passed), satisfying the Stage A `ACCEPTED` design gate
-    pending formal ten-owner review and decision.
+    with ten-owner approval and RFC 0070 accepted on 2026-12-27, strengthened
+    on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`.
   - **Stage B (Milestone 3 implementation gate):** Milestone 3 must emit
     test-only compiler/runtime execution traces conforming to the pinned NDJSON
     schema and pass live trace replay (`evidence_class: "live-implementation"`)
@@ -1969,7 +1973,8 @@ lowering gates remain fail-closed until those harnesses land.
      `tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, and
      `.github/workflows/formal-verification.yml` are CI-verified green (Layer 4
      Tier 0 and Tier 1 passed), satisfying the Stage A `ACCEPTED` design gate
-     pending formal ten-owner review and decision.
+     with ten-owner approval and RFC 0070 accepted on 2026-12-27, strengthened
+     on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`.
    - **Stage B (Milestone 3 implementation gate).** Milestone 3 must emit
      test-only compiler/runtime execution traces conforming to the pinned
      NDJSON schema and pass live trace replay
@@ -2150,7 +2155,8 @@ lowering gates remain fail-closed until those harnesses land.
   `tests/formal/rfc-0070/`, `tests/formal/assurance-manifest.json`, and
   `.github/workflows/formal-verification.yml` are CI-verified green (Layer 4
   Tier 0 and Tier 1 passed), satisfying the Stage A `ACCEPTED` design gate
-  pending formal ten-owner review and decision. Stage B (Milestone 3
+  with ten-owner approval and RFC 0070 accepted on 2026-12-27, strengthened on
+  `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`. Stage B (Milestone 3
   implementation gate) requires Milestone 3 to emit test-only compiler/runtime
   execution traces conforming to the pinned NDJSON schema and pass live trace
   replay (`evidence_class: "live-implementation"`) against `TraceReplay.tla`,
@@ -2181,67 +2187,15 @@ lowering gates remain fail-closed until those harnesses land.
 
 ## Open Questions
 
-- **P0 `ACCEPTED` gate (RFC 0071 Layer 4, two-stage evidence gate):** RFC 0070
-  must not move from `REVIEW` to `ACCEPTED` until Stage A (`ACCEPTED` design
-  gate) is satisfied by a checked TLA+/TLC (or Apalache/Quint) protocol
-  specification under `docs/formal/specs/rfc-0070-module-initialization/`
-  proving deterministic topological order, cycle rejection (including
-  self-cycles), exactly-once single execution with no duplicate or re-entrant
-  execution, and exit-`101` panic termination with no entry call or later
-  initializer under declared bounds and pinned tool identities, with
-  anti-vacuity cover/reachability checks, seeded protocol and trace mutation
-  negatives, a pinned NDJSON trace schema, and golden-protocol trace replay
-  (`evidence_class: "golden-protocol"`), while recording
-  `live_implementation_trace: "not-emitted-before-acceptance"` as a deferred
-  gap in `tests/formal/assurance-manifest.json`; unit, lit, native, or
-  log-matching tests never waive the gate and it is never silently skipped. On
-  baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117), Stage A has
-  landed on develop and is CI-verified green (Layer 4 Tier 0 and Tier 1
-  passed), satisfying the Stage A `ACCEPTED` design gate pending formal
-  ten-owner review and decision. Stage B (Milestone 3 implementation gate)
-  remains OPEN and deferred until Milestone 3 emits test-only compiler/runtime
-  execution traces conforming to the pinned NDJSON schema and passes live trace
-  replay (`evidence_class: "live-implementation"`) against `TraceReplay.tla`,
-  retiring the deferred gap before Milestone 3 can close; Stage B is a blocking
-  Milestone 3 implementation obligation, not a non-blocking follow-up.
-- Exact constant evaluation budgets (steps, depth, value bytes) and the L2
-  aggregate definition: Non-blocking for draft review and assigned to
-  Milestone 2 follow-up; the proposed initial values are 1,048,576 steps, depth 64,
-  and 1 MiB value bytes, pinned by tests when Milestone 2 lands.
-- Cross-crate dynamic initialization coordinator and crate initialization
-  symbols over the package graph: Non-blocking and assigned to a follow-up
-  milestone after Milestone 3; Milestone 3 rejects cross-crate dynamic
-  initialization fail-closed.
-- Whether immutable module `let` should ever admit a runtime initializer or
-  remain compile-time evaluable only: Non-blocking and assigned to follow-up;
-  this RFC keeps immutable `let` constant-evaluable and writable `mut`
-  dynamic-capable.
-- Exit-time global cleanup for owning types: Non-blocking and assigned to a
-  separate future RFC; this RFC admits `Copy` storage only and explicitly runs
-  no drop or `deinit` at exit.
-- Synchronized mutable globals (`Mutex<T>`, `RwLock<T>`, `Atomic*`) once RFC
-  0063 lands those types: Non-blocking and assigned to a Milestone 4 follow-up
-  extension; raw `mut` globals stay unavailable to task-capable programs.
-- Diagnostic number confirmation for proposed `ZOM2115`/`ZOM2116` and
-  `ZOM4184`-`ZOM4191`: Non-blocking and assigned to the diagnostics registry
-  owner in the owning milestone; no emission lands before confirmation. The
-  block is chosen above all existing and RFC-claimed numbers (`ZOM2114`
-  through `ZOM4183`); registry confirmation must reject any conflicting claim
-  rather than partially reusing the block.
-- Chapter 13.9 circular-import diagnostic registry/witness completeness
-  (`ZOM3011`, `ZOM3014` listed in the spec table and claimed by RFC 0004/0008
-  but currently spec-only and absent from `diagnostics-module.def` and all
-  `.def` catalogs): Milestone 3 registers both in `diagnostics-module.def` and
-  adds module-graph source projector coverage and tests before emission;
-  broader witness and registry completeness remains assigned to the
-  module-system/spec-audit follow-up.
-- Admitting module-scope executable statements or bare anonymous top-level
-  expressions as module initializers or fallback candidates: out of scope for
-  this RFC; baseline `ZOM4105 ModuleStatementSemanticsUnavailable` rejection
-  in `compiler/checker/facts/signature-facts-builder.cc:539-579` and existing
-  conformance expectations remain in force. Any future admission requires a
-  separate RFC with its own effect, ABI, and value-production contract;
-  non-blocking and assigned to a separate language/RFC follow-up.
+- Non-blocking follow-up for `ACCEPTED` design promotion: owner `verification`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Stage A (`ACCEPTED` design gate, RFC 0071 Layer 4) is satisfied on `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117) and strengthened on `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4`; Stage B (Milestone 3 implementation gate) live implementation trace replay is non-blocking for `ACCEPTED` design promotion and remains a mandatory Milestone 3 follow-up blocker before Milestone 3 landing and RFC `LANDED`. Milestone 3 must emit test-only compiler/runtime execution traces conforming to the pinned NDJSON schema and pass live trace replay (`evidence_class: "live-implementation"`) against `TraceReplay.tla`, retiring `live_implementation_trace: "not-emitted-before-acceptance"` in `tests/formal/assurance-manifest.json` before Milestone 3 can close; unit, lit, native, or log-matching tests never waive the gate and it is never silently skipped.
+- Non-blocking follow-up: owner `binder-checker`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Exact constant evaluation budgets (steps, depth, value bytes) and the L2 aggregate definition: assigned to a Milestone 2 follow-up; the proposed initial values are 1,048,576 steps, depth 64, and 1 MiB value bytes, pinned by tests when Milestone 2 lands.
+- Non-blocking follow-up: owner `module-system`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Cross-crate dynamic initialization coordinator and crate initialization symbols over the package graph: assigned to a follow-up milestone after Milestone 3; Milestone 3 rejects cross-crate dynamic initialization fail-closed.
+- Non-blocking follow-up: owner `binder-checker`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Whether immutable module `let` should ever admit a runtime initializer or remain compile-time evaluable only: assigned to follow-up; this RFC keeps immutable `let` constant-evaluable and writable `mut` dynamic-capable.
+- Non-blocking follow-up: owner `runtime-memory`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Exit-time global cleanup for owning types: assigned to a separate future RFC follow-up; this RFC admits `Copy` storage only and explicitly runs no drop or `deinit` at exit.
+- Non-blocking follow-up: owner `concurrency`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Synchronized mutable globals (`Mutex<T>`, `RwLock<T>`, `Atomic*`) once RFC 0063 lands those types: assigned to a Milestone 4 follow-up extension; raw `mut` globals stay unavailable to task-capable programs.
+- Non-blocking follow-up: owner `error-system`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Diagnostic number confirmation for proposed `ZOM2115`/`ZOM2116` and `ZOM4184`-`ZOM4191`: assigned to the diagnostics registry owner in the owning milestone follow-up; no emission lands before confirmation. The block is chosen above all existing and RFC-claimed numbers (`ZOM2114` through `ZOM4183`); registry confirmation must reject any conflicting claim rather than partially reusing the block.
+- Non-blocking follow-up: owner `module-system` and `spec-audit`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Chapter 13.9 circular-import diagnostic registry/witness completeness (`ZOM3011`, `ZOM3014` listed in the spec table and claimed by RFC 0004/0008 but currently spec-only and absent from `diagnostics-module.def` and all `.def` catalogs): Milestone 3 registers both in `diagnostics-module.def` and adds module-graph source projector coverage and tests before emission; broader witness and registry completeness remains assigned to the module-system/spec-audit follow-up.
+- Non-blocking follow-up: owner `rfc` and `error-system`; tracking destination `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md#implementation-tracker`. Admitting module-scope executable statements or bare anonymous top-level expressions as module initializers or fallback candidates: out of scope for this RFC follow-up; baseline `ZOM4105 ModuleStatementSemanticsUnavailable` rejection in `compiler/checker/facts/signature-facts-builder.cc:539-579` and existing conformance expectations remain in force. Any future admission requires a separate RFC with its own effect, ABI, and value-production contract; assigned to a separate language/RFC follow-up.
 
 ## Status History
 
@@ -2250,3 +2204,4 @@ lowering gates remain fail-closed until those harnesses land.
 | 2026-12-25 | DRAFT | Initial draft on earlier baseline `79c41de14a8255ff1bc7d77a7ade0d48ff19c641`: module storage classes, deterministic module initialization DAG and pre-`main` coordinator, RFC 0046 exit-`101` initialization panic boundary, layered bounded constant evaluation, baseline residual closure, milestones Milestone 1 through Milestone 4, and test/acceptance plans. |
 | 2026-12-26 | REVIEW | Revised on baseline `5a557de21b813a1a6e0035c4553da6f0d90bd66b`: closed all seven non-Layer-4 Round 1 review findings (review tracker and README synchronization, landed RFC 0046 panic-101 alignment, RFC 0071 Layer 3 lowering gates, init symbol linkage and init-only coordinator contract, complete diagnostic mapping, `requires` additions, and source ordinal comparator alignment), added RFC 0071 Layer 4 protocol model checking as a mandatory P0 gate before `ACCEPTED`, and advanced from DRAFT to REVIEW with all ten owners PENDING and `approvers: []`. |
 | 2026-12-26 | REVIEW | Gate-status revision on baseline `59bcf422ccb0fbb19d5c51ef379131d1187b40ee` (PR #117): codified the owner-approved two-stage Layer 4 evidence gate (Stage A `ACCEPTED` design gate satisfied by the landed RFC 0070 Layer 4 TLA+/TLC specification, harness, assurance manifest, and CI Tier 0/Tier 1 evidence pending formal ten-owner review and decision; Stage B live-implementation trace replay OPEN until Milestone 3), folded in the three PR #115 docs-anchor fixes (`ZOM2114` cross-RFC live lines, `checked-facts-validation.cc:877-1198`, and the `ZOM4105` summary-table row), and kept `status: REVIEW`, `approvers: []`, and `decision: TBD`. |
+| 2026-12-27 | ACCEPTED | Round 2 ten-owner read-only review of frozen `04cc52ca50ebe6455af9becae0ba630b935502ee` returned 8/10 `APPROVE` (`lexer-parser`, `binder-checker`, `module-system`, `error-system`, `concurrency`, `ir-backend`, `runtime-memory`, and `spec-audit` with non-blocking P2 `F70-R2-03`) and 2/10 `REQUEST_CHANGES` (`rfc` and `verification` on `F70-R2-01`/`F70-R2-02`, plus non-blocking P2 `F70-R2-04`). `F70-R2-01` was directly refuted (`diamond-success.ndjson` has 20 lines vs `mutation/dropped-event.ndjson` 19 lines dropping line 17 `module:call:4`, killed by TLC in CI), and frozen remediation commit `f9d72a52c2cd4cd66ec7b5c6867021f7d88431b4` (Proposal SHA-256 `67f0b1a35e98a003a177237e730a2ad7f3b1121d388ce700c22757d1df31ec41`) closed `F70-R2-02` (normative `InitEdges`/`NormativeModuleReady` invariants independent of `Fault` plus Safety-member-checked targeted mutation assertions in `run-layer4.sh`), `F70-R2-03` (local-value reference escape clarification), and `F70-R2-04` (`trace-to-tla.py` label-payload cross-validation and `--self-test`). The independent executable adversarial audit of `f9d72a52` returned GO (0 P0 / 0 P1 / 0 P2; 2 non-blocking P3 notes on optional non-identity fields and leading-zero integer suffix regex recorded in the tracker), and independent re-review of `verification`, `rfc`, and `spec-audit` returned `APPROVE` (remaining 7 seats unaffected), completing 10/10 `APPROVE`. Owner decision on 2026-12-27 approved advancing RFC 0070 from `REVIEW` to `ACCEPTED`; `approvers` lists all 10 required owners, `decision` points to `#decision-record`, `implementation` remains `TBD`, non-normative status wording and single-line `Open Questions` acceptance format are aligned with zero normative design changes, and Stage B live implementation trace replay remains a mandatory Milestone 3 blocker. |
