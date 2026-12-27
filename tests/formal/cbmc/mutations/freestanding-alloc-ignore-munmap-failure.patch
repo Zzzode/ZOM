@@ -1,0 +1,9 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -365,5 +365,5 @@
+     ZOM_ABORT_LITERAL("zom: freestanding allocation failed: size overflow\n");
+   }
+   if (((uintptr_t)pointer & (uintptr_t)(kPageBytes - 1)) != 0) { zomAbortInvalidFree(); }
+-  if (zomUnmapPages(pointer, zomRoundUpPage(size)) != 0) { zomAbortInvalidFree(); }
++  (void)zomUnmapPages(pointer, zomRoundUpPage(size));
+ }

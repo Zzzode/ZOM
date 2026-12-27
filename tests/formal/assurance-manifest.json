@@ -2,16 +2,6 @@
   "contract": "zom-assurance-manifest",
   "deferred_components": [
     {
-      "component": "freestanding-allocator",
-      "files": [
-        "freestanding-alloc.c",
-        "freestanding-alloc.h"
-      ],
-      "reason": "Stage 1a-0 does not model the lock-free 128-bit CAS free list, size-class carving, refill locking, or page mapping of the freestanding allocator.",
-      "stage": "Stage 1a-1",
-      "status": "deferred"
-    },
-    {
       "component": "runtime-task",
       "files": [
         "task-*",
@@ -28,7 +18,7 @@
       "files": [
         "trampoline-linux.S"
       ],
-      "reason": "The assembly entry trampoline child path is an explicit TCB contract deferred from Stage 1a-0.",
+      "reason": "The assembly entry trampoline child path is an explicit TCB contract deferred to Stage 1a-2.",
       "stage": "Stage 1a-2",
       "status": "deferred"
     },
@@ -49,28 +39,28 @@
     {
       "component": "Stage 1b and Stage 2 GenMC weak-memory harness",
       "files": [],
-      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 does not implement this harness.",
+      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 and Stage 1a-1 do not implement this harness.",
       "stage": "Stage 1b and Stage 2",
       "status": "deferred"
     },
     {
       "component": "Stage 3 Alive2 translation validation",
       "files": [],
-      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
       "stage": "Stage 3",
       "status": "deferred"
     },
     {
       "component": "Stage 3 differential reference oracle",
       "files": [],
-      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
       "stage": "Stage 3",
       "status": "deferred"
     },
     {
       "component": "Stage 5 Lean kernel proof",
       "files": [],
-      "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
       "stage": "Stage 5",
       "status": "deferred"
     },
@@ -624,11 +614,450 @@
       "unwind_default": 1,
       "unwindset": "",
       "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-zero-size",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_fs_zero_size_sentinel.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_zero_size_sentinel"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-zero-size",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_zero_size_sentinel",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-drop-zero-size-sentinel.patch",
+        "summary": "Return null instead of the canonical zero-size sentinel from __zom_alloc.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "zero-size allocation returns the canonical non-null 16-byte-aligned sentinel with the independent UINTPTR_MAX minus 15 bit pattern",
+        "zero-size free accepts null and the canonical sentinel without mapping, writing, or aborting"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-small",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_fs_small_lifo_aba.coverage.1",
+            "cbmc_fs_small_lifo_aba.coverage.2",
+            "cbmc_fs_small_lifo_aba.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_small_lifo_aba"
+        },
+        {
+          "covers": [
+            "cbmc_fs_class_arithmetic.coverage.1",
+            "cbmc_fs_class_arithmetic.coverage.2",
+            "cbmc_fs_class_arithmetic.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_fs_class_arithmetic"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-small",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_small_lifo_aba",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-aba-tag-stuck.patch",
+        "summary": "Drop the ABA tag increment in zomPushBlock so a reused block can match a stale tag.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "Treiber head pointer and tag update together through the sequential CAS model",
+        "refill carving pushes blocks in order and pop returns the carved head in LIFO order",
+        "push and pop each increment the monotonic ABA tag and no carved live block aliases",
+        "derived class index arithmetic keeps every admitted size 1 through 4096 in class index 0 through 255 and production free routes boundary sizes 1, 17, 4095, and 4096 to the expected classes",
+        "page and block rounding never shrink a request and never wrap within the guarded range"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-refill",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_fs_refill_carving.coverage.1",
+            "cbmc_fs_refill_carving.coverage.2",
+            "cbmc_fs_refill_carving.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_refill_carving"
+        },
+        {
+          "covers": [
+            "cbmc_fs_refill_lock_contended.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_fs_refill_lock_contended"
+        },
+        {
+          "covers": [
+            "cbmc_fs_refill_lock_double_check_pop.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_fs_refill_lock_double_check_pop"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_fs_refill_oom_abort"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-refill",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_refill_carving",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-refill-carve-zero.patch",
+        "summary": "Carve the refill chunk starting at block index zero so the live chunk base is pushed onto the free list.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "refill carving pushes blocks 1 through blockCount minus 1 and returns the chunk base",
+        "a second refill maps a distinct bounded chunk and continues the monotonic tag sequence",
+        "uncontended refill uses the raw lock word without futex wait or wake",
+        "contended refill waits on the futex word, acquires after peer unlock, and wakes on unlock",
+        "double-checked pop under the refill lock consumes a peer-pushed block without refilling",
+        "refill mmap failure aborts with the out-of-memory diagnostic and exit status 70"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-limits",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1",
+            "__zom_cbmc_on_exit_group.coverage.2",
+            "__zom_cbmc_on_exit_group.coverage.3",
+            "__zom_cbmc_on_exit_group.coverage.4",
+            "__zom_cbmc_on_exit_group.coverage.5",
+            "__zom_cbmc_on_exit_group.coverage.6",
+            "__zom_cbmc_on_exit_group.coverage.7",
+            "__zom_cbmc_on_exit_group.coverage.8",
+            "__zom_cbmc_on_exit_group.coverage.9"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_alloc_overflow_modes"
+        },
+        {
+          "covers": [
+            "cbmc_fs_page_rounding.coverage.1",
+            "cbmc_fs_page_rounding.coverage.2"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_fs_page_rounding"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-limits",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_alloc_overflow_modes",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-drop-block-overflow.patch",
+        "summary": "Remove the UINT64_MAX block rounding overflow guard so the range check wraps into the small class path.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "UINT64_MAX, UINT64_MAX minus 8, INT64_MAX, and INT64_MAX minus 4094 allocations abort on size overflow before mapping",
+        "INT64_MAX minus 4095 reaches the page rounding boundary and aborts out of memory on mapping failure",
+        "free with UINT64_MAX or INT64_MAX size aborts on size overflow before pushing a block",
+        "zomRoundUpPage guard aborts on UINT64_MAX and UINT64_MAX minus 8 overflow",
+        "block and page rounding bounds and overflow guards hold for all symbolic admitted inputs"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-free",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1",
+            "__zom_cbmc_on_exit_group.coverage.2",
+            "__zom_cbmc_on_exit_group.coverage.3",
+            "cbmc_fs_free_zero_size_modes.coverage.1",
+            "cbmc_fs_free_zero_size_modes.coverage.2"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_free_zero_size_modes"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1",
+            "__zom_cbmc_on_exit_group.coverage.2",
+            "cbmc_fs_free_alignment_modes.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_fs_free_alignment_modes"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-free",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_free_alignment_modes",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-drop-free-alignment.patch",
+        "summary": "Remove the 16-byte pointer alignment guard in __zom_free so an unaligned small free pushes a block.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "null and sentinel zero-size frees are accepted without abort",
+        "null or sentinel free with nonzero size and aligned pointer free with zero size abort as invalid",
+        "small unaligned free and large non-page-aligned free abort as invalid",
+        "valid 16-byte-aligned small free pushes the block and increments the ABA tag"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-freestanding-alloc-large",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_CHUNK_BYTES=128"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_fs_large_alloc_free.coverage.1",
+            "cbmc_fs_large_alloc_free.coverage.2",
+            "cbmc_fs_large_alloc_free.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_fs_large_alloc_free"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_fs_large_oom_abort"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_fs_large_munmap_fail_abort"
+        }
+      ],
+      "id": "cbmc-freestanding-alloc-large",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_fs_large_munmap_fail_abort",
+        "expect": "nonzero-exit",
+        "patch": "freestanding-alloc-ignore-munmap-failure.patch",
+        "summary": "Discard the zomUnmapPages failure result in __zom_free so a failed munmap returns instead of aborting.",
+        "target": "freestanding-alloc.c"
+      },
+      "object_bits": 10,
+      "properties": [
+        "large allocation rounds to page length, maps once, and free unmaps the same mapping",
+        "size 4096 uses the largest small size class through the reduced chunk path where blockCount is zero so the chunk is returned without carving",
+        "large allocation mmap failure aborts with the out-of-memory diagnostic",
+        "large munmap failure aborts with the invalid pointer or size diagnostic"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "freestanding_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
+      "verdict": "proved"
     }
   ],
   "layer": "Layer 1",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0 bounded CBMC proof bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0 and Stage 1a-1 bounded CBMC proof bundles",
   "specifications": [
     {
       "bounds": {
@@ -753,7 +1182,7 @@
     },
     {
       "class": "tool-model",
-      "identity": "CBMC C frontend, x86_64 Linux pointer model, default 8-bit object addressing, and bounded unwinding."
+      "identity": "CBMC C frontend, x86_64 Linux pointer model, 8-bit object addressing for Stage 1a-0 harnesses, 10-bit object addressing for Stage 1a-1 freestanding allocator harnesses, and bounded unwinding."
     },
     {
       "class": "syscall-abi",
@@ -774,6 +1203,26 @@
     {
       "class": "platform",
       "identity": "Host operating system, hardware, linker, assembler, and compiler code generation are not modeled."
+    },
+    {
+      "class": "freestanding-cas-model",
+      "identity": "Sequential-consistency 128-bit compare-and-exchange model over the aligned pointer and tag head; x86-64 lock cmpxchg16b and AArch64 ldaxp stlxp hardware instruction equivalence is a declared TCB assumption and weak-memory ordering is deferred to Layer 2 GenMC."
+    },
+    {
+      "class": "freestanding-chunk-bound",
+      "identity": "CBMC models kChunkBytes as 128 bytes through ZOM_FORMAL_CBMC_CHUNK_BYTES so the carving loop stays within the declared unwinding bound; for any classSize greater than 128 bytes blockCount is zero and the returned chunk is not carved, so the size 4096 boundary harness checks class routing and 16-byte alignment on the returned chunk rather than production 15-block carving; production 64 KiB chunk multiplicity, page-aligned production map lengths, and larger refill carve depths are TCB, while kPageBytes 4096, kMaxSizeClass 4096, and kBlockAlignment 16 remain production values."
+    },
+    {
+      "class": "freestanding-sentinel-model",
+      "identity": "CBMC compilation expresses the canonical zero-size sentinel as UINTPTR_MAX minus 15, the identical 16-byte-aligned bit pattern as the header macro, so the CBMC conversion check accepts the constant; the header definition is unchanged for non-CBMC builds."
+    },
+    {
+      "class": "freestanding-syscall-stub",
+      "identity": "Linux raw syscall stub for write, exit_group, mmap, munmap, and futex; write returns the full bounded length once with no EINTR, short-write, or error modeling; exit_group requires status 70 plus an expected diagnostic whose bytes match the write payload; mmap with the failure toggle returns an error, serves a bounded two-slot pool of 128-byte chunks and 8192-byte or 12288-byte page mappings, and the large-failure toggle returns an error for lengths above 12288; munmap matches a live slot and honors the failure toggle; futex wait returns EAGAIN for a mismatched word and models a peer unlock plus optional peer free-list push for a contended word; any unknown syscall asserts and assumes false."
+    },
+    {
+      "class": "freestanding-futex-progress",
+      "identity": "Contended refill lock progress is modeled by the futex wait stub and harness callback performing the peer unlock; blocking fairness and multi-thread interleavings are TCB and deferred to Layer 2 GenMC."
     }
   ],
   "tools": {

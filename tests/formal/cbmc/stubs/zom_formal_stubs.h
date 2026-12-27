@@ -94,4 +94,30 @@ extern int32_t zom_cbmc_entry_exit_status;
 void __zom_cbmc_on_exit_group(int64_t status);
 void __zom_cbmc_entry_on_exit(int32_t status);
 
+// Freestanding allocator stubs (Linux syscall decision table, bounded mapping
+// pool, and futex refill lock wait/wake model).
+extern int zom_cbmc_fs_mmap_calls;
+extern int zom_cbmc_fs_mmap_fail_calls;
+extern int64_t zom_cbmc_fs_last_mmap_length;
+extern int64_t zom_cbmc_fs_last_mmap_pointer;
+extern int zom_cbmc_fs_munmap_calls;
+extern int zom_cbmc_fs_munmap_fail_calls;
+extern int64_t zom_cbmc_fs_last_munmap_length;
+extern int64_t zom_cbmc_fs_last_munmap_pointer;
+extern int zom_cbmc_fs_mmap_fail;
+extern int zom_cbmc_fs_munmap_fail;
+extern int zom_cbmc_fs_allow_large_mmap_fail;
+extern int zom_cbmc_fs_futex_wait_calls;
+extern int zom_cbmc_fs_futex_wake_calls;
+extern int zom_cbmc_fs_exit_group_calls;
+extern int64_t zom_cbmc_fs_exit_group_status;
+extern int zom_cbmc_fs_write_calls;
+extern int64_t zom_cbmc_fs_write_total;
+extern int64_t zom_cbmc_fs_last_write_pointer;
+extern int64_t zom_cbmc_fs_last_write_length;
+extern int zom_cbmc_fs_abort_expected;
+extern const char* zom_cbmc_fs_expected_abort_message;
+extern int zom_cbmc_fs_allow_futex_wait;
+void __zom_cbmc_on_futex_wait(uint32_t* lock);
+
 #endif  // ZOM_FORMAL_STUBS_H

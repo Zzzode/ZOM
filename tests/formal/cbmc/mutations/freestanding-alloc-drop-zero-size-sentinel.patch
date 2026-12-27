@@ -1,0 +1,7 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -331,3 +331,3 @@
+ void* __zom_alloc(uint64_t size) {
+-  if (size == 0) { return ZOM_FREESTANDING_ALLOC_ZERO_SIZE_SENTINEL; }
++  if (size == 0) { return NULL; }
+   const uint64_t rounded = zomRoundUpBlockSize(size);

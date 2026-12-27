@@ -1,0 +1,10 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -354,7 +354,6 @@
+     zomAbortInvalidFree();
+   }
+   if (pointer == ZOM_FREESTANDING_ALLOC_ZERO_SIZE_SENTINEL) { zomAbortInvalidFree(); }
+-  if (((uintptr_t)pointer & (uintptr_t)(kBlockAlignment - 1)) != 0) { zomAbortInvalidFree(); }
+   const uint64_t rounded = zomRoundUpBlockSize(size);
+   if (rounded <= kMaxSizeClass) {
+     const size_t classIndex = (size_t)(rounded / kBlockAlignment) - 1;

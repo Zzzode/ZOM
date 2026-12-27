@@ -34,9 +34,9 @@ static int zom_cbmc_strings_equal(const char* left, const char* right) {
 }
 
 // TCB boundary: the freestanding allocator's raw abort path is not modeled in
-// this refcount bundle (freestanding-alloc.c is a deferred component). The stub
-// records the exact abort diagnostic and requires the harness to have predicted
-// the abort before the call.
+// this refcount bundle; the freestanding allocator bundle models that path
+// separately. This stub records the exact abort diagnostic and requires the
+// harness to have predicted the abort before the call.
 _Noreturn void zomFreestandingAllocAbort(const char* message, uint64_t size) {
   __CPROVER_assert(zom_cbmc_abort_expected == 1, "unexpected reference count abort");
   __CPROVER_assert(zom_cbmc_expected_abort_message != NULL, "expected abort message set");
@@ -51,9 +51,9 @@ _Noreturn void zomFreestandingAllocAbort(const char* message, uint64_t size) {
   __CPROVER_assume(0);
 }
 
-// TCB boundary: the freestanding pool free path (freestanding-alloc.c) is
-// deferred; this stub records each payload release for the final-release
-// destroy-and-free-once property.
+// TCB boundary: the freestanding pool free path is modeled by the freestanding
+// allocator bundle; this stub records each payload release for the
+// final-release destroy-and-free-once property.
 void __zom_free(void* pointer, uint64_t size) {
   zom_cbmc_free_calls++;
   zom_cbmc_freed_pointer = pointer;

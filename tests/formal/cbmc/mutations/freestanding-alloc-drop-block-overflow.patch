@@ -1,0 +1,9 @@
+--- a/runtime/freestanding-alloc.c
++++ b/runtime/freestanding-alloc.c
+@@ -313,6 +313,3 @@
+ static uint64_t zomRoundUpBlockSize(uint64_t size) {
+-  if (size > UINT64_MAX - (uint64_t)(kBlockAlignment - 1)) {
+-    ZOM_ABORT_LITERAL("zom: freestanding allocation failed: size overflow\n");
+-  }
+   return (size + (uint64_t)(kBlockAlignment - 1)) & ~(uint64_t)(kBlockAlignment - 1);
+ }

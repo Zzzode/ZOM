@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bounded CBMC proof bundle runner for RFC 0071 Track A Layer 1 Stage 1a-0.
+# Bounded CBMC proof bundle runner for RFC 0071 Track A Layer 1 Stage 1a-0 and Stage 1a-1.
 #
 # Subcommands:
 #   list
@@ -198,10 +198,18 @@ if sorted(referenced_stubs) != actual_stubs:
     fail("manifest stubs do not match stub source files")
 
 deferred = json.dumps(data.get("deferred_components", []))
-for token in ("freestanding-alloc.c", "task-*", "task-linux.c", "task-darwin.c", "task.h",
+for token in ("task-*", "task-linux.c", "task-darwin.c", "task.h",
               "trampoline-linux.S", "RFC 0063", "RFC 0064"):
     if token not in deferred:
         fail(f"deferred_components missing {token}")
+if "freestanding-allocator" in deferred or "freestanding-alloc.c" in deferred:
+    fail("deferred_components must not list the freestanding allocator after Stage 1a-1")
+freestanding_harnesses = [
+    harness for harness in data.get("harnesses", [])
+    if "freestanding-alloc.c" in harness.get("sources", [])
+]
+if not freestanding_harnesses:
+    fail("manifest does not register a freestanding allocator harness")
 
 if errors:
     for error in errors:

@@ -17,6 +17,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ZOM_FORMAL_CBMC
+// CBMC's conversion check rejects the signed-to-unsigned conversion in the
+// header sentinel expression `(0 - 16)`. UINTPTR_MAX - 15 is the identical
+// 16-byte-aligned bit pattern; non-CBMC builds keep the header definition.
+#undef ZOM_FREESTANDING_ALLOC_ZERO_SIZE_SENTINEL
+#define ZOM_FREESTANDING_ALLOC_ZERO_SIZE_SENTINEL \
+  ((void*)(uintptr_t)(UINTPTR_MAX - (uintptr_t)(kBlockAlignment - 1)))
+#endif
+
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #define ZOM_FREESTANDING_LINUX 1
 #include "runtime/syscall/syscall.h"
@@ -39,7 +48,14 @@ enum {
   kBlockAlignment = 16,
   kMaxSizeClass = 4096,
   kSizeClassCount = kMaxSizeClass / kBlockAlignment,
+#ifdef ZOM_FORMAL_CBMC
+  // CBMC harnesses bound the refill carve with an explicit reduced chunk size
+  // so the carving loop stays inside the manifest unwinding limit. Production
+  // and every non-CBMC build always use the 64 KiB chunk.
+  kChunkBytes = ZOM_FORMAL_CBMC_CHUNK_BYTES,
+#else
   kChunkBytes = 64 * 1024,
+#endif
 };
 
 #if defined(ZOM_FREESTANDING_LINUX)
@@ -93,7 +109,25 @@ static inline void zomStoreBlockLink(uint64_t blockAddress, uint64_t nextAddress
   __atomic_store_n((uint64_t*)(uintptr_t)blockAddress, nextAddress, __ATOMIC_RELAXED);
 }
 
-#if defined(__x86_64__)
+#ifdef ZOM_FORMAL_CBMC
+// CBMC cannot parse the inline-assembly 128-bit compare-and-exchange. This
+// sequential-consistency model compares and updates the pointer and tag as one
+// atomic unit; the hardware lock cmpxchg16b and ldaxp/stlxp equivalence is a
+// declared TCB assumption, and weak-memory ordering is deferred to Layer 2.
+static inline int zomCompareExchangeHead(ZomFreeHead* head, uint64_t expectedPointer,
+                                         uint64_t expectedTag, uint64_t desiredPointer,
+                                         uint64_t desiredTag) {
+  int matched = 0;
+  __CPROVER_atomic_begin();
+  if (head->pointer == expectedPointer && head->tag == expectedTag) {
+    head->pointer = desiredPointer;
+    head->tag = desiredTag;
+    matched = 1;
+  }
+  __CPROVER_atomic_end();
+  return matched;
+}
+#elif defined(__x86_64__)
 static inline int zomCompareExchangeHead(ZomFreeHead* head, uint64_t expectedPointer,
                                          uint64_t expectedTag, uint64_t desiredPointer,
                                          uint64_t desiredTag) {
