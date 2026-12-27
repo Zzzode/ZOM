@@ -1,0 +1,9 @@
+--- a/runtime/process.c
++++ b/runtime/process.c
+@@ -11,5 +11,5 @@
+   ZOM_FLUSH_HOST_COVERAGE();
+   // Hosted programs link the platform C runtime: use its exit path so stdio
+   // buffers flush and registered exit handlers run.
+-  exit(status);
++  exit(0);
+ }

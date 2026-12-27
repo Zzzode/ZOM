@@ -57,9 +57,21 @@
 
 #include <stdint.h>
 
+#ifdef ZOM_FORMAL_CBMC
+// CBMC cannot model the inline assembly syscall ABI. Formal harnesses route
+// every syscall through the explicit stub boundary in tests/formal/cbmc/stubs/
+// so the stub decision table, including its fail-closed unknown-syscall path,
+// is the only modeled kernel interface.
+int64_t __zom_cbmc_syscall6(int64_t number, int64_t first, int64_t second, int64_t third,
+                            int64_t fourth, int64_t fifth, int64_t sixth);
+
 static inline int64_t zomSyscall6(int64_t number, int64_t first, int64_t second, int64_t third,
                                   int64_t fourth, int64_t fifth, int64_t sixth) {
-#if defined(__x86_64__)
+  return __zom_cbmc_syscall6(number, first, second, third, fourth, fifth, sixth);
+}
+#elif defined(__x86_64__)
+static inline int64_t zomSyscall6(int64_t number, int64_t first, int64_t second, int64_t third,
+                                  int64_t fourth, int64_t fifth, int64_t sixth) {
   register int64_t argument4 __asm__("r10") = fourth;
   register int64_t argument5 __asm__("r8") = fifth;
   register int64_t argument6 __asm__("r9") = sixth;
@@ -69,7 +81,10 @@ static inline int64_t zomSyscall6(int64_t number, int64_t first, int64_t second,
                      "r"(argument6)
                    : "rcx", "r11", "memory");
   return number;
+}
 #elif defined(__aarch64__)
+static inline int64_t zomSyscall6(int64_t number, int64_t first, int64_t second, int64_t third,
+                                  int64_t fourth, int64_t fifth, int64_t sixth) {
   register int64_t argument0 __asm__("x0") = first;
   register int64_t argument1 __asm__("x1") = second;
   register int64_t argument2 __asm__("x2") = third;
@@ -83,8 +98,10 @@ static inline int64_t zomSyscall6(int64_t number, int64_t first, int64_t second,
                      "r"(syscallNumber)
                    : "memory");
   return argument0;
-#endif
 }
+#else
+#error Unsupported freestanding Linux syscall ABI
+#endif
 
 static inline int64_t zomSyscall3(int64_t number, int64_t first, int64_t second, int64_t third) {
   return zomSyscall6(number, first, second, third, 0, 0, 0);

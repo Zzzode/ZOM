@@ -1,0 +1,8 @@
+--- a/runtime/panic.c
++++ b/runtime/panic.c
+@@ -43 +43 @@
+-  kMaxDetailOutputBytes = 7104,
++  kMaxDetailOutputBytes = 7106,
+@@ -167 +167 @@
+-  const size_t totalLimit = kPanicBufferSize - kPanicReservedNewlineBytes;
++  const size_t totalLimit = 8192;

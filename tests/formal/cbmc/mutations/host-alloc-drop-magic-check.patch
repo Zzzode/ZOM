@@ -1,0 +1,13 @@
+--- a/runtime/alloc.c
++++ b/runtime/alloc.c
+@@ -160,8 +160,8 @@
+   }
+   AllocHeader header;
+   memcpy(&header, (const void*)(address - sizeof(AllocHeader)), sizeof(header));
+-  if (header.magic != ZOM_ALLOC_HEADER_MAGIC || header.base == NULL ||
+-      header.size != (uint64_t)size || header.alignment != (uint64_t)alignment) {
++  if (header.base == NULL || header.size != (uint64_t)size ||
++      header.alignment != (uint64_t)alignment) {
+     panicAllocation(ZOM_ALLOC_MESSAGE_LAYOUT);
+   }
+   const uintptr_t baseAddress = (uintptr_t)header.base;

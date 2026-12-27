@@ -111,7 +111,18 @@ static int appendEscapedScalar(char* output, size_t* outputLength, size_t limit,
   }
   if (*outputLength + scalarLength > limit) { return 0; }
   for (size_t index = 0; index < scalarLength; ++index) {
+#ifdef ZOM_FORMAL_CBMC
+    // CBMC's conversion check rejects signed-char casts of valid UTF-8 bytes;
+    // the union preserves the exact byte bit pattern without a conversion.
+    union {
+      unsigned char unsignedByte;
+      char signedByte;
+    } pending;
+    pending.unsignedByte = bytes[index];
+    output[(*outputLength)++] = pending.signedByte;
+#else
     output[(*outputLength)++] = (char)bytes[index];
+#endif
   }
   return 1;
 }
@@ -162,7 +173,13 @@ static size_t formatPanic(char* output, const ZomPanicInfo* info) {
   const char* const file = info->span.file == NULL ? "<unknown>" : info->span.file;
   size_t fileLimit = length + kPanicFileOutputLimit;
   if (fileLimit > totalLimit) { fileLimit = totalLimit; }
+#ifdef ZOM_FORMAL_CBMC
+  // CBMC's conversion check rejects the implementation-defined signed-to-unsigned
+  // sentinel `(size_t)-1`; SIZE_MAX is the identical unbounded input limit.
+  length = appendEscaped(output, length, file, SIZE_MAX, fileLimit);
+#else
   length = appendEscaped(output, length, file, (size_t)-1, fileLimit);
+#endif
 
   output[length++] = ':';
   length = appendUnsigned(output, length, info->span.line);

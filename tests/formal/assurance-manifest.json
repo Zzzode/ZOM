@@ -1,15 +1,702 @@
 {
+  "contract": "zom-assurance-manifest",
+  "deferred_components": [
+    {
+      "component": "freestanding-allocator",
+      "files": [
+        "freestanding-alloc.c",
+        "freestanding-alloc.h"
+      ],
+      "reason": "Stage 1a-0 does not model the lock-free 128-bit CAS free list, size-class carving, refill locking, or page mapping of the freestanding allocator.",
+      "stage": "Stage 1a-1",
+      "status": "deferred"
+    },
+    {
+      "component": "runtime-task",
+      "files": [
+        "task-*",
+        "task-linux.c",
+        "task-darwin.c",
+        "task.h"
+      ],
+      "reason": "Raw-clone task lifecycle, raw-task list integrity, futex join paths, and the Darwin pthread task boundary are deferred.",
+      "stage": "Stage 1a-2",
+      "status": "deferred"
+    },
+    {
+      "component": "runtime-task-trampoline",
+      "files": [
+        "trampoline-linux.S"
+      ],
+      "reason": "The assembly entry trampoline child path is an explicit TCB contract deferred from Stage 1a-0.",
+      "stage": "Stage 1a-2",
+      "status": "deferred"
+    },
+    {
+      "component": "rfc-0063-primitives",
+      "files": [],
+      "reason": "RFC 0063 atomics, memory ordering, futex parking, channels, and select primitives are not implemented in the runtime and deferred to later stages.",
+      "stage": "Stage 1b and Stage 2",
+      "status": "deferred"
+    },
+    {
+      "component": "rfc-0064-primitives",
+      "files": [],
+      "reason": "RFC 0064 work-stealing scheduler and cooperative cancellation primitives are not implemented in the runtime and deferred to later stages.",
+      "stage": "Stage 1b and Stage 2",
+      "status": "deferred"
+    },
+    {
+      "component": "Stage 1b and Stage 2 GenMC weak-memory harness",
+      "files": [],
+      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 does not implement this harness.",
+      "stage": "Stage 1b and Stage 2",
+      "status": "deferred"
+    },
+    {
+      "component": "Stage 3 Alive2 translation validation",
+      "files": [],
+      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "stage": "Stage 3",
+      "status": "deferred"
+    },
+    {
+      "component": "Stage 3 differential reference oracle",
+      "files": [],
+      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "stage": "Stage 3",
+      "status": "deferred"
+    },
+    {
+      "component": "Stage 5 Lean kernel proof",
+      "files": [],
+      "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 CBMC bundles.",
+      "stage": "Stage 5",
+      "status": "deferred"
+    },
+    {
+      "component": "Milestone 3 live implementation trace gate",
+      "files": [],
+      "reason": "Live compiler and runtime NDJSON traces from the implemented RFC 0070 initialization path are not emitted before acceptance; the design-time golden protocol traces do not replace this gate.",
+      "status": "not-emitted-before-acceptance"
+    }
+  ],
+  "harnesses": [
+    {
+      "component": "runtime-refcount",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_harness.coverage.1",
+            "cbmc_harness.coverage.2",
+            "cbmc_harness.coverage.3",
+            "cbmc_harness.coverage.4",
+            "cbmc_harness.coverage.5",
+            "cbmc_harness.coverage.6",
+            "cbmc_harness.coverage.7",
+            "zomFreestandingAllocAbort.coverage.1",
+            "zomFreestandingAllocAbort.coverage.2",
+            "zomFreestandingAllocAbort.coverage.3",
+            "zomFreestandingAllocAbort.coverage.4"
+          ],
+          "defines": [],
+          "function": "cbmc_harness"
+        }
+      ],
+      "id": "cbmc-refcount",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_harness",
+        "expect": "nonzero-exit",
+        "patch": "refcount-drop-max-guard.patch",
+        "summary": "Drop the UINT64_MAX guard in zomRefCountRetain so overflow wraps instead of aborting.",
+        "target": "refcount.h"
+      },
+      "object_bits": 8,
+      "properties": [
+        "init rejects zero and stores nonzero counts",
+        "retain increments live counts, aborts at UINT64_MAX and zero, and never resurrects a zero count",
+        "release returns final only at zero, aborts underflow, and release-and-free destroys and frees once"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "refcount.h",
+        "freestanding-alloc.h"
+      ],
+      "stubs": [
+        "refcount_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "zomRefCountRetain.0:3,zomRefCountRelease.0:3,zom_cbmc_strings_equal.0:48",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-panic-format",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_harness.coverage.1",
+            "cbmc_harness.coverage.2",
+            "cbmc_harness.coverage.3",
+            "cbmc_harness.coverage.4",
+            "cbmc_harness.coverage.5",
+            "cbmc_harness.coverage.6",
+            "cbmc_harness.coverage.7",
+            "cbmc_harness.coverage.8",
+            "cbmc_harness.coverage.9",
+            "cbmc_harness.coverage.10",
+            "cbmc_harness.coverage.11",
+            "cbmc_harness.coverage.12"
+          ],
+          "defines": [],
+          "function": "cbmc_harness"
+        }
+      ],
+      "id": "cbmc-panic-format",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_harness",
+        "expect": "nonzero-exit",
+        "patch": "panic-format-total-limit.patch",
+        "summary": "Remove the reserved newline byte from totalLimit so the cap becomes 8192 and widen the detail share by two bytes so the removed headroom is observable.",
+        "target": "panic.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "null info, null message, empty message, and out-of-range kind fallbacks format exactly",
+        "forced-cast and forced-unwrap detail prefixes format exactly",
+        "CR and LF expand atomically and malformed or truncated UTF-8 stops cleanly",
+        "line and column format up to ten digits",
+        "file output is capped at 1024 bytes on whole UTF-8 scalars",
+        "detail input is scanned up to 4096 bytes on whole UTF-8 scalars",
+        "detail output is capped at 7104 bytes and the record ends with a newline within 8192 bytes"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "panic.c",
+        "panic.h"
+      ],
+      "stubs": [
+        "syscall_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "appendEscaped.0:3600,utf8ScalarLength.0:8,appendLiteral.0:32,appendUnsigned.0:12,appendUnsigned.1:12,appendEscapedScalar.0:5,cbmc_bytes_equal.0:80,writeStderr.0:4,panicLockAcquire.0:2",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-panic-abort",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_RUNTIME_HOST_COVERAGE_TEST=1",
+        "__clang__=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "__llvm_profile_write_file.coverage.1",
+            "__zom_cbmc_on_exit_group.coverage.1",
+            "__zom_cbmc_on_exit_group.coverage.2",
+            "__zom_cbmc_on_exit_group.coverage.3",
+            "__zom_cbmc_on_exit_group.coverage.4",
+            "__zom_cbmc_on_exit_group.coverage.5"
+          ],
+          "defines": [],
+          "function": "cbmc_harness"
+        }
+      ],
+      "id": "cbmc-panic-abort",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_harness",
+        "expect": "nonzero-exit",
+        "patch": "panic-abort-exit-code.patch",
+        "summary": "Change the panic exit status constant from 101 to 100.",
+        "target": "panic.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "panic lock is held when exit is requested",
+        "signal mask blocks SIGPIPE before the first write",
+        "pipe write length matches the formatted record across full, EINTR, partial, and error writes",
+        "host coverage flush runs before exit for hosted threads and is skipped for raw tasks",
+        "exit group receives status 101 exactly once"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "panic.c",
+        "panic.h"
+      ],
+      "stubs": [
+        "syscall_stub.c",
+        "panic_abort_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "appendEscaped.0:32,utf8ScalarLength.0:8,appendLiteral.0:32,appendUnsigned.0:12,appendUnsigned.1:12,appendEscapedScalar.0:5,writeStderr.0:4,panicLockAcquire.0:3",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-host-alloc",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_alloc_success_sentinel.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_alloc_success_sentinel"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_alloc.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_alloc_success_alloc"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_zeroed.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_alloc_success_zeroed"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_realloc_null.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_alloc_success_realloc_null"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_realloc_grow.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=4"
+          ],
+          "function": "cbmc_alloc_success_realloc_grow"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_realloc_shrink.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=5"
+          ],
+          "function": "cbmc_alloc_success_realloc_shrink"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_realloc_zero.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=6"
+          ],
+          "function": "cbmc_alloc_success_realloc_zero"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_success_dealloc_null_sentinel.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=7"
+          ],
+          "function": "cbmc_alloc_success_dealloc_null_sentinel"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_align_zero.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=8"
+          ],
+          "function": "cbmc_alloc_abort_align_zero"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_align_non_power_two.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=9"
+          ],
+          "function": "cbmc_alloc_abort_align_non_power_two"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_raw_alloc.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=10"
+          ],
+          "function": "cbmc_alloc_abort_raw_alloc"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_raw_alloc_zeroed.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=11"
+          ],
+          "function": "cbmc_alloc_abort_raw_alloc_zeroed"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_raw_realloc.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=12"
+          ],
+          "function": "cbmc_alloc_abort_raw_realloc"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_raw_dealloc.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=13"
+          ],
+          "function": "cbmc_alloc_abort_raw_dealloc"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_bad_magic.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=14"
+          ],
+          "function": "cbmc_alloc_abort_bad_magic"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_bad_size.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=15"
+          ],
+          "function": "cbmc_alloc_abort_bad_size"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_bad_alignment_header.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=16"
+          ],
+          "function": "cbmc_alloc_abort_bad_alignment_header"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_bad_base_null.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=17"
+          ],
+          "function": "cbmc_alloc_abort_bad_base_null"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_low_address.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=18"
+          ],
+          "function": "cbmc_alloc_abort_low_address"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_misaligned_pointer.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=19"
+          ],
+          "function": "cbmc_alloc_abort_misaligned_pointer"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_null_pointer_nonzero_size.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=20"
+          ],
+          "function": "cbmc_alloc_abort_null_pointer_nonzero_size"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_sentinel_wrong_alignment.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=21"
+          ],
+          "function": "cbmc_alloc_abort_sentinel_wrong_alignment"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_live_pointer_zero_size.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=22"
+          ],
+          "function": "cbmc_alloc_abort_live_pointer_zero_size"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_size_overflow.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=23"
+          ],
+          "function": "cbmc_alloc_abort_size_overflow"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_address_overflow.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=24"
+          ],
+          "function": "cbmc_alloc_abort_address_overflow"
+        },
+        {
+          "covers": [
+            "cbmc_alloc_abort_out_of_memory.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=25"
+          ],
+          "function": "cbmc_alloc_abort_out_of_memory"
+        }
+      ],
+      "excluded_checks": [
+        {
+          "check": "unsigned-overflow",
+          "reason": "alloc.c intentionally uses C unsigned modular arithmetic for zero-size sentinel shapes and alignment masks; unsigned wraparound is defined behavior and not a defect."
+        }
+      ],
+      "id": "cbmc-host-alloc",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_alloc_abort_bad_magic",
+        "expect": "nonzero-exit",
+        "patch": "host-alloc-drop-magic-check.patch",
+        "summary": "Drop the header magic comparison from readValidatedHeader so a corrupted magic is accepted.",
+        "target": "alloc.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "alignment zero and non-power-of-two aborts with the alignment diagnostic",
+        "zero-size allocations return the canonical sentinels without host allocation",
+        "allocation, zeroed allocation, and header layout match the recorded layout",
+        "realloc null, grow, shrink, and zero paths allocate, copy, and release host blocks once",
+        "dealloc null and sentinel are no-ops",
+        "raw task entry points reject allocation before host malloc or free",
+        "bad header magic, size, alignment, and base abort before free",
+        "low address, misaligned pointer, null nonzero size, and wrong sentinel shape abort",
+        "size overflow, address overflow, and out-of-memory abort"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "alloc.c",
+        "alloc.h"
+      ],
+      "stubs": [
+        "host_alloc_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "alignedUserAddress.0:4",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-entry-process",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_RUNTIME_HOST_COVERAGE_TEST=1",
+        "__clang__=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "exit.coverage.1",
+            "exit.coverage.2",
+            "exit.coverage.3"
+          ],
+          "defines": [],
+          "function": "cbmc_harness"
+        }
+      ],
+      "id": "cbmc-entry-process",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_harness",
+        "expect": "nonzero-exit",
+        "patch": "entry-process-exit-status.patch",
+        "summary": "Replace exit(status) with exit(0) so the process status is discarded.",
+        "target": "process.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "main forwards argc, argv, and envp unchanged to zomModuleInit",
+        "module init runs exactly once",
+        "host coverage flush runs before host exit",
+        "exit status is forwarded unchanged to host exit"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "entry.c",
+        "process.c"
+      ],
+      "stubs": [
+        "entry_process_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "",
+      "verdict": "proved"
+    }
+  ],
+  "layer": "Layer 1",
   "manifest": "zom-formal-assurance-manifest",
-  "stage": "Stage 4",
-  "evidence_class": "golden-protocol",
-  "live_implementation_trace": "not-emitted-before-acceptance",
+  "scope": "RFC 0071 Track A Stage 1a-0 bounded CBMC proof bundles",
   "specifications": [
     {
-      "id": "rfc-0070-module-initialization",
-      "stage": "Stage 4",
+      "bounds": {
+        "tier0": {
+          "fairness": "weak fairness over sequential progress",
+          "max_dynamic_actions_per_module": 2,
+          "max_model_depth": 32,
+          "max_modules": 4,
+          "max_total_dynamic_actions": 8
+        },
+        "tier1": {
+          "fairness": "weak fairness over sequential progress",
+          "max_dynamic_actions_per_module": 2,
+          "max_model_depth": 64,
+          "max_modules": 5,
+          "max_total_dynamic_actions": 8
+        }
+      },
+      "cover_evidence": {
+        "additional_variant_cover_names": [
+          "CoverFallbackMut",
+          "CoverConstFallback",
+          "CoverBaselineFallback"
+        ],
+        "additional_variant_covers": 3,
+        "covers": [
+          "CoverDiamondCompletes",
+          "CoverIndependentKeyOrder",
+          "CoverImportCycle",
+          "CoverReexportCycle",
+          "CoverInitSelfCycle",
+          "CoverPanicMidDag",
+          "CoverConstOnlyNoDynamic",
+          "CoverInitOnlyCoordinator",
+          "CoverFallbackLet",
+          "CoverInvalidNamedBlocksFallback"
+        ],
+        "hit": 10,
+        "method": "TLC counterexample to each zero-argument NotCover invariant",
+        "required": 10
+      },
       "evidence_class": "golden-protocol",
-      "specification_directory": "docs/formal/specs/rfc-0070-module-initialization",
+      "honesty": {
+        "claim_boundary": "This evidence validates the RFC 0070 protocol state machine and design-time golden traces. It does not claim that production compiler or runtime traces have been emitted or replayed.",
+        "evidence_class": "golden-protocol",
+        "live_implementation_trace": "not-emitted-before-acceptance",
+        "milestone3_live_trace_gate": "deferred"
+      },
+      "id": "rfc-0070-module-initialization",
       "model": "TLA+",
+      "mutation_evidence": {
+        "protocol_mutation_names": [
+          "dependency-direction",
+          "removed-cycle-gate",
+          "panic-continues",
+          "duplicate-coordinator-call",
+          "invalid-entry-uses-fallback",
+          "fallback-reinit"
+        ],
+        "protocol_mutations": 6,
+        "surviving_mutations": 0,
+        "trace_mutation_names": [
+          "dropped-event",
+          "duplicate-action",
+          "post-panic-entry"
+        ],
+        "trace_mutations": 3
+      },
       "properties": [
         "DependencyOrder",
         "ModuleKeyTieBreak",
@@ -30,76 +717,8 @@
         "ValidGraphTermination",
         "CycleTermination"
       ],
-      "bounds": {
-        "tier0": {
-          "max_modules": 4,
-          "max_dynamic_actions_per_module": 2,
-          "max_total_dynamic_actions": 8,
-          "max_model_depth": 32,
-          "fairness": "weak fairness over sequential progress"
-        },
-        "tier1": {
-          "max_modules": 5,
-          "max_dynamic_actions_per_module": 2,
-          "max_total_dynamic_actions": 8,
-          "max_model_depth": 64,
-          "fairness": "weak fairness over sequential progress"
-        }
-      },
-      "cover_evidence": {
-        "required": 10,
-        "hit": 10,
-        "additional_variant_covers": 3,
-        "additional_variant_cover_names": [
-          "CoverFallbackMut",
-          "CoverConstFallback",
-          "CoverBaselineFallback"
-        ],
-        "method": "TLC counterexample to each zero-argument NotCover invariant",
-        "covers": [
-          "CoverDiamondCompletes",
-          "CoverIndependentKeyOrder",
-          "CoverImportCycle",
-          "CoverReexportCycle",
-          "CoverInitSelfCycle",
-          "CoverPanicMidDag",
-          "CoverConstOnlyNoDynamic",
-          "CoverInitOnlyCoordinator",
-          "CoverFallbackLet",
-          "CoverInvalidNamedBlocksFallback"
-        ]
-      },
-      "mutation_evidence": {
-        "protocol_mutations": 6,
-        "trace_mutations": 3,
-        "surviving_mutations": 0,
-        "protocol_mutation_names": [
-          "dependency-direction",
-          "removed-cycle-gate",
-          "panic-continues",
-          "duplicate-coordinator-call",
-          "invalid-entry-uses-fallback",
-          "fallback-reinit"
-        ],
-        "trace_mutation_names": [
-          "dropped-event",
-          "duplicate-action",
-          "post-panic-entry"
-        ]
-      },
-      "trace_evidence": {
-        "golden_traces": 10,
-        "trace_mutations": 3,
-        "replay": "Structural NDJSON-to-TLA+ constant conversion followed by TraceReplay.tla transition checking",
-        "live_compiler_runtime_trace": "not-emitted-before-acceptance"
-      },
-      "tla-plus-tlc": {
-        "name": "tla2tools",
-        "release": "1.8.0",
-        "source_url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar",
-        "sha256": "9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1",
-        "java_runtime": "temurin-23"
-      },
+      "specification_directory": "docs/formal/specs/rfc-0070-module-initialization",
+      "stage": "Stage 4",
       "tcb": [
         "TLC and the pinned tla2tools.jar identity digest; the JVM and its standard library are part of the execution environment.",
         "Finite model bounds: module count, dynamic action count, source-order fixture size, and model depth declared above.",
@@ -112,45 +731,67 @@
         "NDJSON parsing and TLA+ constant generation are trusted harness code; the TLC transition checker independently validates the generated event sequence.",
         "Residual TCB includes LLVM code generation, linking, ELF/Mach-O loader behavior, the OS, heap and TLS implementation, and the runtime panic implementation."
       ],
-      "honesty": {
-        "evidence_class": "golden-protocol",
-        "live_implementation_trace": "not-emitted-before-acceptance",
-        "milestone3_live_trace_gate": "deferred",
-        "claim_boundary": "This evidence validates the RFC 0070 protocol state machine and design-time golden traces. It does not claim that production compiler or runtime traces have been emitted or replayed."
+      "tla-plus-tlc": {
+        "java_runtime": "temurin-23",
+        "name": "tla2tools",
+        "release": "1.8.0",
+        "sha256": "9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1",
+        "source_url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+      },
+      "trace_evidence": {
+        "golden_traces": 10,
+        "live_compiler_runtime_trace": "not-emitted-before-acceptance",
+        "replay": "Structural NDJSON-to-TLA+ constant conversion followed by TraceReplay.tla transition checking",
+        "trace_mutations": 3
       }
     }
   ],
-  "harnesses": [],
-  "deferred_components": [
+  "tcb": [
     {
-      "component": "Stage 1 CBMC runtime memory harness",
-      "status": "not implemented by this Stage 4 entry",
-      "scope": "runtime C units, including panic and allocator behavior when changed"
+      "class": "tool",
+      "identity": "Official CBMC 6.11.0 Linux release artifacts pinned by SHA-256 digest."
     },
     {
-      "component": "Stage 2 GenMC weak-memory harness",
-      "status": "not implemented by this Stage 4 entry",
-      "scope": "atomic, lock-free, task, futex, and scheduler concurrency"
+      "class": "tool-model",
+      "identity": "CBMC C frontend, x86_64 Linux pointer model, default 8-bit object addressing, and bounded unwinding."
     },
     {
-      "component": "Stage 3 Alive2 translation validation",
-      "status": "not implemented by this Stage 4 entry",
-      "scope": "MIR-to-LLVM lowering equivalence and undefined behavior"
+      "class": "syscall-abi",
+      "identity": "Linux raw syscall stub for write, sigprocmask, and exit_group; any unknown syscall asserts and assumes false."
     },
     {
-      "component": "Stage 3 differential reference oracle",
-      "status": "not implemented by this Stage 4 entry",
-      "scope": "operational MIR reference semantics and type-aware differential fuzzing"
+      "class": "host-heap",
+      "identity": "Four fixed 128-byte host allocation slots selected by checked allocation total; memcpy and memset are bounded unrolled stubs."
     },
     {
-      "component": "Stage 5 Lean kernel proof",
-      "status": "not implemented by this Stage 4 entry",
-      "scope": "core ownership, borrowing, drop, and panic-abort semantic proof"
+      "class": "host-coverage",
+      "identity": "Profile flush routine modeled by a stub that records flush ordering relative to exit."
     },
     {
-      "component": "Milestone 3 live implementation trace gate",
-      "status": "not-emitted-before-acceptance",
-      "scope": "live compiler and runtime NDJSON traces from the implemented initialization path"
+      "class": "host-runtime",
+      "identity": "Module entry symbol and hosted C runtime exit modeled by recording stubs."
+    },
+    {
+      "class": "platform",
+      "identity": "Host operating system, hardware, linker, assembler, and compiler code generation are not modeled."
     }
-  ]
+  ],
+  "tools": {
+    "cbmc": {
+      "artifacts": [
+        {
+          "filename": "ubuntu-24.04-cbmc-6.11.0-Linux.deb",
+          "platform": "ubuntu-24.04",
+          "sha256": "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8"
+        },
+        {
+          "filename": "ubuntu-22.04-cbmc-6.11.0-Linux.deb",
+          "platform": "ubuntu-22.04",
+          "sha256": "de9fa1cc4cf51c493e708a1c7608b192ad4956717b684d9c4501e22fd22d88a0"
+        }
+      ],
+      "name": "cbmc",
+      "release": "6.11.0"
+    }
+  }
 }
