@@ -1,0 +1,25 @@
+// Layer 3a Alive2 corpus: drop glue for a zero-sized type whose deinit calls
+// a recursive error-raising function, plus a direct consumer.
+
+fn rec(fail: bool, n: i32) -> i32 raises str {
+  if (n <= 0) {
+    if (fail) { return "boom"; }
+    return 0;
+  }
+  let v = rec(fail, n - 1)!!;
+  if (v > 10) { return v; }
+  return v + 1;
+}
+
+struct Marker {
+  deinit() {
+    let first = rec(false, 1)!!;
+    let second = rec(false, 2)!!;
+    let third = rec(false, 3)!!;
+  }
+}
+
+fn consume(x: i32) -> i32 {
+  let marker = Marker {};
+  return x + 1;
+}

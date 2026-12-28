@@ -55,6 +55,10 @@ zc::MainBuilder::Validity CompilerMain::emitBinary() {
 #if ZOM_ENABLE_LLVM_BACKEND
   return emitNativeObject();
 #else
+  if (session->getCompilerOptions().emission.outputType ==
+      basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr) {
+    return operationalFailure("backend"_zc, "llvm-ir-emission-unavailable"_zc);
+  }
   return operationalFailure("backend"_zc, "binary-emission-unavailable"_zc);
 #endif
 }
@@ -360,13 +364,22 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   if (!result.verified()) {
     return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
   }
-  const auto object = result.objectCode();
-  auto owned = zc::heapArray<uint8_t>(object.size());
-  for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
   zc::Vector<zc::String> requiredRuntimeSymbols;
   for (const auto& symbol : result.requiredRuntimeSymbols()) {
     requiredRuntimeSymbols.add(zc::str(symbol.asPtr()));
   }
+  if (session->getCompilerOptions().emission.outputType ==
+      basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr) {
+    auto textualIr = zc::heapString(result.textualIr());
+    const auto bytes = textualIr.asBytes();
+    auto ownedIr = zc::heapArray<uint8_t>(bytes.size());
+    for (size_t index = 0; index < bytes.size(); ++index) ownedIr[index] = bytes[index];
+    return NativeObjectResult(
+        NativeObject{zc::mv(ownedIr), hasModuleInitializer, zc::mv(requiredRuntimeSymbols)});
+  }
+  const auto object = result.objectCode();
+  auto owned = zc::heapArray<uint8_t>(object.size());
+  for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
   return NativeObjectResult(
       NativeObject{zc::mv(owned), hasModuleInitializer, zc::mv(requiredRuntimeSymbols)});
 }
@@ -410,11 +423,19 @@ zc::MainBuilder::Validity CompilerMain::emitNativeObject() {
   if (result.is<ReportedLirIncident>()) return true;
   if (result.is<zc::String>()) { return zc::mv(result).get<zc::String>(); }
   const auto& options = session->getCompilerOptions();
+  const bool emitLlvmIr =
+      options.emission.outputType == basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr;
+  if (emitLlvmIr && options.emission.outputPath == zc::none) {
+    zc::FdOutputStream output(STDOUT_FILENO);
+    output.write(result.get<NativeObject>().bytes.asPtr());
+    return true;
+  }
   if (options.emission.outputPath == zc::none) {
     return zc::str("Binary emission requires an output path (-o <file>).");
   }
   ZC_IF_SOME(path, options.emission.outputPath) {
     if (!writeObjectFile(path, result.get<NativeObject>().bytes.asPtr())) {
+      if (emitLlvmIr) { return zc::str("Failed to write the LLVM IR to ", path, "."); }
       return zc::str("Failed to write the object file to ", path, ".");
     }
   }

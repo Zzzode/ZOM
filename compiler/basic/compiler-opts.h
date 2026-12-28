@@ -38,6 +38,7 @@ struct CompilerOptions {
       Hir,
       Mir,
       Binary,
+      LlvmIr,
     };
 
     /// AST dump format selected by `--ast-format`.

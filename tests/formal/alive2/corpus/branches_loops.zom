@@ -1,0 +1,21 @@
+// Layer 3a Alive2 corpus: conditional diamonds, signed minimum selection,
+// and a reducible while loop in the promoted-SSA slice.
+
+fn diamond(cond: bool, a: i32, b: i32) -> i32 {
+  if (cond) { return a; } else { return b; }
+}
+
+fn minimum(a: i32, b: i32) -> i32 {
+  if (a < b) { return a; }
+  return b;
+}
+
+fn guarded_sum(limit: i32, seed: i32) -> i32 {
+  mut index: i32 = 0;
+  mut total: i32 = seed;
+  while (index < limit) {
+    total = total + index;
+    index = index + 1;
+  }
+  return total;
+}

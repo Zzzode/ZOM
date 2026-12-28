@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -58,3 +58,3 @@
+ entry:
+-  %arith = add i32 %1, %0
++  %arith = add nsw i32 %1, %0
+   ret i32 %arith

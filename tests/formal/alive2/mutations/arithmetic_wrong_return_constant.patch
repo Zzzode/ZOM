@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -45,3 +45,3 @@
+   %arith = mul i32 %0, 7
+-  ret i32 %arith
++  ret i32 0
+ }

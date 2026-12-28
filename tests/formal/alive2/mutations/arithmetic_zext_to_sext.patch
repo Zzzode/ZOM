@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -37,3 +37,3 @@
+   %cmp = icmp ult i32 %0, %1
+-  %. = zext i1 %cmp to i32
++  %. = sext i1 %cmp to i32
+   ret i32 %.

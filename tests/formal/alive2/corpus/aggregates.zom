@@ -1,0 +1,33 @@
+// Layer 3a Alive2 corpus: struct field extraction, local fixed-size array
+// indexing, and zero-sized type construction in the promoted-SSA slice.
+
+struct Pair {
+  left: i32,
+  right: i32,
+}
+
+struct Empty {
+}
+
+fn pair_left(pair: Pair, fallback: i32) -> i32 {
+  if (pair.left > 0) { return pair.left; }
+  return fallback;
+}
+
+fn pair_right(pair: Pair, fallback: i32) -> i32 {
+  if (pair.right == 0) { return fallback; }
+  return pair.right;
+}
+
+fn array_reduce(bias: i32) -> i32 {
+  mut local: [i32; 4] = [1, 2, 3, 4];
+  local[0] = bias;
+  local[3] = bias + 7;
+  return local[0] + local[1] + local[2] + local[3];
+}
+
+fn zero_sized(flag: bool) -> i32 {
+  let empty = Empty {};
+  if (flag) { return 1; }
+  return 0;
+}

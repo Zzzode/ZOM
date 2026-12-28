@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -26,3 +26,3 @@
+ entry:
+-  %. = zext i1 %0 to i32
++  %. = sext i1 %0 to i32
+   ret i32 %.

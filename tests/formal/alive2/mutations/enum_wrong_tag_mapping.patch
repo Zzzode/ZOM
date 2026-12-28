@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -26,3 +26,3 @@
+ bb9:                                              ; preds = %entry, %bb9.fold.split29, %bb9.fold.split
+-  %slot11.0 = phi i32 [ 2, %bb9.fold.split ], [ %1, %entry ], [ 3, %bb9.fold.split29 ]
++  %slot11.0 = phi i32 [ 5, %bb9.fold.split ], [ %1, %entry ], [ 3, %bb9.fold.split29 ]
+   ret i32 %slot11.0
