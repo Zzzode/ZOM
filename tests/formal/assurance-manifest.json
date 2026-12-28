@@ -2,27 +2,6 @@
   "contract": "zom-assurance-manifest",
   "deferred_components": [
     {
-      "component": "runtime-task",
-      "files": [
-        "task-*",
-        "task-linux.c",
-        "task-darwin.c",
-        "task.h"
-      ],
-      "reason": "Raw-clone task lifecycle, raw-task list integrity, futex join paths, and the Darwin pthread task boundary are deferred.",
-      "stage": "Stage 1a-2",
-      "status": "deferred"
-    },
-    {
-      "component": "runtime-task-trampoline",
-      "files": [
-        "trampoline-linux.S"
-      ],
-      "reason": "The assembly entry trampoline child path is an explicit TCB contract deferred to Stage 1a-2.",
-      "stage": "Stage 1a-2",
-      "status": "deferred"
-    },
-    {
       "component": "rfc-0063-primitives",
       "files": [],
       "reason": "RFC 0063 atomics, memory ordering, futex parking, channels, and select primitives are not implemented in the runtime and deferred to later stages.",
@@ -39,28 +18,28 @@
     {
       "component": "Stage 1b and Stage 2 GenMC weak-memory harness",
       "files": [],
-      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 and Stage 1a-1 do not implement this harness.",
+      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 through Stage 1a-2 do not implement this harness.",
       "stage": "Stage 1b and Stage 2",
       "status": "deferred"
     },
     {
       "component": "Stage 3 Alive2 translation validation",
       "files": [],
-      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
+      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
       "stage": "Stage 3",
       "status": "deferred"
     },
     {
       "component": "Stage 3 differential reference oracle",
       "files": [],
-      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
+      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
       "stage": "Stage 3",
       "status": "deferred"
     },
     {
       "component": "Stage 5 Lean kernel proof",
       "files": [],
-      "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 and Stage 1a-1 CBMC bundles.",
+      "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
       "stage": "Stage 5",
       "status": "deferred"
     },
@@ -1053,11 +1032,382 @@
       "unwind_default": 1,
       "unwindset": "zomFreestandingAllocAbort.0:2,zomRefillLock.0:4,zomPopBlock.0:2,zomPushBlock.0:2,zomRefillClass.0:8,zom_cbmc_fs_message_matches.0:56",
       "verdict": "proved"
+    },
+    {
+      "component": "runtime-task-linux-spawn",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE=256",
+        "ZOM_FORMAL_CBMC_TASK_GUARD_SIZE=64"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_task_spawn_mmap_fail"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_task_spawn_mprotect_fail"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_task_spawn_clone_fail"
+        },
+        {
+          "covers": [
+            "cbmc_task_spawn_success.coverage.1",
+            "cbmc_task_spawn_success.coverage.2",
+            "cbmc_task_spawn_success.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_task_spawn_success"
+        }
+      ],
+      "id": "cbmc-task-linux-spawn",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_task_spawn_success",
+        "expect": "nonzero-exit",
+        "patch": "task-linux-spawn-clone-flags.patch",
+        "summary": "Drop kCloneChildSetTid from the spawn clone flags so the clone ABI contract changes.",
+        "target": "task-linux.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "mmap failure aborts with exit status 70 and no mprotect, munmap, or clone call",
+        "mprotect failure unmaps the bounded mapping and aborts with exit status 70",
+        "clone failure unmaps the bounded mapping and aborts with exit status 70",
+        "successful spawn maps the exact bounded mapping, protects the guard split, clones with exact flags, leaves childTid at minus one, writes the start frame immediately before the TCB, and returns the TCB handle"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "task-linux.c",
+        "task.h"
+      ],
+      "stubs": [
+        "task_linux_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "abortTask.0:4,rawTaskLockAcquire.0:2,rawTaskUnregister.0:6,zomTaskCurrentThreadIsRaw.0:6,__zom_task_join.0:5,zom_cbmc_task_message_matches.0:64",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-task-linux-raw-list",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE=256",
+        "ZOM_FORMAL_CBMC_TASK_GUARD_SIZE=64"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_task_raw_lifecycle.coverage.1",
+            "cbmc_task_raw_lifecycle.coverage.2",
+            "cbmc_task_raw_lifecycle.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_task_raw_lifecycle"
+        },
+        {
+          "covers": [
+            "cbmc_task_raw_list_integrity.coverage.1",
+            "cbmc_task_raw_list_integrity.coverage.2",
+            "cbmc_task_raw_list_integrity.coverage.3",
+            "cbmc_task_raw_list_integrity.coverage.4",
+            "cbmc_task_raw_list_integrity.coverage.5"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_task_raw_list_integrity"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_task_reject_raw_eintr"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_task_reject_raw_partial"
+        }
+      ],
+      "id": "cbmc-task-linux-raw-list",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_task_raw_lifecycle",
+        "expect": "nonzero-exit",
+        "patch": "task-linux-raw-unregister-skip.patch",
+        "summary": "Skip rawTaskUnregister at the end of zomRunRawTask so the raw record stays linked.",
+        "target": "task-linux.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "empty raw task list fast path returns zero without a gettid syscall",
+        "raw task run registers the record, the entry observes raw identity for its TID and non-raw for another TID, returns the exact result, and unregisters",
+        "multi-node intrusive list registration keeps the exact head chain and head and non-head unregister splice out only the removed node with no dangling reachable pointer",
+        "managed allocation rejection writes the exact diagnostic through EINTR retry and partial writes and exits with status 70"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "task-linux.c",
+        "task.h"
+      ],
+      "stubs": [
+        "task_linux_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "abortTask.0:4,rawTaskLockAcquire.0:2,rawTaskUnregister.0:6,zomTaskCurrentThreadIsRaw.0:6,__zom_task_join.0:5,zom_cbmc_task_message_matches.0:64",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-task-linux-join",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1",
+        "ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE=256",
+        "ZOM_FORMAL_CBMC_TASK_GUARD_SIZE=64"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "cbmc_task_join_immediate.coverage.1",
+            "cbmc_task_join_immediate.coverage.2"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_task_join_immediate"
+        },
+        {
+          "covers": [
+            "cbmc_task_join_contended_retry.coverage.1",
+            "cbmc_task_join_contended_retry.coverage.2"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_task_join_contended_retry"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_task_join_fatal_futex_error"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_task_on_exit_group.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_task_join_munmap_fail"
+        }
+      ],
+      "id": "cbmc-task-linux-join",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_task_join_immediate",
+        "expect": "nonzero-exit",
+        "patch": "task-linux-join-result-after-unmap.patch",
+        "summary": "Move the result read after munmap so the unmap poison is returned instead of the published result.",
+        "target": "task-linux.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "immediate zero child TID path reads the result before unmapping, unmaps the bounded mapping once, and returns the exact result",
+        "contended join retries futex EAGAIN and EINTR until the modeled child publishes the result and clears the child TID, then unmaps and returns the exact result",
+        "fatal futex error aborts join with exit status 70 and no munmap",
+        "munmap failure aborts join with exit status 70 while the mapping remains live",
+        "unmap poison proves the result is read before munmap on both success paths"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "task-linux.c",
+        "task.h"
+      ],
+      "stubs": [
+        "task_linux_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "abortTask.0:4,rawTaskLockAcquire.0:2,rawTaskUnregister.0:6,zomTaskCurrentThreadIsRaw.0:6,__zom_task_join.0:5,zom_cbmc_task_message_matches.0:64",
+      "verdict": "proved"
+    },
+    {
+      "component": "runtime-task-darwin",
+      "defines": [
+        "ZOM_FORMAL_CBMC=1"
+      ],
+      "entries": [
+        {
+          "covers": [
+            "__zom_cbmc_darwin_on_exit.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=0"
+          ],
+          "function": "cbmc_task_darwin_spawn_malloc_fail"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_darwin_on_exit.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=1"
+          ],
+          "function": "cbmc_task_darwin_spawn_attr_init_fail"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_darwin_on_exit.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=2"
+          ],
+          "function": "cbmc_task_darwin_spawn_stacksize_fail"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_darwin_on_exit.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=3"
+          ],
+          "function": "cbmc_task_darwin_spawn_create_fail"
+        },
+        {
+          "covers": [
+            "cbmc_task_darwin_spawn_join_success.coverage.1",
+            "cbmc_task_darwin_spawn_join_success.coverage.2",
+            "cbmc_task_darwin_spawn_join_success.coverage.3"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=4"
+          ],
+          "function": "cbmc_task_darwin_spawn_join_success"
+        },
+        {
+          "covers": [
+            "__zom_cbmc_darwin_on_exit.coverage.1"
+          ],
+          "defines": [
+            "ZOM_CBMC_CASE=5"
+          ],
+          "function": "cbmc_task_darwin_join_fail"
+        }
+      ],
+      "id": "cbmc-task-darwin",
+      "layer": "Layer 1",
+      "mutation": {
+        "entry": "cbmc_task_darwin_spawn_join_success",
+        "expect": "nonzero-exit",
+        "patch": "task-darwin-join-result-after-free.patch",
+        "summary": "Move the result read after free so the poisoned task slot is returned instead of the published result.",
+        "target": "task-darwin.c"
+      },
+      "object_bits": 8,
+      "properties": [
+        "malloc failure aborts spawn with exit status 70 and no attribute, thread, or free calls",
+        "pthread_attr_init failure frees the task and aborts spawn with exit status 70",
+        "pthread_attr_setstacksize failure destroys the attribute, frees the task, and aborts spawn with exit status 70",
+        "pthread_create failure destroys the attribute, frees the task, and aborts spawn with exit status 70",
+        "successful spawn configures a 256 KiB stack, creates the thread with runTask and the task context, runTask publishes its result, join reads the result before poisoning free and returns the exact result",
+        "pthread_join failure writes the join diagnostic through EINTR retry and partial writes and exits with status 70 without freeing the task"
+      ],
+      "safety_checks": [
+        "bounds",
+        "pointer",
+        "div-by-zero",
+        "signed-overflow",
+        "unsigned-overflow",
+        "conversion",
+        "undefined-shift"
+      ],
+      "sources": [
+        "task-darwin.c",
+        "task.h"
+      ],
+      "stubs": [
+        "task_darwin_stub.c"
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ],
+      "unwind_default": 1,
+      "unwindset": "abortTask.0:4,zom_cbmc_darwin_message_matches.0:64",
+      "verdict": "proved"
     }
   ],
   "layer": "Layer 1",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0 and Stage 1a-1 bounded CBMC proof bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles",
   "specifications": [
     {
       "bounds": {
@@ -1182,7 +1532,7 @@
     },
     {
       "class": "tool-model",
-      "identity": "CBMC C frontend, x86_64 Linux pointer model, 8-bit object addressing for Stage 1a-0 harnesses, 10-bit object addressing for Stage 1a-1 freestanding allocator harnesses, and bounded unwinding."
+      "identity": "CBMC C frontend, x86_64 Linux pointer model, 8-bit object addressing for Stage 1a-0 and Stage 1a-2 harnesses, 10-bit object addressing for Stage 1a-1 freestanding allocator harnesses, and bounded unwinding."
     },
     {
       "class": "syscall-abi",
@@ -1223,6 +1573,26 @@
     {
       "class": "freestanding-futex-progress",
       "identity": "Contended refill lock progress is modeled by the futex wait stub and harness callback performing the peer unlock; blocking fairness and multi-thread interleavings are TCB and deferred to Layer 2 GenMC."
+    },
+    {
+      "class": "task-linux-trampoline-assembly",
+      "identity": "trampoline-linux.S assembly is a declared TCB. The x86-64 child path issues movl ZOM_SYS_CLONE to eax, movq rdx to r10 for child_tid, clears edx and r8d, executes syscall, tests rax and jumps to Lparent when nonzero, clears ebp, computes the task control block with leaq 16(rsp) to r12, pops rsi as the entry thunk and rdi as the argument, moves r12 to rdx, calls zomRunRawTask, stores rax at offset 8 of r12 as the result, executes mfence, then issues ZOM_SYS_EXIT through eax and edi zero, and ends in ud2; Lparent returns. The AArch64 child path loads ZOM_SYS_CLONE into x8, moves x2 to x4 as child_tid, clears x2 and x3, executes svc 0, branches on x0 to Lparent, clears x29, loads x9 and x0 from the stack with ldp [sp] #16, moves sp to x19 as the task, moves x9 to x1 and x19 to x2, calls zomRunRawTask, stores x0 at offset 8 of x19, executes dmb ish, then issues ZOM_SYS_EXIT through x8 and x0 zero, and ends in brk 0; Lparent returns. The child trampoline instruction path, kernel clone semantics, and the mfence and dmb ish release barriers are TCB; CBMC checks TaskControlBlock and TaskStartFrame layout, alignment, clone flags, and child TID placement through the clone stub contract."
+    },
+    {
+      "class": "task-linux-syscall-stub",
+      "identity": "Linux task syscall stub decision table covers write, mmap, mprotect, munmap, gettid, futex, and exit_group; a single bounded mapping storage object models the bounded task mapping and guard sizes selected by ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE and ZOM_FORMAL_CBMC_TASK_GUARD_SIZE while preserving mapping size greater than guard size, 16-byte alignment, and all static assertions; the mapping base sits at a 16-byte object offset so pointer to integer casts are nonzero; munmap poisons the last 64 bytes covering the start frame and task control block; futex wait models EAGAIN and EINTR retries and a child wake; clone stub validates exact flags, frame alignment, frame and control block adjacency, live mapping placement, and child TID sentinel; write models normal writes, EINTR retry, and partial writes; exit_group requires status 70 and diagnostic byte match; unknown syscalls and clone states fail closed."
+    },
+    {
+      "class": "task-linux-atomic-model",
+      "identity": "CBMC models __atomic_exchange_n, __atomic_load_n, and __atomic_store_n as sequential operations; inline pause and yield assembly in rawTaskLockAcquire is excluded under ZOM_FORMAL_CBMC; hardware memory ordering of the raw-task lock, child TID publication, and the trampoline mfence and dmb ish barriers is a declared TCB assumption deferred to Layer 2 GenMC."
+    },
+    {
+      "class": "task-linux-futex-progress",
+      "identity": "Task join futex waits model explicit EAGAIN and EINTR retries and one modeled child wake that publishes the result and clears the child TID; multi-thread interleavings and blocking fairness are TCB and deferred to Layer 2 GenMC."
+    },
+    {
+      "class": "task-darwin-libsystem-stub",
+      "identity": "Darwin libSystem pthread internals are a declared TCB: pthread_attr_init, pthread_attr_setstacksize with 256 KiB, pthread_attr_destroy, pthread_create, and pthread_join are modeled by bounded stubs with explicit failure toggles; hosted malloc and free model a single bounded 32-byte task control block slot in a 64-byte aligned object whose free poisons every byte; pthread_create records the start routine and context for deterministic runTask execution and validates the configured attribute and live slot; pthread_join validates the synthetic thread identity and null result pointer; write models normal writes, EINTR retry, and partial writes; exit records status 70 and diagnostic byte match; actual libSystem thread scheduling, stack and guard page allocation, and errno thread locality are TCB."
     }
   ],
   "tools": {

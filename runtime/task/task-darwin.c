@@ -19,6 +19,31 @@
 
 #include "runtime/task/task.h"
 
+#ifdef ZOM_FORMAL_CBMC
+// CBMC models the Darwin libSystem task boundary through explicit bounded TCB
+// stubs in tests/formal/cbmc/stubs/. Redirect platform calls only under the
+// CBMC seam so production includes and code remain unchanged.
+void* __zom_cbmc_darwin_malloc(size_t size);
+void __zom_cbmc_darwin_free(void* pointer);
+int __zom_cbmc_darwin_pthread_attr_init(pthread_attr_t* attributes);
+int __zom_cbmc_darwin_pthread_attr_setstacksize(pthread_attr_t* attributes, size_t stacksize);
+int __zom_cbmc_darwin_pthread_attr_destroy(pthread_attr_t* attributes);
+int __zom_cbmc_darwin_pthread_create(pthread_t* thread, const pthread_attr_t* attributes,
+                                     void* (*start)(void*), void* context);
+int __zom_cbmc_darwin_pthread_join(pthread_t thread, void** result);
+ssize_t __zom_cbmc_darwin_write(int descriptor, const void* buffer, size_t size);
+_Noreturn void __zom_cbmc_darwin_exit(int status);
+#define malloc __zom_cbmc_darwin_malloc
+#define free __zom_cbmc_darwin_free
+#define pthread_attr_init __zom_cbmc_darwin_pthread_attr_init
+#define pthread_attr_setstacksize __zom_cbmc_darwin_pthread_attr_setstacksize
+#define pthread_attr_destroy __zom_cbmc_darwin_pthread_attr_destroy
+#define pthread_create __zom_cbmc_darwin_pthread_create
+#define pthread_join __zom_cbmc_darwin_pthread_join
+#define write __zom_cbmc_darwin_write
+#define _Exit __zom_cbmc_darwin_exit
+#endif
+
 typedef struct TaskControlBlock {
   pthread_t thread;
   ZomTaskEntryThunk entry;
@@ -80,3 +105,16 @@ int64_t __zom_task_join(int64_t taskHandle) {
   free(task);
   return result;
 }
+
+#ifdef ZOM_FORMAL_CBMC
+// Prevent the CBMC redirection macros from leaking into later includes.
+#undef malloc
+#undef free
+#undef pthread_attr_init
+#undef pthread_attr_setstacksize
+#undef pthread_attr_destroy
+#undef pthread_create
+#undef pthread_join
+#undef write
+#undef _Exit
+#endif

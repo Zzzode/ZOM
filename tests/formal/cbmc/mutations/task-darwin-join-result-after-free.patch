@@ -1,0 +1,11 @@
+--- a/runtime/task/task-darwin.c
++++ b/runtime/task/task-darwin.c
+@@ -101,7 +101,7 @@
+     static const char message[] = "zom: task join failed\n";
+     abortTask(message, sizeof(message) - 1);
+   }
++  free(task);
+   const int64_t result = task->result;
+-  free(task);
+   return result;
+ }

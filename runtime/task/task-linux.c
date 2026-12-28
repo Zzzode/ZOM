@@ -18,8 +18,19 @@
 #include "runtime/task/task.h"
 
 enum {
+#ifdef ZOM_FORMAL_CBMC
+  // CBMC bounds the task mapping so the proof stays lightweight; production
+  // and every non-CBMC build keep the full 256 KiB mapping. The bounded value
+  // remains larger than the guard size and 16-byte aligned.
+  kTaskMappingSize = ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE,
+#else
   kTaskMappingSize = 256 * 1024,
-#if defined(__aarch64__)
+#endif
+#ifdef ZOM_FORMAL_CBMC
+  // CBMC bounds the guard boundary with the same mapping-size seam so the
+  // proof stays lightweight; production keeps the architecture guard size.
+  kGuardSize = ZOM_FORMAL_CBMC_TASK_GUARD_SIZE,
+#elif defined(__aarch64__)
   // Linux AArch64 kernels support 4, 16 and 64 KiB pages. This boundary is
   // aligned for all three variants; the guard can span more than one page.
   kGuardSize = 64 * 1024,
@@ -101,10 +112,12 @@ static int gRawTaskLock = 0;
 
 static void rawTaskLockAcquire(void) {
   while (__atomic_exchange_n(&gRawTaskLock, 1, __ATOMIC_ACQUIRE) != 0) {
+#if !defined(ZOM_FORMAL_CBMC)
 #if defined(__x86_64__)
     __asm__ volatile("pause" ::: "memory");
 #elif defined(__aarch64__)
     __asm__ volatile("yield" ::: "memory");
+#endif
 #endif
   }
 }

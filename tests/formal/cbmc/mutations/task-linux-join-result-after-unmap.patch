@@ -1,0 +1,10 @@
+--- a/runtime/task/task-linux.c
++++ b/runtime/task/task-linux.c
+@@ -228,3 +228,2 @@
+   // clear the TID. Retain the result before unmapping the stack and TCB.
+-  const int64_t result = task->result;
+   if (zomSyscall3(ZOM_SYS_MUNMAP, (intptr_t)task->mappingBase, task->mappingSize, 0) < 0) {
+@@ -232,2 +231,3 @@
+   }
++  const int64_t result = task->result;
+   return result;
