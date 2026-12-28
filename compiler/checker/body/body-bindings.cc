@@ -485,6 +485,18 @@ zc::Maybe<identity::SemanticTypeId> valueType(const signature::VerifiedSignature
   return result;
 }
 
+zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
+    const signature::VerifiedSignatureFacts& facts, identity::DefId definition) {
+  for (const auto& semanticSignature : facts.signatures()) {
+    if (semanticSignature.definition != definition ||
+        !semanticSignature.payload.variant().is<signature::ValueSignature>()) {
+      continue;
+    }
+    return semanticSignature.payload.variant().get<signature::ValueSignature>();
+  }
+  return zc::none;
+}
+
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node) {
   zc::Maybe<identity::DefId> result;
@@ -733,6 +745,21 @@ zc::Maybe<identity::SemanticTypeId> ownerLocalInitializerDeclaredType(
   for (const auto& local : boundModule.definitions().ownerLocalBindings()) {
     if (!local.site.value().is<binder::PatternBindingSite>()) continue;
     const auto& site = local.site.value().get<binder::PatternBindingSite>();
+    if (!tree.contains(site.introducer) ||
+        tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
+      continue;
+    }
+    const auto& declarator = tree.node(site.introducer);
+    if (ast::NodeId(declarator.payload.words[ast::kVariableDeclaratorInitWord]) != initializer) {
+      continue;
+    }
+    const ast::NodeId annotation(declarator.payload.words[ast::kVariableDeclaratorTyWord]);
+    if (!tree.contains(annotation)) return zc::none;
+    return probeSourceType(boundModule, identities, semanticTypes, annotation, importedSignatures);
+  }
+  for (const auto& definition : boundModule.definitions().definitions()) {
+    if (!definition.site.value().is<binder::PatternBindingSite>()) continue;
+    const auto& site = definition.site.value().get<binder::PatternBindingSite>();
     if (!tree.contains(site.introducer) ||
         tree.node(site.introducer).kind != ast::SyntaxKind::VariableDeclarator) {
       continue;

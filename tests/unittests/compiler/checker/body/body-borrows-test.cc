@@ -289,5 +289,32 @@ ZC_TEST("BodyBorrows.RejectsConstructingSafeReferencesThroughRawPointers") {
       Error::FunctionBodySemanticsUnavailable(), Producer::Inference, "&(*pointer).value"_zc);
 }
 
+ZC_TEST("BodyBorrows.ConstAddressabilityRejectsBorrowsAndKeepsImmutableLetRules") {
+  const zc::StringPtr names[] = {"`C`"_zc};
+  expectBodyFailure("const C: i32 = 1; fn f() { let r = &C; }"_zc,
+                    Error::ConstantAddressUnavailable(), Producer::Mutation, "&C"_zc,
+                    zc::arrayPtr(names));
+  expectBodyFailure("const C: i32 = 1; fn f() { let r = &mut C; }"_zc,
+                    Error::ConstantAddressUnavailable(), Producer::Mutation, "&mut C"_zc,
+                    zc::arrayPtr(names));
+  expectBodyFailure("const C: i32 = 1; fn f() { C = 2; }"_zc,
+                    Error::CannotMutateImmutableVariable(), Producer::Mutation, "C = 2"_zc,
+                    zc::arrayPtr(names));
+  expectBodyFailure("fn f() { const C: i32 = 1; let r = &C; }"_zc,
+                    Error::ConstantAddressUnavailable(), Producer::Mutation, "&C"_zc,
+                    zc::arrayPtr(names));
+
+  PrimitiveBinaryFixture sharedLet("let B: i32 = 1; fn f() { let r = &B; }"_zc);
+  auto sharedResult = sharedLet.runBodyChecker();
+  ZC_EXPECT(sharedResult.is<checked::CheckedFactsCandidate>());
+
+  const zc::StringPtr localNames[] = {"`B`"_zc};
+  expectBodyFailure("let B: i32 = 1; fn f() { let r = &mut B; }"_zc,
+                    Error::CannotMutateImmutableVariable(), Producer::Mutation, "&mut B"_zc,
+                    zc::arrayPtr(localNames));
+  expectBodyFailure("let B: i32 = 1; fn f() { B = 2; }"_zc, Error::CannotMutateImmutableVariable(),
+                    Producer::Mutation, "B = 2"_zc, zc::arrayPtr(localNames));
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::checker::body

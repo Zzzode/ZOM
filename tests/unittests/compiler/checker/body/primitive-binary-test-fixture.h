@@ -157,6 +157,10 @@ public:
     bodyRequirements = zc::mv(inventoryResult).get<VerifiedBodyFactRequirementInventory>();
   }
 
+  void setConstantEvaluationLimits(const constant_evaluation::EvaluationLimits& limits) {
+    constantLimits = limits;
+  }
+
   BodyCheckingResult runBodyChecker() {
     BodyChecker checker;
     return checker.check(bodyInput(), factStoreBrands());
@@ -241,7 +245,9 @@ private:
                                coherenceView(),
                                semanticTypes(),
                                bodyRequirementInventory(),
-                               crate.key().semanticOptions()};
+                               crate.key().semanticOptions(),
+                               nullptr,
+                               constantLimits};
     }
     ZC_UNREACHABLE
   }
@@ -364,6 +370,8 @@ private:
   zc::Vector<identity::DefId> verificationImportedDefinitions;
   zc::Vector<identity::ImplId> coherentImpls;
   zc::Own<identity::SemanticCompilerOptionsKey> verificationSemanticOptions;
+  constant_evaluation::EvaluationLimits constantLimits =
+      constant_evaluation::EvaluationLimits::defaults();
 };
 
 using Error = checked::CheckerErrorId;

@@ -17,6 +17,7 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/constant-evaluation.h"
 #include "compiler/checker/facts/scalar-literal-facts.h"
 #include "compiler/checker/facts/signature-facts-build-internal.h"
 #include "compiler/type/semantic-type-data.h"
@@ -67,6 +68,121 @@ zc::Maybe<checked::CheckedNodeKey> checkedNodeKey(const CheckerBoundModuleView& 
     }
   }
   return zc::none;
+}
+
+class SignatureEvaluationProvider final : public constant_evaluation::EvaluationProvider {
+public:
+  SignatureEvaluationProvider(const SignatureFactsBuildInput& input,
+                              zc::Vector<SignatureSourceFailureRef>& sourceFailures,
+                              DefinitionSignatureBuilder& owner)
+      : input(input), owner(owner), sourceFailures(sourceFailures) {}
+
+  zc::Maybe<identity::SemanticTypeId> resolveSourceType(ast::NodeId typeSyntax) override {
+    zc::Vector<identity::GenericParameterId> noGenerics;
+    SourceTypeBuilder typeBuilder(input.boundModule, input.identities, input.semanticTypes,
+                                  noGenerics.asPtr(), sourceFailures, zc::none, zc::none,
+                                  input.importedSignatures, false, &input.markerShapes);
+    auto builtType = typeBuilder.build(typeSyntax);
+    if (builtType == zc::none) return zc::none;
+    ZC_IF_SOME(value, builtType) { return value.type; }
+    return zc::none;
+  }
+
+  zc::Maybe<const signature::SemanticSignature&> lookupSignature(
+      identity::DefId definition) override {
+    ZC_IF_SOME(local, owner.ensureSignatureBuilt(definition)) { return local; }
+    if (owner.hasFailedSignature(definition)) failedDependency = true;
+    if (input.importedSignatures != nullptr) {
+      ZC_IF_SOME(found, input.importedSignatures->lookupDefinition(definition)) { return found; }
+      return input.importedSignatures->supportDefinition(definition);
+    }
+    return zc::none;
+  }
+
+  ZC_NODISCARD bool sawFailedDependency() const noexcept { return failedDependency; }
+
+private:
+  const SignatureFactsBuildInput& input;
+  DefinitionSignatureBuilder& owner;
+  zc::Vector<SignatureSourceFailureRef>& sourceFailures;
+  bool failedDependency = false;
+};
+
+zc::Maybe<SignatureSourceDiagnostic> signatureDiagnostic(constant_evaluation::FailureKind kind) {
+  using Kind = constant_evaluation::FailureKind;
+  switch (kind) {
+    case Kind::LimitExceeded:
+      return SignatureSourceDiagnostic::ConstantEvaluationLimitExceeded;
+    case Kind::ArrayLengthMismatch:
+      return SignatureSourceDiagnostic::ConstantArrayLengthMismatch;
+    case Kind::IndexOutOfBounds:
+      return SignatureSourceDiagnostic::ConstantIndexOutOfBounds;
+    case Kind::LiteralOutOfRange:
+      return SignatureSourceDiagnostic::BodyLiteralOutOfRange;
+    case Kind::ArithmeticFailure:
+      return SignatureSourceDiagnostic::ConstantArithmeticFailure;
+    case Kind::InvalidBinaryOperands:
+      return SignatureSourceDiagnostic::InvalidBinaryOperands;
+    case Kind::InvalidComparisonOperands:
+      return SignatureSourceDiagnostic::InvalidComparisonOperands;
+    case Kind::InvalidUnaryOperands:
+      return SignatureSourceDiagnostic::InvalidUnaryOperands;
+    case Kind::ArrayElementTypeMismatch:
+      return SignatureSourceDiagnostic::ArrayElementTypeMismatch;
+    case Kind::TypeMismatch:
+      return SignatureSourceDiagnostic::TypeCheckerTypeMismatch;
+    case Kind::UnknownStructField:
+      return SignatureSourceDiagnostic::UnknownStructField;
+    case Kind::MissingStructField:
+      return SignatureSourceDiagnostic::MissingStructField;
+    case Kind::DuplicateStructField:
+      return SignatureSourceDiagnostic::DuplicateStructField;
+    case Kind::MemberNotFound:
+      return SignatureSourceDiagnostic::MemberNotFound;
+    case Kind::CallArgumentCountMismatch:
+      return SignatureSourceDiagnostic::CallArgumentCountMismatch;
+    case Kind::UnsupportedExpression:
+      return SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable;
+    case Kind::BinarySemanticsUnavailable:
+      return SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable;
+    case Kind::TypeResolutionFailed:
+      return zc::none;
+  }
+  return zc::none;
+}
+
+bool convertSignatureArguments(zc::Vector<checked::CheckerDisplayArgument>&& source,
+                               zc::Vector<SignatureSourceArgument>& destination) {
+  for (auto& argument : source) {
+    const auto& variant = argument.variant();
+    if (variant.is<checked::TypeDisplayArg>()) {
+      destination.add(SignatureSourceArgument(
+          SignatureTypeDisplayArg{variant.get<checked::TypeDisplayArg>().type}));
+    } else if (variant.is<checked::PrimitiveTypeDisplayArg>()) {
+      destination.add(SignatureSourceArgument(
+          SignaturePrimitiveTypeDisplayArg{variant.get<checked::PrimitiveTypeDisplayArg>().kind}));
+    } else if (variant.is<checked::DefinitionDisplayArg>()) {
+      destination.add(SignatureSourceArgument(
+          SignatureDefinitionDisplayArg{variant.get<checked::DefinitionDisplayArg>().definition}));
+    } else if (variant.is<checked::IdentifierDisplayArg>()) {
+      destination.add(SignatureSourceArgument(SignatureIdentifierDisplayArg{
+          variant.get<checked::IdentifierDisplayArg>().identifier.clone()}));
+    } else if (variant.is<checked::CountDisplayArg>()) {
+      destination.add(SignatureSourceArgument(
+          SignatureCountDisplayArg{variant.get<checked::CountDisplayArg>().count}));
+    } else if (variant.is<checked::OperatorDisplayArg>()) {
+      const auto& operation = variant.get<checked::OperatorDisplayArg>().operation.variant();
+      if (!operation.is<PrimitiveOperation>()) return false;
+      destination.add(SignatureSourceArgument(
+          SignatureOperatorDisplayArg{operation.get<PrimitiveOperation>()}));
+    } else if (variant.is<checked::LiteralDisplayArg>()) {
+      destination.add(SignatureSourceArgument(
+          SignatureLiteralDisplayArg{variant.get<checked::LiteralDisplayArg>().literal.clone()}));
+    } else {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Convert a scalar-literal range rejection from the checked-facts emitter into
@@ -249,185 +365,97 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
     ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
     return zc::none;
   }
+  const bool immutableValue = definitionKind == identity::DefinitionKind::Constant ||
+                              (definitionKind == identity::DefinitionKind::Static &&
+                               bindingKind != ast::BindingDeclarationKind::Mut);
   if (tree.contains(initializer)) {
-    auto key = checkedNodeKey(input.boundModule, initializer);
-    if (key == zc::none) {
-      return buildReject(
-          checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module, initializer.value));
-    }
-    ZC_IF_SOME(checkedNode, key) {
-      // Classify a module-scope initializer the signature stage cannot
-      // evaluate. It obeys the same expression contract as a function
-      // body, so a binary of two scalar literals follows the body's type
-      // rule first:
-      //   - an operator with no admitted semantic contract (the logical
-      //     `&&` / `||`, strict identity, `??`) reports ZOM4103;
-      //   - operands the operator is not defined for (different types, or
-      //     a type the operator rejects, such as `bool + bool` or
-      //     `bool < bool`) report ZOM4028/ZOM4029;
-      //   - a well-typed form with no constant-folding producer, or any
-      //     other expression shape the checker has no contract for, falls
-      //     through to ZOM4104.
-      const auto& initializerSyntax = tree.node(initializer);
-      zc::Maybe<SignatureSourceDiagnostic> initializerDiagnostic;
-      zc::Vector<SignatureSourceArgument> initializerArguments;
-      auto diagnosticNode = initializer;
-      if (initializerSyntax.kind == ast::SyntaxKind::BinaryExpr) {
-        const ast::NodeId binLeft(initializerSyntax.payload.words[ast::kBinaryExprLhsWord]);
-        const ast::NodeId binRight(initializerSyntax.payload.words[ast::kBinaryExprRhsWord]);
-        auto leftKind = tree.contains(binLeft)
-                            ? scalar_literal::scalarLiteralPrimitiveKind(tree.node(binLeft).kind)
-                            : zc::none;
-        auto rightKind = tree.contains(binRight)
-                             ? scalar_literal::scalarLiteralPrimitiveKind(tree.node(binRight).kind)
-                             : zc::none;
-        if (leftKind != zc::none && rightKind != zc::none) {
-          const auto binaryOperator = static_cast<ast::BinaryOperatorKind>(
-              initializerSyntax.payload.words[ast::kBinaryExprOpWord]);
-          ZC_IF_SOME(operatorKind, checker::OperatorKind::fromBinary(binaryOperator)) {
-            if (operatorKind.variant().is<checker::PrimitiveOperation>()) {
-              const auto operation = operatorKind.variant().get<checker::PrimitiveOperation>();
-              const bool isComparison =
-                  operation == PrimitiveOperation::Eq || operation == PrimitiveOperation::Ne ||
-                  operation == PrimitiveOperation::Lt || operation == PrimitiveOperation::Le ||
-                  operation == PrimitiveOperation::Gt || operation == PrimitiveOperation::Ge;
-              // Every comparison and arithmetic/bitwise/shift operator is
-              // admitted for integers, while the logical, strict-identity,
-              // and null-coalescing operators admit no primitive type, so
-              // this is the precise "has a scalar type rule" test.
-              const bool hasScalarTypeRule =
-                  primitiveBinaryOperationAdmits(operation, PrimitiveKind::I32);
-              const PrimitiveKind leftValue = ZC_ASSERT_NONNULL(leftKind);
-              const PrimitiveKind rightValue = ZC_ASSERT_NONNULL(rightKind);
-              if (!isComparison && !hasScalarTypeRule) {
-                // `&&`, `||`, `===`, `!==`, `??` are specified syntax the
-                // checker has no semantic contract for yet.
-                initializerDiagnostic =
-                    SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable;
-                initializerArguments.add(
-                    SignatureSourceArgument(SignatureOperatorDisplayArg{operation}));
-              } else {
-                const bool illTyped = leftValue != rightValue ||
-                                      !primitiveBinaryOperationAdmits(operation, leftValue);
-                if (illTyped) {
-                  initializerDiagnostic = isComparison
-                                              ? SignatureSourceDiagnostic::InvalidComparisonOperands
-                                              : SignatureSourceDiagnostic::InvalidBinaryOperands;
-                  initializerArguments.add(
-                      SignatureSourceArgument(SignatureOperatorDisplayArg{operation}));
-                  initializerArguments.add(
-                      SignatureSourceArgument(SignaturePrimitiveTypeDisplayArg{leftValue}));
-                  initializerArguments.add(
-                      SignatureSourceArgument(SignaturePrimitiveTypeDisplayArg{rightValue}));
-                }
-              }
-            }
-          }
-        }
-      } else if (initializerSyntax.kind == ast::SyntaxKind::ArrayLiteral) {
-        zc::Maybe<identity::SemanticTypeId> elementType;
-        bool checkElements = true;
-        if (valueType != zc::none) {
-          checkElements = false;
-          auto lookup = input.semanticTypes.get(ZC_ASSERT_NONNULL(valueType));
-          if (lookup.is<type::SemanticTypeLookup>()) {
-            const auto& data = lookup.get<type::SemanticTypeLookup>().data();
-            if (data.is<type::semantic::FixedArrayTypeData>()) {
-              elementType = data.get<type::semantic::FixedArrayTypeData>().element;
-              checkElements = true;
-            }
-          }
-        }
-        const ast::NodeList elements{
-            initializerSyntax.payload.words[ast::kArrayLiteralElemsFirstWord],
-            initializerSyntax.payload.words[ast::kArrayLiteralElemsSizeWord]};
-        if (checkElements && tree.contains(elements)) {
-          // A fixed-array annotation supplies the element hint. An unannotated
-          // array infers from the first emitted element and compares every
-          // later element's actual type against that type.
-          zc::Maybe<identity::SemanticTypeId> firstType;
-          for (const auto element : tree.list(elements)) {
-            if (!tree.contains(element)) break;
-            const auto kind = tree.node(element).kind;
-            if (!scalar_literal::isEmittableScalarLiteral(kind) ||
-                kind == ast::SyntaxKind::NullLiteral) {
-              break;
-            }
-            auto elementKey = checkedNodeKey(input.boundModule, element);
-            if (elementKey == zc::none) break;
-            auto emitted = scalar_literal::FactEmitter::emit(scalar_literal::FactEmissionInput{
-                context, module, tree, element, ZC_ASSERT_NONNULL(elementKey),
-                input.boundModule.parsedModule().source(), input.identities, input.semanticTypes,
-                elementType});
-            if (emitted.is<checked::CheckedFactsInvariantRejected>()) {
-              auto rejected = zc::mv(emitted).get<checked::CheckedFactsInvariantRejected>();
-              return SignatureFactsInvariantRejected{zc::mv(rejected.failures)};
-            }
-            if (emitted.is<checked::CheckedFactsSourceRejected>()) {
-              const auto& rejected = emitted.get<checked::CheckedFactsSourceRejected>();
-              auto failure = signatureLiteralOutOfRangeFailure(rejected, element);
-              if (failure == zc::none) {
-                return buildReject(
-                    checkerInvariant(CheckerInvariantKind::InvalidFact, module, element.value));
-              }
-              ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
-              return zc::none;
-            }
-            const auto actualType = emitted.get<scalar_literal::EmittedFacts>().nodeType.value;
-            const auto expectedType = elementType != zc::none ? elementType : firstType;
-            if (expectedType != zc::none && ZC_ASSERT_NONNULL(expectedType) != actualType) {
-              initializerDiagnostic = SignatureSourceDiagnostic::ArrayElementTypeMismatch;
-              initializerArguments.add(SignatureSourceArgument(
-                  SignatureTypeDisplayArg{ZC_ASSERT_NONNULL(expectedType)}));
-              initializerArguments.add(
-                  SignatureSourceArgument(SignatureTypeDisplayArg{actualType}));
-              diagnosticNode = element;
-              break;
-            }
-            if (firstType == zc::none) firstType = actualType;
-          }
-        }
+    if (immutableValue) {
+      const size_t failuresBefore = sourceFailures.size();
+      SignatureEvaluationProvider provider(input, sourceFailures, *this);
+      auto evaluated = constant_evaluation::evaluate(constant_evaluation::EvaluationInput{
+          context, module, input.boundModule, input.identities, input.semanticTypes, initializer,
+          valueType, provider});
+      auto pendingInvariant = takePendingInvariant();
+      if (pendingInvariant != zc::none) return zc::mv(pendingInvariant);
+      if (evaluated.is<constant_evaluation::EvaluationInvariant>()) {
+        auto rejected = zc::mv(evaluated).get<constant_evaluation::EvaluationInvariant>();
+        return SignatureFactsInvariantRejected{zc::mv(rejected.failures)};
       }
-      if (initializerDiagnostic == zc::none &&
-          !scalar_literal::isEmittableScalarLiteral(initializerSyntax.kind)) {
-        initializerDiagnostic = SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable;
-      }
-      ZC_IF_SOME(diagnostic, initializerDiagnostic) {
-        auto failure =
-            signatureSourceFailure(diagnostic, input.boundModule, definition.node, diagnosticNode);
+      if (evaluated.is<constant_evaluation::EvaluationFailure>()) {
+        auto failed = zc::mv(evaluated).get<constant_evaluation::EvaluationFailure>();
+        if (sourceFailures.size() != failuresBefore || provider.sawFailedDependency()) {
+          return zc::none;
+        }
+        if (failed.kind == constant_evaluation::FailureKind::TypeResolutionFailed) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
+        }
+        auto diagnostic = signatureDiagnostic(failed.kind);
+        if (diagnostic == zc::none) {
+          return buildReject(
+              checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
+        }
+        auto failure = signatureSourceFailure(ZC_ASSERT_NONNULL(diagnostic), input.boundModule,
+                                              definition.node, failed.primaryNode);
         if (failure == zc::none) {
           return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
                                               initializer.value));
         }
         ZC_IF_SOME(value, failure) {
-          for (auto& argument : initializerArguments) { value.arguments.add(zc::mv(argument)); }
+          if (!convertSignatureArguments(zc::mv(failed.arguments), value.arguments)) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
+          }
           sourceFailures.add(zc::mv(value));
         }
         return zc::none;
       }
-      auto emitted = scalar_literal::FactEmitter::emit(
-          scalar_literal::FactEmissionInput{context, module, tree, initializer, checkedNode,
-                                            input.boundModule.parsedModule().source(),
-                                            input.identities, input.semanticTypes, valueType});
-      if (emitted.is<checked::CheckedFactsInvariantRejected>()) {
-        auto rejected = zc::mv(emitted).get<checked::CheckedFactsInvariantRejected>();
-        return SignatureFactsInvariantRejected{zc::mv(rejected.failures)};
-      }
-      if (emitted.is<checked::CheckedFactsSourceRejected>()) {
-        const auto& rejected = emitted.get<checked::CheckedFactsSourceRejected>();
-        auto failure = signatureLiteralOutOfRangeFailure(rejected, initializer);
+      auto value = zc::mv(evaluated).get<constant_evaluation::EvaluatedConstant>();
+      if (valueType == zc::none) valueType = value.type;
+      constantValue = value.value.clone();
+    } else {
+      // Mutable module storage keeps the scalar-literal admission slice and is
+      // never folded into a constant value.
+      const auto& initializerSyntax = tree.node(initializer);
+      if (initializerSyntax.kind == ast::SyntaxKind::NullLiteral ||
+          (!scalar_literal::isEmittableScalarLiteral(initializerSyntax.kind) &&
+           !scalar_literal::isUnitValueLiteral(initializerSyntax))) {
+        auto failure =
+            signatureSourceFailure(SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable,
+                                   input.boundModule, definition.node, initializer);
         if (failure == zc::none) {
-          return buildReject(
-              checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
+          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
+                                              initializer.value));
         }
         ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
         return zc::none;
-      } else {
+      }
+      auto key = checkedNodeKey(input.boundModule, initializer);
+      if (key == zc::none) {
+        return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
+                                            initializer.value));
+      }
+      ZC_IF_SOME(checkedNode, key) {
+        auto emitted = scalar_literal::FactEmitter::emit(
+            scalar_literal::FactEmissionInput{context, module, tree, initializer, checkedNode,
+                                              input.boundModule.parsedModule().source(),
+                                              input.identities, input.semanticTypes, valueType});
+        if (emitted.is<checked::CheckedFactsInvariantRejected>()) {
+          auto rejected = zc::mv(emitted).get<checked::CheckedFactsInvariantRejected>();
+          return SignatureFactsInvariantRejected{zc::mv(rejected.failures)};
+        }
+        if (emitted.is<checked::CheckedFactsSourceRejected>()) {
+          const auto& rejected = emitted.get<checked::CheckedFactsSourceRejected>();
+          auto failure = signatureLiteralOutOfRangeFailure(rejected, initializer);
+          if (failure == zc::none) {
+            return buildReject(
+                checkerInvariant(CheckerInvariantKind::InvalidFact, module, initializer.value));
+          }
+          ZC_IF_SOME(value, failure) { sourceFailures.add(zc::mv(value)); }
+          return zc::none;
+        }
         auto literal = zc::mv(emitted).get<scalar_literal::EmittedFacts>();
         if (valueType == zc::none) valueType = literal.nodeType.value;
-        if (definitionKind == identity::DefinitionKind::Constant) {
-          constantValue = literal.literal.value.literal.clone();
-        }
       }
     }
   }

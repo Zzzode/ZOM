@@ -1,0 +1,3 @@
+section: "04-expressions constant evaluation limits"
+covers_rule: "arrayLiteral, arrayType"
+expected: "ACCEPT"

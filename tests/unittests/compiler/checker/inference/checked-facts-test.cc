@@ -240,7 +240,8 @@ public:
   CheckedFactsCandidate constantCandidate(ast::NodeId expression,
                                           const identity::Sha256Digest& evaluationRevision,
                                           zc::Array<uint8_t>&& nodeRecord,
-                                          zc::Array<uint8_t>&& constantRecord) {
+                                          zc::Array<uint8_t>&& constantRecord,
+                                          uint32_t sourceOrdinal = 0) {
     zc::Vector<NodeTypeMap::Entry> nodeTypes;
     nodeTypes.add(NodeTypeMap::Entry{expression, i32, zc::mv(nodeRecord)});
     zc::Vector<ConstantFactMap::Entry> constants;
@@ -250,7 +251,7 @@ public:
         ConstantEvaluationFact{definitionId, expression,
                                CanonicalConstValue::integer(signature::CanonicalInteger{
                                    signature::IntegerSign::NonNegative, zc::heapArray<uint8_t>(0)}),
-                               i32, emptyMap<DependencyMap>(), evaluationRevision},
+                               i32, emptyMap<DependencyMap>(), evaluationRevision, sourceOrdinal},
         zc::mv(constantRecord)});
     return candidate(emptySubstitutions(), emptyWitnesses(),
                      NodeTypeMap::fromEntries(zc::mv(nodeTypes)),
@@ -1695,6 +1696,39 @@ ZC_TEST("CheckedFactsCanonicalCodec.RecomputesConstantEvaluationRevision") {
 
   auto tampered = fixture.constantCandidate(ast::NodeId(7), repeatedDigest(0xef),
                                             zc::mv(nodeRecord), zc::mv(constantRecord));
+  auto rejected = CheckedFactsVerifier::verify(zc::mv(tampered), input);
+  ZC_EXPECT(canonicalMismatch(rejected));
+}
+
+ZC_TEST("CheckedFactsCanonicalCodec.RoundTripsConstantSourceOrdinal") {
+  CheckedFactsCodecFixture fixture;
+  zc::Vector<NodeFactRequirement> nodeRequirements;
+  nodeRequirements.add(
+      NodeFactRequirement{CheckedFactGroup::NodeType, ast::NodeId(7), fixture.checkedNode(0)});
+  zc::Vector<DefinitionFactRequirement> definitionRequirements;
+  definitionRequirements.add(
+      DefinitionFactRequirement{CheckedFactGroup::Constant, fixture.definition()});
+  const auto input = fixture.input(nodeRequirements.asPtr(), definitionRequirements.asPtr());
+
+  auto candidate = fixture.constantCandidate(ast::NodeId(7), repeatedDigest(0xee),
+                                             zc::heapArray<uint8_t>(1, uint8_t{0xb1}),
+                                             zc::heapArray<uint8_t>(1, uint8_t{0xb2}), 5);
+  const auto revision = CheckedFactsCanonicalCodec::computeConstantEvaluationRevision(
+      candidate.constants.entries()[0].value, candidate, input);
+  ZC_REQUIRE(revision != zc::none);
+  ZC_EXPECT(CheckedFactsCanonicalCodec::writeCanonicalRecords(candidate, input));
+  auto nodeRecord =
+      zc::heapArray<uint8_t>(candidate.nodeTypes.entries()[0].canonicalRecord.asPtr());
+  auto constantRecord =
+      zc::heapArray<uint8_t>(candidate.constants.entries()[0].canonicalRecord.asPtr());
+  ZC_EXPECT(candidate.constants.entries()[0].value.sourceOrdinal == 5);
+  const auto acceptedRevision = candidate.constants.entries()[0].value.evaluationRevision;
+  ZC_IF_SOME(value, revision) { ZC_EXPECT(value == acceptedRevision); }
+  auto accepted = CheckedFactsVerifier::verify(zc::mv(candidate), input);
+  ZC_EXPECT(accepted.is<VerifiedCheckedFacts>());
+
+  auto tampered = fixture.constantCandidate(ast::NodeId(7), repeatedDigest(0xee),
+                                            zc::mv(nodeRecord), zc::mv(constantRecord), 6);
   auto rejected = CheckedFactsVerifier::verify(zc::mv(tampered), input);
   ZC_EXPECT(canonicalMismatch(rejected));
 }

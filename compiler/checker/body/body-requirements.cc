@@ -827,7 +827,18 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
               tree.contains(rhs) && tree.node(rhs).kind == ast::SyntaxKind::StructLiteralExpr &&
               dynAssignmentTarget(boundModule, buildInput.identities, buildInput.semanticTypes,
                                   node, buildInput.importedSignatures) != zc::none;
-          if (dynStructWrite || isSimpleLocalWrite(boundModule, node)) {
+          bool moduleValueWrite = false;
+          const ast::NodeId writeTarget(syntax.payload.words[ast::kAssignmentExprLhsWord]);
+          if (tree.contains(writeTarget) &&
+              tree.node(writeTarget).kind == ast::SyntaxKind::IdentExpr) {
+            ZC_IF_SOME(definition, resolvedDefinition(boundModule.bindings(), writeTarget)) {
+              ZC_IF_SOME(entry, buildInput.identities.definition(definition)) {
+                moduleValueWrite = entry.record().kind() == identity::DefinitionKind::Constant ||
+                                   entry.record().kind() == identity::DefinitionKind::Static;
+              }
+            }
+          }
+          if (dynStructWrite || isSimpleLocalWrite(boundModule, node) || moduleValueWrite) {
             production = BodyProductionKind::LocalWrite;
           } else if (writeRegistry.recognizes(node)) {
             // RFC 0055: a write to an immutable (let) owner local. A first
@@ -1054,6 +1065,15 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         if (definition.kind == identity::DefinitionKind::Constant) {
           definitionRequirements.add(
               checked::DefinitionFactRequirement{CheckedFactGroup::Constant, definition.identity});
+        } else if (definition.kind == identity::DefinitionKind::Static &&
+                   buildInput.signatureFacts != nullptr) {
+          ZC_IF_SOME(signatureValue,
+                     valueSignatureOf(*buildInput.signatureFacts, definition.identity)) {
+            if (signatureValue.mutability == signature::Mutability::Const) {
+              definitionRequirements.add(checked::DefinitionFactRequirement{
+                  CheckedFactGroup::Constant, definition.identity});
+            }
+          }
         }
         break;
       default:

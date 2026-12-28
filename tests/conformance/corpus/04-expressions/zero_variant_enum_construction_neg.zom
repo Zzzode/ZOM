@@ -1,0 +1,3 @@
+enum Empty {}
+const value = Empty::Any;
+fn entry() -> i32 { return 0; }

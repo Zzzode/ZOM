@@ -26,6 +26,14 @@
 #include "zc/core/time.h"
 #include "zc/ztest/test.h"
 
+namespace zomlang::compiler::hir::test {
+struct HirCandidateTestAccess final {
+  static zc::Vector<HirValueDeclaration>& declarations(detail::HirNodeBuilder& builder) {
+    return builder.table.declarationsRecords;
+  }
+};
+}  // namespace zomlang::compiler::hir::test
+
 namespace zomlang::compiler::hir {
 namespace {
 
@@ -261,6 +269,39 @@ private:
   identity::SemanticContextFactory contextFactory;
   driver::CompilerSession session;
 };
+
+void cloneHirValueDeclarations(const VerifiedHirModule& module, detail::HirNodeBuilder& builder) {
+  for (const auto& source : module.declarations()) {
+    const auto node = builder.allocateNode(ast::NodeId{});
+    zc::Maybe<checker::checked::CanonicalConstValue> constant;
+    ZC_IF_SOME(value, source.constantValue) { constant = value.clone(); }
+    zc::Vector<HirConstantDependency> dependencies;
+    dependencies.reserve(source.dependencies.size());
+    for (const auto& dependency : source.dependencies) {
+      dependencies.add(HirConstantDependency{dependency.definition, dependency.digest});
+    }
+    builder.table.add(
+        HirValueDeclaration{node, source.definition, source.definitionKind, source.declaredType,
+                            source.inferredType, source.mutability, source.visibility.clone(),
+                            source.linkage, source.sourceSpan, source.pattern, source.initializer,
+                            zc::mv(constant), zc::mv(dependencies), source.sourceOrdinal});
+  }
+}
+
+bool rejectsHirValueConstants(HirPipelineFixture& fixture, const detail::HirNodeBuilder& builder) {
+  const auto& module = fixture.hirModule();
+  auto repository = fixture.compilerSession().getCheckedFactsRepository();
+  ZC_REQUIRE(repository != zc::none);
+  auto facts = ZC_ASSERT_NONNULL(repository).lookup(module.checkedEvidenceLease());
+  ZC_REQUIRE(facts != zc::none);
+  auto authority = fixture.compilerSession().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  auto store = fixture.compilerSession().getSemanticTypeStore();
+  ZC_REQUIRE(store != zc::none);
+  return detail::verifyHirValueConstants(builder, ZC_ASSERT_NONNULL(facts),
+                                         ZC_ASSERT_NONNULL(authority), ZC_ASSERT_NONNULL(store),
+                                         module.module()) != zc::none;
+}
 
 using checker::PrimitiveOperation;
 using type::semantic::PrimitiveKind;
@@ -1258,7 +1299,10 @@ ZC_TEST("HIR pipeline lowers one module-scope scalar let without AST identity") 
   ZC_EXPECT(declaration.pattern == pattern.node);
   ZC_EXPECT(declaration.initializer == expression.node);
   ZC_EXPECT(declaration.definitionKind == identity::DefinitionKind::Static);
-  ZC_EXPECT(declaration.constantValue == zc::none);
+  ZC_REQUIRE(declaration.constantValue != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(declaration.constantValue).tag() ==
+            checker::signature::CanonicalConstValueTag::Integer);
+  ZC_EXPECT(declaration.sourceOrdinal == 0);
   ZC_EXPECT(expression.value.tag() == checker::signature::CanonicalConstValueTag::Integer);
   auto dump = module.dump();
   ZC_REQUIRE(dump != zc::none);
@@ -1291,6 +1335,199 @@ ZC_TEST("HIR pipeline retains the exact canonical scalar const value") {
   ZC_EXPECT(declaration.constantValue != zc::none);
   ZC_EXPECT(module.expressions()[0].value.tag() ==
             checker::signature::CanonicalConstValueTag::Integer);
+}
+
+ZC_TEST("HIR pipeline retains aggregate constants with ordinals and dependency closures") {
+  HirPipelineFixture fixture(R"zom(
+struct Pair { value: i32, flag: bool }
+enum Color { Red }
+const base: i32 = 1 + 2;
+const pair: Pair = Pair { value: base, flag: true };
+const empty: [i32; 0] = [];
+const color: Color = Color::Red;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 4);
+  bool sawBase = false;
+  bool sawPair = false;
+  bool sawEmpty = false;
+  bool sawColor = false;
+  for (const auto& declaration : module.declarations()) {
+    ZC_REQUIRE(declaration.constantValue != zc::none);
+    const auto tag = ZC_ASSERT_NONNULL(declaration.constantValue).tag();
+    if (declaration.sourceOrdinal == 0) {
+      ZC_EXPECT(tag == checker::signature::CanonicalConstValueTag::Integer);
+      ZC_EXPECT(declaration.dependencies.size() == 0);
+      sawBase = true;
+    } else if (declaration.sourceOrdinal == 1) {
+      ZC_EXPECT(tag == checker::signature::CanonicalConstValueTag::Object);
+      ZC_REQUIRE(declaration.dependencies.size() == 1);
+      sawPair = true;
+    } else if (declaration.sourceOrdinal == 2) {
+      ZC_EXPECT(tag == checker::signature::CanonicalConstValueTag::Array);
+      ZC_EXPECT(declaration.dependencies.size() == 0);
+      sawEmpty = true;
+    } else if (declaration.sourceOrdinal == 3) {
+      ZC_EXPECT(tag == checker::signature::CanonicalConstValueTag::Enum);
+      ZC_EXPECT(declaration.dependencies.size() == 0);
+      sawColor = true;
+    }
+  }
+  ZC_EXPECT(sawBase);
+  ZC_EXPECT(sawPair);
+  ZC_EXPECT(sawEmpty);
+  ZC_EXPECT(sawColor);
+  identity::DefId baseDefinition;
+  for (const auto& declaration : module.declarations()) {
+    if (declaration.sourceOrdinal == 0) baseDefinition = declaration.definition;
+  }
+  for (const auto& declaration : module.declarations()) {
+    if (declaration.sourceOrdinal == 1) {
+      ZC_REQUIRE(declaration.dependencies.size() == 1);
+      ZC_EXPECT(declaration.dependencies[0].definition == baseDefinition);
+    }
+  }
+}
+
+ZC_TEST("HIR pipeline retains zero-field struct and nested empty array constants") {
+  HirPipelineFixture fixture(R"zom(
+struct Empty {}
+const emptyStruct: Empty = Empty {};
+const nestedEmpty: [[u8; 0]; 0] = [];
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 2);
+  const auto& store = ZC_REQUIRE_NONNULL(fixture.compilerSession().getSemanticTypeStore());
+  bool sawEmptyStruct = false;
+  bool sawNestedEmpty = false;
+  for (const auto& declaration : module.declarations()) {
+    ZC_REQUIRE(declaration.constantValue != zc::none);
+    const auto& constant = ZC_ASSERT_NONNULL(declaration.constantValue);
+    ZC_EXPECT(declaration.dependencies.size() == 0);
+    if (declaration.sourceOrdinal == 0) {
+      ZC_EXPECT(constant.tag() == checker::signature::CanonicalConstValueTag::Object);
+      const auto fields = constant.objectFields();
+      ZC_REQUIRE(fields != zc::none);
+      ZC_EXPECT(ZC_ASSERT_NONNULL(fields).size() == 0);
+      sawEmptyStruct = true;
+    } else if (declaration.sourceOrdinal == 1) {
+      ZC_EXPECT(constant.tag() == checker::signature::CanonicalConstValueTag::Array);
+      const auto elements = constant.elements();
+      ZC_REQUIRE(elements != zc::none);
+      ZC_EXPECT(ZC_ASSERT_NONNULL(elements).size() == 0);
+      const auto outer = store.get(declaration.inferredType);
+      ZC_REQUIRE(outer.is<type::SemanticTypeLookup>());
+      const auto& outerData = outer.get<type::SemanticTypeLookup>().data();
+      ZC_REQUIRE(outerData.is<type::semantic::FixedArrayTypeData>());
+      const auto& outerArray = outerData.get<type::semantic::FixedArrayTypeData>();
+      ZC_EXPECT(outerArray.length == 0);
+      const auto inner = store.get(outerArray.element);
+      ZC_REQUIRE(inner.is<type::SemanticTypeLookup>());
+      const auto& innerData = inner.get<type::SemanticTypeLookup>().data();
+      ZC_REQUIRE(innerData.is<type::semantic::FixedArrayTypeData>());
+      const auto& innerArray = innerData.get<type::semantic::FixedArrayTypeData>();
+      ZC_EXPECT(innerArray.length == 0);
+      const auto element = store.get(innerArray.element);
+      ZC_REQUIRE(element.is<type::SemanticTypeLookup>());
+      const auto& elementData = element.get<type::SemanticTypeLookup>().data();
+      ZC_REQUIRE(elementData.is<type::semantic::PrimitiveTypeData>());
+      ZC_EXPECT(elementData.get<type::semantic::PrimitiveTypeData>().kind ==
+                type::semantic::PrimitiveKind::U8);
+      sawNestedEmpty = true;
+    }
+  }
+  ZC_EXPECT(sawEmptyStruct);
+  ZC_EXPECT(sawNestedEmpty);
+}
+
+ZC_TEST("HIR value verifier rejects out-of-order source ordinals") {
+  HirPipelineFixture fixture(R"zom(
+const base: i32 = 1;
+const derived: i32 = base + 2;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  detail::HirNodeBuilder builder;
+  cloneHirValueDeclarations(fixture.hirModule(), builder);
+  auto& records = test::HirCandidateTestAccess::declarations(builder);
+  ZC_REQUIRE(records.size() == 2);
+  const auto firstOrdinal = records[0].sourceOrdinal;
+  records[0].sourceOrdinal = records[1].sourceOrdinal;
+  records[1].sourceOrdinal = firstOrdinal;
+  ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
+}
+
+ZC_TEST("HIR value verifier rejects dependency digest mismatch") {
+  HirPipelineFixture fixture(R"zom(
+const base: i32 = 1;
+const derived: i32 = base + 2;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  detail::HirNodeBuilder builder;
+  cloneHirValueDeclarations(fixture.hirModule(), builder);
+  auto& records = test::HirCandidateTestAccess::declarations(builder);
+  size_t dependent = records.size();
+  for (size_t index = 0; index < records.size(); ++index) {
+    if (records[index].dependencies.size() != 0) dependent = index;
+  }
+  ZC_REQUIRE(dependent < records.size());
+  const uint8_t wrongByte = 0x5a;
+  auto wrongDigest = identity::sha256(zc::arrayPtr(&wrongByte, 1));
+  ZC_REQUIRE(wrongDigest != zc::none);
+  records[dependent].dependencies[0].digest = ZC_ASSERT_NONNULL(wrongDigest);
+  ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
+}
+
+ZC_TEST("HIR value verifier rejects dependency cycles") {
+  HirPipelineFixture fixture(R"zom(
+const base: i32 = 1;
+const derived: i32 = base + 2;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  detail::HirNodeBuilder builder;
+  cloneHirValueDeclarations(fixture.hirModule(), builder);
+  auto& records = test::HirCandidateTestAccess::declarations(builder);
+  size_t dependent = records.size();
+  size_t base = records.size();
+  for (size_t index = 0; index < records.size(); ++index) {
+    if (records[index].dependencies.size() != 0) {
+      dependent = index;
+    } else {
+      base = index;
+    }
+  }
+  ZC_REQUIRE(dependent < records.size());
+  ZC_REQUIRE(base < records.size());
+  auto authority = fixture.compilerSession().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  auto clean = detail::verifyHirConstantDependencyCycles(
+      records.asPtr(), ZC_ASSERT_NONNULL(authority), fixture.hirModule().module());
+  ZC_EXPECT(clean == zc::none);
+  const auto digest = records[dependent].dependencies[0].digest;
+  records[base].dependencies.add(HirConstantDependency{records[dependent].definition, digest});
+  auto cycle = detail::verifyHirConstantDependencyCycles(
+      records.asPtr(), ZC_ASSERT_NONNULL(authority), fixture.hirModule().module());
+  ZC_EXPECT(cycle != zc::none);
+  ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
+}
+
+ZC_TEST("HIR value verifier rejects missing dependencies") {
+  HirPipelineFixture fixture(R"zom(
+const base: i32 = 1;
+const derived: i32 = base + 2;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  detail::HirNodeBuilder builder;
+  cloneHirValueDeclarations(fixture.hirModule(), builder);
+  auto& records = test::HirCandidateTestAccess::declarations(builder);
+  size_t dependent = records.size();
+  for (size_t index = 0; index < records.size(); ++index) {
+    if (records[index].dependencies.size() != 0) dependent = index;
+  }
+  ZC_REQUIRE(dependent < records.size());
+  records[dependent].dependencies.clear();
+  ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
 }
 
 ZC_TEST("HIR text dump renders the projected field of a local field write") {

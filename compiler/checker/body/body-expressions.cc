@@ -333,6 +333,13 @@ CheckOutcome BodyCheckingContext::checkIdentifierReference(const BodyProductionS
     producedType = ownerLocalReferenceType(input, site.node, nodeTypes.asPtr());
   }
   if (producedType == zc::none) { producedType = callableParameterReferenceType(input, site.node); }
+  if (producedType == zc::none) {
+    ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), site.node)) {
+      ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+        producedType = signatureValue.type;
+      }
+    }
+  }
   // When this reference is itself an owner local's initializer, the local's
   // declared annotation is authoritative and the initializer must match it.
   // `ownerLocalReferenceType` reports a local's type as its initializer's

@@ -271,3 +271,13 @@ DIAG(4157, ScopeChildNotJoined, kError,
      "a task spawned inside this scope is not joined before the scope completes", 0)
 DIAG(4158, DynMarkerNotMarkerInterface, kError,
      "{0} is not a marker interface and cannot be used as a dyn marker bound", 1)
+
+// RFC 0070 constant evaluation diagnostics.
+DIAG(4187, ConstantEvaluationLimitExceeded, kError,
+     "constant evaluation exceeded a deterministic limit", 0)
+DIAG(4188, ConstantArrayLengthMismatch, kError,
+     "Constant array length mismatch: expected {0}, got {1}", 2)
+DIAG(4189, ConstantIndexOutOfBounds, kError,
+     "constant index is out of bounds for its array type", 0)
+DIAG(4191, ConstantAddressUnavailable, kError,
+     "cannot take the address of constant binding {0}", 1)

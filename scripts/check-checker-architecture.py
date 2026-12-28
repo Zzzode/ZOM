@@ -447,6 +447,14 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4157, "ScopeChildNotJoined", "kError",
      "a task spawned inside this scope is not joined before the scope completes",
      0),
+    (4187, "ConstantEvaluationLimitExceeded", "kError",
+     "constant evaluation exceeded a deterministic limit", 0),
+    (4188, "ConstantArrayLengthMismatch", "kError",
+     "Constant array length mismatch: expected {0}, got {1}", 2),
+    (4189, "ConstantIndexOutOfBounds", "kError",
+     "constant index is out of bounds for its array type", 0),
+    (4191, "ConstantAddressUnavailable", "kError",
+     "cannot take the address of constant binding {0}", 1),
 )
 
 REMOVED_CHECKER_DIAGNOSTIC_CODES = (4027, 4034, 4042, 4043, 4053)
@@ -1095,6 +1103,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
             or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
             or 4131 <= code <= 4136 or code == 4157 or code == 4120
+            or code in (4187, 4188, 4189, 4191)
         ):
             expected_errors.append(("ERROR", name))
         elif code == 4023:

@@ -1,0 +1,5 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/constant_array_length_empty_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK: Error [ZOM4188]: Constant array length mismatch: expected 2, got 0
+// CHECK-NEXT:   --> conformance/04-expressions/constant_array_length_empty_neg.zom:1:27

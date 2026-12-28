@@ -392,6 +392,71 @@ DefinitionSignatureBuilder::DefinitionSignatureBuilder(
 
 zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::build(
     const binder::MaterializedDefinitionInventoryEntry& definition) {
+  for (const auto& entry : built) {
+    if (entry.signature.definition == definition.definition) return zc::none;
+  }
+  for (const auto attempted : attemptedDefinitions) {
+    if (attempted == definition.definition) return zc::none;
+  }
+  for (const auto active : activeDefinitions) {
+    if (active == definition.definition) return zc::none;
+  }
+  activeDefinitions.add(definition.definition);
+  auto rejected = buildDefinition(definition);
+  activeDefinitions.removeLast();
+  bool hasSignature = false;
+  for (const auto& entry : built) {
+    if (entry.signature.definition == definition.definition) {
+      hasSignature = true;
+      break;
+    }
+  }
+  if (!hasSignature) attemptedDefinitions.add(definition.definition);
+  return rejected;
+}
+
+zc::Maybe<const SemanticSignature&> DefinitionSignatureBuilder::ensureSignatureBuilt(
+    identity::DefId definition) {
+  for (const auto& entry : built) {
+    if (entry.signature.definition == definition) return entry.signature;
+  }
+  for (const auto attempted : attemptedDefinitions) {
+    if (attempted == definition) return zc::none;
+  }
+  const binder::MaterializedDefinitionInventoryEntry* target = nullptr;
+  for (const auto& entry : input.boundModule.definitions().definitions()) {
+    if (entry.definition != definition) continue;
+    target = &entry;
+    break;
+  }
+  if (target == nullptr || !isSignatureBearingDefinition(target->record.kind())) return zc::none;
+  for (const auto active : activeDefinitions) {
+    if (active == definition) return zc::none;
+  }
+  auto rejected = build(*target);
+  if (rejected != zc::none) {
+    pendingInvariant = zc::mv(rejected);
+    return zc::none;
+  }
+  for (const auto& entry : built) {
+    if (entry.signature.definition == definition) return entry.signature;
+  }
+  return zc::none;
+}
+
+bool DefinitionSignatureBuilder::hasFailedSignature(identity::DefId definition) const noexcept {
+  for (const auto attempted : attemptedDefinitions) {
+    if (attempted == definition) return true;
+  }
+  return false;
+}
+
+zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::takePendingInvariant() {
+  return zc::mv(pendingInvariant);
+}
+
+zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildDefinition(
+    const binder::MaterializedDefinitionInventoryEntry& definition) {
   const auto definitionKind = definition.record.kind();
   auto fact = findDefinitionFact(input.boundModule.bindings(), definition.definition);
   if (fact == zc::none) {
@@ -527,6 +592,8 @@ SignatureFactsBuildResult SignatureFactsBuilder::build(const SignatureFactsBuild
         return definition.record.module().encode().asPtr() == moduleKey.encode().asPtr();
       };
   zc::Vector<BuiltSignature> built;
+  built.reserve(input.boundModule.definitions().definitions().size() * 2 +
+                input.boundModule.definitions().closureDefinitions().size() + 16);
   const auto& tree = input.boundModule.tree();
   // RFC 0066 D281 conflict detection: one role may be occupied by at most one
   // declaration across the whole session. The session owns a shared registry

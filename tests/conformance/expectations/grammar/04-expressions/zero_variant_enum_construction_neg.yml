@@ -1,0 +1,3 @@
+section: "04-expressions enum variant construction"
+covers_rule: "qualifiedMember"
+expected: "ACCEPT"

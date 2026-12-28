@@ -647,6 +647,30 @@ checked::CheckedFactsSourceRejected rejectConstantArithmeticFailure(const BodyPr
   return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
 }
 
+checked::CheckedFactsSourceRejected rejectConstantArrayLengthMismatch(
+    const BodyProductionSite& site, uint32_t ownerPreorder, uint64_t expectedLength,
+    uint64_t actualLength) {
+  constexpr auto stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  arguments.add(checked::CheckerDisplayArgument(checked::CountDisplayArg{expectedLength}));
+  arguments.add(checked::CheckerDisplayArgument(checked::CountDisplayArg{actualLength}));
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::ConstantArrayLengthMismatch(),
+      stage,
+      site.node,
+      site.key.sourceSpan.clone(),
+      zc::mv(arguments),
+      {},
+      checked::CheckerDiagnosticProducer::Constant,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::TypeMismatch, false}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(stage), ownerPreorder,
+                                     site.key.schemaPreorder, 0},
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}};
+}
+
 checked::CheckedFactsSourceRejected rejectNonUnionErrorOperator(
     const BodyProductionSite& site, uint32_t ownerPreorder, identity::SemanticTypeId operandType,
     ast::PostfixOperatorKind operation) {
@@ -1062,6 +1086,34 @@ checked::CheckedFactsSourceRejected rejectCannotMutateImmutableVariable(
       checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
                                      ownerPreorder, site.key.schemaPreorder, 0},
       zc::mv(noRecovery)});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures),
+                                             zc::Vector<checked::CheckerAdvisoryRef>(),
+                                             zc::Vector<checked::FrozenRecoveryLedger>()};
+}
+
+// ZOM4191: a shared or mutable borrow (or explicit address-of operand) targets
+// a `const` binding, which is never a place and has no address identity.
+checked::CheckedFactsSourceRejected rejectConstantAddressUnavailable(
+    const BodyProductionSite& site, uint32_t ownerPreorder,
+    zc::Maybe<identity::SemanticIdentifier> constantName) {
+  zc::Vector<checked::CheckerDisplayArgument> arguments;
+  ZC_IF_SOME(name, constantName) {
+    arguments.add(checked::CheckerDisplayArgument(checked::IdentifierDisplayArg{zc::mv(name)}));
+  }
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::ConstantAddressUnavailable(),
+      checked::CheckerDiagnosticStage::Body,
+      site.node,
+      site.key.sourceSpan.clone(),
+      zc::mv(arguments),
+      {},
+      checked::CheckerDiagnosticProducer::Mutation,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
+                                     ownerPreorder, site.key.schemaPreorder, 0},
+      zc::none});
   return checked::CheckedFactsSourceRejected{zc::mv(failures),
                                              zc::Vector<checked::CheckerAdvisoryRef>(),
                                              zc::Vector<checked::FrozenRecoveryLedger>()};

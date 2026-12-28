@@ -45,10 +45,15 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
     const auto initializerId = nodes.allocateNode(value.initializerNode);
     zc::Maybe<checker::checked::CanonicalConstValue> constant;
     ZC_IF_SOME(constantValue, value.constant) { constant = constantValue.clone(); }
+    zc::Vector<HirConstantDependency> dependencies;
+    for (const auto& dependency : value.dependencies) {
+      dependencies.add(HirConstantDependency{dependency.definition, dependency.digest});
+    }
     nodes.table.add(HirValueDeclaration{
         declarationId, value.definition, value.definitionKind, value.declaredType,
         value.inferredType, value.mutability, value.visibility.clone(), value.linkage,
-        value.declarationSpan, patternId, initializerId, zc::mv(constant)});
+        value.declarationSpan, patternId, initializerId, zc::mv(constant), zc::mv(dependencies),
+        value.sourceOrdinal});
     nodes.table.add(HirBindingPattern{patternId, value.definition, value.inferredType,
                                       value.inferredType, true, value.patternSpan});
     nodes.table.add(HirScalarLiteralExpression{initializerId, value.inferredType,

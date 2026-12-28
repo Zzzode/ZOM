@@ -12,7 +12,7 @@ CASES = (
     ("bad_pattern_type", "ZOM4133", 3),
     ("bad_arm_type", "ZOM4009", 3),
     ("bad_array_element", "ZOM4050", 3),
-    ("bad_array_length", "ZOM4009", 2),
+    ("bad_array_length", "ZOM4188", 2),
     ("unknown_enum_qualifier", "ZOM4120", 4),
     ("unknown_enum_variant", "ZOM4037", 4),
 )

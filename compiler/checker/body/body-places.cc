@@ -67,6 +67,26 @@ zc::Maybe<checked::CheckedPlaceFact> indexBasePlace(
           base, checked::PlaceRoot(checked::CallableParameterPlaceRoot{parameter}), {}, type, false,
           true};
     }
+    ZC_IF_SOME(definition, resolvedDefinition(bindings, base)) {
+      auto record = input.identities.definition(definition);
+      if (record != zc::none) {
+        ZC_IF_SOME(entry, record) {
+          const auto kind = entry.record().kind();
+          if (kind == identity::DefinitionKind::Constant ||
+              kind == identity::DefinitionKind::Static) {
+            bool writable = false;
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+              writable = kind == identity::DefinitionKind::Static &&
+                         signatureValue.mutability == type::semantic::Mutability::Mutable;
+            }
+            return checked::CheckedPlaceFact{
+                base,     checked::PlaceRoot(checked::DefinitionPlaceRoot{definition}),
+                {},       type,
+                writable, true};
+          }
+        }
+      }
+    }
   }
   ZC_IF_SOME(entry, factEntry(places, base)) {
     const auto& value = entry.value;
@@ -274,27 +294,28 @@ CheckOutcome BodyCheckingContext::checkProjectedField(const BodyProductionSite& 
   const ast::NodeId base(syntax.payload.words[ast::kMemberExpressionObjectWord]);
   if (static_cast<ast::MemberAccessKind>(syntax.payload.words[ast::kMemberExpressionAccessWord]) !=
           ast::MemberAccessKind::Dot ||
-      !syntaxTree.contains(base) ||
-      (syntaxTree.node(base).kind != SyntaxKind::MemberExpression &&
-       syntaxTree.node(base).kind != SyntaxKind::IndexExpression) ||
-      enclosingClosure(input, site.node) == zc::none) {
+      !syntaxTree.contains(base)) {
     return checkDereferencedField(site, producedType);
   }
-  ZC_IF_SOME(entry, factEntry(places.asPtr(), base)) {
-    const auto& receiver = entry.value;
-    ZC_IF_SOME(data, lookupTypeData(input, receiver.type)) {
-      if (!data.is<type::semantic::NominalTypeData>()) {
-        return checkDereferencedField(site, producedType);
-      }
-      const auto name =
-          syntaxTree.ident(ast::IdentId(syntax.payload.words[ast::kMemberExpressionPropertyWord]));
+  const auto baseKind = syntaxTree.node(base).kind;
+  const bool baseIsProjection =
+      baseKind == SyntaxKind::MemberExpression || baseKind == SyntaxKind::IndexExpression;
+  if (baseKind != SyntaxKind::IdentExpr && !baseIsProjection) {
+    return checkDereferencedField(site, producedType);
+  }
+  const auto name =
+      syntaxTree.ident(ast::IdentId(syntax.payload.words[ast::kMemberExpressionPropertyWord]));
+  const auto emitFieldAccess = [&](identity::SemanticTypeId receiverType,
+                                   checked::CheckedPlaceFact&& receiver) -> bool {
+    ZC_IF_SOME(data, lookupTypeData(input, receiverType)) {
+      if (!data.is<type::semantic::NominalTypeData>()) return false;
       ZC_IF_SOME(field,
                  nominalFieldShape(input, data.get<type::semantic::NominalTypeData>(), name)) {
         auto projections = cloneProjections(receiver);
         projections.add(checked::PlaceProjection(checked::FieldProjection{field.definition}));
         members.add(checked::MemberFactMap::Entry{
             site.node,
-            checked::CheckedMemberFact{site.node, receiver.type, field.definition, field.type,
+            checked::CheckedMemberFact{site.node, receiverType, field.definition, field.type,
                                        zc::none},
             {}});
         places.add(checked::PlaceFactMap::Entry{
@@ -304,7 +325,53 @@ CheckOutcome BodyCheckingContext::checkProjectedField(const BodyProductionSite& 
                                       receiver.movable},
             {}});
         producedType = field.type;
-        return {};
+        return true;
+      }
+    }
+    return false;
+  };
+  if (baseKind == SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), base)) {
+      auto record = input.identities.definition(definition);
+      if (record != zc::none) {
+        bool moduleValue = false;
+        bool mutableBinding = false;
+        ZC_IF_SOME(entry, record) {
+          const auto kind = entry.record().kind();
+          moduleValue = kind == identity::DefinitionKind::Constant ||
+                        kind == identity::DefinitionKind::Static;
+          if (moduleValue && kind == identity::DefinitionKind::Static) {
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+              mutableBinding = signatureValue.mutability == type::semantic::Mutability::Mutable;
+            }
+          }
+        }
+        if (moduleValue) {
+          ZC_IF_SOME(baseType, typeOf(base)) {
+            checked::CheckedPlaceFact receiver{
+                base,
+                checked::PlaceRoot(checked::DefinitionPlaceRoot{definition}),
+                {},
+                baseType,
+                mutableBinding,
+                true};
+            if (emitFieldAccess(baseType, zc::mv(receiver))) return {};
+          }
+          return checkDereferencedField(site, producedType);
+        }
+      }
+    }
+    return checkDereferencedField(site, producedType);
+  }
+  if (baseIsProjection) {
+    ZC_IF_SOME(entry, factEntry(places.asPtr(), base)) {
+      const auto& receiver = entry.value;
+      const bool fromConstant = receiver.root.variant().is<checked::DefinitionPlaceRoot>();
+      if (fromConstant || enclosingClosure(input, site.node) != zc::none) {
+        checked::CheckedPlaceFact receiverCopy{
+            base,          cloneRoot(receiver.root), cloneProjections(receiver),
+            receiver.type, receiver.mutablePlace,    receiver.movable};
+        if (emitFieldAccess(receiver.type, zc::mv(receiverCopy))) return {};
       }
     }
   }

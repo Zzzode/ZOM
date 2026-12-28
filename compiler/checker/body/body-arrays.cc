@@ -46,7 +46,7 @@ ArrayLiteralBuildResult buildArrayLiteral(
   ZC_IF_SOME(fixed, array) {
     const auto type = ZC_ASSERT_NONNULL(expectedType);
     if (fixed.length != elementList.size) {
-      return ArrayLiteralLengthMismatch{type, fixed.element, elementList.size};
+      return ArrayLiteralLengthMismatch{type, fixed.element, fixed.length, elementList.size};
     }
     return ArrayLiteralShape{type, fixed.element, zc::mv(elements)};
   }
@@ -88,14 +88,10 @@ CheckOutcome BodyCheckingContext::checkArrayLiteral(const BodyProductionSite& si
         }
       } else {
         const auto& mismatch = result.get<ArrayLiteralLengthMismatch>();
-        auto actual =
-            internTypeData(input, type::semantic::TypeData(type::semantic::FixedArrayTypeData{
-                                      mismatch.elementType, mismatch.actualLength}));
-        ZC_IF_SOME(actualType, actual) {
-          return BodyCheckingResult(attachRecoveryLedger(
-              rejectTypeMismatch(site, ownerOrdinal, mismatch.expected, actualType), input,
-              factStoreBrands));
-        }
+        return BodyCheckingResult(attachRecoveryLedger(
+            rejectConstantArrayLengthMismatch(site, ownerOrdinal, mismatch.expectedLength,
+                                              mismatch.actualLength),
+            input, factStoreBrands));
       }
     }
   }

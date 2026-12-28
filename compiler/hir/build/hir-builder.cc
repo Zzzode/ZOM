@@ -7,6 +7,7 @@
 
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/ast/generated/node-traverse.h"
+#include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/definition-site.h"
 #include "compiler/binder/metadata/immutable-binding-metadata.h"
@@ -714,6 +715,40 @@ HirFactCollection HirBuildContext::collect() {
                                          ir::IrFailureKind::InvalidFact, module, registries, 1);
   }
 
+  struct ModuleValueOrdinalEntry final {
+    identity::DefId definition;
+    uint64_t byteStart;
+    zc::Array<uint8_t> key;
+  };
+  zc::Vector<ModuleValueOrdinalEntry> moduleValueOrdinals;
+  for (const auto& definition : definitions) {
+    if (definition.record.kind() != identity::DefinitionKind::Static &&
+        definition.record.kind() != identity::DefinitionKind::Constant) {
+      continue;
+    }
+    moduleValueOrdinals.add(ModuleValueOrdinalEntry{
+        definition.definition, definition.source.byteStart(), definition.key.encode()});
+  }
+  const auto bytesLess = [](zc::ArrayPtr<const uint8_t> left,
+                            zc::ArrayPtr<const uint8_t> right) noexcept {
+    const size_t shared = left.size() < right.size() ? left.size() : right.size();
+    for (size_t index = 0; index < shared; ++index) {
+      if (left[index] != right[index]) return left[index] < right[index];
+    }
+    return left.size() < right.size();
+  };
+  basic::stableSort(moduleValueOrdinals.asPtr(), [&](const auto& left, const auto& right) {
+    if (left.byteStart != right.byteStart) return left.byteStart < right.byteStart;
+    return bytesLess(left.key.asPtr(), right.key.asPtr());
+  });
+  const auto sourceOrdinalOf = [&](identity::DefId definition) -> zc::Maybe<uint32_t> {
+    for (size_t index = 0; index < moduleValueOrdinals.size(); ++index) {
+      if (moduleValueOrdinals[index].definition == definition) {
+        return static_cast<uint32_t>(index);
+      }
+    }
+    return zc::none;
+  };
   const auto definitionInventory = binder::DefinitionInventory::collect(bound.tree());
   // Admit method headers with supported receiver passing modes. Body lowering
   // uses the verified signature and the checked facts for each statement.
@@ -969,7 +1004,7 @@ HirFactCollection HirBuildContext::collect() {
     const ast::NodeId initializer(declarator.payload.words[ast::kVariableDeclaratorInitWord]);
     if (!tree.contains(patternNode) ||
         tree.node(patternNode).kind != ast::SyntaxKind::IdentifierPattern ||
-        !tree.contains(initializer) || !isScalarLiteral(tree.node(initializer).kind)) {
+        !tree.contains(initializer)) {
       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                            ir::IrFailureKind::MissingRequiredFact, module,
                                            registries, ordinal + 2);
@@ -978,14 +1013,13 @@ HirFactCollection HirBuildContext::collect() {
     auto definitionTypeIndex = facts.definitionTypes().indexOf(definition.definition);
     auto patternIndex = facts.patterns().indexOf(patternNode);
     auto nodeTypeIndex = facts.nodeTypes().indexOf(initializer);
-    auto literalIndex = facts.literals().indexOf(initializer);
     auto signaturePosition = uniquePosition(interfaceSignatures, definition.definition);
     auto rootPosition = uniquePosition(signatureRoots, definition.definition);
     auto declarationSpan = compactRange(declarator.range);
     auto initializerSpan = compactRange(tree.node(initializer).range);
     if (definitionTypeIndex == zc::none || patternIndex == zc::none || nodeTypeIndex == zc::none ||
-        literalIndex == zc::none || signaturePosition == zc::none || rootPosition == zc::none ||
-        declarationSpan == zc::none || initializerSpan == zc::none) {
+        signaturePosition == zc::none || rootPosition == zc::none || declarationSpan == zc::none ||
+        initializerSpan == zc::none) {
       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                            ir::IrFailureKind::MissingRequiredFact, module,
                                            registries, ordinal + 2);
@@ -994,19 +1028,16 @@ HirFactCollection HirBuildContext::collect() {
     size_t definitionTypeSlot = 0;
     size_t patternSlot = 0;
     size_t nodeTypeSlot = 0;
-    size_t literalSlot = 0;
     size_t signatureSlot = 0;
     size_t rootSlot = 0;
     ZC_IF_SOME(value, definitionTypeIndex) { definitionTypeSlot = value; }
     ZC_IF_SOME(value, patternIndex) { patternSlot = value; }
     ZC_IF_SOME(value, nodeTypeIndex) { nodeTypeSlot = value; }
-    ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
     ZC_IF_SOME(value, signaturePosition) { signatureSlot = value; }
     ZC_IF_SOME(value, rootPosition) { rootSlot = value; }
     const auto& definitionType = facts.definitionTypes().entries()[definitionTypeSlot];
     const auto& pattern = facts.patterns().entries()[patternSlot].value;
     const auto& nodeType = facts.nodeTypes().entries()[nodeTypeSlot];
-    const auto& literal = facts.literals().entries()[literalSlot].value;
     const auto& signature = signatures.definitions[signatureSlot];
     const auto& root = signatures.roots[rootSlot];
     if (!signature.payload.variant().is<checker::signature::ValueSignature>() ||
@@ -1017,14 +1048,19 @@ HirFactCollection HirBuildContext::collect() {
     }
     const auto& valueSignature =
         signature.payload.variant().get<checker::signature::ValueSignature>();
+    const bool immutableConstant =
+        definition.record.kind() == identity::DefinitionKind::Constant ||
+        (definition.record.kind() == identity::DefinitionKind::Static &&
+         valueSignature.mutability == checker::signature::Mutability::Const);
+    auto literalIndex = facts.literals().indexOf(initializer);
     auto declarationLinkage = linkage(valueSignature);
     auto declarationVisibility = visibility(root.visibility);
     if (declarationLinkage == zc::none || declarationVisibility == zc::none ||
         signature.definitionKind != definition.record.kind() || root.sourceModule != module ||
         root.canonicalDefinition != definition.definition || !valueSignature.hasInitializer ||
         valueSignature.type != definitionType.value || definitionType.value != nodeType.value ||
-        literal.type != nodeType.value || pattern.scrutineeType != definitionType.value ||
-        pattern.bindings.size() != 1 || pattern.bindings[0].binding != definition.definition ||
+        pattern.scrutineeType != definitionType.value || pattern.bindings.size() != 1 ||
+        pattern.bindings[0].binding != definition.definition ||
         pattern.bindings[0].type != definitionType.value || pattern.refinements.size() != 0 ||
         !pattern.constructor.variant().is<checker::checked::WildcardPattern>() ||
         !pattern.reachable || pattern.guardMayRaise != zc::none ||
@@ -1033,10 +1069,20 @@ HirFactCollection HirBuildContext::collect() {
                                            ir::IrFailureKind::InvalidFact, module, registries,
                                            ordinal + 2);
     }
+    if (!immutableConstant &&
+        (!isScalarLiteral(tree.node(initializer).kind) || literalIndex == zc::none)) {
+      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                           ir::IrFailureKind::MissingRequiredFact, module,
+                                           registries, ordinal + 2);
+    }
 
     auto constantIndex = facts.constants().indexOf(definition.definition);
     zc::Maybe<checker::checked::CanonicalConstValue> constant;
-    if (definition.record.kind() == identity::DefinitionKind::Constant) {
+    checker::checked::CanonicalConstValue materialized =
+        checker::checked::CanonicalConstValue::unit();
+    zc::Vector<HirConstantDependency> dependencies;
+    ir::CompactSpan initializerSpanValue = ZC_ASSERT_NONNULL(initializerSpan);
+    if (immutableConstant) {
       if (constantIndex == zc::none || valueSignature.constantValue == zc::none) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::MissingRequiredFact, module,
@@ -1051,18 +1097,39 @@ HirFactCollection HirBuildContext::collect() {
             sameConstant(signatureValue, evaluated.value, module, registries, checkedTypes);
       }
       if (evaluated.expression != initializer || evaluated.type != definitionType.value ||
-          evaluated.dependencies.size() != 0 ||
-          !sameConstant(evaluated.value, literal.literal, module, registries, checkedTypes) ||
           !signatureMatches) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
       }
+      for (const auto& dependency : evaluated.dependencies.entries()) {
+        if (dependency.key == definition.definition ||
+            registries.definition(dependency.key) == zc::none) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::InvalidFact, module, registries,
+                                               ordinal + 2);
+        }
+        dependencies.add(HirConstantDependency{dependency.key, dependency.value});
+      }
+      materialized = evaluated.value.clone();
       constant = evaluated.value.clone();
-    } else if (constantIndex != zc::none || valueSignature.constantValue != zc::none) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::AdditionalFact, module, registries,
-                                           ordinal + 2);
+    } else {
+      if (constantIndex != zc::none || valueSignature.constantValue != zc::none ||
+          literalIndex == zc::none) {
+        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                             ir::IrFailureKind::AdditionalFact, module, registries,
+                                             ordinal + 2);
+      }
+      size_t literalSlot = 0;
+      ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
+      const auto& literal = facts.literals().entries()[literalSlot].value;
+      if (literal.type != nodeType.value ||
+          !spanMatches(literal.sourceSpan, initializerSpanValue)) {
+        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                             ir::IrFailureKind::InvalidFact, module, registries,
+                                             ordinal + 2);
+      }
+      materialized = literal.literal.clone();
     }
 
     if (!typeExists(definitionType.value, checkedTypes)) {
@@ -1070,26 +1137,26 @@ HirFactCollection HirBuildContext::collect() {
                                            ir::IrFailureKind::InvalidFact, module, registries,
                                            ordinal + 2);
     }
+    auto sourceOrdinal = sourceOrdinalOf(definition.definition);
+    if (sourceOrdinal == zc::none) {
+      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                           ir::IrFailureKind::MissingRequiredFact, module,
+                                           registries, ordinal + 2);
+    }
     zc::Array<uint8_t> orderingKey;
     orderingKey = definition.key.encode();
     HirVisibility visibilityValue = HirVisibility::external();
     HirLinkage linkageValue = HirLinkage::Internal;
     ir::CompactSpan declarationSpanValue = compactSpan(definition.source);
-    ir::CompactSpan initializerSpanValue = compactSpan(literal.sourceSpan);
     ZC_IF_SOME(value, declarationVisibility) { visibilityValue = zc::mv(value); }
     ZC_IF_SOME(value, declarationLinkage) { linkageValue = value; }
     ZC_IF_SOME(value, declarationSpan) { declarationSpanValue = value; }
-    ZC_IF_SOME(value, initializerSpan) { initializerSpanValue = value; }
-    if (!spanMatches(literal.sourceSpan, initializerSpanValue)) {
-      return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::InvalidFact, module, registries,
-                                           ordinal + 2);
-    }
     pending.add(PendingValueDeclaration{
         definition.definition, definition.record.kind(), valueSignature.type, definitionType.value,
         valueSignature.mutability, zc::mv(visibilityValue), linkageValue, declarationSpanValue,
-        compactSpan(definition.source), compactSpan(literal.sourceSpan), literal.literal.clone(),
-        zc::mv(constant), zc::mv(orderingKey), bindingSite.introducer, patternNode, initializer});
+        compactSpan(definition.source), initializerSpanValue, zc::mv(materialized),
+        zc::mv(constant), zc::mv(dependencies), ZC_ASSERT_NONNULL(sourceOrdinal),
+        zc::mv(orderingKey), bindingSite.introducer, patternNode, initializer});
   }
   return CollectedHirFacts{};
 }

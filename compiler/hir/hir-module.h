@@ -859,6 +859,12 @@ struct HirFunctionDeclaration final {
   zc::Maybe<identity::SemanticTypeId> raisesType = zc::none;
 };
 
+/// \brief One constant dependency retained on a module value declaration.
+struct HirConstantDependency final {
+  identity::DefId definition;
+  identity::Sha256Digest digest;
+};
+
 /// \brief One module-scope let, mut, or const declaration in semantic HIR.
 struct HirValueDeclaration final {
   HirNodeId node;
@@ -873,6 +879,8 @@ struct HirValueDeclaration final {
   HirNodeId pattern;
   HirNodeId initializer;
   zc::Maybe<checker::checked::CanonicalConstValue> constantValue;
+  zc::Vector<HirConstantDependency> dependencies;
+  uint32_t sourceOrdinal = 0;
 };
 
 /// \brief Private mutable build product admitted only by the HIR verifier.

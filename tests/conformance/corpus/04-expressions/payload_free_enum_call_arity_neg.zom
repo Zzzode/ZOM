@@ -1,0 +1,3 @@
+enum Choice { First, Second }
+const value: Choice = Choice::First(1);
+fn entry() -> i32 { return 0; }

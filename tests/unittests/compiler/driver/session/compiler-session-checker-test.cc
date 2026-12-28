@@ -601,7 +601,7 @@ ZC_TEST("CompilerSessionTest.RejectsWrongFixedArrayLiteralLength") {
   ZC_REQUIRE(session->parseSources());
   ZC_REQUIRE(session->bindSources());
   ZC_EXPECT(!session->checkSources());
-  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::TypeCheckerTypeMismatch) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ConstantArrayLengthMismatch) == 1);
   ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 0);
   ZC_EXPECT(session->getIncidents().empty());
 }

@@ -386,7 +386,7 @@ package::DigestVerifiedSourceSnapshot atomicCheckerFailureModuleSnapshot() {
   sourceDirectory
       ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
                  zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
-      ->writeAll("import app::child;\nlet value = 0 + 1;"_zc);
+      ->writeAll("import app::child;\nlet value = typeof 123;"_zc);
   sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
       ->writeAll("module child;"_zc);
   MemoryFreshDirectoryFactory factory;
@@ -2855,7 +2855,7 @@ ZC_TEST("CompilerSession publishes scalar initializer definition and pattern fac
       ZC_EXPECT(checked.definitionTypes().size() == 1);
       ZC_EXPECT(checked.literals().size() == 1);
       ZC_EXPECT(checked.patterns().size() == 1);
-      ZC_EXPECT(checked.constants().size() == 0);
+      ZC_EXPECT(checked.constants().size() == 1);
     }
   }
 }
@@ -3636,8 +3636,8 @@ ZC_TEST("CompilerSession publishes no partial Checker rail when a later module i
   ZC_REQUIRE(session.parseSources());
   ZC_REQUIRE(session.bindSources());
   ZC_EXPECT(!session.checkSources());
-  // `let value = 0 + 1;` is a module-scope initializer the checker has no
-  // constant-folding producer for yet, so it is refused with the ZOM4104
+  // `let value = typeof 123;` is a module-scope initializer the checker has no
+  // constant-evaluation producer for yet, so it is refused with the ZOM4104
   // source diagnostic rather than reported as a compiler invariant. The
   // rejection still blocks every downstream rail asserted below.
   ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);

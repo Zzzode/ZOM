@@ -1,0 +1,5 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/zero_field_struct_unknown_field_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK: Error [ZOM4048]: Unknown field `field` in aggregate literal
+// CHECK-NEXT:   --> conformance/04-expressions/zero_field_struct_unknown_field_neg.zom:2:30

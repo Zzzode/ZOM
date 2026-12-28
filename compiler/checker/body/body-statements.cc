@@ -275,6 +275,37 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
       }
     }
   }
+  if (site.production == BodyProductionKind::LocalWrite &&
+      syntaxTree.node(target).kind == ast::SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), target)) {
+      auto definitionEntry = input.identities.definition(definition);
+      bool immutableTarget = false;
+      if (definitionEntry != zc::none) {
+        ZC_IF_SOME(entry, definitionEntry) {
+          if (entry.record().kind() == identity::DefinitionKind::Constant) {
+            immutableTarget = true;
+          } else if (entry.record().kind() == identity::DefinitionKind::Static) {
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+              immutableTarget = signatureValue.mutability == signature::Mutability::Const;
+            }
+          }
+        }
+      }
+      if (immutableTarget) {
+        auto fieldName =
+            identity::SemanticIdentifier::fromSource(input.boundModule.tree().ident(ast::IdentId(
+                input.boundModule.tree().node(target).payload.words[ast::kIdentExprNameWord])));
+        ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+          ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+            return BodyCheckingResult(attachRecoveryLedger(
+                rejectCannotMutateImmutableVariable(site, ownerOrdinal, zc::mv(fieldName)), input,
+                factStoreBrands));
+          }
+        }
+        return rejectUnsupported(site);
+      }
+    }
+  }
   const auto assignmentOperator = static_cast<ast::AssignmentOperatorKind>(
       assignment.payload.words[ast::kAssignmentExprOpWord]);
   ZC_IF_SOME(operation, primitiveCompoundOperation(assignmentOperator)) {
@@ -344,6 +375,15 @@ CheckOutcome BodyCheckingContext::checkLocalWrite(const BodyProductionSite& site
   const auto& assignment = input.boundModule.tree().node(site.node);
   const ast::NodeId target(assignment.payload.words[ast::kAssignmentExprLhsWord]);
   producedType = ownerLocalReferenceType(input, target, nodeTypes.asPtr());
+  if (producedType == zc::none && syntaxTree.contains(target) &&
+      syntaxTree.node(target).kind == ast::SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), target)) {
+      ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+        producedType = signatureValue.type;
+        return {};
+      }
+    }
+  }
   if (producedType == zc::none) { return rejectUnsupported(site); }
   return {};
 }

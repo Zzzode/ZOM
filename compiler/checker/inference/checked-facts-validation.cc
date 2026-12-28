@@ -894,6 +894,7 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       // RFC 0056: the unresolved parameter is named by its parametric type.
       return argumentKinds(arguments, Kind::Type);
     case DiagID::CannotMutateImmutableVariable:
+    case DiagID::ConstantAddressUnavailable:
       // Owner locals have no DefId; the offending binding is named by its
       // source identifier.
       return argumentKinds(arguments, Kind::Identifier);
@@ -930,6 +931,7 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::Type);
     case DiagID::ExplicitTypeArgumentCountMismatch:
     case DiagID::CallArgumentCountMismatch:
+    case DiagID::ConstantArrayLengthMismatch:
       return argumentKinds(arguments, Kind::Count, Kind::Count);
     case DiagID::ConflictingImpl:
     case DiagID::OrphanImpl:
@@ -973,6 +975,8 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::ExplicitTypeArgumentsRequireGenericCallee:
     case DiagID::RecursiveTypeAliasCycle:
     case DiagID::ConstantExpressionNotAllowed:
+    case DiagID::ConstantEvaluationLimitExceeded:
+    case DiagID::ConstantIndexOutOfBounds:
       return argumentKinds(arguments);
     default:
       return false;
@@ -1141,7 +1145,13 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       return matches(Stage::Body, Producer::Constant, Class::FailedInference, true);
     case DiagID::ConstantExpressionNotAllowed:
     case DiagID::ConstantArithmeticFailure:
+    case DiagID::ConstantEvaluationLimitExceeded:
+    case DiagID::ConstantIndexOutOfBounds:
       return matches(Stage::ConstantEvaluation, Producer::Constant, Class::InvalidOperation, false);
+    case DiagID::ConstantArrayLengthMismatch:
+      return matches(Stage::ConstantEvaluation, Producer::Constant, Class::TypeMismatch, false);
+    case DiagID::ConstantAddressUnavailable:
+      return matches(Stage::Body, Producer::Mutation, Class::InvalidOperation, true);
     default:
       return false;
   }
