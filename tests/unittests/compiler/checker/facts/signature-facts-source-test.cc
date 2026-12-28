@@ -1066,5 +1066,52 @@ impl !FlagNeg for i32;
   ZC_EXPECT(result.is<VerifiedSignatureFacts>());
 }
 
+// Mutable module bindings keep the scalar-literal admission slice and are
+// never folded into constant values.
+ZC_TEST("SignatureFactsBuilder admits mutable scalar module bindings without folding") {
+  tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
+mut counter: i32 = 1;
+mut flag = true;
+mut text: str = "hi";
+)zom"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+  const auto& inventory = session.boundModule().definitions();
+  const zc::StringPtr names[] = {"counter"_zc, "flag"_zc, "text"_zc};
+  size_t checked = 0;
+  for (const auto name : names) {
+    const auto definition =
+        findInventoryDefinition(inventory, identity::DefinitionKind::Static, name);
+    bool found = false;
+    for (const auto& signature : facts.signatures()) {
+      if (signature.definition != definition) continue;
+      found = true;
+      ZC_REQUIRE(signature.payload.variant().is<ValueSignature>());
+      const auto& value = signature.payload.variant().get<ValueSignature>();
+      ZC_EXPECT(value.mutability == Mutability::Mutable);
+      ZC_EXPECT(value.hasInitializer);
+      ZC_EXPECT(value.constantValue == zc::none);
+    }
+    ZC_EXPECT(found);
+    ++checked;
+  }
+  ZC_EXPECT(checked == 3);
+}
+
+// An extern-block variable declaration is grammar the parser and binder accept,
+// but the FFI surface cannot produce a module binding yet. It drains as ZOM4127
+// instead of reaching the module-binding declarator contract invariant.
+ZC_TEST("SignatureFactsBuilder source-rejects an extern variable declaration") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+extern "C" {
+  variable errno: i32;
+}
+)zom"_zc);
+  ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
+  const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic ==
+            SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::checker::signature

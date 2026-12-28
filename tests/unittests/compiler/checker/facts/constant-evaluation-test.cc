@@ -37,6 +37,78 @@ uint64_t integerMagnitude(const signature::CanonicalInteger& integer) {
   return value;
 }
 
+const ValueSignature& valueSignatureNamed(signature::test::SourceFactsFixture& fixture,
+                                          zc::StringPtr name) {
+  identity::DefId definition;
+  bool found = false;
+  for (const auto& entry : fixture.session.boundModule().definitions().definitions()) {
+    if (entry.record.name() != name) continue;
+    definition = entry.definition;
+    found = true;
+    break;
+  }
+  ZC_REQUIRE(found);
+  for (const auto& signature : fixture.signatureFacts().signatures()) {
+    if (signature.definition != definition) continue;
+    const auto& payload = signature.payload.variant();
+    ZC_REQUIRE(payload.is<ValueSignature>());
+    return payload.get<ValueSignature>();
+  }
+  ZC_FAIL_REQUIRE("missing named value signature");
+}
+
+const CanonicalConstValue& namedConstant(signature::test::SourceFactsFixture& fixture,
+                                         zc::StringPtr name) {
+  const auto& value = valueSignatureNamed(fixture, name);
+  ZC_REQUIRE(value.constantValue != zc::none);
+  return ZC_ASSERT_NONNULL(value.constantValue);
+}
+
+void expectIntegerConstant(signature::test::SourceFactsFixture& fixture, zc::StringPtr name,
+                           uint64_t magnitude, bool negative) {
+  const auto& constant = namedConstant(fixture, name);
+  ZC_REQUIRE(constant.tag() == CanonicalConstValueTag::Integer);
+  auto integer = constant.integerValue();
+  ZC_REQUIRE(integer != zc::none);
+  const auto& value = ZC_ASSERT_NONNULL(integer);
+  ZC_EXPECT(integerMagnitude(value) == magnitude);
+  ZC_EXPECT((value.sign == signature::IntegerSign::Negative) == negative);
+}
+
+void expectBoolConstant(signature::test::SourceFactsFixture& fixture, zc::StringPtr name,
+                        bool expected) {
+  const auto& constant = namedConstant(fixture, name);
+  ZC_REQUIRE(constant.tag() == CanonicalConstValueTag::Bool);
+  auto value = constant.booleanValue();
+  ZC_REQUIRE(value != zc::none);
+  const auto& boolean = ZC_ASSERT_NONNULL(value);
+  ZC_EXPECT(boolean == expected);
+}
+
+void expectFloatConstant(signature::test::SourceFactsFixture& fixture, zc::StringPtr name,
+                         uint64_t bits, signature::CanonicalFloatWidth width) {
+  const auto& constant = namedConstant(fixture, name);
+  ZC_REQUIRE(constant.tag() == CanonicalConstValueTag::Float);
+  auto value = constant.floatValue();
+  ZC_REQUIRE(value != zc::none);
+  const auto& floatValue = ZC_ASSERT_NONNULL(value);
+  ZC_EXPECT(floatValue.width == width);
+  ZC_EXPECT(floatValue.bits == bits);
+}
+
+void expectStringConstant(signature::test::SourceFactsFixture& fixture, zc::StringPtr name,
+                          zc::StringPtr expected) {
+  const auto& constant = namedConstant(fixture, name);
+  ZC_REQUIRE(constant.tag() == CanonicalConstValueTag::String);
+  auto bytes = constant.stringValue();
+  ZC_REQUIRE(bytes != zc::none);
+  const auto content = ZC_ASSERT_NONNULL(bytes);
+  ZC_REQUIRE(content.size() == expected.size());
+  for (size_t index = 0; index < expected.size(); ++index) {
+    ZC_EXPECT(content[index] == static_cast<uint8_t>(expected[index]));
+  }
+}
+
 ast::NodeId moduleInitializerNode(tests::checker_fixture::CheckerAuthoritySession& session,
                                   zc::StringPtr name) {
   const auto& tree = session.boundModule().tree();
@@ -462,6 +534,469 @@ fn entry() -> i32 { return 0; }
   fixture.setConstantEvaluationLimits(exact);
   auto accepted = fixture.runBodyChecker();
   ZC_REQUIRE(accepted.is<checked::CheckedFactsCandidate>());
+}
+
+ZC_TEST("ConstantEvaluation.FoldsIntegerArithmeticAndBitwiseOperators") {
+  signature::test::SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+const add: i32 = 3 + 4;
+const sub: i32 = 3 - 4;
+const mul: i32 = 3 * 4;
+const div: i32 = -7 / 2;
+const rem: i32 = 7 % 2;
+const negRem: i32 = -7 % 2;
+const pow: i32 = 2 ** 10;
+const powZero: i32 = 5 ** 0;
+const powNegBase: i32 = (-2) ** 3;
+const shl: u32 = 1 << 5;
+const shr64: i64 = -8 >> 1;
+const shr64Zero: i64 = -8 >> 0;
+const shr32: i32 = -8 >> 1;
+const ushr: u32 = 4294967288 >>> 1;
+const ushrSigned: i32 = -8 >>> 1;
+const band: u8 = 15 & 10;
+const bor: u8 = 15 | 10;
+const bxor: u8 = 15 ^ 10;
+const negAnd: i8 = -1 & 7;
+)zom"_zc);
+  expectIntegerConstant(fixture, "add"_zc, 7, false);
+  expectIntegerConstant(fixture, "sub"_zc, 1, true);
+  expectIntegerConstant(fixture, "mul"_zc, 12, false);
+  expectIntegerConstant(fixture, "div"_zc, 3, true);
+  expectIntegerConstant(fixture, "rem"_zc, 1, false);
+  expectIntegerConstant(fixture, "negRem"_zc, 1, true);
+  expectIntegerConstant(fixture, "pow"_zc, 1024, false);
+  expectIntegerConstant(fixture, "powZero"_zc, 1, false);
+  expectIntegerConstant(fixture, "powNegBase"_zc, 8, true);
+  expectIntegerConstant(fixture, "shl"_zc, 32, false);
+  expectIntegerConstant(fixture, "shr64"_zc, 4, true);
+  expectIntegerConstant(fixture, "shr64Zero"_zc, 8, true);
+  expectIntegerConstant(fixture, "shr32"_zc, 4, true);
+  expectIntegerConstant(fixture, "ushr"_zc, 2147483644, false);
+  expectIntegerConstant(fixture, "ushrSigned"_zc, 2147483644, false);
+  expectIntegerConstant(fixture, "band"_zc, 10, false);
+  expectIntegerConstant(fixture, "bor"_zc, 15, false);
+  expectIntegerConstant(fixture, "bxor"_zc, 5, false);
+  expectIntegerConstant(fixture, "negAnd"_zc, 7, false);
+}
+
+ZC_TEST("ConstantEvaluation.FoldsComparisonAndLogicalOperators") {
+  signature::test::SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+const eqInt = 1 == 1;
+const neInt = 1 != 2;
+const ltInt = 1 < 2;
+const leInt = 2 <= 2;
+const gtInt = 2 > 1;
+const geInt = 1 >= 1;
+const negLt = -1 < 0;
+const eqBool = true == true;
+const neBool = true != false;
+const bandBool = true & false;
+const borBool = true | false;
+const bxorBool = true ^ true;
+const andBool = true && false;
+const orBool = false || true;
+const notBool = !true;
+const eqChar = 'a' == 'a';
+const neChar = 'a' != 'b';
+const ltChar = 'a' < 'b';
+const leChar = 'b' <= 'b';
+const gtChar = 'b' > 'a';
+const geChar = 'a' >= 'a';
+const eqStr = "ab" == "ab";
+const neStr = "ab" != "cd";
+const eqFloat = 1.5 == 1.5;
+const neFloat = 1.5 != 2.5;
+const ltFloat = 1.5 < 2.5;
+const leFloat = 2.5 <= 2.5;
+const gtFloat = 2.5 > 1.5;
+const geFloat = 1.5 >= 1.5;
+)zom"_zc);
+  expectBoolConstant(fixture, "eqInt"_zc, true);
+  expectBoolConstant(fixture, "neInt"_zc, true);
+  expectBoolConstant(fixture, "ltInt"_zc, true);
+  expectBoolConstant(fixture, "leInt"_zc, true);
+  expectBoolConstant(fixture, "gtInt"_zc, true);
+  expectBoolConstant(fixture, "geInt"_zc, true);
+  expectBoolConstant(fixture, "negLt"_zc, true);
+  expectBoolConstant(fixture, "eqBool"_zc, true);
+  expectBoolConstant(fixture, "neBool"_zc, true);
+  expectBoolConstant(fixture, "bandBool"_zc, false);
+  expectBoolConstant(fixture, "borBool"_zc, true);
+  expectBoolConstant(fixture, "bxorBool"_zc, false);
+  expectBoolConstant(fixture, "andBool"_zc, false);
+  expectBoolConstant(fixture, "orBool"_zc, true);
+  expectBoolConstant(fixture, "notBool"_zc, false);
+  expectBoolConstant(fixture, "eqChar"_zc, true);
+  expectBoolConstant(fixture, "neChar"_zc, true);
+  expectBoolConstant(fixture, "ltChar"_zc, true);
+  expectBoolConstant(fixture, "leChar"_zc, true);
+  expectBoolConstant(fixture, "gtChar"_zc, true);
+  expectBoolConstant(fixture, "geChar"_zc, true);
+  expectBoolConstant(fixture, "eqStr"_zc, true);
+  expectBoolConstant(fixture, "neStr"_zc, true);
+  expectBoolConstant(fixture, "eqFloat"_zc, true);
+  expectBoolConstant(fixture, "neFloat"_zc, true);
+  expectBoolConstant(fixture, "ltFloat"_zc, true);
+  expectBoolConstant(fixture, "leFloat"_zc, true);
+  expectBoolConstant(fixture, "gtFloat"_zc, true);
+  expectBoolConstant(fixture, "geFloat"_zc, true);
+}
+
+ZC_TEST("ConstantEvaluation.FoldsFloatingPointAndUnaryOperators") {
+  signature::test::SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+const add: f64 = 1.5 + 2.5;
+const sub: f32 = 3.5 - 1.5;
+const mul: f64 = 2.5 * 2.0;
+const div: f64 = 7.0 / 2.0;
+const rem: f64 = 7.5 % 2.0;
+const neg32: f32 = -1.5;
+const neg64: f64 = -2.5;
+const plus: i32 = +5;
+const negInt: i32 = -5;
+const notTrue: bool = !true;
+const notFalse: bool = !false;
+const bitNotU8: u8 = ~0;
+const bitNotI32: i32 = ~0;
+)zom"_zc);
+  expectFloatConstant(fixture, "add"_zc, 0x4010000000000000ULL,
+                      signature::CanonicalFloatWidth::Bits64);
+  expectFloatConstant(fixture, "sub"_zc, 0x40000000ULL, signature::CanonicalFloatWidth::Bits32);
+  expectFloatConstant(fixture, "mul"_zc, 0x4014000000000000ULL,
+                      signature::CanonicalFloatWidth::Bits64);
+  expectFloatConstant(fixture, "div"_zc, 0x400C000000000000ULL,
+                      signature::CanonicalFloatWidth::Bits64);
+  expectFloatConstant(fixture, "rem"_zc, 0x3FF8000000000000ULL,
+                      signature::CanonicalFloatWidth::Bits64);
+  expectFloatConstant(fixture, "neg32"_zc, 0xBFC00000ULL, signature::CanonicalFloatWidth::Bits32);
+  expectFloatConstant(fixture, "neg64"_zc, 0xC004000000000000ULL,
+                      signature::CanonicalFloatWidth::Bits64);
+  expectIntegerConstant(fixture, "plus"_zc, 5, false);
+  expectIntegerConstant(fixture, "negInt"_zc, 5, true);
+  expectBoolConstant(fixture, "notTrue"_zc, false);
+  expectBoolConstant(fixture, "notFalse"_zc, true);
+  expectIntegerConstant(fixture, "bitNotU8"_zc, 255, false);
+  expectIntegerConstant(fixture, "bitNotI32"_zc, 1, true);
+}
+
+ZC_TEST("ConstantEvaluation.RejectsInvalidOperandsAndArithmeticOverflow") {
+  struct Case final {
+    zc::StringPtr source;
+    SignatureSourceDiagnostic diagnostic;
+  };
+  const Case cases[] = {
+      {"class RecoveryOwner {}\nlet value = -true;\n"_zc,
+       SignatureSourceDiagnostic::InvalidUnaryOperands},
+      {"class RecoveryOwner {}\nlet value = !1;\n"_zc,
+       SignatureSourceDiagnostic::InvalidUnaryOperands},
+      {"class RecoveryOwner {}\nlet value = ~true;\n"_zc,
+       SignatureSourceDiagnostic::InvalidUnaryOperands},
+      {"class RecoveryOwner {}\nlet value: u8 = -1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 2147483647 + 1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = -2147483647 - 2;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: u8 = 16 * 16;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 1 % 0;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 2 ** -1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: u64 = 2 ** 64;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 1 << 32;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 1 << -1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: u64 = 9223372036854775808 << 1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = 2147483647 << 1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = (-2147483647 - 1) / -1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = (-2147483647 - 1) * -1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: i32 = (-2147483647 - 1) - 1;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nconst min: i32 = -2147483647 - 1;\n"
+       "let value: i32 = -min;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: f64 = 2.0 ** 3.0;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: f64 = 1.0 / 0.0;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value: f64 = 1.0 % 0.0;\n"_zc,
+       SignatureSourceDiagnostic::ConstantArithmeticFailure},
+      {"class RecoveryOwner {}\nlet value = 1 === 1;\n"_zc,
+       SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet value = 1 !== 1;\n"_zc,
+       SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet value = true + 1;\n"_zc,
+       SignatureSourceDiagnostic::InvalidBinaryOperands},
+      {"class RecoveryOwner {}\nlet value = 1 && 2;\n"_zc,
+       SignatureSourceDiagnostic::InvalidBinaryOperands},
+      {"class RecoveryOwner {}\nlet value = 1 == true;\n"_zc,
+       SignatureSourceDiagnostic::InvalidComparisonOperands},
+      {"class RecoveryOwner {}\nlet value = \"a\" < \"b\";\n"_zc,
+       SignatureSourceDiagnostic::InvalidComparisonOperands},
+      {"class RecoveryOwner {}\nlet value: i32 = true;\n"_zc,
+       SignatureSourceDiagnostic::TypeCheckerTypeMismatch},
+  };
+  for (const auto& test : cases) {
+    const SignatureSourceDiagnostic expected[] = {test.diagnostic};
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+  }
+}
+
+ZC_TEST("ConstantEvaluation.RejectsUnsupportedInitializerForms") {
+  struct Case final {
+    zc::StringPtr source;
+    SignatureSourceDiagnostic diagnostic;
+  };
+  const Case cases[] = {
+      {"class RecoveryOwner {}\nlet value = null;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet value = *1;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet value = &1;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet value = ++1;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nfn helper() -> i32 { return 1; }\n"
+       "let value: i32 = helper();\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nconst text: str = \"ab\";\nlet value = text.length;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nenum Color { Red, Blue(i32) }\nlet value = Color::Blue;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nstruct Pair { value: i32, }\nlet value = Pair::value;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nalias Num = i32;\nlet value = Num {};\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nstruct Pair { value: i32, }\nconst value: i32 = 1;\n"
+       "let pair = Pair { value };\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nconst text: str = \"ab\";\nlet value = text[0];\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet values: [i32; 2] = [1, 2];\n"
+       "let value = values[true];\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nlet values: [i32; 2] = [1, 2];\n"
+       "let item: i32 = values[-1];\n"_zc,
+       SignatureSourceDiagnostic::ConstantIndexOutOfBounds},
+      {"class RecoveryOwner {}\nmut counter: i32 = 1;\n"
+       "const derived: i32 = counter;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nfn helper() -> i32 { return 1; }\n"
+       "const derived: i32 = helper;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+  };
+  for (const auto& test : cases) {
+    const SignatureSourceDiagnostic expected[] = {test.diagnostic};
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+  }
+}
+
+ZC_TEST("ConstantEvaluation.FoldsAggregatesAndMemberAccess") {
+  signature::test::SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+struct Inner { x: i32, }
+struct Outer { inner: Inner, flag: bool, }
+struct Pair { value: i32, flag: bool, }
+enum Color { Red, Blue(i32) }
+const nested: Outer = Outer { inner: Inner { x: 7 }, flag: false };
+const extracted: i32 = nested.inner.x;
+const pair: Pair = Pair { value: 4, flag: true };
+const pairFlag: bool = pair.flag;
+const values: [i32; 2] = [1, 2];
+const first: i32 = values[0];
+const matrix = [[1, 2], [3, 4]];
+const red: Color = Color::Red;
+const blue: Color = Color::Blue(9);
+)zom"_zc);
+  expectIntegerConstant(fixture, "extracted"_zc, 7, false);
+  expectBoolConstant(fixture, "pairFlag"_zc, true);
+  expectIntegerConstant(fixture, "first"_zc, 1, false);
+  auto nestedFields = namedConstant(fixture, "nested"_zc).objectFields();
+  ZC_REQUIRE(nestedFields != zc::none);
+  const auto nestedValues = ZC_ASSERT_NONNULL(nestedFields);
+  ZC_REQUIRE(nestedValues.size() == 2);
+  ZC_EXPECT(nestedValues[0].name.text() == "flag"_zc);
+  ZC_EXPECT(nestedValues[1].name.text() == "inner"_zc);
+  auto innerFields = nestedValues[1].value.objectFields();
+  ZC_REQUIRE(innerFields != zc::none);
+  const auto innerValues = ZC_ASSERT_NONNULL(innerFields);
+  ZC_REQUIRE(innerValues.size() == 1);
+  ZC_EXPECT(innerValues[0].name.text() == "x"_zc);
+  auto matrixElements = namedConstant(fixture, "matrix"_zc).elements();
+  ZC_REQUIRE(matrixElements != zc::none);
+  const auto rows = ZC_ASSERT_NONNULL(matrixElements);
+  ZC_REQUIRE(rows.size() == 2);
+  for (const auto& row : rows) {
+    auto columns = row.elements();
+    ZC_REQUIRE(columns != zc::none);
+    ZC_EXPECT(ZC_ASSERT_NONNULL(columns).size() == 2);
+  }
+  auto redValue = namedConstant(fixture, "red"_zc).enumerationValue();
+  ZC_REQUIRE(redValue != zc::none);
+  ZC_EXPECT(ZC_ASSERT_NONNULL(redValue).payload.size() == 0);
+  auto blueValue = namedConstant(fixture, "blue"_zc).enumerationValue();
+  ZC_REQUIRE(blueValue != zc::none);
+  const auto bluePayload = ZC_ASSERT_NONNULL(blueValue).payload;
+  ZC_REQUIRE(bluePayload.size() == 1);
+  ZC_EXPECT(bluePayload[0].tag() == CanonicalConstValueTag::Integer);
+}
+
+ZC_TEST("ConstantEvaluation.RejectsAggregateAndMemberErrors") {
+  struct Case final {
+    zc::StringPtr source;
+    SignatureSourceDiagnostic diagnostic;
+  };
+  const Case cases[] = {
+      {"class RecoveryOwner {}\nstruct Pair { value: i32, flag: bool, }\n"
+       "let pair: Pair = Pair { value: 1, flag: true };\n"
+       "let bad: i32 = pair.missing;\n"_zc,
+       SignatureSourceDiagnostic::MemberNotFound},
+      {"class RecoveryOwner {}\nstruct Pair { value: i32, }\n"
+       "let pair: Pair = Pair { value: true };\n"_zc,
+       SignatureSourceDiagnostic::TypeCheckerTypeMismatch},
+      {"class RecoveryOwner {}\nenum Color { Red, Blue(i32) }\n"
+       "let value: Color = Color::Blue(1, 2);\n"_zc,
+       SignatureSourceDiagnostic::CallArgumentCountMismatch},
+      {"class RecoveryOwner {}\nenum Color { Red, Blue(i32) }\n"
+       "let value: Color = Color::Blue(true);\n"_zc,
+       SignatureSourceDiagnostic::TypeCheckerTypeMismatch},
+      {"class RecoveryOwner {}\nenum Color { Red, Blue(i32) }\n"
+       "let value: Color = Color::Blue();\n"_zc,
+       SignatureSourceDiagnostic::CallArgumentCountMismatch},
+      {"class RecoveryOwner {}\nenum Color { Red, Blue(i32) }\n"
+       "let value: Color = Color::Red(1);\n"_zc,
+       SignatureSourceDiagnostic::CallArgumentCountMismatch},
+  };
+  for (const auto& test : cases) {
+    const SignatureSourceDiagnostic expected[] = {test.diagnostic};
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+  }
+}
+
+ZC_TEST("ConstantEvaluation.ClassifiesModuleBindingMutability") {
+  signature::test::SourceFactsFixture fixture(R"zom(class RecoveryOwner {}
+const folded: i32 = 1 + 2;
+let immutable: i32 = 3 + 4;
+mut mutableValue: i32 = 5;
+mut inferred = true;
+let text: str = "hi";
+)zom"_zc);
+  const auto& folded = valueSignatureNamed(fixture, "folded"_zc);
+  ZC_EXPECT(folded.mutability == signature::Mutability::Const);
+  ZC_REQUIRE(folded.constantValue != zc::none);
+  const auto& immutable = valueSignatureNamed(fixture, "immutable"_zc);
+  ZC_EXPECT(immutable.mutability == signature::Mutability::Const);
+  ZC_REQUIRE(immutable.constantValue != zc::none);
+  const auto& mutableValue = valueSignatureNamed(fixture, "mutableValue"_zc);
+  ZC_EXPECT(mutableValue.mutability == signature::Mutability::Mutable);
+  ZC_EXPECT(mutableValue.hasInitializer);
+  ZC_EXPECT(mutableValue.constantValue == zc::none);
+  const auto& inferred = valueSignatureNamed(fixture, "inferred"_zc);
+  ZC_EXPECT(inferred.mutability == signature::Mutability::Mutable);
+  ZC_EXPECT(inferred.constantValue == zc::none);
+  expectIntegerConstant(fixture, "folded"_zc, 3, false);
+  expectIntegerConstant(fixture, "immutable"_zc, 7, false);
+  expectStringConstant(fixture, "text"_zc, "hi"_zc);
+  bool sawConstantKind = false;
+  bool sawStaticKinds = false;
+  for (const auto& entry : fixture.session.boundModule().definitions().definitions()) {
+    if (entry.record.name() == "folded"_zc) {
+      sawConstantKind = entry.record.kind() == identity::DefinitionKind::Constant;
+    }
+    if (entry.record.name() == "mutableValue"_zc) {
+      sawStaticKinds = entry.record.kind() == identity::DefinitionKind::Static;
+    }
+  }
+  ZC_EXPECT(sawConstantKind);
+  ZC_EXPECT(sawStaticKinds);
+}
+
+ZC_TEST("ConstantEvaluation.RejectsMutableAndExternModuleBindings") {
+  struct Case final {
+    zc::StringPtr source;
+    SignatureSourceDiagnostic diagnostic;
+  };
+  const Case cases[] = {
+      {"class RecoveryOwner {}\nmut late: i32;\n"_zc,
+       SignatureSourceDiagnostic::ModuleBindingInitializerRequired},
+      {"class RecoveryOwner {}\nmut call = 1 + 2;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nmut empty = null;\n"_zc,
+       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
+      {"class RecoveryOwner {}\nmut narrow: u8 = 256;\n"_zc,
+       SignatureSourceDiagnostic::BodyLiteralOutOfRange},
+      {"class RecoveryOwner {}\nextern \"C\" { variable errno: i32; }\n"_zc,
+       SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable},
+  };
+  for (const auto& test : cases) {
+    const SignatureSourceDiagnostic expected[] = {test.diagnostic};
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+  }
+}
+
+ZC_TEST("ConstantEvaluation.PropagatesDependencyFailuresOnce") {
+  constexpr auto source = R"zom(class RecoveryOwner {}
+const Base: i32 = 1 / 0;
+const Derived: i32 = Base + 1;
+)zom"_zc;
+  const SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::ConstantArithmeticFailure};
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+}
+
+ZC_TEST("ConstantEvaluation.EnforcesAggregateNestingDepthLimitFromSource") {
+  constexpr zc::StringPtr prefix = "class RecoveryOwner {}\nlet deep = "_zc;
+  constexpr size_t depth = kMaximumAggregateNestingDepth + 1;
+  zc::String source = zc::heapString(prefix.size() + depth * 2 + 2);
+  size_t offset = 0;
+  for (const char character : prefix) source[offset++] = character;
+  for (size_t index = 0; index < depth; ++index) source[offset++] = '[';
+  source[offset++] = '1';
+  for (size_t index = 0; index < depth; ++index) source[offset++] = ']';
+  source[offset++] = ';';
+  const SignatureSourceDiagnostic expected[] = {
+      SignatureSourceDiagnostic::ConstantEvaluationLimitExceeded};
+  expectSignatureDiagnostics(source.asPtr(), zc::arrayPtr(expected));
+}
+
+ZC_TEST("ConstantEvaluation.DetectsInvalidIntegerDivisors") {
+  const auto zero = CanonicalConstValue::integer(
+      signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, 0));
+  const auto two = CanonicalConstValue::integer(
+      signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, 2));
+  const auto truth = CanonicalConstValue::boolean(true);
+  ZC_EXPECT(hasInvalidIntegerDivisor(PrimitiveOperation::Div, zero));
+  ZC_EXPECT(hasInvalidIntegerDivisor(PrimitiveOperation::Rem, zero));
+  ZC_EXPECT(!hasInvalidIntegerDivisor(PrimitiveOperation::Div, two));
+  ZC_EXPECT(!hasInvalidIntegerDivisor(PrimitiveOperation::Add, zero));
+  ZC_EXPECT(!hasInvalidIntegerDivisor(PrimitiveOperation::Rem, truth));
+}
+
+ZC_TEST("ConstantEvaluation.RejectsInvalidReceiptsAndUnresolvedStructTypes") {
+  tests::checker_fixture::CheckerAuthoritySession session(
+      "class RecoveryOwner {}\nconst value: i32 = 1;\n"
+      "struct Pair { value: i32, }\nlet pair = Pair { value: 1 };\n"_zc);
+  EmptyProvider provider;
+  const auto valueInitializer = moduleInitializerNode(session, "value"_zc);
+  auto invalid = evaluate(EvaluationInput{identity::SemanticContextBrand(), session.module(),
+                                          session.boundModule(), session.identityAuthority(),
+                                          session.semanticTypes(), valueInitializer, zc::none,
+                                          provider, EvaluationLimits::defaults()});
+  ZC_REQUIRE(invalid.is<EvaluationInvariant>());
+  ZC_EXPECT(invalid.get<EvaluationInvariant>().failures.size() == 1);
+
+  const auto pairInitializer = moduleInitializerNode(session, "pair"_zc);
+  auto unresolved =
+      evaluate(EvaluationInput{session.semanticContext(), session.module(), session.boundModule(),
+                               session.identityAuthority(), session.semanticTypes(),
+                               pairInitializer, zc::none, provider, EvaluationLimits::defaults()});
+  ZC_REQUIRE(unresolved.is<EvaluationFailure>());
+  ZC_EXPECT(unresolved.get<EvaluationFailure>().kind == FailureKind::TypeResolutionFailed);
 }
 
 }  // namespace
