@@ -18,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "runtime/task/task.h"
+
 // Cover goals only exist in the CBMC --cover pass. Pass 1 compiles them out so
 // the same harness source file supports both required passes.
 #ifdef ZOM_CBMC_COVER_PASS
@@ -119,5 +121,84 @@ extern int zom_cbmc_fs_abort_expected;
 extern const char* zom_cbmc_fs_expected_abort_message;
 extern int zom_cbmc_fs_allow_futex_wait;
 void __zom_cbmc_on_futex_wait(uint32_t* lock);
+
+// Linux raw-clone task stubs (syscall decision table, bounded task mapping
+// pool, clone and trampoline layout boundary, futex join wait model, and abort
+// diagnostic writer).
+extern int zom_cbmc_task_mmap_calls;
+extern int zom_cbmc_task_mmap_fail_calls;
+extern int zom_cbmc_task_mprotect_calls;
+extern int zom_cbmc_task_mprotect_fail_calls;
+extern int64_t zom_cbmc_task_last_mmap_length;
+extern int64_t zom_cbmc_task_last_mmap_pointer;
+extern int64_t zom_cbmc_task_last_mprotect_pointer;
+extern int64_t zom_cbmc_task_last_mprotect_length;
+extern int64_t zom_cbmc_task_last_mprotect_protection;
+extern int zom_cbmc_task_munmap_calls;
+extern int zom_cbmc_task_munmap_fail_calls;
+extern int64_t zom_cbmc_task_last_munmap_pointer;
+extern int64_t zom_cbmc_task_last_munmap_length;
+extern int zom_cbmc_task_live_mappings;
+extern int zom_cbmc_task_unmap_poisoned;
+extern int zom_cbmc_task_mmap_fail;
+extern int zom_cbmc_task_mprotect_fail;
+extern int zom_cbmc_task_munmap_fail;
+extern int zom_cbmc_task_clone_calls;
+extern int zom_cbmc_task_clone_fail;
+extern int64_t zom_cbmc_task_clone_flags;
+extern ZomTaskEntryThunk zom_cbmc_task_clone_entry;
+extern int64_t zom_cbmc_task_clone_argument;
+extern int64_t zom_cbmc_task_clone_stack;
+extern int64_t zom_cbmc_task_clone_child_tid_pointer;
+extern int32_t zom_cbmc_task_clone_child_tid_value;
+extern int zom_cbmc_task_gettid_calls;
+extern int32_t zom_cbmc_task_tid;
+extern int zom_cbmc_task_futex_wait_calls;
+extern int64_t zom_cbmc_task_last_futex_pointer;
+extern int32_t zom_cbmc_task_last_futex_observed;
+extern int zom_cbmc_task_futex_eagain_pending;
+extern int zom_cbmc_task_futex_eintr_pending;
+extern int zom_cbmc_task_futex_fatal;
+extern int zom_cbmc_task_futex_wake;
+extern int zom_cbmc_task_write_calls;
+extern int64_t zom_cbmc_task_write_total;
+extern int64_t zom_cbmc_task_write_start_pointer;
+extern int zom_cbmc_task_write_script;
+extern int zom_cbmc_task_exit_group_calls;
+extern int64_t zom_cbmc_task_exit_group_status;
+extern int zom_cbmc_task_abort_expected;
+extern const char* zom_cbmc_task_expected_abort_message;
+void __zom_cbmc_task_on_futex_wait(int64_t futex_pointer, int32_t observed);
+void __zom_cbmc_task_on_exit_group(int64_t status);
+
+// Darwin hosted task stubs (bounded task slot, attribute and thread boundary,
+// abort diagnostic writer, and process exit model).
+extern int zom_cbmc_darwin_malloc_calls;
+extern int zom_cbmc_darwin_malloc_fail;
+extern int zom_cbmc_darwin_free_calls;
+extern int zom_cbmc_darwin_free_poisoned;
+extern int zom_cbmc_darwin_attr_init_calls;
+extern int zom_cbmc_darwin_attr_init_fail;
+extern int zom_cbmc_darwin_attr_setstacksize_calls;
+extern int zom_cbmc_darwin_attr_setstacksize_fail;
+extern int64_t zom_cbmc_darwin_attr_stacksize;
+extern int zom_cbmc_darwin_attr_destroy_calls;
+extern int zom_cbmc_darwin_create_calls;
+extern int zom_cbmc_darwin_create_fail;
+extern int zom_cbmc_darwin_create_attr_matched;
+extern int zom_cbmc_darwin_join_calls;
+extern int zom_cbmc_darwin_join_fail;
+extern int zom_cbmc_darwin_write_calls;
+extern int64_t zom_cbmc_darwin_write_total;
+extern int64_t zom_cbmc_darwin_write_start_pointer;
+extern int zom_cbmc_darwin_write_script;
+extern int zom_cbmc_darwin_exit_calls;
+extern int64_t zom_cbmc_darwin_exit_status;
+extern int zom_cbmc_darwin_abort_expected;
+extern const char* zom_cbmc_darwin_expected_abort_message;
+extern void* (*zom_cbmc_darwin_start)(void*);
+extern void* zom_cbmc_darwin_context;
+extern uintptr_t zom_cbmc_darwin_thread_id;
+void __zom_cbmc_darwin_on_exit(int64_t status);
 
 #endif  // ZOM_FORMAL_STUBS_H

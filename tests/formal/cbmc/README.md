@@ -1,7 +1,7 @@
-# RFC 0071 Track A Layer 1 Stage 1a-0 and Stage 1a-1 CBMC Proof Bundles
+# RFC 0071 Track A Layer 1 Stage 1a-0, Stage 1a-1, and Stage 1a-2 CBMC Proof Bundles
 
 This directory contains the bounded CBMC proof bundles for the RFC 0071 Stage
-1a-0 and Stage 1a-1 runtime surface. Each bundle is a real two-pass CBMC run
+1a-0, Stage 1a-1, and Stage 1a-2 runtime surface. Each bundle is a real two-pass CBMC run
 over the production runtime source, with explicit trusted computing base (TCB)
 models under `stubs/`, independent mutation patches under `mutations/`, and a
 machine-checked contract in `tests/formal/assurance-manifest.json`.
@@ -27,13 +27,26 @@ Modeled runtime components:
   memory paths.
 - `runtime/entry.c` and `runtime/process.c`: argc/argv/envp forwarding, exit
   status forwarding, and coverage flush ordering.
+- `runtime/task/task-linux.c` and `runtime/task/task.h` with the
+  `trampoline-linux.S` C ABI contract: spawn mapping, protection, and clone
+  decision table with failure cleanup; raw-task lock list registration and the
+  raw-thread predicate; managed allocation rejection diagnostic and exit;
+  futex join wait retries with fatal futex and munmap failure aborts; the
+  result read before munmap unmap-poison guard; and the exact
+  `TaskControlBlock` and `TaskStartFrame` layout, alignment, and clone flag
+  contract.
+- `runtime/task/task-darwin.c`: hosted task spawn and join failure cleanup for
+  malloc, pthread attribute initialization and stack size configuration, and
+  pthread creation; pthread join failure abort; the result read before free
+  poison guard; and the abort diagnostic EINTR retry and partial write loop.
 
 Deferred components are recorded in the manifest under `deferred_components`:
-the raw-clone task layer (`runtime/task/task-*`, `task-linux.c`, `task-darwin.c`,
-`task.h`), the Linux entry trampoline (`runtime/task/trampoline-linux.S`), the
-unimplemented RFC 0063 and RFC 0064 primitives, Layer 2 GenMC weak-memory
+the unimplemented RFC 0063 and RFC 0064 primitives, Layer 2 GenMC weak-memory
 checking, Layer 3 Alive2 and differential verification, Layer 5 Lean proofs,
-and the live implementation trace gate.
+and the live implementation trace gate. The Stage 1a-2 task runtime bundles
+model the C runtime units and the trampoline ABI contract; the trampoline
+assembly instruction path and Darwin libSystem pthread internals are declared
+TCB entries.
 
 ## Provenance and Tools
 
@@ -84,6 +97,20 @@ are narrow preprocessor branches:
   chunk, while production 64 KiB carve multiplicity and larger carve depths
   remain declared TCB. Non-CBMC builds keep the 64 KiB chunk and the header
   sentinel definition unchanged.
+- `runtime/task/task-linux.c`: skip the inline `pause` and `yield` assembly in
+  `rawTaskLockAcquire` under `ZOM_FORMAL_CBMC` only; bound the task mapping and
+  guard sizes through `ZOM_FORMAL_CBMC_TASK_MAPPING_SIZE=256` and
+  `ZOM_FORMAL_CBMC_TASK_GUARD_SIZE=64` so CBMC stays lightweight while keeping
+  `kTaskMappingSize > kGuardSize`, 16-byte alignment, and every static
+  assertion unchanged; and leave all production values and the raw syscall
+  path unchanged outside `ZOM_FORMAL_CBMC`.
+- `runtime/task/task-darwin.c`: insert only a `#ifdef ZOM_FORMAL_CBMC` seam
+  after the production includes that declares the bounded Darwin TCB stub
+  prototypes and redirects `malloc`, `free`, `pthread_attr_init`,
+  `pthread_attr_setstacksize`, `pthread_attr_destroy`, `pthread_create`,
+  `pthread_join`, `write`, and `_Exit` to those stubs; production includes and
+  production code are unchanged outside `ZOM_FORMAL_CBMC`. This lets CBMC on
+  Linux model the Darwin task unit without libSystem thread scheduling.
 
 No `<stdatomic.h>` dependency is introduced. All stubs live under
 `tests/formal/cbmc/stubs/`. The syscall stub has an explicit fail-closed
@@ -101,7 +128,26 @@ matches a live bounded mapping exactly and honors its failure toggle; and
 for the contended lock word while returning `EAGAIN` for a mismatched word.
 The hardware 128-bit CAS instruction equivalence, the reduced chunk bound, the
 sentinel expression seam, the syscall and failure injection semantics, and the
-futex progress model are recorded as explicit manifest TCB entries.
+futex progress model are recorded as explicit manifest TCB entries. The Stage
+1a-2 task stubs are `task_linux_stub.c` and `task_darwin_stub.c`. The Linux
+stub is an explicit decision table for `write`, `mmap`, `mprotect`, `munmap`,
+`gettid`, `futex`, and `exit_group`; it serves a single bounded mapping storage
+object whose base sits at a 16-byte object offset so pointer-to-integer casts
+have a nonzero object offset (CBMC 6.11 simplifies signed comparisons of
+offset-zero pointer casts incorrectly), validates the bounded mapping and guard
+split, poisons the last 64 bytes covering the start frame and task control block
+on a successful `munmap`, models futex EAGAIN and EINTR retries plus one child
+wake that publishes the result and clears the child TID, validates the clone
+flag set and start-frame layout in `zomCloneTask`, and supports normal, EINTR
+retry, partial-write, and failure diagnostic scripts with byte-exact message
+matching at `exit_group`. The Darwin stub models a single 32-byte task control
+block slot in a 64-byte aligned object, poisons the slot on `free`, models the
+pthread attribute, stack size, thread creation, and join boundaries with
+failure toggles, records the start routine and context for deterministic
+`runTask` execution, and models the diagnostic write script and exit status.
+The `trampoline-linux.S` assembly instruction path, the `mfence` and
+`dmb ish` release barriers, and the Darwin libSystem pthread internals are
+recorded as explicit manifest TCB entries.
 
 ## Two-Pass Protocol
 
@@ -140,6 +186,10 @@ runner failure. Repository files are never patched in place.
 | `cbmc-freestanding-alloc-limits` | `runtime/freestanding-alloc.c` | `cbmc_fs_alloc_overflow_modes`, `cbmc_fs_page_rounding` | Size overflow on `UINT64_MAX`, `UINT64_MAX - 8`, `INT64_MAX`, `INT64_MAX - 4094`, free with `UINT64_MAX` and `INT64_MAX`, page rounding guard overflow on `UINT64_MAX` and `UINT64_MAX - 8`, page boundary OOM, symbolic block and page rounding bounds |
 | `cbmc-freestanding-alloc-free` | `runtime/freestanding-alloc.c` | `cbmc_fs_free_zero_size_modes`, `cbmc_fs_free_alignment_modes` | Null and sentinel zero-size free acceptance, zero-size and sentinel mismatches, null nonzero size, small unaligned and large non-page-aligned rejects, valid small aligned push |
 | `cbmc-freestanding-alloc-large` | `runtime/freestanding-alloc.c` | `cbmc_fs_large_alloc_free`, `cbmc_fs_large_oom_abort`, `cbmc_fs_large_munmap_fail_abort` | Large mmap and munmap routing and rounded lengths, size 4096 boundary small class, large OOM abort, munmap failure abort |
+| `cbmc-task-linux-spawn` | `runtime/task/task-linux.c` | `cbmc_task_spawn_mmap_fail`, `cbmc_task_spawn_mprotect_fail`, `cbmc_task_spawn_clone_fail`, `cbmc_task_spawn_success` | mmap failure abort, mprotect failure cleanup abort, clone failure cleanup abort, exact mmap and mprotect bounds, exact clone flags, child TID sentinel, start frame and TCB layout and alignment, returned handle |
+| `cbmc-task-linux-raw-list` | `runtime/task/task-linux.c` | `cbmc_task_raw_lifecycle`, `cbmc_task_raw_list_integrity`, `cbmc_task_reject_raw_eintr`, `cbmc_task_reject_raw_partial` | Empty raw list fast path, raw task register and predicate and result and unregister lifecycle, three-node intrusive list head and non-head unregister integrity, rejection diagnostic EINTR retry and partial write with exit status 70 |
+| `cbmc-task-linux-join` | `runtime/task/task-linux.c` | `cbmc_task_join_immediate`, `cbmc_task_join_contended_retry`, `cbmc_task_join_fatal_futex_error`, `cbmc_task_join_munmap_fail` | Immediate zero child TID join, contended futex EAGAIN and EINTR retry until child wake publishes result, fatal futex abort, munmap failure abort, unmap poisoning proving result read before unmap |
+| `cbmc-task-darwin` | `runtime/task/task-darwin.c` | `cbmc_task_darwin_spawn_malloc_fail`, `cbmc_task_darwin_spawn_attr_init_fail`, `cbmc_task_darwin_spawn_stacksize_fail`, `cbmc_task_darwin_spawn_create_fail`, `cbmc_task_darwin_spawn_join_success`, `cbmc_task_darwin_join_fail` | malloc failure abort, attribute init failure free and abort, stack size failure destroy and free and abort, pthread create failure destroy and free and abort, 256 KiB stack and runTask publication and result read before free poison and exact return, pthread join failure EINTR and partial write abort |
 
 The freestanding allocator harnesses use 10-bit object addressing because the
 address-taken objects in the bounded mapping pool, harness buffers, and stubs
@@ -161,6 +211,16 @@ allocation instead of an unbounded CBMC allocator arena so the bounded proof
 stays deterministic and within the CI runtime budget. Supported allocation
 sizes map to explicit slots; any unsupported size reaches a fail-closed stub
 assertion.
+
+The four Stage 1a-2 task harnesses use 8-bit object addressing and all seven
+safety checks remain enabled. Their declared unwinding bounds are `abortTask`
+four, `rawTaskLockAcquire` two, `rawTaskUnregister` six,
+`zomTaskCurrentThreadIsRaw` six, `__zom_task_join` five, and the diagnostic
+message comparison sixty-four. The Linux harnesses share the bounded 256-byte
+mapping and 64-byte guard model and the 16-byte storage base offset TCB; the
+production 256 KiB mapping and architecture guard values remain unchanged
+outside `ZOM_FORMAL_CBMC`. The Darwin harness uses the bounded libSystem
+pthread and task slot model and declares the 256 KiB stack size contract.
 
 ## Runner Usage
 
@@ -215,6 +275,15 @@ No harness, entry, or mutation is skipped silently.
   alignment guard in `__zom_free`.
 - `freestanding-alloc-ignore-munmap-failure.patch`: discards the
   `zomUnmapPages` failure result in `__zom_free`.
+- `task-linux-spawn-clone-flags.patch`: drops `kCloneChildSetTid` from the
+  spawn clone flags so the clone ABI contract changes.
+- `task-linux-raw-unregister-skip.patch`: skips `rawTaskUnregister` at the end
+  of `zomRunRawTask` so the raw record remains linked.
+- `task-linux-join-result-after-unmap.patch`: moves the result read after
+  `munmap` so the unmap poison is returned instead of the published result.
+- `task-darwin-join-result-after-free.patch`: moves the result read after
+  `free` so the poisoned task slot is returned instead of the published
+  result.
 
 ## Manifest Contract
 

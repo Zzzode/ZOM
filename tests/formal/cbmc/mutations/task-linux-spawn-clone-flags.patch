@@ -1,0 +1,11 @@
+--- a/runtime/task/task-linux.c
++++ b/runtime/task/task-linux.c
+@@ -203,7 +203,7 @@
+   frame->entry = entry;
+   frame->argument = argument;
+   const int64_t flags = kCloneVm | kCloneFs | kCloneFiles | kCloneSigHand | kCloneThread |
+-                        kCloneSysVSem | kCloneChildSetTid | kCloneChildClearTid;
++                        kCloneSysVSem | kCloneChildClearTid | kCloneChildClearTid;
+   if (zomCloneTask(flags, frame, &task->childTid) < 0) {
+     zomSyscall3(ZOM_SYS_MUNMAP, mapping, kTaskMappingSize, 0);
+     abortSpawn();

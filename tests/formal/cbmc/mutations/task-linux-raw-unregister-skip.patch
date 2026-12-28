@@ -1,0 +1,6 @@
+--- a/runtime/task/task-linux.c
++++ b/runtime/task/task-linux.c
+@@ -179,3 +179,2 @@
+   const int64_t result = entry(argument);
+-  rawTaskUnregister(&task->rawRecord);
+   return result;
