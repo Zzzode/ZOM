@@ -368,6 +368,35 @@ add_test(
     ${ZOM_NATIVE_EXECUTION_EXTRA_ARGS})
 set_tests_properties(native-execution-cli PROPERTIES LABELS "unittest;cli" TIMEOUT 120)
 
+# RFC 0071 Layer 3a Stage 2a: `zomc compile --emit=llvm-ir` exposes the
+# translator's textual LLVM IR. The backend-on build validates -O0 through -O3
+# file and stdout emission, determinism, target selection, LLVM parseability,
+# and the unchanged binary emission path. The backend-off build asserts the
+# fail-closed llvm-ir-emission-unavailable diagnostic and no artifact leak.
+if(ZOM_ENABLE_LLVM_BACKEND)
+  set(ZOM_LLVM_IR_EXTRA_ARGS
+    --backend-available
+    --llvm-as "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-as"
+    --opt "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/opt")
+else()
+  set(ZOM_LLVM_IR_EXTRA_ARGS)
+endif()
+add_test(
+  NAME llvm-ir-emission-cli
+  COMMAND
+    ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-llvm-ir-emission.py"
+    --zomc
+    "$<TARGET_FILE:zomc>"
+    --manifest
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-consumer/Zom.toml"
+    --package
+    conditional_consumer
+    --bin
+    conditional_consumer
+    ${ZOM_LLVM_IR_EXTRA_ARGS})
+set_tests_properties(llvm-ir-emission-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 180)
+
 # With the backend built, `zomc compile --emit=binary` writes a native ELF
 # object for the scalar module-initializer fixture, the KR5.2 C1
 # boolean-conditional diamond fixture, the KR5.2 C2 reducible while-loop fixture,

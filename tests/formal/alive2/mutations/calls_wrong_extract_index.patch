@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -13,3 +13,3 @@
+   %call = tail call { i32, i32, ptr } @zom.function.1(i1 %0, i32 %1)
+-  %field = extractvalue { i32, i32, ptr } %call, 0
++  %field = extractvalue { i32, i32, ptr } %call, 1
+   %cmp = icmp eq i32 %field, 0

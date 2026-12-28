@@ -242,6 +242,7 @@ zc::MainBuilder::Validity CompilerMain::emitOutputImpl() {
   }
   switch (options.emission.outputType) {
     case basic::CompilerOptions::EmissionOptions::OutputType::Binary:
+    case basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr:
       return emitBinary();
 
     default:

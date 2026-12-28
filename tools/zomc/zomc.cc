@@ -113,7 +113,8 @@ void CompilerMain::addCompileOptions(zc::MainBuilder& builder) {
       .addOptionWithArg({'o', "output"}, ZC_BIND_METHOD(*this, addOutput), "<dir>",
                         "Specify the output directory or file path.")
       .addOptionWithArg({"emit"}, ZC_BIND_METHOD(*this, setEmitType), "<type>",
-                        "Set output type: ast, dispatch, binary (default: binary)")
+                        "Set output type: ast, dispatch, hir, mir, binary, llvm-ir "
+                        "(default: binary)")
       .addOptionWithArg({"ast-format"}, ZC_BIND_METHOD(*this, setASTDumpFormat), "<format>",
                         "Set AST dump format: tree, json, raw (default: tree)")
       .addOption({"dump-ast"}, ZC_BIND_METHOD(*this, enableASTDump),
@@ -233,9 +234,11 @@ zc::MainBuilder::Validity CompilerMain::setEmitType(zc::StringPtr type) {
     compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Mir;
   } else if (type == "binary") {
     compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::Binary;
+  } else if (type == "llvm-ir") {
+    compilerOpts.emission.outputType = basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr;
   } else {
     return zc::str("Invalid output type: ", type,
-                   ". Valid types are: ast, dispatch, hir, mir, binary");
+                   ". Valid types are: ast, dispatch, hir, mir, binary, llvm-ir");
   }
   return true;
 }

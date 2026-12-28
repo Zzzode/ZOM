@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -22,3 +22,3 @@
+ entry:
+-  %arith = shl i32 %0, 3
++  %arith = lshr i32 %0, 3
+   ret i32 %arith

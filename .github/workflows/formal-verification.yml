@@ -166,6 +166,12 @@ jobs:
       - name: List GenMC formal harnesses
         run: tests/formal/genmc/run.sh list
 
+      - name: Verify Alive2 assurance manifest contract
+        run: tests/formal/alive2/run.sh verify-manifest
+
+      - name: List Alive2 formal harnesses
+        run: tests/formal/alive2/run.sh list
+
   cbmc-tier0:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -328,4 +334,290 @@ jobs:
         with:
           name: assurance-run-genmc-tier1
           path: ${{ runner.temp }}/zom-formal-genmc-tier1
+          if-no-files-found: error
+
+  # Live read-only check against apt.llvm.org noble llvm-toolchain-noble-22
+  # confirmed llvm-22-dev 1:22.1.8~++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80
+  # with exact commit ca7933e47d3a matching thirdparty/llvm/llvm-lock.json and
+  # RTTI-enabled LLVM libraries installed under /usr/lib/llvm-22.
+  alive2-tier0:
+    name: Alive2 Layer 3a Tier 0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Alive2 and LLVM 22 RTTI dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang git jq g++ curl gnupg ca-certificates libz3-dev re2c
+          sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-toolchain-22.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-22-dev llvm-22-tools
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Read locked LLVM identity
+        id: llvm-lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-llvm-lock.py
+          llvm_commit=$(jq -er .commit thirdparty/llvm/llvm-lock.json)
+          printf 'commit=%s\n' "$llvm_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Restore locked LLVM prefix
+        id: cache-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/toolchains/llvm22
+          key: llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}
+
+      - name: Require cached locked LLVM prefix
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::locked LLVM 22.1.8 cache miss for key llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}; refusing to build LLVM from source in an Alive2 job" >&2
+          exit 1
+
+      - name: Verify locked LLVM installation
+        shell: bash
+        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" --check-only
+
+      - name: Configure and build zomc with locked LLVM
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          cmake --preset llvm \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
+          cmake --build --preset llvm --target zomc --parallel 4
+          test -x build-llvm/bin/zomc
+          printf 'ZOMC_BIN=%s\n' "$PWD/build-llvm/bin/zomc" >> "$GITHUB_ENV"
+
+      - name: Read Alive2 cache identity
+        id: alive2-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          alive2_commit="0dc2be5f04ccb61caebb909a610968cb2348f196"
+          llvm_pkg="$(dpkg-query -W -f='${Version}' llvm-22-dev)"
+          z3_pkg="$(dpkg-query -W -f='${Version}' libz3-dev)"
+          llvm_key="$(printf '%s' "$llvm_pkg" | tr -c 'A-Za-z0-9._+-' '_')"
+          z3_key="$(printf '%s' "$z3_pkg" | tr -c 'A-Za-z0-9._+-' '_')"
+          key="zom-formal-alive2-${RUNNER_OS}-${alive2_commit}-${llvm_key}-${z3_key}"
+          printf 'commit=%s\n' "$alive2_commit" >> "$GITHUB_OUTPUT"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Alive2 build
+        id: cache-alive2
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zom-formal/alive2
+          key: ${{ steps.alive2-cache.outputs.key }}
+
+      - name: Build pinned Alive2 translation validator
+        if: steps.cache-alive2.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="$HOME/.cache/zom-formal/alive2"
+          src="$cache/source"
+          build="$cache/build"
+          rm -rf "$src" "$build"
+          mkdir -p "$cache"
+          git clone https://github.com/AliveToolkit/alive2.git "$src"
+          git -C "$src" checkout --detach 0dc2be5f04ccb61caebb909a610968cb2348f196
+          test "$(git -C "$src" rev-parse HEAD)" = "0dc2be5f04ccb61caebb909a610968cb2348f196"
+          cmake -S "$src" -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/usr/bin/gcc \
+            -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+            -DCMAKE_CXX_FLAGS="-B/usr/bin -Wno-restrict -Wno-error=restrict" \
+            -DBUILD_TV=1 \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm \
+            -DZ3_INCLUDE_DIR=/usr/include \
+            -DZ3_LIBRARIES=/usr/lib/x86_64-linux-gnu/libz3.so
+          cmake --build "$build" --target alive-tv --parallel 4
+          test -x "$build/alive-tv"
+
+      - name: Verify pinned Alive2 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          alive_tv="$HOME/.cache/zom-formal/alive2/build/alive-tv"
+          test -x "$alive_tv"
+          test "$(git -C "$HOME/.cache/zom-formal/alive2/source" rev-parse HEAD)" = "0dc2be5f04ccb61caebb909a610968cb2348f196"
+          printf 'ALIVE_TV_BIN=%s\n' "$alive_tv" >> "$GITHUB_ENV"
+
+      - name: Run Alive2 Tier 0 translation validation
+        shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-alive2-tier0
+        run: |
+          set -euo pipefail
+          tests/formal/alive2/run.sh verify-manifest
+          tests/formal/alive2/run.sh list
+          tests/formal/alive2/run.sh run --tier tier0 --mutation
+
+      - name: Upload Alive2 Tier 0 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-alive2-tier0
+          path: ${{ runner.temp }}/zom-formal-alive2-tier0
+          if-no-files-found: error
+
+  alive2-tier1:
+    name: Alive2 Layer 3a Tier 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Alive2 and LLVM 22 RTTI dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang git jq g++ curl gnupg ca-certificates libz3-dev re2c
+          sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-toolchain-22.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-22-dev llvm-22-tools
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Read locked LLVM identity
+        id: llvm-lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-llvm-lock.py
+          llvm_commit=$(jq -er .commit thirdparty/llvm/llvm-lock.json)
+          printf 'commit=%s\n' "$llvm_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Restore locked LLVM prefix
+        id: cache-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/toolchains/llvm22
+          key: llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}
+
+      - name: Require cached locked LLVM prefix
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::locked LLVM 22.1.8 cache miss for key llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}; refusing to build LLVM from source in an Alive2 job" >&2
+          exit 1
+
+      - name: Verify locked LLVM installation
+        shell: bash
+        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" --check-only
+
+      - name: Configure and build zomc with locked LLVM
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          cmake --preset llvm \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
+          cmake --build --preset llvm --target zomc --parallel 4
+          test -x build-llvm/bin/zomc
+          printf 'ZOMC_BIN=%s\n' "$PWD/build-llvm/bin/zomc" >> "$GITHUB_ENV"
+
+      - name: Read Alive2 cache identity
+        id: alive2-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          alive2_commit="0dc2be5f04ccb61caebb909a610968cb2348f196"
+          llvm_pkg="$(dpkg-query -W -f='${Version}' llvm-22-dev)"
+          z3_pkg="$(dpkg-query -W -f='${Version}' libz3-dev)"
+          llvm_key="$(printf '%s' "$llvm_pkg" | tr -c 'A-Za-z0-9._+-' '_')"
+          z3_key="$(printf '%s' "$z3_pkg" | tr -c 'A-Za-z0-9._+-' '_')"
+          key="zom-formal-alive2-${RUNNER_OS}-${alive2_commit}-${llvm_key}-${z3_key}"
+          printf 'commit=%s\n' "$alive2_commit" >> "$GITHUB_OUTPUT"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Alive2 build
+        id: cache-alive2
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zom-formal/alive2
+          key: ${{ steps.alive2-cache.outputs.key }}
+
+      - name: Build pinned Alive2 translation validator
+        if: steps.cache-alive2.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="$HOME/.cache/zom-formal/alive2"
+          src="$cache/source"
+          build="$cache/build"
+          rm -rf "$src" "$build"
+          mkdir -p "$cache"
+          git clone https://github.com/AliveToolkit/alive2.git "$src"
+          git -C "$src" checkout --detach 0dc2be5f04ccb61caebb909a610968cb2348f196
+          test "$(git -C "$src" rev-parse HEAD)" = "0dc2be5f04ccb61caebb909a610968cb2348f196"
+          cmake -S "$src" -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/usr/bin/gcc \
+            -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+            -DCMAKE_CXX_FLAGS="-B/usr/bin -Wno-restrict -Wno-error=restrict" \
+            -DBUILD_TV=1 \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm \
+            -DZ3_INCLUDE_DIR=/usr/include \
+            -DZ3_LIBRARIES=/usr/lib/x86_64-linux-gnu/libz3.so
+          cmake --build "$build" --target alive-tv --parallel 4
+          test -x "$build/alive-tv"
+
+      - name: Verify pinned Alive2 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          alive_tv="$HOME/.cache/zom-formal/alive2/build/alive-tv"
+          test -x "$alive_tv"
+          test "$(git -C "$HOME/.cache/zom-formal/alive2/source" rev-parse HEAD)" = "0dc2be5f04ccb61caebb909a610968cb2348f196"
+          printf 'ALIVE_TV_BIN=%s\n' "$alive_tv" >> "$GITHUB_ENV"
+
+      - name: Run Alive2 Tier 1 translation validation
+        shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-alive2-tier1
+        run: |
+          set -euo pipefail
+          tests/formal/alive2/run.sh verify-manifest
+          tests/formal/alive2/run.sh list
+          tests/formal/alive2/run.sh run --tier tier1 --mutation
+
+      - name: Upload Alive2 Tier 1 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-alive2-tier1
+          path: ${{ runner.temp }}/zom-formal-alive2-tier1
           if-no-files-found: error

@@ -1,0 +1,30 @@
+// Layer 3a Alive2 corpus: enum active-tag dispatch across unit-like and
+// payload alternatives.
+
+enum Shape {
+  Point,
+  Circle(i32),
+  Rect(i32, i32),
+}
+
+enum Tone {
+  Low,
+  Mid,
+  High,
+}
+
+fn active_tag(shape: Shape, fallback: i32) -> i32 {
+  return match (shape) {
+    when Shape::Point => fallback;
+    when Shape::Circle(_) => 2;
+    when Shape::Rect(_, _) => 3;
+  };
+}
+
+fn tone_weight(tone: Tone) -> i32 {
+  return match (tone) {
+    when Tone::Low => 1;
+    when Tone::Mid => 2;
+    when Tone::High => 3;
+  };
+}

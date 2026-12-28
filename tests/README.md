@@ -57,7 +57,7 @@ their stage lands. The one canonical assurance manifest path is
 |---|---|---|
 | `tests/formal/cbmc/` | Layer 1 | Bounded CBMC harnesses for `runtime/` C units with `--unwinding-assertions`, `__CPROVER_cover` reachability, and seeded mutation |
 | `tests/formal/genmc/` | Layer 2 | GenMC RC11 and IMM harnesses for allocator free lists, reference counts, panic spin lock, RFC 0063 atomics, futex, channels, select, and RFC 0064 work-stealing and cancellation |
-| `tests/formal/alive2/` | Layer 3a | Alive2 `-O0` and `-O2` checks and the fail-closed MIR-to-LIR-to-LLVM contract bound to RFC 0067 digests and `verify-manifest.json` identities |
+| `tests/formal/alive2/` | Layer 3a | Stage 2a x86-64 Alive2 `-O0` and `-O2` LLVM IR translation validation with Summary-count gating, independent function-set equality, a manifest TCB allowlist, and seeded semantic mutations; AArch64 validation and the RFC 0067 Level 4 digest binding remain OPEN and deferred |
 | `tests/formal/differential/` | Layer 3b | Operational MIR reference interpreter with Tree-Borrows-inspired aliasing, RFC 0069 reverse drop, and RFC 0046 panic-101 abort, plus type/ownership-directed differential fuzzing |
 | `tests/formal/assurance-manifest.json` | All layers | Deterministic unversioned assurance manifest and TCB ledger |
 | `docs/formal/specs/` | Layer 4 | TLA+/Apalache or Quint protocol specifications with runtime trace validation |
@@ -65,7 +65,11 @@ their stage lands. The one canonical assurance manifest path is
 
 Every landed harness records its tool identity digest, model bounds, cover or
 reachability properties, mutation seeds, and TCB entries in the assurance
-manifest. Missing tools, identity mismatches, unsupported shapes, timeouts,
+manifest. Stage 2a landed the x86-64 Layer 3a Alive2 harness under
+`tests/formal/alive2/`; AArch64 translation validation and the RFC 0067
+Level 4 digest binding remain deferred and OPEN, and no erased-MIR digest
+identity, coverage digest, pre-erasure evidence, or artifact binding is
+claimed. Missing tools, identity mismatches, unsupported shapes, timeouts,
 and bound exhaustion fail closed or report `unknown` with nonzero status. Unit
 tests, sanitizer runs, lit expectations, and log regular expressions are not
 formal verification evidence. Execute the harness entry points documented in

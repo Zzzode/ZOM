@@ -1,4 +1,496 @@
 {
+  "alive2_harnesses": [
+    {
+      "component": "backend-integer-arithmetic",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "divide_value"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "sub_values"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "shift_left"
+        },
+        {
+          "function": "zom.function.3",
+          "source": "remainder_value"
+        },
+        {
+          "function": "zom.function.4",
+          "source": "unsigned_less"
+        },
+        {
+          "function": "zom.function.5",
+          "source": "mul_scale"
+        },
+        {
+          "function": "zom.function.6",
+          "source": "shift_logical"
+        },
+        {
+          "function": "zom.function.7",
+          "source": "add_values"
+        },
+        {
+          "function": "zom.function.8",
+          "source": "shift_signed"
+        },
+        {
+          "function": "zom.function.9",
+          "source": "signed_boundaries"
+        }
+      ],
+      "harness": "arithmetic_shifts.zom",
+      "id": "alive2-arithmetic-shifts",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-return-constant",
+          "opt_level": "-O2",
+          "patch": "arithmetic_wrong_return_constant.patch",
+          "side": "target",
+          "summary": "Replace the mul_scale return value with the constant zero."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "injected-nsw-poison",
+          "opt_level": "-O2",
+          "patch": "arithmetic_inject_nsw_poison.patch",
+          "side": "target",
+          "summary": "Add nsw to add_values so signed overflow becomes poison in the target."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-zero-extension",
+          "opt_level": "-O2",
+          "patch": "arithmetic_zext_to_sext.patch",
+          "side": "target",
+          "summary": "Replace the unsigned_less zext with sext so true comparison results become negative."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "altered-shift-operation",
+          "opt_level": "-O2",
+          "patch": "arithmetic_shift_op.patch",
+          "side": "target",
+          "summary": "Replace shift_left shl with lshr so negative inputs change value."
+        }
+      ],
+      "properties": [
+        "integer addition, subtraction, multiplication, signed division, and signed remainder preserve LLVM IR semantics",
+        "left, arithmetic right, and logical right shifts preserve LLVM IR semantics",
+        "signed and unsigned comparison branches preserve LLVM IR semantics",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc LLVM IR emission and promotion to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 scalar slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 10,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 10,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-aggregates",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "pair_right"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "pair_left"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "zero_sized"
+        },
+        {
+          "function": "zom.function.3",
+          "source": "array_reduce"
+        }
+      ],
+      "harness": "aggregates.zom",
+      "id": "alive2-aggregates",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-boolean-extension",
+          "opt_level": "-O2",
+          "patch": "aggregates_zext_to_sext.patch",
+          "side": "target",
+          "summary": "Replace the zero_sized zext with sext so true returns negative one."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-struct-field-index",
+          "opt_level": "-O2",
+          "patch": "aggregates_wrong_field_index.patch",
+          "side": "target",
+          "summary": "Read the left field instead of the right field in pair_right."
+        }
+      ],
+      "properties": [
+        "struct field extraction preserves LLVM IR semantics",
+        "fixed-size local array initialization, writes, and reads lower to equivalent LLVM IR",
+        "zero-sized type construction and boolean branch lower equivalently",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc aggregate layout and promotion to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 aggregate slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 4,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 4,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-enum-dispatch",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "active_tag"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "tone_weight"
+        }
+      ],
+      "harness": "enum_tag.zom",
+      "id": "alive2-enum-tag",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "altered-enum-tag-mapping",
+          "opt_level": "-O2",
+          "patch": "enum_wrong_tag_mapping.patch",
+          "side": "target",
+          "summary": "Change the Circle tag result in active_tag from two to five."
+        }
+      ],
+      "properties": [
+        "enum active-tag dispatch preserves LLVM IR semantics for unit-like and payload alternatives",
+        "fieldless enum match returns equivalent tag weights",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc enum layout and dispatch lowering to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 enum slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-branches-and-loops",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "minimum"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "diamond"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "guarded_sum"
+        }
+      ],
+      "harness": "branches_loops.zom",
+      "id": "alive2-branches-loops",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "flipped-icmp-predicate",
+          "opt_level": "-O2",
+          "patch": "branches_flipped_icmp.patch",
+          "side": "target",
+          "summary": "Flip the guarded_sum loop guard from sgt to slt."
+        }
+      ],
+      "properties": [
+        "conditional diamond preserves LLVM IR semantics",
+        "signed minimum selection preserves LLVM IR semantics",
+        "reducible while loop preserves LLVM IR semantics",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc branch and loop lowering to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 control-flow slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 3,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 3,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-direct-calls-error-union",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "caller"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "rec"
+        }
+      ],
+      "harness": "calls_error_union.zom",
+      "id": "alive2-calls-error-union",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-aggregate-extract-index",
+          "opt_level": "-O2",
+          "patch": "calls_wrong_extract_index.patch",
+          "side": "target",
+          "summary": "Extract field one instead of field zero when checking the caller error tag."
+        }
+      ],
+      "properties": [
+        "recursive direct calls preserve LLVM IR semantics",
+        "error-union unwrap and reachable panic paths preserve LLVM IR semantics",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "Direct calls between zom.function symbols are modeled by Alive2; calls to __zom_panic and libLLVM intrinsics are declared TCB symbols and never execute.",
+        "Error payload construction and panic ABI layout are trusted through the pinned zomc lowering and declared x86-64 data layout; runtime panic behavior, linking, and execution are outside the model.",
+        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": [
+          "__zom_panic"
+        ]
+      },
+      "tiers": {
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-drop-glue",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "consume"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "deinit"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "rec"
+        }
+      ],
+      "harness": "drop_glue.zom",
+      "id": "alive2-drop-glue",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "dropped-call",
+          "opt_level": "-O2",
+          "patch": "drop_glue_dropped_call.patch",
+          "side": "target",
+          "summary": "Remove the tail call to the drop glue function from consume."
+        }
+      ],
+      "properties": [
+        "zero-sized type drop glue calls deinit with equivalent LLVM IR semantics",
+        "consumer preserves drop call ordering and arithmetic result",
+        "recursive error-raising callee preserves error-union and panic IR semantics",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "Drop glue trigger and deinit call ordering are validated on the emitted x86-64 IR; destructor runtime semantics, linking, and execution are outside the model.",
+        "Calls to __zom_panic and libLLVM intrinsics are declared TCB symbols; any other external symbol fails closed before Alive2 runs.",
+        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": [
+          "__zom_panic"
+        ]
+      },
+      "tiers": {
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 3,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    }
+  ],
   "contract": "zom-assurance-manifest",
   "deferred_components": [
     {
@@ -16,9 +508,9 @@
       "status": "deferred"
     },
     {
-      "component": "Stage 3 Alive2 translation validation",
+      "component": "Stage 3 Alive2 AArch64 and RFC 0067 Level 4 binding",
       "files": [],
-      "reason": "Alive2 MIR-to-LLVM lowering equivalence and undefined-behavior verification is deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
+      "reason": "x86-64 Stage 2a Layer 3a Alive2 translation validation is active in the Alive2 formal bundle. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
       "stage": "Stage 3",
       "status": "deferred"
     },
@@ -1715,9 +2207,9 @@
       "verdict": "proved"
     }
   ],
-  "layer": "Layer 1 and Layer 2",
+  "layer": "Layer 1, Layer 2, and Layer 3a",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles and Stage 1b Layer 2 GenMC weak-memory proof bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles, Stage 1b Layer 2 GenMC weak-memory proof bundles, and Stage 2a Layer 3a x86-64 Alive2 LLVM IR translation validation bundles",
   "specifications": [
     {
       "bounds": {
@@ -1919,9 +2411,43 @@
     {
       "class": "genmc-panic-external-termination",
       "identity": "Production panic.c panicLockAcquire omits inline assembly and observes the external termination hook under ZOM_FORMAL_GENMC; process exit status 101, record write, and termination signaling are modeled by the bounded panic stub as an external event without claiming lock release."
+    },
+    {
+      "class": "alive2-tool",
+      "identity": "Alive2 v22.0 from the AliveToolkit alive2 repository checkout prefix 0dc2be5f04cc built with RTTI-enabled LLVM 22.1.8 and the Z3 4.8 series; Alive2 LLVM IR semantics and SMT encoding are trusted."
+    },
+    {
+      "class": "alive2-lowering-model",
+      "identity": "Stage 2a validates x86-64 textual LLVM IR emitted by zomc at -O0 and -O2 using Alive2 refinement checking with --always-verify; AArch64, object code, linking, and runtime execution are outside the model."
+    },
+    {
+      "class": "alive2-tcb-allowlist",
+      "identity": "External declarations and calls are limited to the manifest-declared llvm. intrinsic prefix and explicit runtime symbols such as __zom_panic; any other external symbol fails closed before Alive2 runs."
+    },
+    {
+      "class": "alive2-rfc0067-binding",
+      "identity": "RFC 0067 Level 4 erased-MIR digest binding remains OPEN; this harness makes no erased-MIR revision identity, coverage digest, pre-erasure, or artifact binding claim."
     }
   ],
   "tools": {
+    "alive2": {
+      "binary": "alive-tv",
+      "build_options": [
+        "-DBUILD_TV=1"
+      ],
+      "llvm_requirement": "22.1.8-rtti",
+      "name": "alive2",
+      "release": "v22.0",
+      "rfc0067_level4_binding": "OPEN",
+      "smt_series": "4.8",
+      "smt_solver": "z3",
+      "source_checkout_prefix": "0dc2be5f04cc",
+      "source_repository": [
+        "AliveToolkit",
+        "alive2"
+      ],
+      "source_tag": "v22.0"
+    },
     "cbmc": {
       "artifacts": [
         {

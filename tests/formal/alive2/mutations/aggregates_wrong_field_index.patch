@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -8,3 +8,3 @@
+ entry:
+-  %.fca.1.extract = extractvalue { i32, i32 } %0, 1
++  %.fca.1.extract = extractvalue { i32, i32 } %0, 0
+   %cmp = icmp eq i32 %.fca.1.extract, 0

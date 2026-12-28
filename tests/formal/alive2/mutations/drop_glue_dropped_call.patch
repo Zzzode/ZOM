@@ -1,0 +1,6 @@
+--- a/target.ll
++++ b/target.ll
+@@ -14,3 +14,2 @@
+   %arith = add i32 %0, 1
+-  tail call void @zom.function.1()
+   ret i32 %arith

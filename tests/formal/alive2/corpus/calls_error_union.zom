@@ -1,0 +1,16 @@
+// Layer 3a Alive2 corpus: recursive direct calls and error-union unwrap with
+// reachable panic paths.
+
+fn rec(fail: bool, n: i32) -> i32 raises str {
+  if (n <= 0) {
+    if (fail) { return "boom"; }
+    return 0;
+  }
+  let v = rec(fail, n - 1)!!;
+  if (v > 10) { return v; }
+  return v + 1;
+}
+
+fn caller(fail: bool, n: i32) -> i32 {
+  return rec(fail, n)!! + 1;
+}
