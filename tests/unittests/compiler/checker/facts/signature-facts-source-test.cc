@@ -895,8 +895,6 @@ let outOfRange: u8 = 256;
   constexpr SignatureSourceDiagnostic expected[] = {
       SignatureSourceDiagnostic::InvalidComparisonOperands,
       SignatureSourceDiagnostic::InvalidBinaryOperands,
-      SignatureSourceDiagnostic::BinaryOperatorSemanticsUnavailable,
-      SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable,
       SignatureSourceDiagnostic::ArrayElementTypeMismatch,
       SignatureSourceDiagnostic::ModuleBindingInitializerRequired,
       SignatureSourceDiagnostic::BodyLiteralOutOfRange,
@@ -919,9 +917,7 @@ ZC_TEST("SignatureFactsBuilder compares array element types rather than syntax k
       "class RecoveryOwner {}\nlet values = [];\n"_zc,
       "class RecoveryOwner {}\nlet values = [(1, 2), (3, 4)];\n"_zc,
       "class RecoveryOwner {}\nlet values = [null];\n"_zc,
-      "class RecoveryOwner {}\nlet values: [i32; 2] = [1, 2];\n"_zc,
       "class RecoveryOwner {}\nlet values: [i32] = [1, 2];\n"_zc,
-      "class RecoveryOwner {}\nlet values = ();\n"_zc,
   };
   constexpr SignatureSourceDiagnostic unsupportedExpected[] = {
       SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable};

@@ -47,6 +47,9 @@ add_ztest_unit_test(
   LIBRARIES driver lir)
 add_ztest_unit_test(facts-cross-module-facts-test facts/cross-module-facts-test.cc LIBRARIES checker)
 add_ztest_unit_test(facts-dispatch-facts-test facts/dispatch-facts-test.cc LIBRARIES driver)
+add_ztest_unit_test(
+  facts-constant-evaluation-test facts/constant-evaluation-test.cc
+  LIBRARIES driver)
 add_ztest_unit_test(facts-signature-facts-test facts/signature-facts-test.cc LIBRARIES driver)
 target_sources(
   facts-signature-facts-test PRIVATE
@@ -74,6 +77,7 @@ set_tests_properties(body-existential-erasure-test PROPERTIES TIMEOUT 600)
 set_tests_properties(inference-checked-facts-test PROPERTIES TIMEOUT 180)
 set_tests_properties(facts-associated-projection-test PROPERTIES TIMEOUT 600)
 set_tests_properties(facts-dispatch-facts-test PROPERTIES TIMEOUT 180)
+set_tests_properties(facts-constant-evaluation-test PROPERTIES TIMEOUT 600)
 set_tests_properties(facts-signature-facts-test PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
 set_tests_properties(body-marker-proof-test PROPERTIES TIMEOUT 600)
 set_tests_properties(body-marker-existential-proof-test PROPERTIES TIMEOUT 600)

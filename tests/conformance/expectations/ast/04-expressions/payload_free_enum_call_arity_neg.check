@@ -1,0 +1,63 @@
+// RUN: %zomc compile --dump-ast %corpus/04-expressions/payload_free_enum_call_arity_neg.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #25 @1:1..4:1 file_name="payload_free_enum_call_arity_neg.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #5 @1:1..1:30
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         EnumDeclaration #4 @1:1..1:30 name="Choice"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           variants_id:
+// CHECK-NEXT:             EnumVariantList #3 @1:13..1:30 nvars=2
+// CHECK-NEXT:               variants:
+// CHECK-NEXT:                 UnitVariant #1 @1:15..1:21 name="First"
+// CHECK-NEXT:                   discriminant: null
+// CHECK-NEXT:                 UnitVariant #2 @1:22..1:28 name="Second"
+// CHECK-NEXT:                   discriminant: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #16 @2:1..2:40
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         LetStmt #15 @2:1..2:40 kind=Const
+// CHECK-NEXT:           declarations:
+// CHECK-NEXT:             VariableDeclaratorList #14 @2:7..2:39 n_decls=1
+// CHECK-NEXT:               decls:
+// CHECK-NEXT:                 VariableDeclarator #13 @2:7..2:39
+// CHECK-NEXT:                   pattern:
+// CHECK-NEXT:                     IdentifierPattern #6 @2:7..2:12 name="value"
+// CHECK-NEXT:                       ty: null
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     NamedTypeExpr #8 @2:14..2:20
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #7 @2:14..2:20 segments=["Choice"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:                   init:
+// CHECK-NEXT:                     CallExpression #12 @2:23..2:39
+// CHECK-NEXT:                       callee:
+// CHECK-NEXT:                         MemberExpression #10 @2:23..2:36 property="First" access=Qualified
+// CHECK-NEXT:                           object:
+// CHECK-NEXT:                             IdentExpr #9 @2:23..2:29 name="Choice"
+// CHECK-NEXT:                       type_args: []
+// CHECK-NEXT:                       args:
+// CHECK-NEXT:                         IntLiteral #11 @2:37..2:38 base=10 value="1"
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #24 @3:1..3:32
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #23 @3:1..3:32 name="entry" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #17 @3:9..3:11 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #18 @3:15..3:18 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #22 @3:19..3:32
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #21 @3:21..3:30
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #20 @3:21..3:30
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IntLiteral #19 @3:28..3:29 base=10 value="0"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

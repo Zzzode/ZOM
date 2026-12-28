@@ -447,6 +447,7 @@ struct ConstantEvaluationFact final {
   identity::SemanticTypeId type;
   ImmutableFactMap<identity::DefId, identity::Sha256Digest> dependencies;
   identity::Sha256Digest evaluationRevision;
+  uint32_t sourceOrdinal = 0;
 };
 
 struct TupleAggregate final {};
@@ -1112,6 +1113,10 @@ public:
   ZC_NODISCARD static zc::Maybe<identity::Sha256Digest> computeConstantEvaluationRevision(
       const ConstantEvaluationFact& fact, const CheckedFactsCandidate& candidate,
       const CheckedFactsVerificationInput& input);
+  /// \brief Encode the canonical sort record of one constant dependency edge.
+  ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeConstantDependencyRecord(
+      identity::DefId definition, const identity::Sha256Digest& digest,
+      const CheckerIdentityAuthority& identities);
   /// \brief Encode the sort key for a substitution before issuing any store handles.
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeSubstitution(
       const SubstitutionData& value, const CheckerIdentityAuthority& identities,

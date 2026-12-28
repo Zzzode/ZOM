@@ -314,6 +314,7 @@ struct ArrayLiteralElementMismatch final {
 struct ArrayLiteralLengthMismatch final {
   identity::SemanticTypeId expected;
   identity::SemanticTypeId elementType;
+  uint64_t expectedLength;
   uint32_t actualLength;
 };
 
@@ -487,6 +488,9 @@ zc::Maybe<identity::SemanticTypeId> probeSourceType(
     type::SemanticTypeStore& semanticTypes, ast::NodeId syntax,
     const cross_module::ImportedSignatureView* importedSignatures,
     const signature::VerifiedSignatureFacts* localSignatures = nullptr);
+
+zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
+    const signature::VerifiedSignatureFacts& facts, identity::DefId definition);
 
 checked::CheckedNodeKey cloneNodeKey(const checked::CheckedNodeKey& key);
 
@@ -1298,6 +1302,10 @@ checked::CheckedFactsSourceRejected rejectConstantArithmeticFailure(const BodyPr
                                                                     uint32_t ownerPreorder,
                                                                     PrimitiveOperation operation);
 
+checked::CheckedFactsSourceRejected rejectConstantArrayLengthMismatch(
+    const BodyProductionSite& site, uint32_t ownerPreorder, uint64_t expectedLength,
+    uint64_t actualLength);
+
 checked::CheckedFactsSourceRejected rejectNonUnionErrorOperator(
     const BodyProductionSite& site, uint32_t ownerPreorder, identity::SemanticTypeId operandType,
     ast::PostfixOperatorKind operation);
@@ -1385,6 +1393,10 @@ zc::Maybe<BodyCheckingResult> drainUnsupportedBodyConstruct(
 checked::CheckedFactsSourceRejected rejectCannotMutateImmutableVariable(
     const BodyProductionSite& site, uint32_t ownerPreorder,
     zc::Maybe<identity::SemanticIdentifier> immutableName);
+
+checked::CheckedFactsSourceRejected rejectConstantAddressUnavailable(
+    const BodyProductionSite& site, uint32_t ownerPreorder,
+    zc::Maybe<identity::SemanticIdentifier> constantName);
 
 // ZOM4120 / ZOM4037: an enum pattern names nothing that exists. An unknown
 // qualifier is an unresolved type name; an unknown member is a member lookup

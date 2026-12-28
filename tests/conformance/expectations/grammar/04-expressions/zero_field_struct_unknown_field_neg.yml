@@ -1,0 +1,3 @@
+section: "04-expressions struct literal evaluation"
+covers_rule: "structLiteral"
+expected: "ACCEPT"

@@ -1354,6 +1354,15 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
                                           retainedIdentities, call.node.ordinal());
     }
   }
+  {
+    auto invalid = verifyHirValueConstants(candidate.impl->nodes, checked.checkedFacts(),
+                                           retainedIdentities, semanticTypeStore, module);
+    if (invalid != zc::none) {
+      return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
+                                          ir::IrFailureKind::InvalidFact, module,
+                                          retainedIdentities, ZC_ASSERT_NONNULL(invalid));
+    }
+  }
   ZC_IF_SOME(invalid,
              verifyHirCompositeSignatures(
                  candidate.impl->nodes.table, checked.localSignatureFacts().signatures(),

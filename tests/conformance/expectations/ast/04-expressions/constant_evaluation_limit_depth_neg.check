@@ -1,0 +1,431 @@
+// RUN: %zomc compile --dump-ast %corpus/04-expressions/constant_evaluation_limit_depth_neg.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #211 @1:1..3:1 file_name="constant_evaluation_limit_depth_neg.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #202 @1:1..1:476
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         LetStmt #201 @1:1..1:476 kind=Const
+// CHECK-NEXT:           declarations:
+// CHECK-NEXT:             VariableDeclaratorList #200 @1:7..1:475 n_decls=1
+// CHECK-NEXT:               decls:
+// CHECK-NEXT:                 VariableDeclarator #199 @1:7..1:475
+// CHECK-NEXT:                   pattern:
+// CHECK-NEXT:                     IdentifierPattern #1 @1:7..1:11 name="deep"
+// CHECK-NEXT:                       ty: null
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     FixedArrayTypeExpr #132 @1:13..1:341
+// CHECK-NEXT:                       elem:
+// CHECK-NEXT:                         FixedArrayTypeExpr #130 @1:14..1:337
+// CHECK-NEXT:                           elem:
+// CHECK-NEXT:                             FixedArrayTypeExpr #128 @1:15..1:333
+// CHECK-NEXT:                               elem:
+// CHECK-NEXT:                                 FixedArrayTypeExpr #126 @1:16..1:329
+// CHECK-NEXT:                                   elem:
+// CHECK-NEXT:                                     FixedArrayTypeExpr #124 @1:17..1:325
+// CHECK-NEXT:                                       elem:
+// CHECK-NEXT:                                         FixedArrayTypeExpr #122 @1:18..1:321
+// CHECK-NEXT:                                           elem:
+// CHECK-NEXT:                                             FixedArrayTypeExpr #120 @1:19..1:317
+// CHECK-NEXT:                                               elem:
+// CHECK-NEXT:                                                 FixedArrayTypeExpr #118 @1:20..1:313
+// CHECK-NEXT:                                                   elem:
+// CHECK-NEXT:                                                     FixedArrayTypeExpr #116 @1:21..1:309
+// CHECK-NEXT:                                                       elem:
+// CHECK-NEXT:                                                         FixedArrayTypeExpr #114 @1:22..1:305
+// CHECK-NEXT:                                                           elem:
+// CHECK-NEXT:                                                             FixedArrayTypeExpr #112 @1:23..1:301
+// CHECK-NEXT:                                                               elem:
+// CHECK-NEXT:                                                                 FixedArrayTypeExpr #110 @1:24..1:297
+// CHECK-NEXT:                                                                   elem:
+// CHECK-NEXT:                                                                     FixedArrayTypeExpr #108 @1:25..1:293
+// CHECK-NEXT:                                                                       elem:
+// CHECK-NEXT:                                                                         FixedArrayTypeExpr #106 @1:26..1:289
+// CHECK-NEXT:                                                                           elem:
+// CHECK-NEXT:                                                                             FixedArrayTypeExpr #104 @1:27..1:285
+// CHECK-NEXT:                                                                               elem:
+// CHECK-NEXT:                                                                                 FixedArrayTypeExpr #102 @1:28..1:281
+// CHECK-NEXT:                                                                                   elem:
+// CHECK-NEXT:                                                                                     FixedArrayTypeExpr #100 @1:29..1:277
+// CHECK-NEXT:                                                                                       elem:
+// CHECK-NEXT:                                                                                         FixedArrayTypeExpr #98 @1:30..1:273
+// CHECK-NEXT:                                                                                           elem:
+// CHECK-NEXT:                                                                                             FixedArrayTypeExpr #96 @1:31..1:269
+// CHECK-NEXT:                                                                                               elem:
+// CHECK-NEXT:                                                                                                 FixedArrayTypeExpr #94 @1:32..1:265
+// CHECK-NEXT:                                                                                                   elem:
+// CHECK-NEXT:                                                                                                     FixedArrayTypeExpr #92 @1:33..1:261
+// CHECK-NEXT:                                                                                                       elem:
+// CHECK-NEXT:                                                                                                         FixedArrayTypeExpr #90 @1:34..1:257
+// CHECK-NEXT:                                                                                                           elem:
+// CHECK-NEXT:                                                                                                             FixedArrayTypeExpr #88 @1:35..1:253
+// CHECK-NEXT:                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                 FixedArrayTypeExpr #86 @1:36..1:249
+// CHECK-NEXT:                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                     FixedArrayTypeExpr #84 @1:37..1:245
+// CHECK-NEXT:                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                         FixedArrayTypeExpr #82 @1:38..1:241
+// CHECK-NEXT:                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                             FixedArrayTypeExpr #80 @1:39..1:237
+// CHECK-NEXT:                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                 FixedArrayTypeExpr #78 @1:40..1:233
+// CHECK-NEXT:                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                     FixedArrayTypeExpr #76 @1:41..1:229
+// CHECK-NEXT:                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                         FixedArrayTypeExpr #74 @1:42..1:225
+// CHECK-NEXT:                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                             FixedArrayTypeExpr #72 @1:43..1:221
+// CHECK-NEXT:                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                 FixedArrayTypeExpr #70 @1:44..1:217
+// CHECK-NEXT:                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                     FixedArrayTypeExpr #68 @1:45..1:213
+// CHECK-NEXT:                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                         FixedArrayTypeExpr #66 @1:46..1:209
+// CHECK-NEXT:                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                             FixedArrayTypeExpr #64 @1:47..1:205
+// CHECK-NEXT:                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                 FixedArrayTypeExpr #62 @1:48..1:201
+// CHECK-NEXT:                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                     FixedArrayTypeExpr #60 @1:49..1:197
+// CHECK-NEXT:                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                         FixedArrayTypeExpr #58 @1:50..1:193
+// CHECK-NEXT:                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                             FixedArrayTypeExpr #56 @1:51..1:189
+// CHECK-NEXT:                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                 FixedArrayTypeExpr #54 @1:52..1:185
+// CHECK-NEXT:                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                     FixedArrayTypeExpr #52 @1:53..1:181
+// CHECK-NEXT:                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                         FixedArrayTypeExpr #50 @1:54..1:177
+// CHECK-NEXT:                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                             FixedArrayTypeExpr #48 @1:55..1:173
+// CHECK-NEXT:                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                 FixedArrayTypeExpr #46 @1:56..1:169
+// CHECK-NEXT:                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                     FixedArrayTypeExpr #44 @1:57..1:165
+// CHECK-NEXT:                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                         FixedArrayTypeExpr #42 @1:58..1:161
+// CHECK-NEXT:                                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                                             FixedArrayTypeExpr #40 @1:59..1:157
+// CHECK-NEXT:                                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                                 FixedArrayTypeExpr #38 @1:60..1:153
+// CHECK-NEXT:                                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                                     FixedArrayTypeExpr #36 @1:61..1:149
+// CHECK-NEXT:                                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                                         FixedArrayTypeExpr #34 @1:62..1:145
+// CHECK-NEXT:                                                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                                                             FixedArrayTypeExpr #32 @1:63..1:141
+// CHECK-NEXT:                                                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                 FixedArrayTypeExpr #30 @1:64..1:137
+// CHECK-NEXT:                                                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                     FixedArrayTypeExpr #28 @1:65..1:133
+// CHECK-NEXT:                                                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                         FixedArrayTypeExpr #26 @1:66..1:129
+// CHECK-NEXT:                                                                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                             FixedArrayTypeExpr #24 @1:67..1:125
+// CHECK-NEXT:                                                                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                 FixedArrayTypeExpr #22 @1:68..1:121
+// CHECK-NEXT:                                                                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                     FixedArrayTypeExpr #20 @1:69..1:117
+// CHECK-NEXT:                                                                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                         FixedArrayTypeExpr #18 @1:70..1:113
+// CHECK-NEXT:                                                                                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                             FixedArrayTypeExpr #16 @1:71..1:109
+// CHECK-NEXT:                                                                                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                 FixedArrayTypeExpr #14 @1:72..1:105
+// CHECK-NEXT:                                                                                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                     FixedArrayTypeExpr #12 @1:73..1:101
+// CHECK-NEXT:                                                                                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                         FixedArrayTypeExpr #10 @1:74..1:97
+// CHECK-NEXT:                                                                                                                                                                                                                                                                           elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                             FixedArrayTypeExpr #8 @1:75..1:93
+// CHECK-NEXT:                                                                                                                                                                                                                                                                               elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                 FixedArrayTypeExpr #6 @1:76..1:89
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                   elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                     FixedArrayTypeExpr #4 @1:77..1:85
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                       elem:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                         PredefinedTypeExpr #2 @1:78..1:81 kind=I32
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                         IntLiteral #3 @1:83..1:84 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                     IntLiteral #5 @1:87..1:88 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                 IntLiteral #7 @1:91..1:92 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                             IntLiteral #9 @1:95..1:96 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                         IntLiteral #11 @1:99..1:100 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                     IntLiteral #13 @1:103..1:104 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                 IntLiteral #15 @1:107..1:108 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                             IntLiteral #17 @1:111..1:112 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                         IntLiteral #19 @1:115..1:116 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                     IntLiteral #21 @1:119..1:120 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                                 IntLiteral #23 @1:123..1:124 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                             IntLiteral #25 @1:127..1:128 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                         IntLiteral #27 @1:131..1:132 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                     IntLiteral #29 @1:135..1:136 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                                 IntLiteral #31 @1:139..1:140 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                             IntLiteral #33 @1:143..1:144 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                         IntLiteral #35 @1:147..1:148 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                     IntLiteral #37 @1:151..1:152 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                                 IntLiteral #39 @1:155..1:156 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                             IntLiteral #41 @1:159..1:160 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                         IntLiteral #43 @1:163..1:164 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                     IntLiteral #45 @1:167..1:168 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                                 IntLiteral #47 @1:171..1:172 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                                             IntLiteral #49 @1:175..1:176 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                                         IntLiteral #51 @1:179..1:180 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                                     IntLiteral #53 @1:183..1:184 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                                 IntLiteral #55 @1:187..1:188 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                                             IntLiteral #57 @1:191..1:192 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                                         IntLiteral #59 @1:195..1:196 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                                     IntLiteral #61 @1:199..1:200 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                                 IntLiteral #63 @1:203..1:204 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                                             IntLiteral #65 @1:207..1:208 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                                         IntLiteral #67 @1:211..1:212 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                                     IntLiteral #69 @1:215..1:216 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                                 IntLiteral #71 @1:219..1:220 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                                             IntLiteral #73 @1:223..1:224 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                                         IntLiteral #75 @1:227..1:228 base=10 value="1"
+// CHECK-NEXT:                                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                                     IntLiteral #77 @1:231..1:232 base=10 value="1"
+// CHECK-NEXT:                                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                                 IntLiteral #79 @1:235..1:236 base=10 value="1"
+// CHECK-NEXT:                                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                                             IntLiteral #81 @1:239..1:240 base=10 value="1"
+// CHECK-NEXT:                                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                                         IntLiteral #83 @1:243..1:244 base=10 value="1"
+// CHECK-NEXT:                                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                                     IntLiteral #85 @1:247..1:248 base=10 value="1"
+// CHECK-NEXT:                                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                                 IntLiteral #87 @1:251..1:252 base=10 value="1"
+// CHECK-NEXT:                                                                                                           len_expr:
+// CHECK-NEXT:                                                                                                             IntLiteral #89 @1:255..1:256 base=10 value="1"
+// CHECK-NEXT:                                                                                                       len_expr:
+// CHECK-NEXT:                                                                                                         IntLiteral #91 @1:259..1:260 base=10 value="1"
+// CHECK-NEXT:                                                                                                   len_expr:
+// CHECK-NEXT:                                                                                                     IntLiteral #93 @1:263..1:264 base=10 value="1"
+// CHECK-NEXT:                                                                                               len_expr:
+// CHECK-NEXT:                                                                                                 IntLiteral #95 @1:267..1:268 base=10 value="1"
+// CHECK-NEXT:                                                                                           len_expr:
+// CHECK-NEXT:                                                                                             IntLiteral #97 @1:271..1:272 base=10 value="1"
+// CHECK-NEXT:                                                                                       len_expr:
+// CHECK-NEXT:                                                                                         IntLiteral #99 @1:275..1:276 base=10 value="1"
+// CHECK-NEXT:                                                                                   len_expr:
+// CHECK-NEXT:                                                                                     IntLiteral #101 @1:279..1:280 base=10 value="1"
+// CHECK-NEXT:                                                                               len_expr:
+// CHECK-NEXT:                                                                                 IntLiteral #103 @1:283..1:284 base=10 value="1"
+// CHECK-NEXT:                                                                           len_expr:
+// CHECK-NEXT:                                                                             IntLiteral #105 @1:287..1:288 base=10 value="1"
+// CHECK-NEXT:                                                                       len_expr:
+// CHECK-NEXT:                                                                         IntLiteral #107 @1:291..1:292 base=10 value="1"
+// CHECK-NEXT:                                                                   len_expr:
+// CHECK-NEXT:                                                                     IntLiteral #109 @1:295..1:296 base=10 value="1"
+// CHECK-NEXT:                                                               len_expr:
+// CHECK-NEXT:                                                                 IntLiteral #111 @1:299..1:300 base=10 value="1"
+// CHECK-NEXT:                                                           len_expr:
+// CHECK-NEXT:                                                             IntLiteral #113 @1:303..1:304 base=10 value="1"
+// CHECK-NEXT:                                                       len_expr:
+// CHECK-NEXT:                                                         IntLiteral #115 @1:307..1:308 base=10 value="1"
+// CHECK-NEXT:                                                   len_expr:
+// CHECK-NEXT:                                                     IntLiteral #117 @1:311..1:312 base=10 value="1"
+// CHECK-NEXT:                                               len_expr:
+// CHECK-NEXT:                                                 IntLiteral #119 @1:315..1:316 base=10 value="1"
+// CHECK-NEXT:                                           len_expr:
+// CHECK-NEXT:                                             IntLiteral #121 @1:319..1:320 base=10 value="1"
+// CHECK-NEXT:                                       len_expr:
+// CHECK-NEXT:                                         IntLiteral #123 @1:323..1:324 base=10 value="1"
+// CHECK-NEXT:                                   len_expr:
+// CHECK-NEXT:                                     IntLiteral #125 @1:327..1:328 base=10 value="1"
+// CHECK-NEXT:                               len_expr:
+// CHECK-NEXT:                                 IntLiteral #127 @1:331..1:332 base=10 value="1"
+// CHECK-NEXT:                           len_expr:
+// CHECK-NEXT:                             IntLiteral #129 @1:335..1:336 base=10 value="1"
+// CHECK-NEXT:                       len_expr:
+// CHECK-NEXT:                         IntLiteral #131 @1:339..1:340 base=10 value="1"
+// CHECK-NEXT:                   init:
+// CHECK-NEXT:                     ArrayLiteral #198 @1:345..1:474
+// CHECK-NEXT:                       elems:
+// CHECK-NEXT:                         ArrayLiteral #197 @1:346..1:473
+// CHECK-NEXT:                           elems:
+// CHECK-NEXT:                             ArrayLiteral #196 @1:347..1:472
+// CHECK-NEXT:                               elems:
+// CHECK-NEXT:                                 ArrayLiteral #195 @1:348..1:471
+// CHECK-NEXT:                                   elems:
+// CHECK-NEXT:                                     ArrayLiteral #194 @1:349..1:470
+// CHECK-NEXT:                                       elems:
+// CHECK-NEXT:                                         ArrayLiteral #193 @1:350..1:469
+// CHECK-NEXT:                                           elems:
+// CHECK-NEXT:                                             ArrayLiteral #192 @1:351..1:468
+// CHECK-NEXT:                                               elems:
+// CHECK-NEXT:                                                 ArrayLiteral #191 @1:352..1:467
+// CHECK-NEXT:                                                   elems:
+// CHECK-NEXT:                                                     ArrayLiteral #190 @1:353..1:466
+// CHECK-NEXT:                                                       elems:
+// CHECK-NEXT:                                                         ArrayLiteral #189 @1:354..1:465
+// CHECK-NEXT:                                                           elems:
+// CHECK-NEXT:                                                             ArrayLiteral #188 @1:355..1:464
+// CHECK-NEXT:                                                               elems:
+// CHECK-NEXT:                                                                 ArrayLiteral #187 @1:356..1:463
+// CHECK-NEXT:                                                                   elems:
+// CHECK-NEXT:                                                                     ArrayLiteral #186 @1:357..1:462
+// CHECK-NEXT:                                                                       elems:
+// CHECK-NEXT:                                                                         ArrayLiteral #185 @1:358..1:461
+// CHECK-NEXT:                                                                           elems:
+// CHECK-NEXT:                                                                             ArrayLiteral #184 @1:359..1:460
+// CHECK-NEXT:                                                                               elems:
+// CHECK-NEXT:                                                                                 ArrayLiteral #183 @1:360..1:459
+// CHECK-NEXT:                                                                                   elems:
+// CHECK-NEXT:                                                                                     ArrayLiteral #182 @1:361..1:458
+// CHECK-NEXT:                                                                                       elems:
+// CHECK-NEXT:                                                                                         ArrayLiteral #181 @1:362..1:457
+// CHECK-NEXT:                                                                                           elems:
+// CHECK-NEXT:                                                                                             ArrayLiteral #180 @1:363..1:456
+// CHECK-NEXT:                                                                                               elems:
+// CHECK-NEXT:                                                                                                 ArrayLiteral #179 @1:364..1:455
+// CHECK-NEXT:                                                                                                   elems:
+// CHECK-NEXT:                                                                                                     ArrayLiteral #178 @1:365..1:454
+// CHECK-NEXT:                                                                                                       elems:
+// CHECK-NEXT:                                                                                                         ArrayLiteral #177 @1:366..1:453
+// CHECK-NEXT:                                                                                                           elems:
+// CHECK-NEXT:                                                                                                             ArrayLiteral #176 @1:367..1:452
+// CHECK-NEXT:                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                 ArrayLiteral #175 @1:368..1:451
+// CHECK-NEXT:                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                     ArrayLiteral #174 @1:369..1:450
+// CHECK-NEXT:                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                         ArrayLiteral #173 @1:370..1:449
+// CHECK-NEXT:                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                             ArrayLiteral #172 @1:371..1:448
+// CHECK-NEXT:                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                 ArrayLiteral #171 @1:372..1:447
+// CHECK-NEXT:                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                     ArrayLiteral #170 @1:373..1:446
+// CHECK-NEXT:                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                         ArrayLiteral #169 @1:374..1:445
+// CHECK-NEXT:                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                             ArrayLiteral #168 @1:375..1:444
+// CHECK-NEXT:                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                 ArrayLiteral #167 @1:376..1:443
+// CHECK-NEXT:                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                     ArrayLiteral #166 @1:377..1:442
+// CHECK-NEXT:                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                         ArrayLiteral #165 @1:378..1:441
+// CHECK-NEXT:                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                             ArrayLiteral #164 @1:379..1:440
+// CHECK-NEXT:                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                 ArrayLiteral #163 @1:380..1:439
+// CHECK-NEXT:                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                     ArrayLiteral #162 @1:381..1:438
+// CHECK-NEXT:                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                         ArrayLiteral #161 @1:382..1:437
+// CHECK-NEXT:                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                             ArrayLiteral #160 @1:383..1:436
+// CHECK-NEXT:                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                 ArrayLiteral #159 @1:384..1:435
+// CHECK-NEXT:                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                     ArrayLiteral #158 @1:385..1:434
+// CHECK-NEXT:                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                         ArrayLiteral #157 @1:386..1:433
+// CHECK-NEXT:                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                             ArrayLiteral #156 @1:387..1:432
+// CHECK-NEXT:                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                 ArrayLiteral #155 @1:388..1:431
+// CHECK-NEXT:                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                     ArrayLiteral #154 @1:389..1:430
+// CHECK-NEXT:                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                         ArrayLiteral #153 @1:390..1:429
+// CHECK-NEXT:                                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                                             ArrayLiteral #152 @1:391..1:428
+// CHECK-NEXT:                                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                                 ArrayLiteral #151 @1:392..1:427
+// CHECK-NEXT:                                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                                     ArrayLiteral #150 @1:393..1:426
+// CHECK-NEXT:                                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                                         ArrayLiteral #149 @1:394..1:425
+// CHECK-NEXT:                                                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                                                             ArrayLiteral #148 @1:395..1:424
+// CHECK-NEXT:                                                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                 ArrayLiteral #147 @1:396..1:423
+// CHECK-NEXT:                                                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                     ArrayLiteral #146 @1:397..1:422
+// CHECK-NEXT:                                                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                         ArrayLiteral #145 @1:398..1:421
+// CHECK-NEXT:                                                                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                             ArrayLiteral #144 @1:399..1:420
+// CHECK-NEXT:                                                                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                 ArrayLiteral #143 @1:400..1:419
+// CHECK-NEXT:                                                                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                     ArrayLiteral #142 @1:401..1:418
+// CHECK-NEXT:                                                                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                         ArrayLiteral #141 @1:402..1:417
+// CHECK-NEXT:                                                                                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                             ArrayLiteral #140 @1:403..1:416
+// CHECK-NEXT:                                                                                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                 ArrayLiteral #139 @1:404..1:415
+// CHECK-NEXT:                                                                                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                     ArrayLiteral #138 @1:405..1:414
+// CHECK-NEXT:                                                                                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                         ArrayLiteral #137 @1:406..1:413
+// CHECK-NEXT:                                                                                                                                                                                                                                                                           elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                             ArrayLiteral #136 @1:407..1:412
+// CHECK-NEXT:                                                                                                                                                                                                                                                                               elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                 ArrayLiteral #135 @1:408..1:411
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                   elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                     ArrayLiteral #134 @1:409..1:410
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                       elems:
+// CHECK-NEXT:                                                                                                                                                                                                                                                                                         IntLiteral #133 @1:409..1:410 base=10 value="1"
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #210 @2:1..2:32
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #209 @2:1..2:32 name="entry" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #203 @2:9..2:11 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #204 @2:15..2:18 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #208 @2:19..2:32
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #207 @2:21..2:30
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #206 @2:21..2:30
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IntLiteral #205 @2:28..2:29 base=10 value="0"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

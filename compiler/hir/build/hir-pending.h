@@ -24,6 +24,8 @@ struct PendingValueDeclaration final {
   ir::CompactSpan initializerSpan;
   checker::checked::CanonicalConstValue literal;
   zc::Maybe<checker::checked::CanonicalConstValue> constant;
+  zc::Vector<HirConstantDependency> dependencies;
+  uint32_t sourceOrdinal = 0;
   zc::Array<uint8_t> orderingKey;
   /// Source AST nodes threaded to the HIR side-table so the per-node
   /// correspondence validator can anchor each pooled node to its checked fact.

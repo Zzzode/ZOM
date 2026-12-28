@@ -771,12 +771,26 @@ CheckedFactsVerificationResult CheckedFactsVerifier::verify(
           checkerInvariant(signature::CheckerInvariantKind::InvalidFact, candidate.module, 0));
     }
   }
+  zc::Vector<uint32_t> constantOrdinals;
   for (const auto& entry : candidate.constants.entries()) {
     if (entry.key != entry.value.definition || !validDefinition(input.identities, entry.key) ||
         !validType(input.semanticTypes, entry.value.type) ||
         !recordsAreCanonical(entry.value.dependencies)) {
       return reject(
           checkerInvariant(signature::CheckerInvariantKind::InvalidFact, candidate.module, 0));
+    }
+    for (const auto existing : constantOrdinals) {
+      if (existing == entry.value.sourceOrdinal) {
+        return reject(
+            checkerInvariant(signature::CheckerInvariantKind::InvalidFact, candidate.module, 0));
+      }
+    }
+    constantOrdinals.add(entry.value.sourceOrdinal);
+    for (const auto& dependency : entry.value.dependencies.entries()) {
+      if (dependency.key == entry.key || input.identities.definition(dependency.key) == zc::none) {
+        return reject(
+            checkerInvariant(signature::CheckerInvariantKind::InvalidFact, candidate.module, 0));
+      }
     }
   }
 

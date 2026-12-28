@@ -366,8 +366,13 @@ public:
                              zc::Vector<BuiltSignature>& built);
   zc::Maybe<SignatureFactsInvariantRejected> build(
       const binder::MaterializedDefinitionInventoryEntry& definition);
+  zc::Maybe<const SemanticSignature&> ensureSignatureBuilt(identity::DefId definition);
+  ZC_NODISCARD bool hasFailedSignature(identity::DefId definition) const noexcept;
+  zc::Maybe<SignatureFactsInvariantRejected> takePendingInvariant();
 
 private:
+  zc::Maybe<SignatureFactsInvariantRejected> buildDefinition(
+      const binder::MaterializedDefinitionInventoryEntry& definition);
   zc::Maybe<SignatureFactsInvariantRejected> buildBinding(
       const binder::MaterializedDefinitionInventoryEntry& definition,
       const binder::DefinitionFact& bound, SignatureScope&& scope);
@@ -405,6 +410,9 @@ private:
   zc::Vector<BuiltSignature>& built;
   // Each destructuring declarator is diagnosed once across its leaf definitions.
   zc::Vector<ast::NodeId> reportedDestructuringIntroducers;
+  zc::Vector<identity::DefId> activeDefinitions;
+  zc::Vector<identity::DefId> attemptedDefinitions;
+  zc::Maybe<SignatureFactsInvariantRejected> pendingInvariant;
   zc::Maybe<identity::SemanticTypeId> unitType;
 };
 

@@ -1,0 +1,2 @@
+const C: i32 = 1;
+fn entry() -> i32 { let r = &C; return 0; }

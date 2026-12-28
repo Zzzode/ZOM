@@ -719,6 +719,32 @@ bool validSignatureProjectionArguments(const signature::SignatureSourceFailureRe
       return failure.arguments.size() == 2 &&
              failure.arguments[0].variant().is<signature::SignatureIdentifierDisplayArg>() &&
              failure.arguments[1].variant().is<signature::SignatureTypeDisplayArg>();
+    case Diagnostic::ConstantEvaluationLimitExceeded:
+    case Diagnostic::ConstantIndexOutOfBounds:
+      return failure.arguments.size() == 0;
+    case Diagnostic::ConstantArrayLengthMismatch:
+    case Diagnostic::CallArgumentCountMismatch:
+      return failure.arguments.size() == 2 &&
+             failure.arguments[0].variant().is<signature::SignatureCountDisplayArg>() &&
+             failure.arguments[1].variant().is<signature::SignatureCountDisplayArg>();
+    case Diagnostic::ConstantArithmeticFailure:
+      return failure.arguments.size() == 1 &&
+             failure.arguments[0].variant().is<signature::SignatureOperatorDisplayArg>();
+    case Diagnostic::InvalidUnaryOperands:
+      return failure.arguments.size() == 2 &&
+             failure.arguments[0].variant().is<signature::SignatureOperatorDisplayArg>() &&
+             failure.arguments[1].variant().is<signature::SignatureTypeDisplayArg>();
+    case Diagnostic::TypeCheckerTypeMismatch:
+      return failure.arguments.size() == 2 &&
+             failure.arguments[0].variant().is<signature::SignatureTypeDisplayArg>() &&
+             failure.arguments[1].variant().is<signature::SignatureTypeDisplayArg>();
+    case Diagnostic::UnknownStructField:
+    case Diagnostic::DuplicateStructField:
+      return failure.arguments.size() == 1 &&
+             failure.arguments[0].variant().is<signature::SignatureIdentifierDisplayArg>();
+    case Diagnostic::MissingStructField:
+      return failure.arguments.size() == 1 &&
+             failure.arguments[0].variant().is<signature::SignatureDefinitionDisplayArg>();
     default:
       return true;
   }

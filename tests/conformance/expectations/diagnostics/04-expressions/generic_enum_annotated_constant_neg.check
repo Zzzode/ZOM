@@ -1,0 +1,5 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/generic_enum_annotated_constant_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK: Error [ZOM4104]: compile-time evaluation of this module-scope value is not supported yet
+// CHECK-NEXT:   --> conformance/04-expressions/generic_enum_annotated_constant_neg.zom:2:26

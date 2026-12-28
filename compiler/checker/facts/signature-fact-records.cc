@@ -1133,13 +1133,20 @@ bool SignatureFactsCanonicalEncoder::encodePayload(identity::CanonicalEncoder& e
   if (value.is<ValueSignature>()) {
     const auto& binding = value.get<ValueSignature>();
     if (!isKnownEnum(binding.mutability, Mutability::Const, Mutability::Mutable)) return false;
-    if ((definitionKind == identity::DefinitionKind::Constant) !=
-        (binding.constantValue != zc::none)) {
-      invalidFact = true;
-      return false;
-    }
-    if (definitionKind == identity::DefinitionKind::Constant &&
-        (!binding.hasInitializer || binding.mutability != Mutability::Const)) {
+    if (definitionKind == identity::DefinitionKind::Constant) {
+      if (!binding.hasInitializer || binding.mutability != Mutability::Const ||
+          binding.constantValue == zc::none) {
+        invalidFact = true;
+        return false;
+      }
+    } else if (definitionKind == identity::DefinitionKind::Static) {
+      const bool requiresConstant =
+          binding.hasInitializer && binding.mutability == Mutability::Const;
+      if (requiresConstant != (binding.constantValue != zc::none)) {
+        invalidFact = true;
+        return false;
+      }
+    } else if (binding.constantValue != zc::none) {
       invalidFact = true;
       return false;
     }

@@ -243,6 +243,56 @@ BodyCheckingResult BodyCheckingContext::rejectInitializer(ast::NodeId initialize
                          factPath(CheckedFactGroup::NodeType));
 }
 
+namespace {
+
+bool bytesLess(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) noexcept {
+  const size_t shared = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < shared; ++index) {
+    if (left[index] != right[index]) return left[index] < right[index];
+  }
+  return left.size() < right.size();
+}
+
+class BodyEvaluationProvider final : public constant_evaluation::EvaluationProvider {
+public:
+  explicit BodyEvaluationProvider(const BodyCheckingInput& input) : input(input) {}
+
+  zc::Maybe<identity::SemanticTypeId> resolveSourceType(ast::NodeId typeSyntax) override {
+    return probeSourceType(input.boundModule, input.identities, input.semanticTypes, typeSyntax,
+                           &input.importedSignatures, &input.signatureFacts);
+  }
+
+  zc::Maybe<const signature::SemanticSignature&> lookupSignature(
+      identity::DefId definition) override {
+    for (const auto& signature : input.signatureFacts.signatures()) {
+      if (signature.definition == definition) return signature;
+    }
+    ZC_IF_SOME(found, input.importedSignatures.lookupDefinition(definition)) { return found; }
+    return input.importedSignatures.supportDefinition(definition);
+  }
+
+private:
+  const BodyCheckingInput& input;
+};
+
+struct ModuleConstantOrdinal final {
+  identity::DefId definition;
+  uint64_t byteStart;
+  zc::Array<uint8_t> key;
+};
+
+struct EvaluatedModuleConstant final {
+  identity::DefId definition;
+  ast::NodeId expression;
+  identity::SemanticTypeId type;
+  signature::CanonicalConstValue value;
+  zc::Vector<identity::DefId> directDependencies;
+  uint32_t sourceOrdinal;
+  zc::Vector<size_t> directIndices;
+};
+
+}  // namespace
+
 BodyCheckingResult BodyCheckingContext::publish() {
   // A local initializer must match its resolved annotation or have a selected
   // concrete-to-dyn erasure at the initializer site.
@@ -272,6 +322,26 @@ BodyCheckingResult BodyCheckingContext::publish() {
 
   const auto& tree = input.boundModule.tree();
   const auto definitionInventory = binder::DefinitionInventory::collect(tree);
+  zc::Vector<ModuleConstantOrdinal> ordinalEntries;
+  for (const auto& definition : input.boundModule.definitions().definitions()) {
+    if (definition.record.kind() != identity::DefinitionKind::Constant &&
+        definition.record.kind() != identity::DefinitionKind::Static) {
+      continue;
+    }
+    ordinalEntries.add(ModuleConstantOrdinal{definition.definition, definition.source.byteStart(),
+                                             definition.key.encode()});
+  }
+  basic::stableSort(ordinalEntries.asPtr(), [](const auto& left, const auto& right) {
+    if (left.byteStart != right.byteStart) return left.byteStart < right.byteStart;
+    return bytesLess(left.key.asPtr(), right.key.asPtr());
+  });
+  const auto sourceOrdinalOf = [&](identity::DefId definition) -> zc::Maybe<uint32_t> {
+    for (size_t index = 0; index < ordinalEntries.size(); ++index) {
+      if (ordinalEntries[index].definition == definition) { return static_cast<uint32_t>(index); }
+    }
+    return zc::none;
+  };
+  zc::Vector<EvaluatedModuleConstant> pendingConstants;
   for (const auto& definition : input.boundModule.definitions().definitions()) {
     if (!hasDefinitionRequirement(input.requirements.definitionRequirements(),
                                   definition.definition)) {
@@ -319,9 +389,16 @@ BodyCheckingResult BodyCheckingContext::publish() {
       auto bindingProduction = siteFor(pattern);
       auto declaredType = valueType(input.signatureFacts, definition.definition);
       auto ownerPreorder = definitionPreorder(input.boundModule, definition.definition);
-      if (initializerType == zc::none ||
-          (initializerLiteral == zc::none && initializerAggregate == zc::none &&
-           initializerCast == zc::none) ||
+      const auto valueSignature = valueSignatureOf(input.signatureFacts, definition.definition);
+      const bool immutableConstant =
+          definition.record.kind() == identity::DefinitionKind::Constant ||
+          (definition.record.kind() == identity::DefinitionKind::Static &&
+           valueSignature != zc::none &&
+           ZC_ASSERT_NONNULL(valueSignature).mutability == signature::Mutability::Const);
+      const bool hasInitializerFact = initializerLiteral != zc::none ||
+                                      initializerAggregate != zc::none ||
+                                      initializerCast != zc::none;
+      if (initializerType == zc::none || (!immutableConstant && !hasInitializerFact) ||
           bindingProduction == zc::none || declaredType == zc::none || ownerPreorder == zc::none) {
         return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
                                definition.definition, initializer, definition.source.clone(),
@@ -371,17 +448,423 @@ BodyCheckingResult BodyCheckingContext::publish() {
           }
         }
       }
-      if (definition.record.kind() == identity::DefinitionKind::Constant) {
-        if (initializerLiteral == zc::none) {
+      const auto& initializerNode = tree.node(initializer);
+      const bool scalarLiteralInitializer =
+          scalar_literal::isEmittableScalarLiteral(initializerNode.kind) ||
+          scalar_literal::isUnitValueLiteral(initializerNode);
+      if (immutableConstant && initializerLiteral != zc::none && scalarLiteralInitializer) {
+        ZC_IF_SOME(literalEntry, initializerLiteral) {
+          auto scalar = constant_evaluation::evaluateScalar(definition.definition, initializer,
+                                                            literalEntry.value);
+          auto ordinal = sourceOrdinalOf(definition.definition);
+          if (ordinal == zc::none) {
+            return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
+                                   definition.definition, initializer, definition.source.clone(),
+                                   factPath(CheckedFactGroup::Constant));
+          }
+          pendingConstants.add(EvaluatedModuleConstant{definition.definition,
+                                                       initializer,
+                                                       scalar.value.type,
+                                                       scalar.value.value.clone(),
+                                                       {},
+                                                       ZC_ASSERT_NONNULL(ordinal),
+                                                       {}});
+        }
+      } else if (immutableConstant) {
+        BodyEvaluationProvider provider(input);
+        auto evaluated = constant_evaluation::evaluate(constant_evaluation::EvaluationInput{
+            context, module, input.boundModule, input.identities, input.semanticTypes, initializer,
+            declaredType, provider, input.constantEvaluationLimits});
+        if (evaluated.is<constant_evaluation::EvaluationInvariant>()) {
+          auto rejected = zc::mv(evaluated).get<constant_evaluation::EvaluationInvariant>();
+          return BodyCheckingResult(
+              checked::CheckedFactsInvariantRejected{zc::mv(rejected.failures)});
+        }
+        if (evaluated.is<constant_evaluation::EvaluationFailure>()) {
+          auto failed = zc::mv(evaluated).get<constant_evaluation::EvaluationFailure>();
+          if (failed.kind == constant_evaluation::FailureKind::TypeResolutionFailed) {
+            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                                   definition.definition, initializer, definition.source.clone(),
+                                   factPath(CheckedFactGroup::Constant));
+          }
+          using Kind = constant_evaluation::FailureKind;
+          checked::CheckerErrorId diagnostic =
+              checked::CheckerErrorId::FunctionBodySemanticsUnavailable();
+          checked::CheckerDiagnosticStage stage = checked::CheckerDiagnosticStage::Body;
+          checked::CheckerDiagnosticProducer producer =
+              checked::CheckerDiagnosticProducer::Inference;
+          checked::CheckerRecoveryClass recoveryClass =
+              checked::CheckerRecoveryClass::InvalidOperation;
+          bool suppress = true;
+          bool hasSchema = true;
+          switch (failed.kind) {
+            case Kind::LimitExceeded:
+              diagnostic = checked::CheckerErrorId::ConstantEvaluationLimitExceeded();
+              stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+              producer = checked::CheckerDiagnosticProducer::Constant;
+              suppress = false;
+              break;
+            case Kind::IndexOutOfBounds:
+              diagnostic = checked::CheckerErrorId::ConstantIndexOutOfBounds();
+              stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+              producer = checked::CheckerDiagnosticProducer::Constant;
+              suppress = false;
+              break;
+            case Kind::ArrayLengthMismatch:
+              diagnostic = checked::CheckerErrorId::ConstantArrayLengthMismatch();
+              stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+              producer = checked::CheckerDiagnosticProducer::Constant;
+              recoveryClass = checked::CheckerRecoveryClass::TypeMismatch;
+              suppress = false;
+              break;
+            case Kind::ArithmeticFailure:
+              diagnostic = checked::CheckerErrorId::ConstantArithmeticFailure();
+              stage = checked::CheckerDiagnosticStage::ConstantEvaluation;
+              producer = checked::CheckerDiagnosticProducer::Constant;
+              suppress = false;
+              break;
+            case Kind::LiteralOutOfRange:
+              diagnostic = checked::CheckerErrorId::BodyLiteralOutOfRange();
+              producer = checked::CheckerDiagnosticProducer::Constant;
+              recoveryClass = checked::CheckerRecoveryClass::FailedInference;
+              break;
+            case Kind::TypeMismatch:
+              diagnostic = checked::CheckerErrorId::TypeCheckerTypeMismatch();
+              recoveryClass = checked::CheckerRecoveryClass::TypeMismatch;
+              break;
+            case Kind::ArrayElementTypeMismatch:
+              diagnostic = checked::CheckerErrorId::ArrayElementTypeMismatch();
+              producer = checked::CheckerDiagnosticProducer::Aggregate;
+              recoveryClass = checked::CheckerRecoveryClass::TypeMismatch;
+              break;
+            case Kind::UnknownStructField:
+              diagnostic = checked::CheckerErrorId::UnknownStructField();
+              producer = checked::CheckerDiagnosticProducer::Aggregate;
+              break;
+            case Kind::MissingStructField:
+              diagnostic = checked::CheckerErrorId::MissingStructField();
+              producer = checked::CheckerDiagnosticProducer::Aggregate;
+              break;
+            case Kind::DuplicateStructField:
+              diagnostic = checked::CheckerErrorId::DuplicateStructField();
+              producer = checked::CheckerDiagnosticProducer::Aggregate;
+              break;
+            case Kind::InvalidBinaryOperands:
+              diagnostic = checked::CheckerErrorId::InvalidBinaryOperands();
+              producer = checked::CheckerDiagnosticProducer::Operator;
+              break;
+            case Kind::InvalidComparisonOperands:
+              diagnostic = checked::CheckerErrorId::InvalidComparisonOperands();
+              producer = checked::CheckerDiagnosticProducer::Operator;
+              break;
+            case Kind::InvalidUnaryOperands:
+              diagnostic = checked::CheckerErrorId::InvalidUnaryOperands();
+              producer = checked::CheckerDiagnosticProducer::Operator;
+              break;
+            case Kind::MemberNotFound:
+              diagnostic = checked::CheckerErrorId::MemberNotFound();
+              producer = checked::CheckerDiagnosticProducer::Inference;
+              break;
+            case Kind::CallArgumentCountMismatch:
+              diagnostic = checked::CheckerErrorId::CallArgumentCountMismatch();
+              producer = checked::CheckerDiagnosticProducer::Call;
+              recoveryClass = checked::CheckerRecoveryClass::TypeMismatch;
+              break;
+            case Kind::BinarySemanticsUnavailable:
+              diagnostic = checked::CheckerErrorId::BinaryOperatorSemanticsUnavailable();
+              producer = checked::CheckerDiagnosticProducer::Operator;
+              break;
+            case Kind::UnsupportedExpression:
+              failed.arguments = zc::Vector<checked::CheckerDisplayArgument>();
+              break;
+            case Kind::TypeResolutionFailed:
+              hasSchema = false;
+              break;
+          }
+          if (!hasSchema) {
+            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                                   definition.definition, initializer, definition.source.clone(),
+                                   factPath(CheckedFactGroup::Constant));
+          }
+          const auto failureSite = siteFor(failed.primaryNode) != zc::none
+                                       ? siteFor(failed.primaryNode)
+                                       : siteFor(initializer);
+          if (failureSite == zc::none) {
+            return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
+                                   definition.definition, failed.primaryNode,
+                                   definition.source.clone(), factPath(CheckedFactGroup::Constant));
+          }
+          const auto& siteValue = ZC_ASSERT_NONNULL(failureSite);
+          zc::Vector<checked::CheckerFailureRef> failures;
+          failures.add(checked::CheckerFailureRef{
+              diagnostic,
+              stage,
+              failed.primaryNode,
+              siteValue.key.sourceSpan.clone(),
+              zc::mv(failed.arguments),
+              {},
+              producer,
+              checked::CheckerRecoveryPolicy(
+                  checked::CreateRootRecoveryPolicy{recoveryClass, suppress}),
+              checked::CheckerEmitterOrdinal{static_cast<uint8_t>(stage),
+                                             ZC_ASSERT_NONNULL(ownerPreorder),
+                                             siteValue.key.schemaPreorder, 0},
+              zc::none});
+          auto rejected =
+              attachRecoveryLedger(checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}},
+                                   input, factStoreBrands);
+          if (rejected.is<checked::CheckedFactsInvariantRejected>()) {
+            return zc::mv(rejected).get<checked::CheckedFactsInvariantRejected>();
+          }
+          return zc::mv(rejected).get<checked::CheckedFactsSourceRejected>();
+        }
+        auto value = zc::mv(evaluated).get<constant_evaluation::EvaluatedConstant>();
+        auto ordinal = sourceOrdinalOf(definition.definition);
+        if (ordinal == zc::none) {
           return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
                                  definition.definition, initializer, definition.source.clone(),
                                  factPath(CheckedFactGroup::Constant));
         }
-        ZC_IF_SOME(literalEntry, initializerLiteral) {
-          constants.add(constant_evaluation::evaluateScalar(definition.definition, initializer,
-                                                            literalEntry.value));
+        pendingConstants.add(EvaluatedModuleConstant{definition.definition,
+                                                     initializer,
+                                                     value.type,
+                                                     zc::mv(value.value),
+                                                     zc::mv(value.directDependencies),
+                                                     ZC_ASSERT_NONNULL(ordinal),
+                                                     {}});
+      }
+    }
+  }
+
+  if (!pendingConstants.empty()) {
+    const auto rejectConstantLimit = [&](identity::DefId definition,
+                                         ast::NodeId initializer) -> BodyCheckingResult {
+      auto ownerOrdinal = definitionPreorder(input.boundModule, definition);
+      if (ownerOrdinal == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
+                               definition, initializer, zc::none,
+                               factPath(CheckedFactGroup::Constant));
+      }
+      const auto failureSite = siteFor(initializer);
+      if (failureSite == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
+                               definition, initializer, zc::none,
+                               factPath(CheckedFactGroup::Constant));
+      }
+      const auto& siteValue = ZC_ASSERT_NONNULL(failureSite);
+      zc::Vector<checked::CheckerFailureRef> failures;
+      failures.add(checked::CheckerFailureRef{
+          checked::CheckerErrorId::ConstantEvaluationLimitExceeded(),
+          checked::CheckerDiagnosticStage::ConstantEvaluation,
+          initializer,
+          siteValue.key.sourceSpan.clone(),
+          {},
+          {},
+          checked::CheckerDiagnosticProducer::Constant,
+          checked::CheckerRecoveryPolicy(checked::CreateRootRecoveryPolicy{
+              checked::CheckerRecoveryClass::InvalidOperation, false}),
+          checked::CheckerEmitterOrdinal{
+              static_cast<uint8_t>(checked::CheckerDiagnosticStage::ConstantEvaluation),
+              ZC_ASSERT_NONNULL(ownerOrdinal), siteValue.key.schemaPreorder, 0},
+          zc::none});
+      auto rejected = attachRecoveryLedger(
+          checked::CheckedFactsSourceRejected{zc::mv(failures), {}, {}}, input, factStoreBrands);
+      if (rejected.is<checked::CheckedFactsInvariantRejected>()) {
+        return BodyCheckingResult(zc::mv(rejected).get<checked::CheckedFactsInvariantRejected>());
+      }
+      return BodyCheckingResult(zc::mv(rejected).get<checked::CheckedFactsSourceRejected>());
+    };
+    const auto& limits = input.constantEvaluationLimits;
+    zc::HashMap<identity::DefId, size_t> pendingIndex;
+    pendingIndex.reserve(pendingConstants.size());
+    for (size_t index = 0; index < pendingConstants.size(); ++index) {
+      if (pendingIndex.find(pendingConstants[index].definition) != zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                               pendingConstants[index].definition,
+                               pendingConstants[index].expression, zc::none,
+                               factPath(CheckedFactGroup::Constant));
+      }
+      pendingIndex.insert(pendingConstants[index].definition, index);
+    }
+    if (limits.maxDependencyGraphNodes < pendingConstants.size()) {
+      const auto offending = static_cast<size_t>(limits.maxDependencyGraphNodes);
+      return rejectConstantLimit(pendingConstants[offending].definition,
+                                 pendingConstants[offending].expression);
+    }
+    zc::Vector<identity::Sha256Digest> localDigests;
+    localDigests.reserve(pendingConstants.size());
+    for (const auto& pending : pendingConstants) {
+      auto digest = constant_evaluation::valueDigest(pending.value, module, input.identities,
+                                                     input.semanticTypes);
+      if (digest == zc::none) {
+        return rejectInvariant(signature::CheckerInvariantKind::CanonicalCodecMismatch, module, 0,
+                               pending.definition, pending.expression, zc::none,
+                               factPath(CheckedFactGroup::Constant));
+      }
+      localDigests.add(ZC_ASSERT_NONNULL(digest));
+    }
+    const auto importedDigestOf =
+        [&](identity::DefId definition) -> zc::Maybe<identity::Sha256Digest> {
+      zc::Maybe<const signature::SemanticSignature&> signature =
+          input.importedSignatures.lookupDefinition(definition);
+      if (signature == zc::none) {
+        signature = input.importedSignatures.supportDefinition(definition);
+      }
+      if (signature == zc::none) return zc::none;
+      const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+      if (!payload.is<signature::ValueSignature>()) return zc::none;
+      const auto& valueSignature = payload.get<signature::ValueSignature>();
+      if (valueSignature.mutability != signature::Mutability::Const ||
+          valueSignature.constantValue == zc::none) {
+        return zc::none;
+      }
+      return constant_evaluation::valueDigest(ZC_ASSERT_NONNULL(valueSignature.constantValue),
+                                              module, input.identities, input.semanticTypes);
+    };
+    struct DependencyInfo final {
+      identity::DefId definition;
+      identity::Sha256Digest digest;
+      zc::Array<uint8_t> record;
+      zc::Maybe<size_t> localIndex;
+    };
+    zc::HashMap<identity::DefId, size_t> dependencyIndex;
+    dependencyIndex.reserve(pendingConstants.size() * 2 + 16);
+    zc::Vector<DependencyInfo> dependencyInfos;
+    uint64_t graphNodes = pendingConstants.size();
+    uint64_t graphEdges = 0;
+    for (size_t index = 0; index < pendingConstants.size(); ++index) {
+      auto& pending = pendingConstants[index];
+      for (const auto dependency : pending.directDependencies) {
+        if (graphEdges >= limits.maxDependencyGraphEdges) {
+          return rejectConstantLimit(pending.definition, pending.expression);
+        }
+        ++graphEdges;
+        zc::Maybe<size_t> foundIndex;
+        ZC_IF_SOME(existing, dependencyIndex.find(dependency)) { foundIndex = existing; }
+        if (foundIndex == zc::none) {
+          zc::Maybe<size_t> localIndex;
+          ZC_IF_SOME(position, pendingIndex.find(dependency)) { localIndex = position; }
+          if (localIndex == zc::none) {
+            if (graphNodes >= limits.maxDependencyGraphNodes) {
+              return rejectConstantLimit(pending.definition, pending.expression);
+            }
+            ++graphNodes;
+          }
+          zc::Maybe<identity::Sha256Digest> digest;
+          ZC_IF_SOME(position, localIndex) { digest = localDigests[position]; }
+          if (digest == zc::none) { digest = importedDigestOf(dependency); }
+          if (digest == zc::none || input.identities.definition(dependency) == zc::none) {
+            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                                   pending.definition, pending.expression, zc::none,
+                                   factPath(CheckedFactGroup::Constant));
+          }
+          auto record = checked::CheckedFactsCanonicalCodec::encodeConstantDependencyRecord(
+              dependency, ZC_ASSERT_NONNULL(digest), input.identities);
+          if (record == zc::none) {
+            return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                                   pending.definition, pending.expression, zc::none,
+                                   factPath(CheckedFactGroup::Constant));
+          }
+          const auto newIndex = dependencyInfos.size();
+          dependencyIndex.insert(dependency, newIndex);
+          dependencyInfos.add(DependencyInfo{dependency, ZC_ASSERT_NONNULL(digest),
+                                             zc::mv(ZC_ASSERT_NONNULL(record)), localIndex});
+          pending.directIndices.add(newIndex);
+        } else {
+          pending.directIndices.add(ZC_ASSERT_NONNULL(foundIndex));
         }
       }
+    }
+    zc::Vector<uint8_t> states;
+    states.resize(pendingConstants.size());
+    for (auto& state : states) { state = 0; }
+    zc::Vector<size_t> postorder;
+    postorder.reserve(pendingConstants.size());
+    zc::Maybe<size_t> cyclePending;
+    const auto visit = [&](auto&& self, size_t index) -> bool {
+      states[index] = 1;
+      for (const auto direct : pendingConstants[index].directIndices) {
+        const auto& info = dependencyInfos[direct];
+        if (info.localIndex == zc::none) continue;
+        const auto child = ZC_ASSERT_NONNULL(info.localIndex);
+        if (states[child] == 1) return false;
+        if (states[child] == 0 && !self(self, child)) return false;
+      }
+      states[index] = 2;
+      postorder.add(index);
+      return true;
+    };
+    for (size_t index = 0; index < pendingConstants.size(); ++index) {
+      if (states[index] != 0) continue;
+      if (!visit(visit, index)) {
+        cyclePending = index;
+        break;
+      }
+    }
+    if (cyclePending != zc::none) {
+      const auto& pending = pendingConstants[ZC_ASSERT_NONNULL(cyclePending)];
+      return rejectInvariant(signature::CheckerInvariantKind::InvalidFact, module, 0,
+                             pending.definition, pending.expression, zc::none,
+                             factPath(CheckedFactGroup::Constant));
+    }
+    const size_t wordCount = (dependencyInfos.size() + 63) / 64;
+    zc::Vector<uint64_t> closureBits;
+    closureBits.resize(pendingConstants.size() * wordCount);
+    for (auto& word : closureBits) { word = 0; }
+    uint64_t closureEntries = 0;
+    for (const auto index : postorder) {
+      for (const auto direct : pendingConstants[index].directIndices) {
+        const auto& info = dependencyInfos[direct];
+        closureBits[index * wordCount + (direct >> 6)] |= uint64_t{1} << (direct & 63);
+        if (info.localIndex == zc::none) continue;
+        const auto child = ZC_ASSERT_NONNULL(info.localIndex);
+        for (size_t word = 0; word < wordCount; ++word) {
+          closureBits[index * wordCount + word] |= closureBits[child * wordCount + word];
+        }
+      }
+      uint64_t count = 0;
+      for (size_t word = 0; word < wordCount; ++word) {
+        uint64_t bits = closureBits[index * wordCount + word];
+        while (bits != 0) {
+          bits &= bits - 1;
+          ++count;
+        }
+      }
+      if (count > limits.maxDependencyClosureEntries - closureEntries) {
+        const auto& pending = pendingConstants[index];
+        return rejectConstantLimit(pending.definition, pending.expression);
+      }
+      closureEntries += count;
+    }
+    for (size_t index = 0; index < pendingConstants.size(); ++index) {
+      const auto& pending = pendingConstants[index];
+      zc::Vector<checked::ImmutableFactMap<identity::DefId, identity::Sha256Digest>::Entry>
+          dependencyEntries;
+      for (size_t dependency = 0; dependency < dependencyInfos.size(); ++dependency) {
+        if ((closureBits[index * wordCount + (dependency >> 6)] &
+             (uint64_t{1} << (dependency & 63))) == 0) {
+          continue;
+        }
+        const auto& info = dependencyInfos[dependency];
+        dependencyEntries.add(
+            checked::ImmutableFactMap<identity::DefId, identity::Sha256Digest>::Entry{
+                info.definition, info.digest, zc::heapArray(info.record.asPtr())});
+      }
+      basic::stableSort(dependencyEntries.asPtr(), [](const auto& left, const auto& right) {
+        return bytesLess(left.canonicalRecord.asPtr(), right.canonicalRecord.asPtr());
+      });
+      constants.add(checked::ConstantFactMap::Entry{
+          pending.definition,
+          checked::ConstantEvaluationFact{
+              pending.definition,
+              pending.expression,
+              pending.value.clone(),
+              pending.type,
+              checked::ImmutableFactMap<identity::DefId, identity::Sha256Digest>::fromEntries(
+                  zc::mv(dependencyEntries)),
+              {},
+              pending.sourceOrdinal},
+          zc::Array<uint8_t>()});
     }
   }
 

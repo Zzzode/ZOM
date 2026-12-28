@@ -176,6 +176,18 @@ bool sameConstant(const checker::checked::CanonicalConstValue& left,
                   const checker::CheckerIdentityAuthority& identities,
                   const type::SemanticTypeStore& semanticTypes);
 
+struct HirNodeBuilder;
+
+zc::Maybe<uint32_t> verifyHirValueConstants(const HirNodeBuilder& builder,
+                                            const checker::checked::VerifiedCheckedFacts& facts,
+                                            const checker::CheckerIdentityAuthority& identities,
+                                            const type::SemanticTypeStore& semanticTypes,
+                                            identity::ModuleId module);
+
+zc::Maybe<uint32_t> verifyHirConstantDependencyCycles(
+    zc::ArrayPtr<const HirValueDeclaration> declarations,
+    const checker::CheckerIdentityAuthority& identities, identity::ModuleId module);
+
 zc::Maybe<HirLinkage> linkage(const checker::signature::ValueSignature& signature);
 
 zc::Maybe<HirLinkage> linkage(const checker::signature::CallableSignature& signature);

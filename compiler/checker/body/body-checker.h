@@ -8,6 +8,7 @@
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/coherence-facts.h"
+#include "compiler/checker/facts/constant-evaluation.h"
 #include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/checker/inference/checked-facts.h"
@@ -116,6 +117,9 @@ struct BodyCheckingInput final {
   /// user `spawn` keyword to the core task_spawn intrinsic without a
   /// user-visible name. Null in focused tests that construct the input directly.
   const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry = nullptr;
+  /// \brief Deterministic constant-evaluation and dependency-graph budgets.
+  constant_evaluation::EvaluationLimits constantEvaluationLimits =
+      constant_evaluation::EvaluationLimits::defaults();
 };
 
 struct BodyTypeAnnotationsRejected final {

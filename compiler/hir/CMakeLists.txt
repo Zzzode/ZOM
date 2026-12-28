@@ -22,6 +22,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-composite-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-closure-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-match-verifier.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-value-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-match-dump.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-dump.h

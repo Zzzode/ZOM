@@ -1,0 +1,5 @@
+// RUN: cd %corpus && ! %zomc compile --check 04-expressions/constant_index_zero_array_neg.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// CHECK: Error [ZOM4189]: constant index is out of bounds for its array type
+// CHECK-NEXT:   --> conformance/04-expressions/constant_index_zero_array_neg.zom:2:19

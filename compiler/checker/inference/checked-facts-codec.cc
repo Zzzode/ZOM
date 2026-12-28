@@ -102,6 +102,7 @@ public:
         !encodeConstValue(encoder, fact.value)) {
       return zc::none;
     }
+    encoder.encodeUint32(fact.sourceOrdinal);
     zc::Vector<zc::Array<uint8_t>> dependencies(fact.dependencies.size());
     for (const auto& dependency : fact.dependencies.entries()) {
       identity::CanonicalEncoder dependencyEncoder;
@@ -848,6 +849,7 @@ private:
         !encodeConstValue(encoder, fact.value) || !encodeType(encoder, fact.type)) {
       return false;
     }
+    encoder.encodeUint32(fact.sourceOrdinal);
     const auto dependencies = fact.dependencies.entries();
     for (size_t index = 0; index < dependencies.size(); ++index) {
       for (size_t previous = 0; previous < index; ++previous) {
@@ -1198,6 +1200,17 @@ private:
 };
 
 }  // namespace
+
+zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeConstantDependencyRecord(
+    identity::DefId definition, const identity::Sha256Digest& digest,
+    const CheckerIdentityAuthority& identities) {
+  auto entry = identities.definition(definition);
+  if (entry == zc::none) return zc::none;
+  identity::CanonicalEncoder encoder;
+  ZC_ASSERT_NONNULL(entry).key().encode(encoder);
+  encoder.encodeDigest(digest);
+  return encoder.finish();
+}
 
 zc::Maybe<zc::Array<uint8_t>> CheckedFactsCanonicalCodec::encodeSubstitution(
     const SubstitutionData& value, const CheckerIdentityAuthority& identities,
