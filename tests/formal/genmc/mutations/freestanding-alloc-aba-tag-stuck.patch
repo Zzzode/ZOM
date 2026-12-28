@@ -1,0 +1,20 @@
+--- a/tests/formal/genmc/harnesses/genmc-freestanding-alloc-treiber.c
++++ b/tests/formal/genmc/harnesses/genmc-freestanding-alloc-treiber.c
+@@ -96,7 +96,7 @@
+     // Mirror production: the block link is read before the compare-exchange.
+     // The acquire head load orders this read after the publishing push.
+     const uint32_t nextSlot = (uint32_t)zomLoadBlockLink(slotIndex);
+-    const uint64_t desired = ((uint64_t)(tag + 1) << ZOM_GENMC_TAG_SHIFT) | (uint64_t)nextSlot;
++    const uint64_t desired = ((uint64_t)tag << ZOM_GENMC_TAG_SHIFT) | (uint64_t)nextSlot;
+     if (zomCompareExchangeHead(observed, desired)) {
+       __atomic_fetch_add(&gStackOps, 1, __ATOMIC_RELAXED);
+       return slotIndex;
+@@ -110,7 +110,7 @@
+     const uint32_t headSlot = (uint32_t)(observed & ZOM_GENMC_SLOT_MASK);
+     const uint32_t tag = (uint32_t)(observed >> ZOM_GENMC_TAG_SHIFT);
+     zomStoreBlockLink(slotIndex, (uint64_t)headSlot);
+-    const uint64_t desired = ((uint64_t)(tag + 1) << ZOM_GENMC_TAG_SHIFT) | (uint64_t)slotIndex;
++    const uint64_t desired = ((uint64_t)tag << ZOM_GENMC_TAG_SHIFT) | (uint64_t)slotIndex;
+     if (zomCompareExchangeHead(observed, desired)) {
+       __atomic_fetch_add(&gStackOps, 1, __ATOMIC_RELAXED);
+       return;

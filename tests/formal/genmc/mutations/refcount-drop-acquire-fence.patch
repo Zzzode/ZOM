@@ -1,0 +1,10 @@
+--- a/runtime/refcount.h
++++ b/runtime/refcount.h
+@@ -95,7 +95,6 @@
+     if (__atomic_compare_exchange_n(&ref->count, &current, next, 0 /* strong */, __ATOMIC_RELEASE,
+                                     __ATOMIC_RELAXED)) {
+       if (next != 0) { return 0; }
+-      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+       return 1;
+     }
+   }

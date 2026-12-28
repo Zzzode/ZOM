@@ -255,6 +255,18 @@ static void panicLockAcquire(void) {
 #else
 static int gPanicLock = 0;
 
+#ifdef ZOM_FORMAL_GENMC
+// GenMC skips inline assembly and cannot model the raw syscall ABI. The hook
+// observes termination from the winning panic thread so losing threads stop
+// spinning without acquiring the lock or writing a second record.
+void __zom_genmc_panic_terminated(void);
+
+static void panicLockAcquire(void) {
+  while (__atomic_exchange_n(&gPanicLock, 1, __ATOMIC_ACQUIRE) != 0) {
+    __zom_genmc_panic_terminated();
+  }
+}
+#else
 static void panicLockAcquire(void) {
   while (__atomic_exchange_n(&gPanicLock, 1, __ATOMIC_ACQUIRE) != 0) {
 #if defined(__x86_64__)
@@ -264,6 +276,7 @@ static void panicLockAcquire(void) {
 #endif
   }
 }
+#endif
 #endif
 
 _Noreturn void __zom_panic(const ZomPanicInfo* info) { __zom_abort_panic(info); }

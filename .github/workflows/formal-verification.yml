@@ -160,6 +160,12 @@ jobs:
       - name: List formal harnesses
         run: tests/formal/cbmc/run.sh list
 
+      - name: Verify GenMC assurance manifest contract
+        run: tests/formal/genmc/run.sh verify-manifest
+
+      - name: List GenMC formal harnesses
+        run: tests/formal/genmc/run.sh list
+
   cbmc-tier0:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -239,3 +245,87 @@ jobs:
         with:
           name: assurance-run-tier1
           path: ${{ runner.temp }}/formal-output/assurance-run.json
+
+  genmc-tier0:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull pinned GenMC v0.20.0 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIGEST="sha256:a01682f5a7ec385efc4415f536b0afcafc47523a987af036dae62169c04fa709"
+          IMAGE="genmc/genmc@${DIGEST}"
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" \
+            --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep -F -x "genmc/genmc@${DIGEST}"
+
+      - name: Run GenMC tier0 proofs and mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="${{ runner.temp }}/zom-formal-genmc-tier0"
+          mkdir -p "$OUT"
+          docker run --rm --network none \
+            -v "${GITHUB_WORKSPACE}:/zom:ro" \
+            -v "${OUT}:/out" \
+            -w /zom \
+            -e ZOM_FORMAL_OUTPUT_DIR=/out \
+            -e GENMC_BIN=/usr/local/bin/genmc \
+            "genmc/genmc@sha256:a01682f5a7ec385efc4415f536b0afcafc47523a987af036dae62169c04fa709" \
+            bash -c 'tests/formal/genmc/run.sh verify-manifest && tests/formal/genmc/run.sh run --tier tier0 --mutation'
+
+      - name: Upload GenMC tier0 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-genmc-tier0
+          path: ${{ runner.temp }}/zom-formal-genmc-tier0
+          if-no-files-found: error
+
+  genmc-tier1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull pinned GenMC v0.20.0 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIGEST="sha256:a01682f5a7ec385efc4415f536b0afcafc47523a987af036dae62169c04fa709"
+          IMAGE="genmc/genmc@${DIGEST}"
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" \
+            --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep -F -x "genmc/genmc@${DIGEST}"
+
+      - name: Run GenMC tier1 proofs and mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="${{ runner.temp }}/zom-formal-genmc-tier1"
+          mkdir -p "$OUT"
+          docker run --rm --network none \
+            -v "${GITHUB_WORKSPACE}:/zom:ro" \
+            -v "${OUT}:/out" \
+            -w /zom \
+            -e ZOM_FORMAL_OUTPUT_DIR=/out \
+            -e GENMC_BIN=/usr/local/bin/genmc \
+            "genmc/genmc@sha256:a01682f5a7ec385efc4415f536b0afcafc47523a987af036dae62169c04fa709" \
+            bash -c 'tests/formal/genmc/run.sh verify-manifest && tests/formal/genmc/run.sh run --tier tier1 --mutation'
+
+      - name: Upload GenMC tier1 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-genmc-tier1
+          path: ${{ runner.temp }}/zom-formal-genmc-tier1
+          if-no-files-found: error

@@ -1,0 +1,7 @@
+--- a/tests/formal/genmc/harnesses/genmc-freestanding-alloc-treiber.c
++++ b/tests/formal/genmc/harnesses/genmc-freestanding-alloc-treiber.c
+@@ -73,3 +73,3 @@
+ static inline uint64_t zomAtomicLoad(uint64_t* address) {
+-  return __atomic_load_n(address, __ATOMIC_ACQUIRE);
++  return __atomic_load_n(address, __ATOMIC_RELAXED);
+ }

@@ -4,22 +4,15 @@
     {
       "component": "rfc-0063-primitives",
       "files": [],
-      "reason": "RFC 0063 atomics, memory ordering, futex parking, channels, and select primitives are not implemented in the runtime and deferred to later stages.",
-      "stage": "Stage 1b and Stage 2",
+      "reason": "RFC 0063 atomics, memory ordering, futex parking, channels, and select primitives are not implemented in the runtime and remain deferred to Stage 2. Stage 2 GenMC for these RFC 0063 primitives remains deferred; Stage 1b covers only the implemented free-list, reference-count, and panic-lock concurrency.",
+      "stage": "Stage 2",
       "status": "deferred"
     },
     {
       "component": "rfc-0064-primitives",
       "files": [],
-      "reason": "RFC 0064 work-stealing scheduler and cooperative cancellation primitives are not implemented in the runtime and deferred to later stages.",
-      "stage": "Stage 1b and Stage 2",
-      "status": "deferred"
-    },
-    {
-      "component": "Stage 1b and Stage 2 GenMC weak-memory harness",
-      "files": [],
-      "reason": "GenMC RC11 and IMM weak-memory verification of atomics, reference-count acquire and release barriers, the panic spin lock, futex, channels, select, and scheduler primitives is deferred; Stage 1a-0 through Stage 1a-2 do not implement this harness.",
-      "stage": "Stage 1b and Stage 2",
+      "reason": "RFC 0064 work-stealing scheduler and cooperative cancellation primitives are not implemented in the runtime and remain deferred to Stage 2. Stage 2 GenMC for these RFC 0064 primitives remains deferred; Stage 1b covers only the implemented free-list, reference-count, and panic-lock concurrency.",
+      "stage": "Stage 2",
       "status": "deferred"
     },
     {
@@ -48,6 +41,323 @@
       "files": [],
       "reason": "Live compiler and runtime NDJSON traces from the implemented RFC 0070 initialization path are not emitted before acceptance; the design-time golden protocol traces do not replace this gate.",
       "status": "not-emitted-before-acceptance"
+    }
+  ],
+  "genmc_harnesses": [
+    {
+      "component": "runtime-refcount",
+      "harness": "genmc-refcount.c",
+      "id": "genmc-refcount",
+      "layer": "Layer 2",
+      "models": [
+        "rc11",
+        "imm"
+      ],
+      "mutations": [
+        {
+          "expect_exit": 42,
+          "patch": "refcount-relaxed-release.patch",
+          "summary": "Weaken the zomRefCountRelease compare-exchange success ordering from release to relaxed."
+        },
+        {
+          "expect_exit": 42,
+          "patch": "refcount-drop-acquire-fence.patch",
+          "summary": "Remove the final acquire thread fence from zomRefCountRelease."
+        }
+      ],
+      "properties": [
+        "concurrent retain and release cycles on the production header complete without underflow or overflow aborts",
+        "the final release transition is observed exactly once and returns one",
+        "the final release acquire fence observes the producer payload writes ordered after its release compare-exchange",
+        "destroy and __zom_free execute exactly once after the final release and the freed payload is never accessed again"
+      ],
+      "sources": [
+        "refcount.h"
+      ],
+      "stub_headers": [],
+      "stubs": [
+        "refcount_genmc_stub.c"
+      ],
+      "tcb": [
+        "GenMC v0.20.0 RC11 and IMM memory models and the pinned tool identity are trusted.",
+        "The production refcount header is included directly without stdatomic.h; hardware cache coherence, compiler code generation, and architecture memory barriers remain TCB.",
+        "The allocator abort and free boundary in refcount_genmc_stub.c under the GenMC stubs directory is a bounded TCB model: zomFreestandingAllocAbort fails closed and __zom_free records one free and poisons the payload.",
+        "Thread count, retain cycle count, and control-block count are bounded by the tier definitions in this manifest."
+      ],
+      "tiers": {
+        "tier0": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models"
+            ],
+            "rc11": []
+          },
+          "bounds": {
+            "control_blocks": 1,
+            "retain_cycles": 1,
+            "spin_policy": "no-explicit-spin-loop",
+            "threads": 3,
+            "worker_threads": 2
+          },
+          "defines": [
+            "ZOM_GENMC_TIER=0"
+          ],
+          "expected_blocked": {
+            "imm": 9,
+            "rc11": 7
+          },
+          "expected_complete": {
+            "imm": 5,
+            "rc11": 5
+          },
+          "genmc_flags": []
+        },
+        "tier1": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models"
+            ],
+            "rc11": []
+          },
+          "bounds": {
+            "control_blocks": 1,
+            "retain_cycles": 2,
+            "spin_policy": "no-explicit-spin-loop",
+            "threads": 3,
+            "worker_threads": 2
+          },
+          "defines": [
+            "ZOM_GENMC_TIER=1"
+          ],
+          "expected_blocked": {
+            "imm": 20,
+            "rc11": 14
+          },
+          "expected_complete": {
+            "imm": 10,
+            "rc11": 10
+          },
+          "genmc_flags": []
+        }
+      }
+    },
+    {
+      "clang_flags": [],
+      "component": "runtime-freestanding-alloc-treiber",
+      "harness": "genmc-freestanding-alloc-treiber.c",
+      "id": "genmc-freestanding-alloc-treiber",
+      "layer": "Layer 2",
+      "models": [
+        "rc11",
+        "imm"
+      ],
+      "mutations": [
+        {
+          "expect_exit": 42,
+          "patch": "freestanding-alloc-aba-tag-stuck.patch",
+          "summary": "Stop incrementing the monotonic Treiber tag in both zomPopBlock and zomPushBlock compare-exchange desired heads."
+        },
+        {
+          "expect_exit": 42,
+          "patch": "freestanding-alloc-relaxed-head-load.patch",
+          "summary": "Weaken the Treiber head load from acquire to relaxed."
+        }
+      ],
+      "properties": [
+        "concurrent pop and push cycles cover pop pop, push push, and pop push interleavings",
+        "no bounded slot is owned by two callers at once and no duplicate slot appears in the free list",
+        "all bounded slots are conserved after concurrent operations and the final drain sees every slot exactly once",
+        "the monotonic tag advances once per successful push or pop and equals the total successful stack operation count",
+        "a stale link or tag observation cannot cause a lost block, double allocation, ABA match, or use after free"
+      ],
+      "sources": [
+        "freestanding-alloc.c"
+      ],
+      "stub_headers": [],
+      "stubs": [],
+      "tcb": [
+        "GenMC v0.20.0 RC11 and IMM memory models and the pinned tool identity are trusted.",
+        "The production 128-bit tagged head compare-and-exchange using x86-64 lock cmpxchg16b and AArch64 ldaxp stlxp instructions is abstracted as one 64-bit packed tag and slot index atomic head word; 128-bit hardware CAS atomicity and acquire-release ordering equivalence is a declared TCB assumption.",
+        "The production block pointer is abstracted as a bounded slot index in a fixed slot table; real addresses, mmap page refill, and allocator size classes remain outside this weak-memory contract model.",
+        "The model mirrors zomPopBlock and zomPushBlock acquire head load, relaxed block link load and store, acquire-release compare-and-exchange with acquire failure ordering, and monotonic tag increment.",
+        "Thread count, slot count, and per-worker operation counts are bounded by the tier definitions in this manifest."
+      ],
+      "tiers": {
+        "tier0": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models",
+              "WARNING: Atomic xchg support is experimental under dependency-tracking models!"
+            ],
+            "rc11": []
+          },
+          "bounds": {
+            "slots": 2,
+            "spin_policy": "default-spin-assume-cas-retry-loops",
+            "threads": 3,
+            "worker0_ops": 2,
+            "worker1_ops": 1,
+            "worker_threads": 2
+          },
+          "defines": [
+            "ZOM_GENMC_TIER=0"
+          ],
+          "expected_blocked": {
+            "imm": 70,
+            "rc11": 64
+          },
+          "expected_complete": {
+            "imm": 2706,
+            "rc11": 2706
+          },
+          "genmc_flags": []
+        },
+        "tier1": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models",
+              "WARNING: Atomic xchg support is experimental under dependency-tracking models!"
+            ],
+            "rc11": []
+          },
+          "bounds": {
+            "slots": 3,
+            "spin_policy": "default-spin-assume-cas-retry-loops",
+            "threads": 3,
+            "worker0_ops": 3,
+            "worker1_ops": 1,
+            "worker_threads": 2
+          },
+          "defines": [
+            "ZOM_GENMC_TIER=1"
+          ],
+          "expected_blocked": {
+            "imm": 683,
+            "rc11": 673
+          },
+          "expected_complete": {
+            "imm": 29034,
+            "rc11": 29034
+          },
+          "genmc_flags": []
+        }
+      }
+    },
+    {
+      "clang_flags": [
+        "-U__linux__"
+      ],
+      "component": "runtime-panic-lock",
+      "harness": "genmc-panic-lock.c",
+      "id": "genmc-panic-lock",
+      "layer": "Layer 2",
+      "models": [
+        "rc11",
+        "imm"
+      ],
+      "mutations": [
+        {
+          "expect_exit": 42,
+          "patch": "panic-lock-non-atomic.patch",
+          "summary": "Replace the panic lock exchange with a non-atomic check-and-set in panicLockAcquire."
+        },
+        {
+          "expect_exit": 42,
+          "patch": "panic-lock-relaxed-split.patch",
+          "summary": "Replace the panic lock acquire with a relaxed load loop followed by a relaxed store in panicLockAcquire."
+        }
+      ],
+      "properties": [
+        "exactly one panic contender acquires gPanicLock and writes the panic record",
+        "the winning panic path signals process termination with exit status 101 exactly once",
+        "every losing panic thread observes termination through the external hook and exits cleanly without writing or releasing the lock",
+        "losing threads observe the complete published record summary and exit status without partial shared state",
+        "the panic lock remains held at termination and is never released"
+      ],
+      "sources": [
+        "panic.c",
+        "panic.h"
+      ],
+      "stub_headers": [
+        "signal.h",
+        "stdlib.h",
+        "unistd.h"
+      ],
+      "stubs": [
+        "panic_genmc_stub.c"
+      ],
+      "tcb": [
+        "GenMC v0.20.0 RC11 and IMM memory models and the pinned tool identity are trusted.",
+        "Production panic.c is compiled directly with ZOM_FORMAL_GENMC; under that seam panicLockAcquire omits the pause and yield inline assembly and calls the external termination observation hook on each spin iteration so losing threads end cleanly without acquiring or releasing the lock.",
+        "Panic process termination is modeled as an external event: the TCB stub replaces write, signal, and _Exit on the POSIX branch, records one complete record publication, records exit status 101, and signals termination with a release store before ending the winning thread; the panic lock is intentionally never released.",
+        "The stub boundary and the compile-time choice of the POSIX branch without the Linux raw syscall ABI are declared TCB; no syscall, kernel, stderr, or actual process termination behavior is modeled.",
+        "The formatted record is verified through bounded prefix, suffix, length, and message-passed summary observations; full byte storage for all 8192 bytes is not modeled.",
+        "Thread count and spin exploration are bounded by ZOM_GENMC_TIER and the termination observation hook; tier1 raises the panic thread bound from two to three."
+      ],
+      "tiers": {
+        "tier0": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: Cannot get variable naming info!\nPlease submit a bug report to michalis.kokologiannakis@inf.ethz.ch",
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models",
+              "WARNING: Atomic xchg support is experimental under dependency-tracking models!"
+            ],
+            "rc11": [
+              "WARNING: Cannot get variable naming info!\nPlease submit a bug report to michalis.kokologiannakis@inf.ethz.ch"
+            ]
+          },
+          "bounds": {
+            "panic_threads": 2,
+            "spin_policy": "default-spin-assume-with-termination-hook",
+            "threads": 3,
+            "worker_threads": 2
+          },
+          "defines": [
+            "ZOM_FORMAL_GENMC=1",
+            "ZOM_GENMC_TIER=0"
+          ],
+          "expected_blocked": {
+            "imm": 3,
+            "rc11": 3
+          },
+          "expected_complete": {
+            "imm": 6,
+            "rc11": 6
+          },
+          "genmc_flags": []
+        },
+        "tier1": {
+          "allowed_warnings": {
+            "imm": [
+              "WARNING: Cannot get variable naming info!\nPlease submit a bug report to michalis.kokologiannakis@inf.ethz.ch",
+              "WARNING: In-place revisiting and symmetry reduction have no effect under dependency-tracking models",
+              "WARNING: Atomic xchg support is experimental under dependency-tracking models!"
+            ],
+            "rc11": [
+              "WARNING: Cannot get variable naming info!\nPlease submit a bug report to michalis.kokologiannakis@inf.ethz.ch"
+            ]
+          },
+          "bounds": {
+            "panic_threads": 3,
+            "spin_policy": "default-spin-assume-with-termination-hook",
+            "threads": 4,
+            "worker_threads": 3
+          },
+          "defines": [
+            "ZOM_FORMAL_GENMC=1",
+            "ZOM_GENMC_TIER=1"
+          ],
+          "expected_blocked": {
+            "imm": 42,
+            "rc11": 42
+          },
+          "expected_complete": {
+            "imm": 216,
+            "rc11": 216
+          },
+          "genmc_flags": []
+        }
+      }
     }
   ],
   "harnesses": [
@@ -1405,9 +1715,9 @@
       "verdict": "proved"
     }
   ],
-  "layer": "Layer 1",
+  "layer": "Layer 1 and Layer 2",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles and Stage 1b Layer 2 GenMC weak-memory proof bundles",
   "specifications": [
     {
       "bounds": {
@@ -1593,6 +1903,22 @@
     {
       "class": "task-darwin-libsystem-stub",
       "identity": "Darwin libSystem pthread internals are a declared TCB: pthread_attr_init, pthread_attr_setstacksize with 256 KiB, pthread_attr_destroy, pthread_create, and pthread_join are modeled by bounded stubs with explicit failure toggles; hosted malloc and free model a single bounded 32-byte task control block slot in a 64-byte aligned object whose free poisons every byte; pthread_create records the start routine and context for deterministic runTask execution and validates the configured attribute and live slot; pthread_join validates the synthetic thread identity and null result pointer; write models normal writes, EINTR retry, and partial writes; exit records status 70 and diagnostic byte match; actual libSystem thread scheduling, stack and guard page allocation, and errno thread locality are TCB."
+    },
+    {
+      "class": "genmc-tool",
+      "identity": "Official GenMC v0.20.0 source archive pinned by SHA-256 digest and official GenMC container image pinned by digest."
+    },
+    {
+      "class": "genmc-tool-model",
+      "identity": "GenMC v0.20.0 RC11 and IMM stateless model checker, clang and LLVM frontend compilation, and bounded thread, slot, and spin exploration."
+    },
+    {
+      "class": "genmc-treiber-cas-abstraction",
+      "identity": "The 128-bit tagged head compare-and-exchange in the freestanding allocator source using x86-64 lock cmpxchg16b and AArch64 ldaxp stlxp is modeled as a single 64-bit packed tag and bounded slot index atomic head word; hardware CAS atomicity and acquire-release ordering equivalence is TCB."
+    },
+    {
+      "class": "genmc-panic-external-termination",
+      "identity": "Production panic.c panicLockAcquire omits inline assembly and observes the external termination hook under ZOM_FORMAL_GENMC; process exit status 101, record write, and termination signaling are modeled by the bounded panic stub as an external event without claiming lock release."
     }
   ],
   "tools": {
@@ -1611,6 +1937,25 @@
       ],
       "name": "cbmc",
       "release": "6.11.0"
+    },
+    "genmc": {
+      "artifacts": [
+        {
+          "filename": "genmc-v0.20.0.tar.gz",
+          "platform": "source",
+          "sha256": "8abdb9d0a758a16197fbdd7dca233c058edd18940734ce8398bcd6ec671963ae"
+        }
+      ],
+      "docker": {
+        "digest": "sha256:a01682f5a7ec385efc4415f536b0afcafc47523a987af036dae62169c04fa709",
+        "repository": [
+          "genmc",
+          "genmc"
+        ],
+        "tag": "v0.20.0"
+      },
+      "name": "genmc",
+      "release": "v0.20.0"
     }
   }
 }

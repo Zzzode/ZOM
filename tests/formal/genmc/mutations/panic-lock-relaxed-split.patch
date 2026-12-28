@@ -1,0 +1,11 @@
+--- a/runtime/panic.c
++++ b/runtime/panic.c
+@@ -264,6 +264,7 @@
+ static void panicLockAcquire(void) {
+-  while (__atomic_exchange_n(&gPanicLock, 1, __ATOMIC_ACQUIRE) != 0) {
++  while (__atomic_load_n(&gPanicLock, __ATOMIC_RELAXED) != 0) {
+     __zom_genmc_panic_terminated();
+   }
++  __atomic_store_n(&gPanicLock, 1, __ATOMIC_RELAXED);
+ }
+ #else
