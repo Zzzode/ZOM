@@ -1,0 +1,20 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-arithmetic-operator",
+  "id": "fuzz-mutation-mir-arithmetic-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 1
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.op",
+    "function": "compute",
+    "statement": 1
+  },
+  "summary": "Patch the emitted MIR arithmetic operator tag from mul to add.",
+  "target": {
+    "kind": "seed",
+    "seed": 1
+  }
+}

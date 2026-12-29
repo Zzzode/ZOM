@@ -1,0 +1,37 @@
+fn add_values(a: i32, b: i32) -> i32 { return (a + b); }
+
+fn sub_values(a: i32, b: i32) -> i32 { return (a - b); }
+
+fn mul_scale(value: i32) -> i32 { return (value * 7); }
+
+fn divide_value(value: i32) -> i32 { return (value / 7); }
+
+fn remainder_value(value: i32) -> i32 { return (value % 5); }
+
+fn shift_left(value: i32) -> i32 { return (value << 3); }
+
+fn shift_signed(value: i32) -> i32 { return (value >> 5); }
+
+fn shift_logical(value: i32) -> i32 { return (value >>> 7); }
+
+fn unsigned_less(a: u32, b: u32) -> i32 {
+  if (a < b) { return 1; } else { return 0; }
+}
+
+fn signed_boundaries(a: i32, b: i32) -> i32 {
+  if (a == b) { return 0; }
+  if (a < b) { return 1; }
+  return 2;
+}
+
+fn guarded_chain(a: i32, b: i32) -> i32 {
+  if (a < b) {
+    return (b - a);
+  }
+  if (a == b) {
+    return 0;
+  }
+  return (a + b);
+}
+
+fn excluded_probe(value: i32) -> i32 { return ((value + 1) * 2); }

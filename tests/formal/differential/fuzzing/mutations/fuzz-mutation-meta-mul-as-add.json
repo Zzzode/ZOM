@@ -1,0 +1,12 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-arithmetic",
+  "hook": "mul-as-add",
+  "id": "fuzz-mutation-meta-mul-as-add",
+  "kind": "interpreter",
+  "summary": "Isolated interpreter meta mutation evaluates integer multiplication as addition.",
+  "target": {
+    "kind": "seed",
+    "seed": 1
+  }
+}

@@ -530,14 +530,14 @@
     {
       "component": "Stage 2c type and ownership directed differential fuzzing",
       "files": [],
-      "reason": "Stage 2b provides deterministic curated Layer 3b differential harnesses and seeded mutations only; type and ownership directed fuzzing, seed management, and automatic minimization remain deferred to Stage 2c.",
+      "reason": "Stage 2c type and ownership directed differential fuzzing, deterministic integer seeding, coverage contracts, mutation self-tests, minimization, checked-in minimized regressions, and manifest-admitted Alive2 checks are active in the differential fuzz bundle; OPEN boundaries remain fail-closed.",
       "stage": "Stage 2c",
-      "status": "deferred"
+      "status": "active"
     },
     {
       "component": "Layer 3b Tier 0 unsupported boundaries and OPEN policies",
       "files": [],
-      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; Stage 2c fuzzing remains deferred.",
+      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
       "stage": "Stage 2b",
       "status": "OPEN"
     }
@@ -1286,6 +1286,223 @@
       "kind": "mir",
       "spec": "mutation-struct-operator.json",
       "summary": "Patch the struct field sum arithmetic operator from add to sub."
+    }
+  ],
+  "fuzz_bundles": [
+    {
+      "alive2_admission": {
+        "tier0": {
+          "entries": [
+            {
+              "function": "zom.function.0",
+              "source": "add_values"
+            },
+            {
+              "function": "zom.function.1",
+              "source": "shift_logical"
+            },
+            {
+              "function": "zom.function.2",
+              "source": "divide_value"
+            },
+            {
+              "function": "zom.function.3",
+              "source": "signed_boundaries"
+            },
+            {
+              "function": "zom.function.5",
+              "source": "sub_values"
+            },
+            {
+              "function": "zom.function.6",
+              "source": "mul_scale"
+            },
+            {
+              "function": "zom.function.7",
+              "source": "remainder_value"
+            },
+            {
+              "function": "zom.function.8",
+              "source": "shift_left"
+            },
+            {
+              "function": "zom.function.9",
+              "source": "shift_signed"
+            },
+            {
+              "function": "zom.function.10",
+              "source": "unsigned_less"
+            }
+          ],
+          "excluded_functions": [
+            "zom.function.4"
+          ],
+          "excluded_probe": {
+            "function": "zom.function.4",
+            "reason": "Intentional negative control: excluded_probe is deliberately excluded from the Alive2 admitted function set and must never be sent to alive-tv.",
+            "source": "excluded_probe"
+          },
+          "max_function_instructions": 60,
+          "max_function_lines": 80,
+          "opt_levels": [
+            "-O0",
+            "-O2"
+          ],
+          "process_timeout_seconds": 120,
+          "smt_timeout_ms": 5000,
+          "source": "admission-tier0.zom",
+          "target_triple": "x86_64-unknown-linux-gnu",
+          "tcb_allowlist": {
+            "intrinsic_prefixes": [
+              "llvm."
+            ],
+            "runtime_symbols": [
+              "__zom_panic"
+            ]
+          }
+        },
+        "tier1": {
+          "entries": [
+            {
+              "function": "zom.function.0",
+              "source": "add_values"
+            },
+            {
+              "function": "zom.function.1",
+              "source": "shift_logical"
+            },
+            {
+              "function": "zom.function.2",
+              "source": "divide_value"
+            },
+            {
+              "function": "zom.function.3",
+              "source": "signed_boundaries"
+            },
+            {
+              "function": "zom.function.5",
+              "source": "sub_values"
+            },
+            {
+              "function": "zom.function.6",
+              "source": "mul_scale"
+            },
+            {
+              "function": "zom.function.7",
+              "source": "remainder_value"
+            },
+            {
+              "function": "zom.function.8",
+              "source": "shift_left"
+            },
+            {
+              "function": "zom.function.9",
+              "source": "shift_signed"
+            },
+            {
+              "function": "zom.function.10",
+              "source": "unsigned_less"
+            },
+            {
+              "function": "zom.function.11",
+              "source": "guarded_chain"
+            }
+          ],
+          "excluded_functions": [
+            "zom.function.4"
+          ],
+          "excluded_probe": {
+            "function": "zom.function.4",
+            "reason": "Intentional negative control: excluded_probe is deliberately excluded from the Alive2 admitted function set and must never be sent to alive-tv.",
+            "source": "excluded_probe"
+          },
+          "max_function_instructions": 60,
+          "max_function_lines": 80,
+          "opt_levels": [
+            "-O0",
+            "-O2"
+          ],
+          "process_timeout_seconds": 240,
+          "smt_timeout_ms": 15000,
+          "source": "admission-tier1.zom",
+          "target_triple": "x86_64-unknown-linux-gnu",
+          "tcb_allowlist": {
+            "intrinsic_prefixes": [
+              "llvm."
+            ],
+            "runtime_symbols": [
+              "__zom_panic"
+            ]
+          }
+        }
+      },
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10,
+        "wall_budget_tier0_seconds": 300,
+        "wall_budget_tier1_seconds": 2400
+      },
+      "component": "differential-fuzz",
+      "coverage_contracts": [
+        "arithmetic.json",
+        "comparisons-branches.json",
+        "ownership-move-deinit.json",
+        "error-union.json",
+        "bitwise-shifts.json",
+        "loops-control.json",
+        "aggregates.json",
+        "enums-match.json",
+        "calls-recursion.json",
+        "panic-unwrap.json"
+      ],
+      "id": "differential-fuzz",
+      "layer": "Layer 3b",
+      "mutations": [
+        "fuzz-mutation-meta-comparison-invert.json",
+        "fuzz-mutation-meta-mul-as-add.json",
+        "fuzz-mutation-mir-arithmetic-op.json",
+        "fuzz-mutation-mir-comparison-op.json",
+        "fuzz-mutation-mir-constant-magnitude.json"
+      ],
+      "profiles": [
+        "arithmetic",
+        "comparisons-branches",
+        "ownership-move-deinit",
+        "error-union",
+        "bitwise-shifts",
+        "loops-control",
+        "aggregates",
+        "enums-match",
+        "calls-recursion",
+        "panic-unwrap"
+      ],
+      "regressions": [
+        "regression-mul-as-add.json",
+        "regression-ownership-control.json"
+      ],
+      "seed_catalog": "seed-catalog.json",
+      "seed_count": 128,
+      "stage": "Stage 2c",
+      "status": "active",
+      "tier0_smoke_seeds": 4,
+      "tiers": {
+        "tier0": {
+          "max_functions": 10,
+          "max_program_lines": 60,
+          "smoke_seeds": 4,
+          "wall_budget_seconds": 300
+        },
+        "tier1": {
+          "default_seed_count": 32,
+          "max_seeds": 128,
+          "schedule_seed_count": 128,
+          "wall_budget_seconds": 2400
+        }
+      }
     }
   ],
   "genmc_harnesses": [
@@ -2962,7 +3179,7 @@
   ],
   "layer": "Layer 1, Layer 2, Layer 3a, and Layer 3b",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles, Stage 1b Layer 2 GenMC weak-memory proof bundles, Stage 2a Layer 3a x86-64 Alive2 LLVM IR translation validation bundles, and Stage 2b Layer 3b deterministic MIR reference interpreter and three-way differential oracle bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles, Stage 1b Layer 2 GenMC weak-memory proof bundles, Stage 2a Layer 3a x86-64 Alive2 LLVM IR translation validation bundles, Stage 2b Layer 3b deterministic MIR reference interpreter and three-way differential oracle bundles, and Stage 2c Layer 3b type and ownership directed differential fuzzing, coverage contracts, mutation self-tests, minimization, minimized regression replay, and manifest-admitted Alive2 bundles",
   "specifications": [
     {
       "bounds": {
@@ -3196,6 +3413,26 @@
     {
       "class": "differential-rfc0067-binding",
       "identity": "RFC 0067 Level 4 digest binding remains OPEN; receipts record manifest sha256 and MIR revision digest only and claim no erased-MIR identity or proof obligation binding."
+    },
+    {
+      "class": "differential-fuzz-generator",
+      "identity": "Deterministic integer-seed generator whose random streams are mixed with SHA-256 over stable ASCII seed, profile, and stream tuples; typed range analysis enforces i32 arithmetic, division, remainder, and shift bounds fail-closed; ownership modeling and validation cover safe arithmetic, divisions and remainders, bitwise and shifts, branches and loops, aggregates, enums, direct calls, borrows and reborrows, trivial deinit cleanup, error-union success chains, and controlled panic-101 forced unwrap."
+    },
+    {
+      "class": "differential-fuzz-bounds",
+      "identity": "Per-seed execution bounds are max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, compile timeout, and run timeout; global wall clock budgets for Tier 0 and Tier 1 fail closed with nonzero status when exhausted. Every output path component is validated before creation or writing; symbolic links, hard-linked output files, or paths resolving outside the output root or inside the repository fail closed with exit code 2. Receipts are written atomically through a validated temporary file in the target directory followed by os.replace, and subprocess timeouts kill the entire child process group."
+    },
+    {
+      "class": "differential-fuzz-minimization",
+      "identity": "Definition, block, and statement level counterexample minimizer preserves the mutation signature and coverage contract; every accepted candidate and the final minimized result run real native -O0 and -O2 validation against the unmutated MIR interpreter, the linked mutation must reproduce the same divergence category, and receipts record that category with exact baseline and mutant outcomes before and after reduction. Zero-reduction minimization fails with status failed and exit code 1. Checked-in minimized regressions are revalidated by the official decode-built-mir.py renderer and the three-way oracle."
+    },
+    {
+      "class": "differential-fuzz-alive2-admission",
+      "identity": "Manifest-admitted Alive2 checks compile the admission source at -O0 and -O2, verify the exact function set including explicit excluded functions, validate the x86_64-unknown-linux-gnu target triple, enforce the llvm. intrinsic and __zom_panic external symbol allowlist and function size limits, record the explicit excluded_probe negative-control exclusion reason for zom.function.4 in the manifest and receipt, filter out excluded functions before calling alive-tv, and fail closed on Summary incorrect counts, failed-to-prove counts, Alive2 errors, any independent Timeout or timed out message, any ERROR line, missing Summary, or zero correct transformations."
+    },
+    {
+      "class": "differential-fuzz-unsupported-boundary",
+      "identity": "Generated programs avoid OPEN boundaries: signed integer overflow policy, nontrivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, generic instances, closures, FFI, float, char, str, and slice types; unexpected unsupported-model or bound exhaustion reports unknown and fails the run."
     }
   ],
   "tools": {
@@ -3238,7 +3475,7 @@
       "name": "differential-oracle",
       "official_decoder": "decode-built-mir.py",
       "open_items": [
-        "Stage 2c type and ownership directed differential fuzzing and automatic minimization remain deferred",
+        "Stage 2c type and ownership directed differential fuzzing and automatic minimization are active in the differential fuzz bundle",
         "Non-trivial user deinit and dynamic drop thunks remain OPEN and fail closed as unknown in Tier 0",
         "RFC 0070 globals, module initializers, and multi-module symbols remain OPEN and fail closed as unknown",
         "Language-level signed integer overflow semantics remain OPEN and are not frozen to backend wrap behavior"

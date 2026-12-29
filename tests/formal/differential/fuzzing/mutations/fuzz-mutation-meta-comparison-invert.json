@@ -1,0 +1,12 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-comparison",
+  "hook": "comparison-invert",
+  "id": "fuzz-mutation-meta-comparison-invert",
+  "kind": "interpreter",
+  "summary": "Isolated interpreter meta mutation inverts integer comparison operators while leaving boolean comparisons intact.",
+  "target": {
+    "kind": "seed",
+    "seed": 2
+  }
+}

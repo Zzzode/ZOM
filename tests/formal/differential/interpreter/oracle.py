@@ -81,7 +81,7 @@ TCB_SUMMARY = [
     "Execution bounds: per-harness max_steps, max_stack_depth, max_allocations, max_output_bytes for interpreter and native stdout/stderr, compile timeout, and native run timeout.",
     "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 globals and module initializers, multi-module input, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
     "OPEN policies: language-level signed integer overflow semantics remain OPEN; the reference machine fails closed on overflow and does not freeze backend wrap behavior.",
-    "Stage 2b boundary: deterministic curated corpus and mutation suite only; Stage 2c type and ownership directed fuzzing and automatic minimization remain deferred.",
+    "Stage 2b boundary: deterministic curated corpus and mutation suite only; Stage 2c type and ownership directed fuzzing, coverage contracts, mutation self-tests, and automatic minimization are active in the differential fuzzing bundle.",
 ]
 
 
@@ -944,7 +944,6 @@ class Runner:
                 "unsupported_boundaries": [
                     "nontrivial user deinit and destructors (OPEN)",
                     "RFC 0070 globals, module initializers, and multi-module input (OPEN)",
-                    "stage 2c type and ownership directed fuzzing and minimization (deferred)",
                 ],
             },
             "bounds": {

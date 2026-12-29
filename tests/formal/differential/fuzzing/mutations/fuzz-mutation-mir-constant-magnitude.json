@@ -1,0 +1,20 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-constant-magnitude",
+  "id": "fuzz-mutation-mir-constant-magnitude",
+  "kind": "mir",
+  "replacement": {
+    "integer": 4
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.right.constant.magnitude",
+    "function": "compute",
+    "statement": 1
+  },
+  "summary": "Patch the emitted MIR arithmetic right constant magnitude from three to four.",
+  "target": {
+    "kind": "seed",
+    "seed": 1
+  }
+}

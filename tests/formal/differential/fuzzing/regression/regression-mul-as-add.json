@@ -1,0 +1,28 @@
+{
+  "after_lines": 22,
+  "before_lines": 28,
+  "coverage_contract": "arithmetic.json",
+  "exit_code": 23,
+  "expected_mode": "normal",
+  "feature_tags": [
+    "arithmetic",
+    "borrow",
+    "deinitialize",
+    "minimized",
+    "mul-as-add"
+  ],
+  "id": "regression-mul-as-add",
+  "lines": 22,
+  "minimized_from_seed": 1,
+  "mutation": "fuzz-mutation-meta-mul-as-add",
+  "signature": {
+    "baseline_mode": "normal",
+    "diff_fields": [
+      "exit_code"
+    ],
+    "mutant_mode": "normal"
+  },
+  "source": "regression-mul-as-add.zom",
+  "stderr": "",
+  "stdout": ""
+}

@@ -1,0 +1,29 @@
+{
+  "after_lines": 25,
+  "before_lines": 34,
+  "coverage_contract": "ownership-move-deinit.json",
+  "exit_code": 17,
+  "expected_mode": "normal",
+  "feature_tags": [
+    "borrow",
+    "control-flow",
+    "deinitialize",
+    "move",
+    "ownership",
+    "reborrow"
+  ],
+  "id": "regression-ownership-control",
+  "lines": 25,
+  "minimized_from_seed": 3,
+  "mutation": "fuzz-mutation-meta-comparison-invert",
+  "signature": {
+    "baseline_mode": "normal",
+    "diff_fields": [
+      "exit_code"
+    ],
+    "mutant_mode": "normal"
+  },
+  "source": "regression-ownership-control.zom",
+  "stderr": "",
+  "stdout": ""
+}
