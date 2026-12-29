@@ -299,6 +299,19 @@ struct HirLocalReferenceExpression final {
   ir::CompactSpan sourceSpan;
 };
 
+/// \brief A read-only reference to an immutable module-scope `let` binding.
+///
+/// The node denotes the module's read-only global storage. Function bodies
+/// read it as a value (`GlobalLoad`) and take its address on demand
+/// (`GlobalAddr`); it is never a function-local place root.
+struct HirGlobalReferenceExpression final {
+  HirNodeId node;
+  identity::DefId definition;
+  identity::SemanticTypeId type;
+  HirValueCategory category;
+  ir::CompactSpan sourceSpan;
+};
+
 /// \brief A fixed-array element projected from a local binding.
 struct HirLocalIndexExpression final {
   HirNodeId node;

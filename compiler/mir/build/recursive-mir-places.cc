@@ -69,6 +69,7 @@ SemanticTypeId FunctionBuilder::expressionType(HirNodeId node) const {
     TYPE_CASE(EnumConstruction, enumConstructions, type)
     TYPE_CASE(DynUpcastExpression, dynUpcasts, type)
     TYPE_CASE(LocalReference, localReferences, type)
+    TYPE_CASE(GlobalReference, globalReferences, type)
     TYPE_CASE(LocalIndexProjection, localIndexProjections, type)
     TYPE_CASE(LocalFieldProjection, localFieldProjections, type)
     TYPE_CASE(ParameterReference, parameterReferences, type)

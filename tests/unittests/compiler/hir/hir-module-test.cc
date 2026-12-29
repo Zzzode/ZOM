@@ -8231,5 +8231,78 @@ struct Cell {
   ZC_EXPECT(comparisonReturns == 1);
 }
 
+ZC_TEST("HIR pipeline substitutes a module const read without storage") {
+  HirPipelineFixture fixture(
+      "const base: i32 = 40;\n"
+      "fn entry() -> i32 { return base; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 1);
+  const auto& declaration = module.declarations()[0];
+  ZC_EXPECT(declaration.definitionKind == identity::DefinitionKind::Constant);
+  ZC_EXPECT(module.globalReferences().size() == 0);
+  ZC_REQUIRE(module.expressions().size() == 2);
+  const auto& returned = ZC_REQUIRE_NONNULL(
+      module.returns(ZC_REQUIRE_NONNULL(module.blocks(module.functions()[0].body)).statements[0]));
+  const auto& substituted = ZC_REQUIRE_NONNULL(module.expressions(returned.value));
+  ZC_EXPECT(substituted.type == declaration.inferredType);
+  checkIntegerValue(substituted.value, 40);
+  auto dump = module.dump();
+  ZC_REQUIRE(dump != zc::none);
+}
+
+ZC_TEST("HIR pipeline folds module const field and index projections") {
+  HirPipelineFixture fixture(R"zom(
+struct Pair { value: i32, flag: bool }
+const base: i32 = 40;
+const pair: Pair = Pair { value: base, flag: true };
+const values: [i32; 2] = [7, 8];
+fn entry() -> i32 { return pair.value + values[1]; }
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_EXPECT(module.fieldProjections().size() == 0);
+  ZC_EXPECT(module.indexProjections().size() == 0);
+  ZC_REQUIRE(module.primitiveBinaryOperations().size() == 1);
+  const auto& addition = module.primitiveBinaryOperations()[0];
+  const auto& left = ZC_REQUIRE_NONNULL(module.expressions(addition.left));
+  const auto& right = ZC_REQUIRE_NONNULL(module.expressions(addition.right));
+  checkIntegerValue(left.value, 40);
+  checkIntegerValue(right.value, 8);
+}
+
+ZC_TEST("HIR pipeline retains read-only references to immutable module lets") {
+  HirPipelineFixture fixture(R"zom(
+struct Pair { value: i32, flag: bool }
+let slot: i32 = 2;
+let pair: Pair = Pair { value: 3, flag: true };
+fn entry() -> i32 {
+  return slot + pair.value;
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.globalReferences().size() >= 2);
+  for (const auto& reference : module.globalReferences()) {
+    ZC_EXPECT(reference.category == HirValueCategory::Place);
+    ZC_EXPECT(reference.type.isValid());
+  }
+  ZC_REQUIRE(module.fieldProjections().size() == 1);
+  ZC_EXPECT(module.lookupHirNodeKind(module.fieldProjections()[0].object)
+                .orDefault(HirNodeKind::Invalid) == HirNodeKind::GlobalReference);
+  auto dump = module.dump();
+  ZC_REQUIRE(dump != zc::none);
+  ZC_IF_SOME(text, dump) { ZC_EXPECT(text.contains("global-ref h"_zc)); }
+}
+
+ZC_TEST("HIR pipeline drains a mutable module binding read as ZOM4099") {
+  identity::SemanticContextFactory contextFactory;
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  bool checked = HirPipelineFixture::prepareCheckedSession(
+      session, "mut slot: i32 = 2;\nfn entry() -> i32 { return slot; }\n"_zc);
+  ZC_EXPECT(!checked);
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getIncidents().empty());
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::hir

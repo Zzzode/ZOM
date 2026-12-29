@@ -279,6 +279,14 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     }
   }
 
+  zc::HashMap<identity::DefId, size_t> declarationIndex;
+  declarationIndex.reserve(table.declarations().size());
+  for (size_t index = 0; index < table.declarations().size(); ++index) {
+    const auto definition = table.declarations()[index].definition;
+    if (declarationIndex.find(definition) == zc::none) {
+      declarationIndex.insert(definition, index);
+    }
+  }
   auto registerPool = [&](const auto& pool, HirPool kind, auto&& verify) {
     return structure.pool(pool, kind, [&](const auto& record) {
       if (!sources.contains(record.sourceSpan)) { return false; }
@@ -603,6 +611,23 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     return invalid;
   }
   ZC_IF_SOME(invalid, registerPool(table.localReferences(), LocalReference, leaf)) {
+    return invalid;
+  }
+  ZC_IF_SOME(invalid,
+             registerPool(table.globalReferences(), GlobalReference, [&](const auto& node) {
+               if (node.category != HirValueCategory::Place ||
+                   !structure.definition(node.definition) ||
+                   !structure.defines(node.definition, module)) {
+                 return false;
+               }
+               auto target = declarationIndex.find(node.definition);
+               if (target == zc::none) return false;
+               const auto& declaration = table.declarations()[ZC_ASSERT_NONNULL(target)];
+               return declaration.definitionKind == identity::DefinitionKind::Static &&
+                      declaration.mutability == type::semantic::Mutability::Const &&
+                      declaration.declaredType == node.type &&
+                      declaration.inferredType == node.type;
+             })) {
     return invalid;
   }
   ZC_IF_SOME(invalid,

@@ -89,6 +89,150 @@ zc::Maybe<const HirParameter&> HirBuildContext::RecursiveBodyBuilder::parameter(
   return zc::none;
 }
 
+zc::Maybe<HirBuildContext::RecursiveBodyBuilder::ModuleBinding>
+HirBuildContext::RecursiveBodyBuilder::moduleBinding(identity::DefId definition) const {
+  auto entry = context.registries.definition(definition);
+  if (entry == zc::none) return zc::none;
+  identity::DefinitionKind kind = identity::DefinitionKind::Local;
+  bool local = false;
+  ZC_IF_SOME(value, entry) {
+    const auto& record = value.record();
+    kind = record.kind();
+    if (kind != identity::DefinitionKind::Constant && kind != identity::DefinitionKind::Static) {
+      return zc::none;
+    }
+    auto module = context.registries.module(context.module);
+    if (module == zc::none) return zc::none;
+    ZC_IF_SOME(moduleValue, module) {
+      auto recordKey = record.module().encode();
+      auto ownKey = moduleValue.key().encode();
+      local = recordKey.asPtr() == ownKey.asPtr();
+    }
+  }
+  auto signature = context.lookupSignature(definition);
+  if (signature == zc::none) return zc::none;
+  const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+  if (!payload.is<checker::signature::ValueSignature>()) return zc::none;
+  const auto& valueSignature = payload.get<checker::signature::ValueSignature>();
+  if (!valueSignature.type.isValid()) return zc::none;
+  zc::Maybe<checker::checked::CanonicalConstValue> constant;
+  if (kind == identity::DefinitionKind::Constant) {
+    if (valueSignature.mutability != type::semantic::Mutability::Const) return zc::none;
+    if (local) {
+      auto fact = context.facts.constants().entryFor(definition);
+      if (fact == zc::none) return zc::none;
+      const auto& evaluated = ZC_ASSERT_NONNULL(fact).value;
+      if (evaluated.type != valueSignature.type) return zc::none;
+      constant = evaluated.value.clone();
+    } else {
+      if (valueSignature.constantValue == zc::none) return zc::none;
+      constant = ZC_ASSERT_NONNULL(valueSignature.constantValue).clone();
+    }
+  } else {
+    if (valueSignature.mutability != type::semantic::Mutability::Const || !local) return zc::none;
+  }
+  return ModuleBinding{definition, valueSignature.type, kind, valueSignature.mutability,
+                       local,      zc::mv(constant)};
+}
+
+zc::Maybe<HirBuildContext::RecursiveBodyBuilder::ModuleBinding>
+HirBuildContext::RecursiveBodyBuilder::moduleBindingAt(ast::NodeId source) const {
+  if (!tree.contains(source) || tree.node(source).kind != SyntaxKind::IdentExpr) return zc::none;
+  auto definition = resolvedDefinition(bindingsMetadata, source);
+  if (definition == zc::none) return zc::none;
+  return moduleBinding(ZC_ASSERT_NONNULL(definition));
+}
+
+zc::Maybe<checker::checked::CanonicalConstValue>
+HirBuildContext::RecursiveBodyBuilder::projectedConstant(ast::NodeId source,
+                                                         identity::SemanticTypeId type) const {
+  if (!tree.contains(source) || !type.isValid()) return zc::none;
+  const auto kind = tree.node(source).kind;
+  if (kind == SyntaxKind::IdentExpr) {
+    if (nodeType(source) != type) return zc::none;
+    auto binding = moduleBindingAt(source);
+    if (binding == zc::none) return zc::none;
+    const auto& value = ZC_ASSERT_NONNULL(binding);
+    if (value.kind != identity::DefinitionKind::Constant || value.type != type ||
+        value.constant == zc::none) {
+      return zc::none;
+    }
+    return ZC_ASSERT_NONNULL(value.constant).clone();
+  }
+  if (kind == SyntaxKind::MemberExpression) {
+    const auto member = checked.members().entryFor(source);
+    if (member == zc::none) return zc::none;
+    const auto& field = ZC_ASSERT_NONNULL(member).value;
+    if (field.memberType != type || field.adjustment != zc::none) return zc::none;
+    const auto object = child(source, ast::kMemberExpressionObjectWord);
+    if (!tree.contains(object) || nodeType(object) != field.receiverType) return zc::none;
+    auto objectValue = projectedConstant(object, field.receiverType);
+    if (objectValue == zc::none) return zc::none;
+    auto entry = context.registries.definition(field.member);
+    if (entry == zc::none) return zc::none;
+    zc::StringPtr fieldName;
+    ZC_IF_SOME(value, entry) {
+      if (value.record().kind() != identity::DefinitionKind::Field) return zc::none;
+      fieldName = value.record().name();
+    }
+    const auto fields = ZC_ASSERT_NONNULL(objectValue).objectFields();
+    if (fields == zc::none) return zc::none;
+    zc::Maybe<checker::checked::CanonicalConstValue> match;
+    for (const auto& candidate : ZC_ASSERT_NONNULL(fields)) {
+      if (candidate.name.text() != fieldName) continue;
+      if (match != zc::none) return zc::none;
+      match = candidate.value.clone();
+    }
+    return match;
+  }
+  if (kind == SyntaxKind::IndexExpression) {
+    const auto checkedIndex = checked.indexes().entryFor(source);
+    if (checkedIndex == zc::none) return zc::none;
+    const auto& index = ZC_ASSERT_NONNULL(checkedIndex).value;
+    if (index.elementType != type) return zc::none;
+    const auto object = child(source, ast::kIndexExpressionObjectWord);
+    if (!tree.contains(object) || nodeType(object) != index.collectionType) return zc::none;
+    const auto lookup = context.checkedTypes.get(index.collectionType);
+    if (!lookup.is<type::SemanticTypeLookup>() ||
+        !lookup.get<type::SemanticTypeLookup>().data().is<type::semantic::FixedArrayTypeData>()) {
+      return zc::none;
+    }
+    auto objectValue = projectedConstant(object, index.collectionType);
+    if (objectValue == zc::none) return zc::none;
+    const auto indexNode = child(source, ast::kIndexExpressionIndexWord);
+    const auto literal = checked.literals().entryFor(indexNode);
+    if (literal == zc::none) return zc::none;
+    const auto& fact = ZC_ASSERT_NONNULL(literal).value;
+    if (fact.type != index.indexType) return zc::none;
+    auto integer = fact.literal.integerValue();
+    if (integer == zc::none) return zc::none;
+    const auto& value = ZC_ASSERT_NONNULL(integer);
+    if (value.sign == checker::signature::IntegerSign::Negative ||
+        value.magnitude.size() > sizeof(uint64_t)) {
+      return zc::none;
+    }
+    uint64_t position = 0;
+    for (const auto byte : value.magnitude) position = (position << 8) | byte;
+    const auto elements = ZC_ASSERT_NONNULL(objectValue).elements();
+    if (elements == zc::none) return zc::none;
+    if (position >= ZC_ASSERT_NONNULL(elements).size()) return zc::none;
+    return ZC_ASSERT_NONNULL(elements)[position].clone();
+  }
+  return zc::none;
+}
+
+bool HirBuildContext::RecursiveBodyBuilder::placeRootsAtGlobal(HirNodeId node) const {
+  if (!node.isValid()) return false;
+  if (output.nodeTable().globalReferences(node) != zc::none) return true;
+  ZC_IF_SOME(field, output.nodeTable().fieldProjections(node)) {
+    return placeRootsAtGlobal(field.object);
+  }
+  ZC_IF_SOME(index, output.nodeTable().indexProjections(node)) {
+    return placeRootsAtGlobal(index.object);
+  }
+  return false;
+}
+
 zc::Maybe<HirBuildContext::RecursiveBodyBuilder::Place>
 HirBuildContext::RecursiveBodyBuilder::place(ast::NodeId source) const {
   if (!tree.contains(source)) return zc::none;
@@ -208,6 +352,18 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::placeExpression(ast::NodeId sou
   const auto type = nodeType(source);
   if (!tree.contains(source) || !supportsValueType(type, source)) return {};
   if (tree.node(source).kind == SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(binding, moduleBindingAt(source)) {
+      if (binding.kind == identity::DefinitionKind::Constant) return {};
+      if (binding.kind == identity::DefinitionKind::Static &&
+          binding.mutability == type::semantic::Mutability::Const && binding.local &&
+          binding.type == type) {
+        const auto node = output.allocNode(source);
+        output.add(HirGlobalReferenceExpression{node, binding.definition, type,
+                                                HirValueCategory::Place, span(source)});
+        return node;
+      }
+      return {};
+    }
     ZC_IF_SOME(target, closureBindingTarget(source)) { return capturePlace(source, target); }
   }
   if (isDereference(tree, source)) {
@@ -232,6 +388,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::borrow(ast::NodeId source,
   const auto node = output.allocNode(source);
   const auto target = placeExpression(operand);
   if (!target.isValid()) return {};
+  if (mutability == Mutability::Mutable && placeRootsAtGlobal(target)) return {};
   output.add(HirBorrowExpression{node, target, sourceType, type, mutability, span(source)});
   return node;
 }

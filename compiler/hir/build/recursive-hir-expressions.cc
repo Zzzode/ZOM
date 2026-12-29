@@ -59,6 +59,9 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
   if (kind == SyntaxKind::IndexExpression) {
     if (ast::tupleProjectionIndex(tree, source)) return tupleProjection(source, type);
     ZC_IF_SOME(reference, place(source)) { return readPlace(source, reference); }
+    ZC_IF_SOME(value, projectedConstant(source, type)) {
+      return constant(source, type, zc::mv(value), span(source));
+    }
     const auto object = child(source, ast::kIndexExpressionObjectWord);
     ZC_IF_SOME(parameterId, resolvedCallableParameter(bindingsMetadata, object)) {
       if (parameter(parameterId) != zc::none &&
@@ -81,6 +84,17 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::expression(ast::NodeId source) 
     if (checked.members().entryFor(source) == zc::none) {
       const auto length = staticLength(source, type);
       if (length.isValid()) return length;
+    }
+    ZC_IF_SOME(value, projectedConstant(source, type)) {
+      return constant(source, type, zc::mv(value), span(source));
+    }
+  }
+  if (kind == SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(binding, moduleBindingAt(source)) {
+      if (binding.kind == identity::DefinitionKind::Constant) {
+        if (binding.type != type || binding.constant == zc::none) return {};
+        return constant(source, type, ZC_ASSERT_NONNULL(binding.constant).clone(), span(source));
+      }
     }
   }
   if (kind == SyntaxKind::IdentExpr || kind == SyntaxKind::ThisExpr ||
