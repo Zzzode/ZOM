@@ -1,0 +1,72 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 53,
+    "required_blocks": [
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "entry:bb5",
+      "middle:bb1",
+      "middle:bb2",
+      "middle:bb3",
+      "middle:bb5",
+      "step:bb1",
+      "step:bb3",
+      "top:bb1",
+      "top:bb2",
+      "top:bb3",
+      "top:bb5"
+    ],
+    "required_calls": [
+      "middle",
+      "step",
+      "top"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "entry:bb3->bb5",
+      "middle:bb1->bb2",
+      "middle:bb2->bb3",
+      "middle:bb3->bb5",
+      "step:bb1->bb3",
+      "top:bb1->bb2",
+      "top:bb2->bb3",
+      "top:bb3->bb5"
+    ],
+    "required_opcodes": [
+      "add",
+      "eq",
+      "lt",
+      "mul"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "discriminant",
+      "error_union",
+      "extract_field",
+      "nominal_aggregate"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 17,
+  "harness": "differential-error-union-chain",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

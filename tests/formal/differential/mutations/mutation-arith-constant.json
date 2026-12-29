@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-constant-value",
+  "harness": "differential-arith-basic",
+  "id": "mutation-arith-constant",
+  "kind": "mir",
+  "replacement": {
+    "integer": 6
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.right.constant.magnitude",
+    "function": "entry",
+    "statement": 3
+  },
+  "summary": "Patch an integer constant magnitude in an arithmetic right operand."
+}

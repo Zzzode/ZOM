@@ -1,0 +1,55 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 24,
+    "required_blocks": [
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb4",
+      "fail:bb1",
+      "fail:bb2"
+    ],
+    "required_calls": [
+      "fail"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb4",
+      "fail:bb1->bb2"
+    ],
+    "required_opcodes": [
+      "eq",
+      "lt",
+      "sub"
+    ],
+    "required_panics": [
+      "forced-unwrap"
+    ],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "discriminant",
+      "error_union",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return",
+      "switch",
+      "unreachable"
+    ]
+  },
+  "exit_code": 101,
+  "harness": "differential-panic-forced-unwrap",
+  "mode": "panic-forced-unwrap",
+  "stderr": "zom: panic: forced-unwrap: main.zom:13:10: residual = <panic payload unavailable>\n",
+  "stdout": ""
+}

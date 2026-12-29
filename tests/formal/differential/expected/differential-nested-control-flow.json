@@ -1,0 +1,73 @@
+{
+  "coverage": {
+    "min_deinitializations": 6,
+    "min_steps": 93,
+    "required_blocks": [
+      "adjust:bb1",
+      "compute:bb1",
+      "compute:bb10",
+      "compute:bb2",
+      "compute:bb3",
+      "compute:bb4",
+      "compute:bb5",
+      "compute:bb6",
+      "compute:bb7",
+      "compute:bb8",
+      "compute:bb9",
+      "entry:bb1",
+      "entry:bb2"
+    ],
+    "required_calls": [
+      "adjust",
+      "compute"
+    ],
+    "required_edges": [
+      "compute:bb1->bb2",
+      "compute:bb2->bb10",
+      "compute:bb2->bb3",
+      "compute:bb3->bb4",
+      "compute:bb4->bb5",
+      "compute:bb4->bb7",
+      "compute:bb5->bb6",
+      "compute:bb6->bb8",
+      "compute:bb7->bb8",
+      "compute:bb8->bb9",
+      "compute:bb9->bb2",
+      "entry:bb1->bb2"
+    ],
+    "required_opcodes": [
+      "add",
+      "gt",
+      "lt",
+      "mul"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field",
+      "index"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "deinitialize",
+      "storage_dead",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 21,
+  "harness": "differential-nested-control-flow",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

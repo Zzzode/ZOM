@@ -1,0 +1,14 @@
+// Stage 2b Tier 0: nested struct and fixed-array aggregate projections.
+struct Holder { values: [i32; 3], tag: i32 }
+struct Pair { left: i32, right: i32 }
+
+fn total(holder: Holder) -> i32 {
+  return holder.values[0] + holder.values[2] + holder.tag;
+}
+
+fn entry() -> i32 {
+  let h = Holder { values: [1, 2, 3], tag: 4 };
+  let ps: [Pair; 2] = [Pair { left: 5, right: 6 }, Pair { left: 7, right: 8 }];
+  let p = ps[1];
+  return total(h) + p.left;
+}

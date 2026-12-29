@@ -1,0 +1,72 @@
+{
+  "coverage": {
+    "min_deinitializations": 3,
+    "min_steps": 68,
+    "required_blocks": [
+      "area:bb1",
+      "area:bb11",
+      "area:bb2",
+      "area:bb3",
+      "area:bb4",
+      "area:bb5",
+      "area:bb6",
+      "area:bb7",
+      "area:bb8",
+      "area:bb9",
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "entry:bb4"
+    ],
+    "required_calls": [
+      "area"
+    ],
+    "required_edges": [
+      "area:bb1->bb2",
+      "area:bb1->bb4",
+      "area:bb2->bb3",
+      "area:bb3->bb11",
+      "area:bb4->bb5",
+      "area:bb4->bb7",
+      "area:bb5->bb6",
+      "area:bb6->bb11",
+      "area:bb7->bb8",
+      "area:bb8->bb9",
+      "area:bb9->bb11",
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "entry:bb3->bb4"
+    ],
+    "required_opcodes": [
+      "add",
+      "mul"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "positional_field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "discriminant",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "deinitialize",
+      "storage_dead",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 63,
+  "harness": "differential-enum-match",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

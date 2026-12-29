@@ -1,0 +1,23 @@
+// Stage 2b Tier 1: shared and mutable borrows with dereference projections.
+struct Marker { value: i32 }
+
+fn bump(p: &mut i32) -> i32 {
+  *p = *p + 1;
+  return *p;
+}
+
+fn read_val(p: &i32) -> i32 {
+  return *p;
+}
+
+fn entry() -> i32 {
+  mut value: i32 = 5;
+  let r: &mut i32 = &mut value;
+  let a: i32 = bump(r);
+  let m = Marker { value: 0 };
+  {
+    let s: &i32 = &value;
+    let b: i32 = read_val(s);
+    return a + b + m.value;
+  }
+}

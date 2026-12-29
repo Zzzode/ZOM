@@ -1,0 +1,12 @@
+// Stage 2b Tier 0: nominal struct construction and named field projection.
+struct Pair { left: i32, right: i32 }
+
+fn sum_pair(p: Pair) -> i32 {
+  return p.left + p.right;
+}
+
+fn entry() -> i32 {
+  let p = Pair { left: 4, right: 5 };
+  let q = Pair { left: 7, right: 9 };
+  return sum_pair(p) + q.right;
+}

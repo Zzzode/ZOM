@@ -1,0 +1,9 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-constant",
+  "harness": "differential-arith-basic",
+  "hook": "constant-integer-increment",
+  "id": "mutation-meta-constant",
+  "kind": "interpreter",
+  "summary": "Reference machine meta mutation increments integer constants."
+}

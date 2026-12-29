@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-arithmetic-operator",
+  "harness": "differential-direct-calls",
+  "id": "mutation-call-operator",
+  "kind": "mir",
+  "replacement": {
+    "byte": 3
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.op",
+    "function": "add3",
+    "statement": 2
+  },
+  "summary": "Patch a direct-call helper arithmetic operator from add to mul."
+}

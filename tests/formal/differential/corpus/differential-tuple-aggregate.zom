@@ -1,0 +1,13 @@
+// Stage 2b Tier 1: nested tuple construction and tuple field extraction.
+struct Offset { value: i32 }
+
+fn add(a: i32, b: i32) -> i32 {
+  return a + b;
+}
+
+fn entry() -> i32 {
+  let off = Offset { value: 4 };
+  let t = (3, 5);
+  let u = ((1, 2), off.value);
+  return add(t.0, t.1) + u.0.1 + u.1;
+}

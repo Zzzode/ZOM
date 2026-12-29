@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-bitwise-operator",
+  "harness": "differential-bitwise-shifts",
+  "id": "mutation-bitwise-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 11
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.op",
+    "function": "mix",
+    "statement": 2
+  },
+  "summary": "Patch the MIR bitwise operator tag from and to or."
+}

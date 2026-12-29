@@ -1,0 +1,23 @@
+// Stage 2b Tier 1: multi-level error union propagation without failure.
+error Failure { code: i32 }
+struct Bias { value: i32 }
+
+fn step(v: i32) -> i32 raises Failure {
+  if (v < 0) { return Failure { code: 1 }; }
+  return v + 2;
+}
+
+fn middle(v: i32) -> i32 raises Failure {
+  let a = step(v)?!;
+  return a * 2;
+}
+
+fn top(v: i32) -> i32 raises Failure {
+  let b = middle(v)?!;
+  return b + 5;
+}
+
+fn entry() -> i32 {
+  let bias = Bias { value: 0 };
+  return top(4)!! + bias.value;
+}

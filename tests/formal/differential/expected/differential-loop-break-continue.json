@@ -1,0 +1,67 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 96,
+    "required_blocks": [
+      "entry:bb1",
+      "entry:bb2",
+      "scan:bb1",
+      "scan:bb10",
+      "scan:bb2",
+      "scan:bb3",
+      "scan:bb4",
+      "scan:bb5",
+      "scan:bb6",
+      "scan:bb7",
+      "scan:bb8",
+      "scan:bb9"
+    ],
+    "required_calls": [
+      "scan"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "scan:bb1->bb2",
+      "scan:bb2->bb3",
+      "scan:bb3->bb4",
+      "scan:bb4->bb5",
+      "scan:bb4->bb6",
+      "scan:bb5->bb2",
+      "scan:bb6->bb7",
+      "scan:bb6->bb8",
+      "scan:bb7->bb10",
+      "scan:bb8->bb9",
+      "scan:bb9->bb2"
+    ],
+    "required_opcodes": [
+      "add",
+      "eq",
+      "lt"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 25,
+  "harness": "differential-loop-break-continue",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

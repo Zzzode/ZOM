@@ -1,0 +1,26 @@
+// Stage 2b Tier 1: nested loops, branches, aggregate projections, and calls.
+struct Bucket { items: [i32; 4], scale: i32 }
+
+fn adjust(x: i32) -> i32 {
+  return x + 1;
+}
+
+fn compute(bucket: Bucket) -> i32 {
+  mut i: i32 = 0;
+  mut total: i32 = 0;
+  while (i < 4) {
+    let v: i32 = bucket.items[i];
+    if (v > 2) {
+      total = total + adjust(v) * bucket.scale;
+    } else {
+      total = total + v;
+    }
+    i = i + 1;
+  }
+  return total;
+}
+
+fn entry() -> i32 {
+  let b = Bucket { items: [1, 2, 3, 4], scale: 2 };
+  return compute(b);
+}

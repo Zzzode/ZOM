@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-arithmetic-operator",
+  "harness": "differential-struct-field",
+  "id": "mutation-struct-operator",
+  "kind": "mir",
+  "replacement": {
+    "byte": 2
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.op",
+    "function": "sum_pair",
+    "statement": 1
+  },
+  "summary": "Patch the struct field sum arithmetic operator from add to sub."
+}

@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-constant-value",
+  "harness": "differential-while-sum",
+  "id": "mutation-loop-constant",
+  "kind": "mir",
+  "replacement": {
+    "integer": 2
+  },
+  "selector": {
+    "block": 4,
+    "field": "arithmetic.right.constant.magnitude",
+    "function": "sum",
+    "statement": 1
+  },
+  "summary": "Patch the loop increment constant magnitude."
+}

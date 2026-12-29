@@ -1,0 +1,16 @@
+// Stage 2b Tier 0: fixed-size array constants, indexing, and mutation.
+fn touch(x: i32) -> i32 {
+  return x + 1;
+}
+
+fn entry() -> i32 {
+  mut a: [i32; 4] = [1, 2, 3, 4];
+  mut i: i32 = 0;
+  mut s: i32 = 0;
+  while (i < 4) {
+    s = touch(s + a[i]);
+    a[i] = s;
+    i = i + 1;
+  }
+  return a[0] + a[1] + a[2] + a[3];
+}

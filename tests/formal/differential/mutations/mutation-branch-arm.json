@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-control-flow-arm-target",
+  "harness": "differential-comparisons-branches",
+  "id": "mutation-branch-arm",
+  "kind": "mir",
+  "replacement": {
+    "uint32": 3
+  },
+  "selector": {
+    "block": 1,
+    "field": "terminator.switch.arms[0].target",
+    "function": "pick",
+    "terminator": true
+  },
+  "summary": "Patch a switch arm target to the alternate return block."
+}

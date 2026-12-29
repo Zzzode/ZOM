@@ -1,0 +1,2031 @@
+"""Runner, manifest contract gate, and three-way differential oracle for Stage 2b."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Optional
+
+sys.dont_write_bytecode = True
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from interpreter import built_mir, coverage, machine  # noqa: E402
+from interpreter.built_mir import DecodeError, Module  # noqa: E402
+from interpreter.events import Outcome, TraceEvents  # noqa: E402
+from interpreter.memory import (  # noqa: E402
+    BoundExhausted,
+    ModelError,
+    TrapUB,
+    UnsupportedModel,
+)
+
+EXPECTED_TARGET = "x86_64-unknown-linux-gnu"
+MIN_HARNESSES = 16
+MAX_HARNESSES = 20
+MIN_TIER0_HARNESSES = 12
+MAX_TIER0_HARNESSES = 14
+MIN_MUTATIONS = 10
+MIN_MIR_MUTATIONS = 5
+MIN_INTERPRETER_MUTATIONS = 2
+FORBIDDEN_KEYS = {
+    "version",
+    "schema_version",
+    "schemaVersion",
+    "release_version",
+    "releaseVersion",
+    "format_version",
+    "protocol_version",
+    "timestamp",
+    "created_at",
+    "updated_at",
+    "path",
+    "paths",
+    "commit",
+    "commit_sha",
+    "head",
+    "revision",
+}
+MIR_MUTATION_FIELDS = {
+    "arithmetic.op",
+    "comparison.op",
+    "arithmetic.left.constant.magnitude",
+    "arithmetic.right.constant.magnitude",
+    "use.operand.constant.magnitude",
+    "destination.projections[0].positional_index",
+    "destination.projections[1].positional_index",
+    "use.operand.place.projections[0].positional_index",
+    "use.operand.place.projections[1].positional_index",
+    "terminator.switch.arms[0].target",
+    "terminator.switch.arms[1].target",
+    "terminator.switch.default_target",
+    "terminator.goto.target",
+}
+PANIC_STDERR_PATTERN = re.compile(
+    r"^zom: panic: forced-unwrap: main\.zom:[0-9]+:[0-9]+: "
+    r"residual = <panic payload unavailable>\n$"
+)
+TCB_SUMMARY = [
+    "Trusted: Python reference decoder and machine, zomc binary with its locked LLVM 22.1.8 build, cc linker, and runtime assets entry.o and libruntime.a.",
+    "Reference model decodes Built MIR independently from compiler/mir binary framing and validates every MIR mutation with tests/tools/decode-built-mir.py.",
+    "Borrow tag permissions are a Tree-Borrows-inspired heuristic with Disabled, Read, and Write states over abstract AllocationId slots, not host byte addresses.",
+    "Shadow initialization tracks StorageLive, Assign, StorageDead, Deinitialize, fixed-array bounds, and value ownership of references.",
+    "Execution bounds: per-harness max_steps, max_stack_depth, max_allocations, max_output_bytes for interpreter and native stdout/stderr, compile timeout, and native run timeout.",
+    "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 globals and module initializers, multi-module input, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
+    "OPEN policies: language-level signed integer overflow semantics remain OPEN; the reference machine fails closed on overflow and does not freeze backend wrap behavior.",
+    "Stage 2b boundary: deterministic curated corpus and mutation suite only; Stage 2c type and ownership directed fuzzing and automatic minimization remain deferred.",
+]
+
+
+class ManifestFailure(Exception):
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+def usage() -> None:
+    print(
+        "usage: run.sh list | verify-manifest | run --tier tier0|tier1 "
+        "[--harness ID] [--mutation]",
+        file=sys.stderr,
+    )
+
+
+def sha256_bytes(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_path_separators(value: Any, top_key: Optional[str], fail) -> None:
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            if "/" in child_key or "\\" in child_key:
+                fail("manifest contains a path separator in a key")
+            check_path_separators(child, child_key if top_key is None else top_key, fail)
+    elif isinstance(value, list):
+        for child in value:
+            check_path_separators(child, top_key, fail)
+    elif isinstance(value, str):
+        if "\\" in value or (top_key != "specifications" and "/" in value):
+            fail("manifest contains a path separator")
+
+
+def load_manifest_raw(path: Path) -> tuple[bytes, str]:
+    raw = path.read_bytes()
+    return raw, raw.decode("ascii")
+
+
+def load_manifest(path: Path) -> dict:
+    _, text = load_manifest_raw(path)
+    return json.loads(text)
+
+
+def _valid_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+class Runner:
+    def __init__(self, script_dir: Path, repo_root: Path):
+        self.script_dir = script_dir
+        self.repo_root = repo_root
+        self.manifest_path = repo_root / "tests" / "formal" / "assurance-manifest.json"
+        self.corpus_dir = script_dir / "corpus"
+        self.expected_dir = script_dir / "expected"
+        self.mutation_dir = script_dir / "mutations"
+        self.official_decoder = repo_root / "tests" / "tools" / "decode-built-mir.py"
+
+    # ------------------------------------------------------------------
+    # Manifest contract
+    # ------------------------------------------------------------------
+    def verify_manifest(self) -> int:
+        errors: list[str] = []
+
+        def fail(message: str) -> None:
+            errors.append(message)
+
+        if not self.manifest_path.is_file():
+            print(f"formal-differential: manifest missing: {self.manifest_path}", file=sys.stderr)
+            return 2
+        try:
+            raw, text = load_manifest_raw(self.manifest_path)
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"manifest contract FAIL: cannot read ASCII manifest: {error}", file=sys.stderr)
+            return 2
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as error:
+            print(f"manifest contract FAIL: invalid JSON: {error}", file=sys.stderr)
+            return 2
+        if not isinstance(data, dict):
+            print("manifest contract FAIL: top level must be an object", file=sys.stderr)
+            return 2
+
+        canonical = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+        if canonical != text:
+            fail("manifest is not canonical deterministic JSON (sorted keys, two-space indent, ASCII)")
+        if data.get("contract") != "zom-assurance-manifest":
+            fail("unexpected contract identifier")
+        if data.get("manifest") != "zom-formal-assurance-manifest":
+            fail("unexpected manifest identifier")
+        check_path_separators(data, None, fail)
+        if re.search(r"\d{4}-\d{2}-\d{2}", text):
+            fail("manifest contains an ISO timestamp")
+        if re.search(r"(?i)(?<![A-Za-z0-9_.-])v[0-9]+\b(?!\.[0-9])", text):
+            fail("manifest contains an internal version token")
+        if re.search(r"\b[A-Za-z0-9_]*V[0-9]+\b", text):
+            fail("manifest contains an API generation token")
+        if re.search(r"\b[0-9a-f]{40}\b", text):
+            fail("manifest contains a 40-hex commit SHA")
+
+        def walk(value: Any, key: Optional[str] = None) -> None:
+            if isinstance(value, dict):
+                for child_key, child in value.items():
+                    if child_key.lower() in {item.lower() for item in FORBIDDEN_KEYS}:
+                        fail(f"manifest contains forbidden key {child_key}")
+                    walk(child, child_key)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child, key)
+            elif isinstance(value, str):
+                if key != "sha256" and re.fullmatch(r"[0-9a-f]{64}", value):
+                    fail(f"unexpected 64-hex value under key {key}")
+
+        walk(data)
+
+        layer = data.get("layer", "")
+        if not isinstance(layer, str) or not all(
+            token in layer for token in ("Layer 1", "Layer 2", "Layer 3a", "Layer 3b")
+        ):
+            fail("top-level layer must include Layer 1, Layer 2, Layer 3a, and Layer 3b")
+        scope = data.get("scope", "")
+        if not isinstance(scope, str) or "Stage 2b" not in scope or "Layer 3b" not in scope:
+            fail("top-level scope must describe Stage 2b Layer 3b differential oracle")
+
+        tools = data.get("tools", {})
+        differential_tool = tools.get("differential", {}) if isinstance(tools, dict) else {}
+        if not isinstance(differential_tool, dict):
+            fail("tools.differential is missing")
+            differential_tool = {}
+        if differential_tool.get("name") != "differential-oracle":
+            fail("tools.differential name is not differential-oracle")
+        if differential_tool.get("stage") != "Stage 2b":
+            fail("tools.differential stage must be Stage 2b")
+        if differential_tool.get("layer") != "Layer 3b":
+            fail("tools.differential layer must be Layer 3b")
+        open_items = differential_tool.get("open_items")
+        if not isinstance(open_items, list) or not open_items:
+            fail("tools.differential open_items must be non-empty")
+        else:
+            open_text = " ".join(str(item) for item in open_items)
+            for token in ("signed integer overflow", "deinit", "RFC 0070", "Stage 2c"):
+                if token not in open_text:
+                    fail(f"tools.differential open_items must mention {token}")
+
+        tcb = data.get("tcb", [])
+        tcb_classes = {
+            str(item.get("class", ""))
+            for item in tcb
+            if isinstance(item, dict)
+        }
+        required_tcb = {
+            "differential-reference-model",
+            "differential-toolchain",
+            "differential-unsupported-boundary",
+            "differential-rfc0067-binding",
+        }
+        if not required_tcb.issubset(tcb_classes):
+            missing = sorted(required_tcb - tcb_classes)
+            fail(f"tcb ledger missing differential TCB declarations: {missing}")
+
+        deferred = data.get("deferred_components", [])
+        if not isinstance(deferred, list):
+            fail("deferred_components must be a list")
+            deferred = []
+        deferred_json = json.dumps(deferred, sort_keys=True)
+        for token in (
+            "Stage 3",
+            "Stage 2a",
+            "x86-64",
+            "AArch64",
+            "OPEN",
+            "deferred",
+            "Stage 2c",
+            "RFC 0070",
+        ):
+            if token not in deferred_json:
+                fail(f"deferred_components missing {token} token")
+        if "Stage 3 differential reference oracle" in deferred_json:
+            fail("deferred_components still lists the broad Stage 3 differential deferral")
+        alive2_entries = [
+            item
+            for item in deferred
+            if isinstance(item, dict) and "Alive2" in str(item.get("component", ""))
+        ]
+        if not alive2_entries:
+            fail("deferred_components missing the Alive2 Stage 3 entry")
+        alive2_text = " ".join(
+            str(item.get("component", "")) + " " + str(item.get("reason", ""))
+            for item in alive2_entries
+        )
+        for token in ("Stage 2a", "x86-64", "AArch64", "OPEN", "deferred"):
+            if token not in alive2_text:
+                fail(f"Alive2 deferred entry must state {token}")
+        stage2c_entries = [
+            item
+            for item in deferred
+            if isinstance(item, dict)
+            and "fuzzing" in str(item.get("component", "")).lower()
+            and item.get("stage") == "Stage 2c"
+        ]
+        if not stage2c_entries:
+            fail("deferred_components missing Stage 2c differential fuzzing entry")
+        open_boundary_entries = [
+            item
+            for item in deferred
+            if isinstance(item, dict) and item.get("status") == "OPEN"
+        ]
+        if not open_boundary_entries:
+            fail("deferred_components missing explicit OPEN boundary entry")
+        open_boundary_text = " ".join(
+            str(item.get("component", "")) + " " + str(item.get("reason", ""))
+            for item in open_boundary_entries
+        )
+        for token in ("deinit", "RFC 0070", "signed integer overflow"):
+            if token not in open_boundary_text:
+                fail(f"OPEN boundary deferred entry must state {token}")
+
+        harnesses = data.get("differential_harnesses", [])
+        if not isinstance(harnesses, list) or not harnesses:
+            fail("differential_harnesses is missing or empty")
+            harnesses = []
+        corpus_files = sorted(path.name for path in self.corpus_dir.glob("*.zom"))
+        expected_files = sorted(path.name for path in self.expected_dir.glob("*.json"))
+        mutation_files = sorted(path.name for path in self.mutation_dir.glob("*.json"))
+        if len(harnesses) < MIN_HARNESSES or len(harnesses) > MAX_HARNESSES:
+            fail(
+                f"differential_harnesses count {len(harnesses)} must be between "
+                f"{MIN_HARNESSES} and {MAX_HARNESSES}"
+            )
+        manifest_ids = [item.get("id") for item in harnesses if isinstance(item, dict)]
+        if len(set(manifest_ids)) != len(manifest_ids):
+            fail("differential_harnesses contains duplicate ids")
+        manifest_harness_files = sorted(
+            str(item.get("harness")) for item in harnesses if isinstance(item, dict)
+        )
+        if manifest_harness_files != corpus_files:
+            fail("differential_harnesses harness files do not match corpus source files")
+        manifest_expected_files = sorted(
+            str(item.get("expected")) for item in harnesses if isinstance(item, dict)
+        )
+        if manifest_expected_files != expected_files:
+            fail("differential_harnesses expected files do not match expected contracts")
+
+        mutations = data.get("differential_mutations", [])
+        if not isinstance(mutations, list) or not mutations:
+            fail("differential_mutations is missing or empty")
+            mutations = []
+        mutation_map: dict[str, dict] = {}
+        for entry in mutations:
+            if not isinstance(entry, dict):
+                fail("differential_mutations entry must be an object")
+                continue
+            mid = entry.get("id")
+            if not isinstance(mid, str) or not re.fullmatch(r"mutation-[a-z0-9-]+", mid):
+                fail(f"invalid differential mutation id: {mid}")
+                continue
+            if mid in mutation_map:
+                fail(f"duplicate differential mutation id: {mid}")
+            mutation_map[mid] = entry
+        manifest_mutation_files = sorted(
+            str(entry.get("spec")) for entry in mutations if isinstance(entry, dict)
+        )
+        if manifest_mutation_files != mutation_files:
+            fail("differential_mutations spec files do not match mutation JSON files")
+        if len(mutations) < MIN_MUTATIONS:
+            fail(f"differential mutations must declare at least {MIN_MUTATIONS} entries")
+
+        tier0_count = 0
+        total_harness_mutations = 0
+        referenced_mutations: list[str] = []
+        for harness in harnesses:
+            if not isinstance(harness, dict):
+                fail("differential_harnesses entry must be an object")
+                continue
+            hid = harness.get("id", "<missing>")
+            for field in (
+                "id",
+                "component",
+                "layer",
+                "stage",
+                "harness",
+                "expected",
+                "entry",
+            ):
+                if not isinstance(harness.get(field), str) or not harness.get(field):
+                    fail(f"{hid}: missing {field}")
+            if not re.fullmatch(r"differential-[a-z0-9-]+", str(hid)):
+                fail(f"{hid}: invalid harness id")
+            if harness.get("layer") != "Layer 3b":
+                fail(f"{hid}: layer must be Layer 3b")
+            if harness.get("stage") != "Stage 2b":
+                fail(f"{hid}: stage must be Stage 2b")
+            if harness.get("entry") != "entry":
+                fail(f"{hid}: entry must be entry")
+            harness_file = harness.get("harness")
+            if not isinstance(harness_file, str) or harness_file not in corpus_files:
+                fail(f"{hid}: harness source file missing: {harness_file}")
+            else:
+                try:
+                    (self.corpus_dir / harness_file).read_bytes().decode("ascii")
+                except UnicodeDecodeError:
+                    fail(f"{hid}: corpus source is not ASCII: {harness_file}")
+            expected_file = harness.get("expected")
+            if not isinstance(expected_file, str) or expected_file not in expected_files:
+                fail(f"{hid}: expected file missing: {expected_file}")
+            else:
+                self._validate_expected(hid, self.expected_dir / expected_file, fail)
+            for list_field in ("properties", "tcb"):
+                value = harness.get(list_field)
+                if not isinstance(value, list) or not value:
+                    fail(f"{hid}: missing {list_field}")
+                elif any(not isinstance(item, str) or not item.strip() for item in value):
+                    fail(f"{hid}: {list_field} entries must be non-empty strings")
+            tiers = harness.get("tiers")
+            if not isinstance(tiers, list) or not tiers:
+                fail(f"{hid}: tiers missing or empty")
+                tiers = []
+            if any(tier not in ("tier0", "tier1") for tier in tiers):
+                fail(f"{hid}: tiers must be tier0 or tier1")
+            if "tier1" not in tiers:
+                fail(f"{hid}: tiers must include tier1")
+            if "tier0" in tiers:
+                tier0_count += 1
+            bounds = harness.get("bounds")
+            if not isinstance(bounds, dict):
+                fail(f"{hid}: bounds missing")
+            else:
+                for field in (
+                    "max_steps",
+                    "max_stack_depth",
+                    "max_allocations",
+                    "max_output_bytes",
+                    "compile_timeout_seconds",
+                    "run_timeout_seconds",
+                ):
+                    if not _valid_positive_int(bounds.get(field)):
+                        fail(f"{hid}: bounds {field} must be a positive integer")
+            harness_mutations = harness.get("mutations")
+            if not isinstance(harness_mutations, list):
+                fail(f"{hid}: mutations must be a list")
+                harness_mutations = []
+            for mid in harness_mutations:
+                if not isinstance(mid, str) or mid not in mutation_map:
+                    fail(f"{hid}: reference to unknown mutation {mid}")
+                    continue
+                referenced_mutations.append(mid)
+                total_harness_mutations += 1
+                if mutation_map[mid].get("harness") != hid:
+                    fail(f"{hid}: mutation {mid} targets a different harness")
+        if tier0_count < MIN_TIER0_HARNESSES or tier0_count > MAX_TIER0_HARNESSES:
+            fail(
+                f"tier0 harness count {tier0_count} must be between "
+                f"{MIN_TIER0_HARNESSES} and {MAX_TIER0_HARNESSES}"
+            )
+        if sorted(referenced_mutations) != sorted(mutation_map.keys()):
+            fail("harness mutations references must match differential_mutations exactly")
+        if total_harness_mutations != len(mutation_map):
+            fail("each differential mutation must be referenced exactly once")
+
+        kind_counts = {"mir": 0, "interpreter": 0}
+        fault_classes: set[str] = set()
+        tier0_mutations = 0
+        harness_tier0_ids = {
+            item.get("id")
+            for item in harnesses
+            if isinstance(item, dict) and isinstance(item.get("tiers"), list)
+            and "tier0" in item.get("tiers", [])
+        }
+        for mid, entry in mutation_map.items():
+            for field in ("id", "spec", "harness", "kind", "fault_class", "summary"):
+                if not isinstance(entry.get(field), str) or not entry.get(field):
+                    fail(f"mutation {mid}: missing {field}")
+            if entry.get("kind") not in ("mir", "interpreter"):
+                fail(f"mutation {mid}: kind must be mir or interpreter")
+            else:
+                kind_counts[entry["kind"]] += 1
+            if entry.get("expect_kill") is not True:
+                fail(f"mutation {mid}: expect_kill must be true")
+            if isinstance(entry.get("fault_class"), str):
+                fault_classes.add(entry["fault_class"])
+            if entry.get("harness") in harness_tier0_ids:
+                tier0_mutations += 1
+            spec_name = entry.get("spec")
+            if not isinstance(spec_name, str) or spec_name not in mutation_files:
+                fail(f"mutation {mid}: spec file missing: {spec_name}")
+                continue
+            self._validate_mutation_spec(mid, self.mutation_dir / spec_name, entry, fail)
+        if kind_counts["mir"] < MIN_MIR_MUTATIONS:
+            fail(f"differential mutations need at least {MIN_MIR_MUTATIONS} MIR mutations")
+        if kind_counts["interpreter"] < MIN_INTERPRETER_MUTATIONS:
+            fail(
+                f"differential mutations need at least {MIN_INTERPRETER_MUTATIONS} "
+                "interpreter meta mutations"
+            )
+        if len(fault_classes) < 8:
+            fail("differential mutations must cover at least 8 distinct fault classes")
+        if tier0_mutations < 6:
+            fail("tier0 harnesses must carry at least 6 differential mutations")
+
+        if errors:
+            for error in errors:
+                print(f"manifest contract FAIL: {error}", file=sys.stderr)
+            return 2
+        print("manifest contract OK")
+        return 0
+
+    def _validate_expected(self, hid: str, path: Path, fail) -> Optional[dict]:
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("ascii")
+            data = json.loads(text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            fail(f"{hid}: expected contract is not valid ASCII JSON: {error}")
+            return None
+        if not isinstance(data, dict):
+            fail(f"{hid}: expected contract must be an object")
+            return None
+        if data.get("harness") != hid:
+            fail(f"{hid}: expected contract harness id mismatch")
+        mode = data.get("mode")
+        if mode not in ("normal", "panic-forced-unwrap"):
+            fail(f"{hid}: expected contract mode is invalid")
+        exit_code = data.get("exit_code")
+        if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+            fail(f"{hid}: expected exit_code must be an integer")
+        stdout = data.get("stdout")
+        stderr = data.get("stderr")
+        if not isinstance(stdout, str) or not isinstance(stderr, str):
+            fail(f"{hid}: expected stdout and stderr must be strings")
+        if mode == "normal":
+            if isinstance(exit_code, int) and not (0 <= exit_code <= 125 and exit_code != 101):
+                fail(f"{hid}: normal exit_code must be in 0..125 and not 101")
+            if stdout != "" or stderr != "":
+                fail(f"{hid}: normal harness expected stdout and stderr must be empty")
+        elif mode == "panic-forced-unwrap":
+            if exit_code != 101:
+                fail(f"{hid}: panic-forced-unwrap exit_code must be 101")
+            if stdout != "":
+                fail(f"{hid}: panic-forced-unwrap stdout must be empty")
+            if not isinstance(stderr, str) or PANIC_STDERR_PATTERN.fullmatch(stderr) is None:
+                fail(f"{hid}: panic-forced-unwrap stderr must be one exact panic line")
+            if isinstance(stderr, str) and stderr.count("\n") != 1:
+                fail(f"{hid}: panic-forced-unwrap stderr must contain one newline")
+        coverage_contract = data.get("coverage")
+        for error in coverage.validate_contract_shape(coverage_contract):
+            fail(f"{hid}: {error}")
+        if isinstance(coverage_contract, dict):
+            panics = coverage_contract.get("required_panics", [])
+            if mode == "panic-forced-unwrap":
+                if "forced-unwrap" not in panics:
+                    fail(f"{hid}: panic harness must require forced-unwrap panic event")
+            elif panics:
+                fail(f"{hid}: normal harness must not require panic events")
+        return data
+
+    def _validate_mutation_spec(
+        self,
+        mid: str,
+        path: Path,
+        entry: dict,
+        fail,
+    ) -> None:
+        try:
+            text = path.read_bytes().decode("ascii")
+            spec = json.loads(text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            fail(f"mutation {mid}: spec is not valid ASCII JSON: {error}")
+            return
+        if not isinstance(spec, dict):
+            fail(f"mutation {mid}: spec must be an object")
+            return
+        for field in ("id", "harness", "kind", "fault_class", "summary"):
+            if spec.get(field) != entry.get(field):
+                fail(f"mutation {mid}: spec {field} does not match manifest")
+        if spec.get("expect_kill") is not True:
+            fail(f"mutation {mid}: spec expect_kill must be true")
+        kind = entry.get("kind")
+        if kind == "mir":
+            selector = spec.get("selector")
+            replacement = spec.get("replacement")
+            if not isinstance(selector, dict):
+                fail(f"mutation {mid}: MIR spec selector must be an object")
+                return
+            if not isinstance(selector.get("function"), str) or not selector.get("function"):
+                fail(f"mutation {mid}: selector function must be a non-empty string")
+            if not _valid_positive_int(selector.get("block")):
+                fail(f"mutation {mid}: selector block must be a positive integer")
+            if selector.get("terminator") is True:
+                pass
+            elif not isinstance(selector.get("statement"), int) or isinstance(
+                selector.get("statement"), bool
+            ) or selector.get("statement", -1) < 0:
+                fail(f"mutation {mid}: selector statement must be a non-negative integer")
+            field = selector.get("field")
+            if field not in MIR_MUTATION_FIELDS:
+                fail(f"mutation {mid}: unsupported selector field: {field}")
+            if not isinstance(replacement, dict) or len(replacement) != 1:
+                fail(f"mutation {mid}: replacement must contain exactly one operation")
+            else:
+                key = next(iter(replacement))
+                value = replacement[key]
+                if key == "byte":
+                    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 255:
+                        fail(f"mutation {mid}: byte replacement must be 0..255")
+                elif key == "uint32":
+                    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 0xFFFFFFFF:
+                        fail(f"mutation {mid}: uint32 replacement is invalid")
+                elif key == "integer":
+                    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                        fail(f"mutation {mid}: integer replacement must be non-negative")
+                else:
+                    fail(f"mutation {mid}: unknown replacement operation: {key}")
+        elif kind == "interpreter":
+            hook = spec.get("hook")
+            if hook not in machine.META_MUTATIONS:
+                fail(f"mutation {mid}: unknown interpreter meta mutation hook: {hook}")
+
+    # ------------------------------------------------------------------
+    # Listing and tool discovery
+    # ------------------------------------------------------------------
+    def list_harnesses(self) -> int:
+        try:
+            data = load_manifest(self.manifest_path)
+        except Exception as error:
+            print(f"formal-differential: cannot read manifest: {error}", file=sys.stderr)
+            return 2
+        harnesses = data.get("differential_harnesses")
+        if not isinstance(harnesses, list):
+            print("formal-differential: manifest lacks differential_harnesses", file=sys.stderr)
+            return 2
+        for harness in harnesses:
+            tiers = ",".join(harness.get("tiers", []))
+            mutations = ",".join(harness.get("mutations", []))
+            print(
+                f"{harness.get('id')}\ttiers={tiers}\tharness={harness.get('harness')}"
+                f"\tmutations={mutations}"
+            )
+        return 0
+
+    def _probe_llvm(self) -> dict:
+        candidates = []
+        env_config = os.environ.get("LLVM_CONFIG", "")
+        if env_config:
+            candidates.append(env_config)
+        candidates.append(str(Path.home() / "toolchains" / "llvm22" / "bin" / "llvm-config"))
+        for name in ("llvm-config-22", "llvm-config"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+        for candidate in candidates:
+            path = Path(candidate)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            try:
+                proc = subprocess.run(
+                    [str(path), "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    stdin=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode == 0 and proc.stdout.strip():
+                return {"release": proc.stdout.strip(), "source": str(path)}
+        return {"release": "unavailable", "source": "none"}
+
+    def check_tools(self) -> tuple[Optional[dict], int]:
+        python_info = {
+            "executable": sys.executable,
+            "release": platform_python_version(),
+        }
+        zomc_env = os.environ.get("ZOMC_BIN", "")
+        if not zomc_env:
+            print("formal-differential: ZOMC_BIN is not set", file=sys.stderr)
+            return None, 2
+        zomc = Path(zomc_env)
+        if not zomc.is_file():
+            print(f"formal-differential: ZOMC_BIN does not exist: {zomc_env}", file=sys.stderr)
+            return None, 2
+        if not os.access(zomc, os.X_OK):
+            print(
+                f"formal-differential: ZOMC_BIN is not executable: {zomc_env}", file=sys.stderr
+            )
+            return None, 2
+        try:
+            help_proc = subprocess.run(
+                [str(zomc), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"formal-differential: ZOMC_BIN --help failed: {error}", file=sys.stderr)
+            return None, 2
+        if help_proc.returncode != 0 or "compile" not in (help_proc.stdout + help_proc.stderr):
+            print("formal-differential: ZOMC_BIN is not a usable zomc compiler", file=sys.stderr)
+            return None, 2
+        try:
+            version_proc = subprocess.run(
+                [str(zomc), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            )
+            version_output = (version_proc.stdout + version_proc.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired):
+            version_output = ""
+
+        asset_dir_env = os.environ.get("ZOM_RUNTIME_ASSET_DIR", "")
+        if asset_dir_env.strip():
+            asset_dir = Path(os.path.realpath(os.path.abspath(asset_dir_env)))
+        else:
+            zomc_real = Path(os.path.realpath(str(zomc)))
+            asset_dir = Path(os.path.realpath(str(zomc_real.parent / ".." / "lib" / "zom" / "runtime")))
+        if not asset_dir.is_dir():
+            print(
+                f"formal-differential: runtime asset directory is missing: {asset_dir}",
+                file=sys.stderr,
+            )
+            return None, 2
+        entry_obj = asset_dir / "entry.o"
+        runtime_archive = asset_dir / "libruntime.a"
+        for asset, label in ((entry_obj, "entry.o"), (runtime_archive, "libruntime.a")):
+            if not asset.is_file() or asset.stat().st_size == 0:
+                print(
+                    f"formal-differential: runtime asset is missing or empty: {label} "
+                    f"in {asset_dir}",
+                    file=sys.stderr,
+                )
+                return None, 2
+
+        cc_env = os.environ.get("CC", "")
+        cc_candidates = [cc_env] if cc_env else ["cc"]
+        cc_path = None
+        for candidate in cc_candidates:
+            if not candidate:
+                continue
+            resolved = shutil.which(candidate) or candidate
+            path = Path(resolved)
+            if path.is_file() and os.access(path, os.X_OK):
+                cc_path = path
+                break
+        if cc_path is None:
+            print("formal-differential: C compiler cc is unavailable", file=sys.stderr)
+            return None, 2
+        try:
+            cc_version_proc = subprocess.run(
+                [str(cc_path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            )
+            cc_version = (cc_version_proc.stdout + cc_version_proc.stderr).strip().splitlines()
+            cc_release = cc_version[0] if cc_version else ""
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"formal-differential: cc --version failed: {error}", file=sys.stderr)
+            return None, 2
+        if not self.official_decoder.is_file():
+            print(
+                f"formal-differential: official decoder is missing: {self.official_decoder}",
+                file=sys.stderr,
+            )
+            return None, 2
+        try:
+            zomc_sha = sha256_bytes(zomc.read_bytes())
+            entry_sha = sha256_bytes(entry_obj.read_bytes())
+            archive_sha = sha256_bytes(runtime_archive.read_bytes())
+            decoder_sha = sha256_bytes(self.official_decoder.read_bytes())
+        except OSError as error:
+            print(f"formal-differential: cannot hash tool identity: {error}", file=sys.stderr)
+            return None, 2
+        tools = {
+            "python": python_info,
+            "cc": {
+                "binary": str(cc_path),
+                "release": cc_release,
+                "sha256": sha256_bytes(cc_path.read_bytes()) if cc_path.is_file() else "",
+            },
+            "zomc": {
+                "binary": str(zomc),
+                "release": version_output,
+                "sha256": zomc_sha,
+            },
+            "llvm": self._probe_llvm(),
+            "official_decoder": {
+                "file": self.official_decoder.name,
+                "sha256": decoder_sha,
+            },
+            "runtime": {
+                "entry_object": {"file": "entry.o", "sha256": entry_sha},
+                "runtime_archive": {"file": "libruntime.a", "sha256": archive_sha},
+            },
+        }
+        return (
+            {
+                "tools": tools,
+                "zomc": zomc,
+                "cc": cc_path,
+                "entry_obj": entry_obj,
+                "runtime_archive": runtime_archive,
+            },
+            0,
+        )
+
+    # ------------------------------------------------------------------
+    # Run pipeline
+    # ------------------------------------------------------------------
+    def run_command(self, args: list[str]) -> int:
+        tier_name = ""
+        harness_filter = ""
+        mutation_requested = False
+        index = 0
+        while index < len(args):
+            argument = args[index]
+            if argument == "--tier" and index + 1 < len(args):
+                tier_name = args[index + 1]
+                index += 2
+            elif argument.startswith("--tier="):
+                tier_name = argument.split("=", 1)[1]
+                index += 1
+            elif argument == "--harness" and index + 1 < len(args):
+                harness_filter = args[index + 1]
+                index += 2
+            elif argument.startswith("--harness="):
+                harness_filter = argument.split("=", 1)[1]
+                index += 1
+            elif argument == "--mutation":
+                mutation_requested = True
+                index += 1
+            else:
+                print(f"formal-differential: unknown option: {argument}", file=sys.stderr)
+                usage()
+                return 2
+        if tier_name not in ("tier0", "tier1"):
+            print("formal-differential: --tier must be tier0 or tier1", file=sys.stderr)
+            return 2
+
+        manifest_rc = self.verify_manifest()
+        if manifest_rc != 0:
+            return 2
+        data = load_manifest(self.manifest_path)
+
+        tools_result, tools_rc = self.check_tools()
+        if tools_rc != 0 or tools_result is None:
+            return 2
+
+        harnesses = data.get("differential_harnesses", [])
+        if harness_filter:
+            harnesses = [item for item in harnesses if item.get("id") == harness_filter]
+            if not harnesses:
+                print(
+                    f"formal-differential: unknown harness: {harness_filter}",
+                    file=sys.stderr,
+                )
+                return 2
+        selected = [
+            item for item in harnesses if tier_name in item.get("tiers", [])
+        ]
+        if not selected:
+            print(
+                f"formal-differential: no harnesses selected for {tier_name}",
+                file=sys.stderr,
+            )
+            return 2
+
+        output_env = os.environ.get("ZOM_FORMAL_OUTPUT_DIR", "")
+        if not output_env.strip():
+            print("formal-differential: ZOM_FORMAL_OUTPUT_DIR is not set", file=sys.stderr)
+            return 2
+        output_dir = Path(os.path.realpath(os.path.abspath(output_env)))
+        try:
+            output_dir.relative_to(self.repo_root)
+            print(
+                "formal-differential: ZOM_FORMAL_OUTPUT_DIR must be outside the repository",
+                file=sys.stderr,
+            )
+            return 2
+        except ValueError:
+            pass
+        if output_dir.exists() and not output_dir.is_dir():
+            print(
+                f"formal-differential: ZOM_FORMAL_OUTPUT_DIR is not a directory: {output_dir}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            (output_dir / "logs").mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(
+                f"formal-differential: cannot create ZOM_FORMAL_OUTPUT_DIR: {error}",
+                file=sys.stderr,
+            )
+            return 2
+
+        mutations_by_id = {
+            entry.get("id"): entry for entry in data.get("differential_mutations", [])
+        }
+        mutation_specs: dict[str, dict] = {}
+        for mid, entry in mutations_by_id.items():
+            spec_path = self.mutation_dir / entry["spec"]
+            mutation_specs[mid] = json.loads(spec_path.read_bytes().decode("ascii"))
+
+        run_start = time.time()
+        started_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        overall_failed = False
+        harness_records: list[dict] = []
+        for harness in selected:
+            record = self._run_harness(
+                harness,
+                tier_name,
+                output_dir,
+                tools_result,
+                mutation_requested,
+                mutation_specs,
+                mutations_by_id,
+            )
+            harness_records.append(record)
+            if record["status"] != "passed":
+                overall_failed = True
+
+        duration_seconds = round(time.time() - run_start, 3)
+        statuses = [record["status"] for record in harness_records]
+        if not overall_failed:
+            final_status = "passed"
+        elif any(status in ("failed", "error") for status in statuses):
+            final_status = "failed"
+        elif any(status == "unknown" for status in statuses):
+            final_status = "unknown"
+        else:
+            final_status = "failed"
+        mutation_totals = {"killed": 0, "survived": 0, "error": 0}
+        for record in harness_records:
+            for mutation_record in record.get("mutations", []):
+                status = mutation_record.get("status")
+                if status in mutation_totals:
+                    mutation_totals[status] += 1
+        receipt = {
+            "contract": "zom-assurance-run",
+            "status": final_status,
+            "tier": tier_name,
+            "layer": "Layer 3b",
+            "stage": "Stage 2b",
+            "mutation_requested": mutation_requested,
+            "started_utc": started_utc,
+            "duration_seconds": duration_seconds,
+            "manifest_sha256": sha256_bytes(self.manifest_path.read_bytes()),
+            "rfc0067_level4_binding": "OPEN",
+            "tools": tools_result["tools"],
+            "tcb": {
+                "summary": TCB_SUMMARY,
+                "integer_overflow_policy": "OPEN: signed overflow is not a frozen language contract; reference model fails closed",
+                "unsupported_boundaries": [
+                    "nontrivial user deinit and destructors (OPEN)",
+                    "RFC 0070 globals, module initializers, and multi-module input (OPEN)",
+                    "stage 2c type and ownership directed fuzzing and minimization (deferred)",
+                ],
+            },
+            "bounds": {
+                "per_harness": True,
+                "fields": [
+                    "max_steps",
+                    "max_stack_depth",
+                    "max_allocations",
+                    "max_output_bytes",
+                    "compile_timeout_seconds",
+                    "run_timeout_seconds",
+                ],
+            },
+            "repository": repository_identity(self.repo_root),
+            "summary": {
+                "harnesses": len(harness_records),
+                "passed": sum(1 for item in harness_records if item["status"] == "passed"),
+                "failed": sum(1 for item in harness_records if item["status"] == "failed"),
+                "unknown": sum(1 for item in harness_records if item["status"] == "unknown"),
+                "error": sum(1 for item in harness_records if item["status"] == "error"),
+                "mutations_killed": mutation_totals["killed"],
+                "mutations_survived": mutation_totals["survived"],
+                "mutations_error": mutation_totals["error"],
+            },
+            "harnesses": harness_records,
+        }
+        receipt_path = output_dir / "assurance-run.json"
+        receipt_path.write_text(
+            json.dumps(receipt, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
+            encoding="ascii",
+        )
+        print(f"receipt: {receipt_path}")
+        if overall_failed:
+            print(
+                "formal-differential: run FAILED "
+                f"(harnesses={len(harness_records)}, "
+                f"mutations_killed={mutation_totals['killed']}, "
+                f"mutations_survived={mutation_totals['survived']}, "
+                f"mutations_error={mutation_totals['error']}, "
+                f"duration={duration_seconds}s)",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"formal-differential: run passed (harnesses={len(harness_records)}, "
+            f"mutations_killed={mutation_totals['killed']}, duration={duration_seconds}s)"
+        )
+        return 0
+
+    def _run_harness(
+        self,
+        harness: dict,
+        tier_name: str,
+        output_dir: Path,
+        tools_result: dict,
+        mutation_requested: bool,
+        mutation_specs: dict[str, dict],
+        mutation_entries: dict[str, dict],
+    ) -> dict:
+        hid = harness["id"]
+        harness_start = time.time()
+        bounds_spec = harness["bounds"]
+        bounds = machine.Bounds(
+            max_steps=bounds_spec["max_steps"],
+            max_stack_depth=bounds_spec["max_stack_depth"],
+            max_allocations=bounds_spec["max_allocations"],
+            max_output_bytes=bounds_spec["max_output_bytes"],
+        )
+        compile_timeout = bounds_spec["compile_timeout_seconds"]
+        run_timeout = bounds_spec["run_timeout_seconds"]
+        zomc = tools_result["zomc"]
+        cc_bin = tools_result["cc"]
+        entry_obj = tools_result["entry_obj"]
+        runtime_archive = tools_result["runtime_archive"]
+        logs_dir = output_dir / "logs"
+        package_root = output_dir / "work" / hid / "package"
+        source_dir = package_root / "src"
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_path = source_dir / "main.zom"
+        corpus_path = self.corpus_dir / harness["harness"]
+        shutil.copyfile(corpus_path, source_path)
+        (package_root / "Zom.toml").write_text(
+            '[package]\nname = "oracle"\nversion = "0.1.0"\nedition = "2026"\n\n'
+            '[[bin]]\nname = "oracle"\npath = "src/main.zom"\n',
+            encoding="ascii",
+        )
+        expected_path = self.expected_dir / harness["expected"]
+        expected_data = json.loads(expected_path.read_bytes().decode("ascii"))
+        source_bytes = source_path.read_bytes()
+        record: dict[str, Any] = {
+            "id": hid,
+            "component": harness["component"],
+            "source": harness["harness"],
+            "tier": tier_name,
+            "status": "failed",
+            "duration_seconds": 0.0,
+            "bounds": bounds_spec,
+            "mir": None,
+            "opt_level_evidence": {},
+            "three_way": None,
+            "coverage": None,
+            "mutations": [],
+        }
+        errors: list[str] = []
+        module: Optional[Module] = None
+        baseline_interpreter_outcome: Optional[Outcome] = None
+        baseline_events: Optional[TraceEvents] = None
+
+        mir_log = logs_dir / f"{hid}-{tier_name}-compile-mir.log"
+        dump_path = output_dir / "work" / hid / "module.mir"
+        command = [
+            str(zomc),
+            "compile",
+            "--manifest-path",
+            str(package_root / "Zom.toml"),
+            "--package",
+            "oracle",
+            "--bin",
+            "oracle",
+            "--emit=mir",
+        ]
+        proc = run_process(command, package_root, compile_timeout)
+        if isinstance(proc, str):
+            mir_log.write_text(proc + "\n", encoding="ascii", errors="replace")
+            record["status"] = "failed"
+            record["error"] = f"MIR compile invocation failed: {proc}"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        combined = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+        mir_log.write_text(combined, encoding="ascii", errors="replace")
+        if proc.returncode != 0:
+            record["status"] = "failed"
+            record["error"] = f"zomc --emit=mir exited {proc.returncode}"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        try:
+            dump_text = proc.stdout.decode("ascii")
+        except UnicodeDecodeError:
+            record["status"] = "error"
+            record["error"] = "zomc --emit=mir output is not ASCII"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        if not dump_text.strip():
+            record["status"] = "error"
+            record["error"] = "zomc --emit=mir produced an empty dump"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        dump_path.write_text(dump_text, encoding="ascii")
+        try:
+            module = built_mir.decode_dump(dump_text)
+        except DecodeError as error:
+            record["status"] = "error"
+            record["error"] = f"Built MIR decode failed: {error}"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        record["mir"] = {
+            "sha256": module.revision,
+            "revision": module.revision,
+            "functions": len(module.functions),
+            "types": len(module.types),
+            "modules": module.module_count,
+            "instances": len(module.instances),
+            "dump_sha256": sha256_bytes(dump_text.encode("ascii")),
+        }
+        try:
+            reference = machine.Machine(module, source_bytes, bounds)
+            interpreter_outcome, events = reference.run()
+            baseline_interpreter_outcome = interpreter_outcome
+            baseline_events = events
+        except UnsupportedModel as error:
+            record["status"] = "unknown"
+            record["error"] = str(error)
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(
+                f"formal-differential: {hid} {tier_name}: unknown ({record['error']})",
+                file=sys.stderr,
+            )
+            return record
+        except BoundExhausted as error:
+            record["status"] = "unknown"
+            record["error"] = str(error)
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(
+                f"formal-differential: {hid} {tier_name}: unknown ({record['error']})",
+                file=sys.stderr,
+            )
+            return record
+        except TrapUB as error:
+            record["status"] = "failed"
+            record["error"] = str(error)
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+        except DecodeError as error:
+            record["status"] = "error"
+            record["error"] = f"MIR semantic resolution failed: {error}"
+            record["duration_seconds"] = round(time.time() - harness_start, 3)
+            print(f"formal-differential: {hid} {tier_name}: {record['error']}", file=sys.stderr)
+            return record
+
+        native_outcomes: dict[str, Outcome] = {}
+        opt_evidence: dict[str, dict] = {}
+        for opt in ("-O0", "-O2"):
+            object_path = output_dir / "work" / hid / f"package{opt}.o"
+            compile_log = logs_dir / f"{hid}-{tier_name}-compile-binary{opt}.log"
+            command = [
+                str(zomc),
+                "compile",
+                "--manifest-path",
+                str(package_root / "Zom.toml"),
+                "--package",
+                "oracle",
+                "--bin",
+                "oracle",
+                "--emit=binary",
+                opt,
+                "-o",
+                str(object_path),
+            ]
+            proc = run_process(command, package_root, compile_timeout)
+            if isinstance(proc, str):
+                compile_log.write_text(proc + "\n", encoding="ascii", errors="replace")
+                errors.append(f"binary{opt} compile invocation failed: {proc}")
+                continue
+            compile_log.write_text(
+                (proc.stdout + proc.stderr).decode("utf-8", errors="replace"),
+                encoding="ascii",
+                errors="replace",
+            )
+            if proc.returncode != 0 or not object_path.is_file() or object_path.stat().st_size == 0:
+                errors.append(f"zomc --emit=binary {opt} failed")
+                continue
+            ll_path = output_dir / "work" / hid / f"module{opt}.ll"
+            ll_log = logs_dir / f"{hid}-{tier_name}-compile-ir{opt}.log"
+            ir_command = [
+                str(zomc),
+                "compile",
+                "--manifest-path",
+                str(package_root / "Zom.toml"),
+                "--package",
+                "oracle",
+                "--bin",
+                "oracle",
+                "--emit=llvm-ir",
+                opt,
+                "-o",
+                str(ll_path),
+            ]
+            ir_proc = run_process(ir_command, package_root, compile_timeout)
+            if isinstance(ir_proc, str):
+                ll_log.write_text(ir_proc + "\n", encoding="ascii", errors="replace")
+                errors.append(f"llvm-ir{opt} compile invocation failed: {ir_proc}")
+                continue
+            ll_log.write_text(
+                (ir_proc.stdout + ir_proc.stderr).decode("utf-8", errors="replace"),
+                encoding="ascii",
+                errors="replace",
+            )
+            if ir_proc.returncode != 0 or not ll_path.is_file():
+                errors.append(f"zomc --emit=llvm-ir {opt} failed")
+                continue
+            try:
+                ll_text = ll_path.read_text(encoding="ascii", errors="strict")
+            except (OSError, UnicodeDecodeError) as error:
+                errors.append(f"llvm-ir {opt} is not readable ASCII: {error}")
+                continue
+            ok, reason = verify_opt_level_ir(ll_text, opt)
+            opt_evidence[opt] = {
+                "sha256": sha256_bytes(ll_text.encode("ascii")),
+                "ok": ok,
+                "reason": reason,
+            }
+            if not ok:
+                errors.append(f"optimization level evidence failed for {opt}: {reason}")
+                continue
+            executable = output_dir / "work" / hid / f"oracle{opt}"
+            link_command = [
+                str(cc_bin),
+                str(entry_obj),
+                str(object_path),
+                str(runtime_archive),
+                "-o",
+                str(executable),
+            ]
+            link_proc = run_process(link_command, package_root, compile_timeout)
+            link_log = logs_dir / f"{hid}-{tier_name}-link{opt}.log"
+            if isinstance(link_proc, str):
+                link_log.write_text(link_proc + "\n", encoding="ascii", errors="replace")
+                errors.append(f"native link{opt} invocation failed: {link_proc}")
+                continue
+            link_log.write_text(
+                (link_proc.stdout + link_proc.stderr).decode("utf-8", errors="replace"),
+                encoding="ascii",
+                errors="replace",
+            )
+            if link_proc.returncode != 0 or not executable.is_file():
+                errors.append(f"native link {opt} failed")
+                continue
+            try:
+                native_outcomes[opt] = run_native(
+                    executable, run_timeout, bounds.max_output_bytes
+                )
+            except BoundExhausted as error:
+                record["opt_level_evidence"] = opt_evidence
+                record["status"] = "unknown"
+                record["error"] = f"native {opt} output bound exceeded: {error}"
+                record["duration_seconds"] = round(time.time() - harness_start, 3)
+                print(
+                    f"formal-differential: {hid} {tier_name}: unknown ({record['error']})",
+                    file=sys.stderr,
+                )
+                return record
+            if native_outcomes[opt].exited is False and native_outcomes[opt].signal is not None:
+                errors.append(f"native {opt} terminated by signal {native_outcomes[opt].signal}")
+        record["opt_level_evidence"] = opt_evidence
+        if len(opt_evidence) == 2:
+            if opt_evidence["-O0"]["sha256"] == opt_evidence["-O2"]["sha256"]:
+                errors.append("native -O0 and -O2 LLVM IR modules are identical")
+        if len(native_outcomes) != 2:
+            errors.append("native -O0 and -O2 runs did not complete")
+        three_way = {
+            "interpreter": baseline_interpreter_outcome.to_dict(),
+            "native_o0": native_outcomes["-O0"].to_dict() if "-O0" in native_outcomes else None,
+            "native_o2": native_outcomes["-O2"].to_dict() if "-O2" in native_outcomes else None,
+        }
+        record["three_way"] = three_way
+        expected_outcome = outcome_from_expected(expected_data)
+        if baseline_interpreter_outcome is not None and "-O0" in native_outcomes and "-O2" in native_outcomes:
+            comparisons = (
+                ("interpreter vs expected", baseline_interpreter_outcome.comparable(), expected_outcome.comparable()),
+                ("native -O0 vs expected", native_outcomes["-O0"].comparable(), expected_outcome.comparable()),
+                ("native -O2 vs expected", native_outcomes["-O2"].comparable(), expected_outcome.comparable()),
+                ("interpreter vs native -O0", baseline_interpreter_outcome.comparable(), native_outcomes["-O0"].comparable()),
+                ("interpreter vs native -O2", baseline_interpreter_outcome.comparable(), native_outcomes["-O2"].comparable()),
+                ("native -O0 vs native -O2", native_outcomes["-O0"].comparable(), native_outcomes["-O2"].comparable()),
+            )
+            for label, left, right in comparisons:
+                if left != right:
+                    errors.append(f"three-way mismatch: {label}")
+            for opt in ("-O0", "-O2"):
+                outcome = native_outcomes[opt]
+                if outcome.signal is not None:
+                    errors.append(f"native {opt} signal {outcome.signal} is not a normal exit")
+            if expected_data.get("mode") == "normal":
+                for label, outcome in (
+                    ("interpreter", baseline_interpreter_outcome),
+                    ("native -O0", native_outcomes["-O0"]),
+                    ("native -O2", native_outcomes["-O2"]),
+                ):
+                    if outcome.exit_code is None or not (
+                        0 <= outcome.exit_code <= 125 and outcome.exit_code != 101
+                    ):
+                        errors.append(
+                            f"{label} normal exit code {outcome.exit_code} is outside 0..125 "
+                            "or equals 101"
+                        )
+            else:
+                for label, outcome in (
+                    ("interpreter", baseline_interpreter_outcome),
+                    ("native -O0", native_outcomes["-O0"]),
+                    ("native -O2", native_outcomes["-O2"]),
+                ):
+                    if outcome.exit_code != 101:
+                        errors.append(f"{label} panic exit code is not 101")
+                    if outcome.stdout != "":
+                        errors.append(f"{label} panic stdout is not empty")
+                    if PANIC_STDERR_PATTERN.fullmatch(outcome.stderr) is None:
+                        errors.append(f"{label} panic stderr is not the exact single line")
+        else:
+            errors.append("three-way oracle inputs are incomplete")
+
+        if baseline_events is not None:
+            coverage_result = coverage.check_coverage(
+                baseline_events, expected_data.get("coverage", {})
+            )
+            record["coverage"] = {
+                "ok": coverage_result.ok,
+                "failures": coverage_result.failures,
+                "observed": coverage_result.observed,
+                "contract": coverage_result.contract,
+            }
+            if not coverage_result.ok:
+                errors.extend(f"coverage: {failure}" for failure in coverage_result.failures)
+        else:
+            errors.append("coverage events unavailable")
+
+        if mutation_requested:
+            mutation_records, mutation_failed = self._run_mutations(
+                harness,
+                module,
+                source_bytes,
+                source_path,
+                bounds,
+                expected_data,
+                output_dir,
+                logs_dir,
+                mutation_specs,
+                mutation_entries,
+                tier_name,
+            )
+            record["mutations"] = mutation_records
+            if mutation_failed:
+                errors.append("one or more mutations were not killed")
+
+        if errors:
+            record["status"] = "failed"
+            record["error"] = "; ".join(errors)
+        else:
+            record["status"] = "passed"
+        record["duration_seconds"] = round(time.time() - harness_start, 3)
+        if record["status"] == "passed":
+            steps = record["coverage"]["observed"]["steps"] if record["coverage"] else 0
+            print(
+                f"formal-differential: {hid} {tier_name}: passed "
+                f"(exit={baseline_interpreter_outcome.exit_code if baseline_interpreter_outcome else 'n/a'}, "
+                f"steps={steps}, coverage=ok, duration={record['duration_seconds']}s)"
+            )
+        else:
+            print(
+                f"formal-differential: {hid} {tier_name}: {record['status']} "
+                f"({record.get('error', '')})",
+                file=sys.stderr,
+            )
+        return record
+
+    def _run_mutations(
+        self,
+        harness: dict,
+        module: Module,
+        source_bytes: bytes,
+        source_path: Path,
+        bounds: machine.Bounds,
+        expected_data: dict,
+        output_dir: Path,
+        logs_dir: Path,
+        mutation_specs: dict[str, dict],
+        mutation_entries: dict[str, dict],
+        tier_name: str,
+    ) -> tuple[list[dict], bool]:
+        hid = harness["id"]
+        expected_outcome = outcome_from_expected(expected_data)
+        results: list[dict] = []
+        any_failed = False
+        for mid in harness.get("mutations", []):
+            spec = mutation_specs[mid]
+            mutation_start = time.time()
+            result: dict[str, Any] = {
+                "id": mid,
+                "spec": None,
+                "kind": spec.get("kind"),
+                "fault_class": spec.get("fault_class"),
+                "summary": spec.get("summary"),
+                "status": "error",
+                "reason": "",
+                "duration_seconds": 0.0,
+                "validation": {},
+                "diff": None,
+            }
+            manifest_entry = mutation_entries.get(mid)
+            if manifest_entry is not None:
+                result["spec"] = manifest_entry.get("spec")
+            if spec.get("kind") == "interpreter":
+                result["validation"] = {
+                    "independent_codec": "ok",
+                    "official_decoder": "not-applicable",
+                }
+                hook = spec.get("hook")
+                try:
+                    alt = machine.Machine(module, source_bytes, bounds, meta_mutation=hook)
+                    mutant_outcome, _ = alt.run()
+                    if mutant_outcome.comparable() != expected_outcome.comparable():
+                        result["status"] = "killed"
+                        result["reason"] = "interpreter meta mutation outcome differs from golden baseline"
+                        result["diff"] = {
+                            "baseline": expected_outcome.to_dict(),
+                            "mutant": mutant_outcome.to_dict(),
+                        }
+                    else:
+                        result["status"] = "survived"
+                        result["reason"] = "interpreter meta mutation outcome equals golden baseline"
+                        result["diff"] = {
+                            "baseline": expected_outcome.to_dict(),
+                            "mutant": mutant_outcome.to_dict(),
+                        }
+                        any_failed = True
+                except ModelError as error:
+                    result["status"] = "error"
+                    result["reason"] = str(error)
+                    any_failed = True
+                except Exception as error:  # pragma: no cover - defensive fail closed
+                    result["status"] = "error"
+                    result["reason"] = f"meta mutation error: {error}"
+                    any_failed = True
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: "
+                    f"{result['status']} ({result['reason']})"
+                )
+                continue
+
+            selector = spec.get("selector", {})
+            replacement = spec.get("replacement", {})
+            try:
+                patched_dump, changed, description = apply_mir_mutation(
+                    module, selector, replacement
+                )
+            except MutationError as error:
+                result["status"] = "error"
+                result["reason"] = str(error)
+                result["validation"] = {
+                    "independent_codec": "not-run",
+                    "official_decoder": "not-run",
+                }
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                any_failed = True
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: error ({result['reason']})",
+                    file=sys.stderr,
+                )
+                continue
+            if not changed:
+                result["status"] = "survived"
+                result["reason"] = "no-op mutation leaves MIR bytes unchanged"
+                result["validation"] = {
+                    "independent_codec": "ok",
+                    "official_decoder": "not-applicable",
+                    "description": description,
+                }
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                any_failed = True
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: survived "
+                    "(no-op mutation)"
+                )
+                continue
+            try:
+                patched_module = built_mir.decode_dump(patched_dump)
+            except DecodeError as error:
+                result["status"] = "error"
+                result["reason"] = f"independent decoder rejected mutated MIR: {error}"
+                result["validation"] = {
+                    "independent_codec": "error",
+                    "official_decoder": "not-run",
+                    "description": description,
+                }
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                any_failed = True
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: error "
+                    f"({result['reason']})",
+                    file=sys.stderr,
+                )
+                continue
+            mutation_dir = output_dir / "work" / hid / "mutations" / mid
+            mutation_dir.mkdir(parents=True, exist_ok=True)
+            mutated_path = mutation_dir / "mutated.mir"
+            mutated_path.write_text(patched_dump, encoding="ascii")
+            official_proc = run_process(
+                [
+                    sys.executable,
+                    str(self.official_decoder),
+                    str(mutated_path),
+                    str(source_path),
+                ],
+                mutation_dir,
+                60,
+                extra_env={"PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            official_log = logs_dir / f"{hid}-mutation-{mid}-{tier_name}-official-decoder.log"
+            if isinstance(official_proc, str):
+                official_log.write_text(official_proc + "\n", encoding="ascii", errors="replace")
+                result["status"] = "error"
+                result["reason"] = f"official decoder invocation failed: {official_proc}"
+                result["validation"] = {
+                    "independent_codec": "ok",
+                    "official_decoder": "error",
+                    "description": description,
+                }
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                any_failed = True
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: error "
+                    f"({result['reason']})",
+                    file=sys.stderr,
+                )
+                continue
+            official_output = official_proc.stdout + official_proc.stderr
+            official_log.write_text(
+                official_output.decode("utf-8", errors="replace"),
+                encoding="ascii",
+                errors="replace",
+            )
+            if official_proc.returncode != 0 or b"built-mir functions=" not in official_proc.stdout:
+                result["status"] = "error"
+                result["reason"] = (
+                    f"official decode-built-mir.py rejected mutated MIR "
+                    f"(exit {official_proc.returncode})"
+                )
+                result["validation"] = {
+                    "independent_codec": "ok",
+                    "official_decoder": "error",
+                    "official_exit_code": official_proc.returncode,
+                    "description": description,
+                }
+                result["duration_seconds"] = round(time.time() - mutation_start, 3)
+                any_failed = True
+                results.append(result)
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: error "
+                    f"({result['reason']})",
+                    file=sys.stderr,
+                )
+                continue
+            result["validation"] = {
+                "independent_codec": "ok",
+                "official_decoder": "ok",
+                "official_exit_code": official_proc.returncode,
+                "description": description,
+                "mutated_sha256": sha256_bytes(patched_dump.encode("ascii")),
+            }
+            try:
+                mutant_machine = machine.Machine(patched_module, source_bytes, bounds)
+                mutant_outcome, _ = mutant_machine.run()
+                if mutant_outcome.comparable() != expected_outcome.comparable():
+                    result["status"] = "killed"
+                    result["reason"] = "mutated MIR outcome differs from golden baseline"
+                    result["diff"] = {
+                        "baseline": expected_outcome.to_dict(),
+                        "mutant": mutant_outcome.to_dict(),
+                    }
+                else:
+                    result["status"] = "survived"
+                    result["reason"] = "mutated MIR outcome equals golden baseline"
+                    result["diff"] = {
+                        "baseline": expected_outcome.to_dict(),
+                        "mutant": mutant_outcome.to_dict(),
+                    }
+                    any_failed = True
+            except UnsupportedModel as error:
+                result["status"] = "error"
+                result["reason"] = f"mutated MIR is unsupported: {error}"
+                any_failed = True
+            except BoundExhausted as error:
+                result["status"] = "error"
+                result["reason"] = f"mutated MIR exhausted bound: {error}"
+                any_failed = True
+            except TrapUB as error:
+                result["status"] = "error"
+                result["reason"] = f"mutated MIR trapped instead of producing an outcome: {error}"
+                any_failed = True
+            except DecodeError as error:
+                result["status"] = "error"
+                result["reason"] = f"mutated MIR semantic resolution failed: {error}"
+                any_failed = True
+            result["duration_seconds"] = round(time.time() - mutation_start, 3)
+            results.append(result)
+            if result["status"] == "killed":
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: killed "
+                    f"(output_differs, official_decoder=ok, duration={result['duration_seconds']}s)"
+                )
+            else:
+                print(
+                    f"formal-differential: {hid} mutation {mid} {tier_name}: "
+                    f"{result['status']} ({result['reason']})",
+                    file=sys.stderr,
+                )
+        return results, any_failed
+
+def platform_python_version() -> str:
+    return sys.version.split()[0]
+
+
+def repository_identity(repo_root: Path) -> dict:
+    try:
+        head = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", str(repo_root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()
+    except OSError:
+        head = "unknown"
+    try:
+        status_output = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", str(repo_root), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout
+    except OSError:
+        status_output = ""
+    return {"head": head, "dirty": bool(status_output.strip())}
+
+
+def run_process(
+    command: list[str],
+    cwd: Path,
+    timeout: int,
+    extra_env: Optional[dict[str, str]] = None,
+) -> subprocess.CompletedProcess[bytes] | str:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra_env:
+        env.update(extra_env)
+    try:
+        return subprocess.run(
+            command,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return "process timeout"
+    except OSError as error:
+        return f"process invocation failed: {error}"
+
+
+def run_native(executable: Path, timeout: int, max_output_bytes: int) -> Outcome:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.Popen(
+            [str(executable)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    except OSError as error:
+        return Outcome(False, None, None, "", f"run failed: {error}")
+    if proc.stdout is None or proc.stderr is None:
+        proc.kill()
+        proc.wait()
+        return Outcome(False, None, None, "", "run failed: missing output pipe")
+    os.set_blocking(proc.stdout.fileno(), False)
+    os.set_blocking(proc.stderr.fileno(), False)
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+    selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            events = selector.select(remaining)
+            for key, _ in events:
+                stream = key.fileobj
+                try:
+                    chunk = os.read(key.fd, 4096)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    selector.unregister(stream)
+                    stream.close()
+                    continue
+                buffers[key.data].extend(chunk)
+                if len(buffers["stdout"]) + len(buffers["stderr"]) > max_output_bytes:
+                    raise BoundExhausted("native-output-limit")
+        if timed_out:
+            return Outcome(False, None, None, "", "")
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            returncode = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            return Outcome(False, None, None, "", "")
+        stdout = bytes(buffers["stdout"]).decode("utf-8", errors="replace")
+        stderr = bytes(buffers["stderr"]).decode("utf-8", errors="replace")
+        if returncode < 0:
+            return Outcome(False, None, -returncode, stdout, stderr)
+        return Outcome(True, returncode, None, stdout, stderr)
+    finally:
+        for key in list(selector.get_map().values()):
+            try:
+                selector.unregister(key.fileobj)
+            except Exception:
+                pass
+        selector.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+
+def verify_opt_level_ir(text: str, opt: str) -> tuple[bool, str]:
+    if f'target triple = "{EXPECTED_TARGET}"' not in text:
+        return False, f"target triple is not {EXPECTED_TARGET}"
+    defines = []
+    for line in text.splitlines():
+        if line.startswith("define "):
+            header = line.split("{", 1)[0].strip()
+            defines.append(header)
+    if not defines:
+        return False, "LLVM IR has no function definitions"
+    if opt == "-O0":
+        for header in defines:
+            if (
+                "local_unnamed_addr" in header
+                or "mustprogress" in header
+                or "noundef" in header
+                or re.search(r"\)\s+#[0-9]+", header) is not None
+            ):
+                return False, "O0 define carries optimizer attributes"
+        return True, "no optimizer attributes on definitions"
+    if opt == "-O2":
+        if not any(
+            "local_unnamed_addr" in header
+            or "noundef" in header
+            or re.search(r"\)\s+#[0-9]+", header) is not None
+            for header in defines
+        ):
+            return False, "O2 defines lack optimizer attributes"
+        return True, "optimizer attributes present on definitions"
+    return False, f"unsupported optimization level {opt}"
+
+
+def outcome_from_expected(expected: dict) -> Outcome:
+    return Outcome(
+        exited=True,
+        exit_code=expected["exit_code"],
+        signal=None,
+        stdout=expected["stdout"],
+        stderr=expected["stderr"],
+    )
+
+
+class MutationError(Exception):
+    pass
+
+
+def _find_function(module: Module, name: str):
+    matches = [function for function in module.functions if function.name == name]
+    if len(matches) != 1:
+        raise MutationError(f"mutation selector function {name!r} is missing or ambiguous")
+    return matches[0]
+
+
+def _place_and_projection(place, index: int):
+    if not place.projections:
+        raise MutationError("mutation selector projection path is empty")
+    if index < 0 or index >= len(place.projections):
+        raise MutationError("mutation selector projection index is out of range")
+    projection = place.projections[index]
+    if projection.index_offset is None:
+        raise MutationError("selected projection lacks an integer index offset")
+    return projection
+
+
+def apply_mir_mutation(
+    module: Module,
+    selector: dict,
+    replacement: dict,
+) -> tuple[str, bool, str]:
+    if not isinstance(selector, dict):
+        raise MutationError("MIR mutation selector must be an object")
+    function_name = selector.get("function")
+    if not isinstance(function_name, str):
+        raise MutationError("MIR mutation selector lacks a function name")
+    function = _find_function(module, function_name)
+    block_id = selector.get("block")
+    if not isinstance(block_id, int) or isinstance(block_id, bool):
+        raise MutationError("MIR mutation selector block is invalid")
+    block = function.block_by_id(block_id)
+    if block is None:
+        raise MutationError(f"mutation selector block {block_id} is not present")
+    field = selector.get("field")
+    if not isinstance(field, str) or field not in MIR_MUTATION_FIELDS:
+        raise MutationError(f"unsupported mutation selector field: {field}")
+
+    offset: Optional[int] = None
+    size = 0
+    current_bytes = b""
+    description = ""
+    constant_patch = False
+    if selector.get("terminator") is True:
+        terminator = block.terminator
+        if field.startswith("terminator.switch.arms["):
+            match = re.fullmatch(r"terminator\.switch\.arms\[([0-9]+)\]\.target", field)
+            if terminator.kind != "switch" or match is None:
+                raise MutationError("switch arm target selector does not match a switch terminator")
+            arm_index = int(match.group(1))
+            if arm_index >= len(terminator.arms):
+                raise MutationError("switch arm index is out of range")
+            offset = terminator.arms[arm_index].target_offset
+            size = 4
+            description = f"switch arm {arm_index} target"
+        elif field == "terminator.switch.default_target":
+            if terminator.kind != "switch" or terminator.default_target_offset is None:
+                raise MutationError("default target selector requires a switch terminator")
+            offset = terminator.default_target_offset
+            size = 4
+            description = "switch default target"
+        elif field == "terminator.goto.target":
+            if terminator.kind != "goto" or terminator.target_offset is None:
+                raise MutationError("goto target selector requires a goto terminator")
+            offset = terminator.target_offset
+            size = 4
+            description = "goto target"
+        else:
+            raise MutationError(f"unsupported terminator mutation field: {field}")
+    else:
+        statement_index = selector.get("statement")
+        if (
+            not isinstance(statement_index, int)
+            or isinstance(statement_index, bool)
+            or statement_index < 0
+            or statement_index >= len(block.statements)
+        ):
+            raise MutationError("mutation selector statement index is out of range")
+        statement = block.statements[statement_index]
+        if statement.kind != "assign" or statement.rvalue is None:
+            raise MutationError("statement mutation selector requires an assignment")
+        rvalue = statement.rvalue
+        if field == "arithmetic.op":
+            if rvalue.kind != "arithmetic" or rvalue.op_offset is None:
+                raise MutationError("arithmetic.op selector requires an arithmetic rvalue")
+            offset = rvalue.op_offset
+            size = 1
+            description = "arithmetic operator tag"
+        elif field == "comparison.op":
+            if rvalue.kind != "comparison" or rvalue.op_offset is None:
+                raise MutationError("comparison.op selector requires a comparison rvalue")
+            offset = rvalue.op_offset
+            size = 1
+            description = "comparison operator tag"
+        elif field in (
+            "arithmetic.left.constant.magnitude",
+            "arithmetic.right.constant.magnitude",
+        ):
+            if rvalue.kind != "arithmetic":
+                raise MutationError("constant magnitude selector requires an arithmetic rvalue")
+            operand = rvalue.left if ".left." in field else rvalue.right
+            if operand is None or operand.kind != "const" or operand.constant is None:
+                raise MutationError("selected arithmetic operand is not a constant")
+            constant = operand.constant
+            if constant.tag != "integer" or constant.magnitude_offset is None:
+                raise MutationError("selected constant is not an integer literal")
+            offset = constant.magnitude_offset
+            size = constant.magnitude_len or 0
+            current_bytes = function.record_bytes[offset : offset + size]
+            description = f"constant magnitude of {field}"
+            constant_patch = True
+        elif field == "use.operand.constant.magnitude":
+            if rvalue.kind != "use" or rvalue.operand is None or rvalue.operand.kind != "const":
+                raise MutationError("use constant selector requires a use rvalue constant")
+            constant = rvalue.operand.constant
+            if constant is None or constant.tag != "integer" or constant.magnitude_offset is None:
+                raise MutationError("selected constant is not an integer literal")
+            offset = constant.magnitude_offset
+            size = constant.magnitude_len or 0
+            current_bytes = function.record_bytes[offset : offset + size]
+            description = "use operand constant magnitude"
+            constant_patch = True
+        elif field.startswith("destination.projections[") or field.startswith(
+            "use.operand.place.projections["
+        ):
+            match = re.fullmatch(
+                r"(destination|use\.operand\.place)\.projections\[([0-9]+)\]\.positional_index",
+                field,
+            )
+            if match is None:
+                raise MutationError("unsupported projection selector")
+            projection_index = int(match.group(2))
+            if match.group(1) == "destination":
+                place = statement.destination
+            else:
+                if rvalue.kind != "use" or rvalue.operand is None:
+                    raise MutationError("use.operand.place selector requires a use rvalue")
+                place = rvalue.operand.place
+            if place is None:
+                raise MutationError("selected statement lacks a place")
+            projection = _place_and_projection(place, projection_index)
+            offset = projection.index_offset
+            size = 4
+            description = f"projection {projection_index} positional index"
+        else:
+            raise MutationError(f"unsupported statement mutation field: {field}")
+
+    if offset is None or size <= 0:
+        raise MutationError("mutation target offset is invalid")
+    old_bytes = function.record_bytes[offset : offset + size]
+    if len(old_bytes) != size:
+        raise MutationError("mutation target lies outside the function record")
+    if constant_patch:
+        if set(replacement.keys()) != {"integer"}:
+            raise MutationError("constant magnitude mutation requires an integer replacement")
+        new_value = replacement["integer"]
+        if not isinstance(new_value, int) or new_value < 0:
+            raise MutationError("integer replacement must be non-negative")
+        if size == 0:
+            if new_value != 0:
+                raise MutationError("non-zero value does not fit empty magnitude")
+            new_bytes = b""
+        else:
+            width_bytes = (new_value.bit_length() + 7) // 8
+            if width_bytes != size:
+                raise MutationError(
+                    f"replacement integer {new_value} does not fit {size} magnitude bytes"
+                )
+            new_bytes = new_value.to_bytes(size, "big")
+            if new_bytes[0] == 0:
+                raise MutationError("replacement magnitude would have a leading zero")
+        if new_bytes == old_bytes:
+            return module.raw_dump, False, description
+        patched_record = bytearray(function.record_bytes)
+        patched_record[offset : offset + size] = new_bytes
+    else:
+        if size == 1:
+            if set(replacement.keys()) != {"byte"}:
+                raise MutationError("byte mutation requires a byte replacement")
+            value = replacement["byte"]
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 255:
+                raise MutationError("byte replacement is invalid")
+            new_bytes = bytes([value])
+        elif size == 4:
+            if set(replacement.keys()) != {"uint32"}:
+                raise MutationError("uint32 mutation requires a uint32 replacement")
+            value = replacement["uint32"]
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or not 1 <= value <= 0xFFFFFFFF
+            ):
+                raise MutationError("uint32 replacement is invalid")
+            new_bytes = value.to_bytes(4, "big")
+        else:
+            raise MutationError("unsupported mutation patch width")
+        if new_bytes == old_bytes:
+            return module.raw_dump, False, description
+        patched_record = bytearray(function.record_bytes)
+        patched_record[offset : offset + size] = new_bytes
+    lines = list(module.dump_lines)
+    if function.hex_line_index is None:
+        raise MutationError("mutation target function lacks a dump line index")
+    lines[function.hex_line_index] = bytes(patched_record).hex()
+    return built_mir.render_dump_from_lines(lines), True, description
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3:
+        usage()
+        return 2
+    script_dir = Path(argv[1]).resolve()
+    repo_root = Path(argv[2]).resolve()
+    args = argv[3:]
+    runner = Runner(script_dir, repo_root)
+    if not args:
+        usage()
+        return 2
+    command = args[0]
+    rest = args[1:]
+    if command == "list":
+        return runner.list_harnesses()
+    if command == "verify-manifest":
+        return runner.verify_manifest()
+    if command == "run":
+        return runner.run_command(rest)
+    print(f"formal-differential: unknown subcommand: {command}", file=sys.stderr)
+    usage()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

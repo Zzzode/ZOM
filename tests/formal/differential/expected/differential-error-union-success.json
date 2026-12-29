@@ -1,0 +1,64 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 38,
+    "required_blocks": [
+      "caller:bb1",
+      "caller:bb2",
+      "caller:bb3",
+      "caller:bb5",
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "entry:bb5",
+      "parse:bb1",
+      "parse:bb3"
+    ],
+    "required_calls": [
+      "caller",
+      "parse"
+    ],
+    "required_edges": [
+      "caller:bb1->bb2",
+      "caller:bb2->bb3",
+      "caller:bb3->bb5",
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "entry:bb3->bb5",
+      "parse:bb1->bb3"
+    ],
+    "required_opcodes": [
+      "add",
+      "eq",
+      "lt",
+      "mul"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "discriminant",
+      "error_union",
+      "extract_field",
+      "nominal_aggregate"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 42,
+  "harness": "differential-error-union-success",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

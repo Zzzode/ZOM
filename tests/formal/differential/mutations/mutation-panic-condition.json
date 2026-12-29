@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-comparison-operator",
+  "harness": "differential-panic-forced-unwrap",
+  "id": "mutation-panic-condition",
+  "kind": "mir",
+  "replacement": {
+    "byte": 5
+  },
+  "selector": {
+    "block": 1,
+    "field": "comparison.op",
+    "function": "fail",
+    "statement": 1
+  },
+  "summary": "Patch the forced-unwrap failure guard comparison from lt to gt."
+}
