@@ -107,10 +107,17 @@ validation evidence.
 
 Stage 2a Alive2 translation validation remains in `tests/formal/alive2/` and is
 orthogonal to this bundle. Stage 2c type- and ownership-directed differential
-fuzzing, seed management, and automatic minimization remain deferred. The
-RFC 0067 Level 4 digest binding remains OPEN; the receipt does not claim an
-erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact
-binding. This bundle makes no claim that Stage 2c fuzzing exists.
+fuzzing, seed management, mutation self-tests, minimization, minimized
+regressions, and manifest-admitted Alive2 checks are active under
+`tests/formal/differential/fuzzing/` and reuse the interpreter modules here
+read-only. The Stage 2c bundle provides its own README, TCB ledger entries, and
+fail-closed Alive2 Summary checks; it runs in Tier 0 and in the independent
+`differential-fuzz-tier1` job. The RFC 0067 Level 4 digest binding remains OPEN;
+the receipt does not claim an erased-MIR digest identity, coverage digest,
+pre-erasure evidence, or artifact binding. OPEN boundaries for signed integer
+overflow, non-trivial user `deinit`, dynamic drop thunks, RFC 0070 globals and
+module initializers, multi-module symbols, generics, closures, FFI, and
+float/char/str/slice types remain fail-closed and are avoided by the generator.
 
 ## Running Locally
 
@@ -127,6 +134,15 @@ tests/formal/differential/run.sh verify-manifest
 tests/formal/differential/run.sh list
 tests/formal/differential/run.sh run --tier tier0 --mutation
 tests/formal/differential/run.sh run --tier tier1 --mutation
+
+tests/formal/differential/fuzzing/run.sh verify-manifest
+tests/formal/differential/fuzzing/run.sh list
+tests/formal/differential/fuzzing/run.sh replay
+tests/formal/differential/fuzzing/run.sh run --tier tier0 --mutation
+tests/formal/differential/fuzzing/run.sh run --tier tier1 --seed-count 24 --workers 8 --mutation
+tests/formal/differential/fuzzing/run.sh minimize --seed 1 --mutation fuzz-mutation-meta-mul-as-add
+tests/formal/differential/fuzzing/run.sh alive2-check --tier tier0
+tests/formal/differential/fuzzing/run.sh alive2-check --tier tier1
 ```
 
 Exit codes are `0` for a passing run, `1` for a semantic mismatch, survived

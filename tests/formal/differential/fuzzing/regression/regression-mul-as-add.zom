@@ -1,0 +1,22 @@
+struct Guard { value: i32, deinit() { } }
+fn bump(p: &mut i32) -> i32 { return *p; }
+fn compute(x: i32) -> i32 { return (x * 3); }
+fn entry() -> i32 {
+  mut slot: i32 = 7;
+  let r: &mut i32 = &mut slot;
+  let borrowed: i32 = bump(&mut *r);
+  {
+    let inner = Guard { value: 3 };
+    let gv: i32 = inner.value;
+  }
+  let base: i32 = 3;
+  let added: i32 = (base + 14);
+  let trimmed: i32 = (added - 2);
+  let scaled: i32 = (trimmed * 4);
+  let divided: i32 = (scaled / 5);
+  let reduced: i32 = (divided % 7);
+  let called: i32 = compute(reduced);
+  let summed: i32 = ((called + borrowed) + 1);
+  let total: i32 = (summed % 101);
+  return total;
+}

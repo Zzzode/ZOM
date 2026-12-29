@@ -178,6 +178,12 @@ jobs:
       - name: List differential formal harnesses
         run: tests/formal/differential/run.sh list
 
+      - name: Verify differential fuzzing assurance manifest contract
+        run: tests/formal/differential/fuzzing/run.sh verify-manifest
+
+      - name: List differential fuzzing harnesses
+        run: tests/formal/differential/fuzzing/run.sh list
+
   cbmc-tier0:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -479,12 +485,26 @@ jobs:
           tests/formal/alive2/run.sh list
           tests/formal/alive2/run.sh run --tier tier0 --mutation
 
+      - name: Run Stage 2c admitted differential fuzzing Alive2 check
+        shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-differential-fuzz-alive2-tier0
+        run: tests/formal/differential/fuzzing/run.sh alive2-check --tier tier0
+
       - name: Upload Alive2 Tier 0 assurance artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: assurance-run-alive2-tier0
           path: ${{ runner.temp }}/zom-formal-alive2-tier0
+          if-no-files-found: error
+
+      - name: Upload differential fuzzing Alive2 Tier 0 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-alive2-fuzz-tier0
+          path: ${{ runner.temp }}/zom-formal-differential-fuzz-alive2-tier0
           if-no-files-found: error
 
   alive2-tier1:
@@ -620,12 +640,26 @@ jobs:
           tests/formal/alive2/run.sh list
           tests/formal/alive2/run.sh run --tier tier1 --mutation
 
+      - name: Run Stage 2c admitted differential fuzzing Alive2 check
+        shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-differential-fuzz-alive2-tier1
+        run: tests/formal/differential/fuzzing/run.sh alive2-check --tier tier1
+
       - name: Upload Alive2 Tier 1 assurance artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: assurance-run-alive2-tier1
           path: ${{ runner.temp }}/zom-formal-alive2-tier1
+          if-no-files-found: error
+
+      - name: Upload differential fuzzing Alive2 Tier 1 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-alive2-fuzz-tier1
+          path: ${{ runner.temp }}/zom-formal-differential-fuzz-alive2-tier1
           if-no-files-found: error
 
   differential-tier0:
@@ -704,12 +738,30 @@ jobs:
           tests/formal/differential/run.sh list
           tests/formal/differential/run.sh run --tier tier0 --mutation
 
+      - name: Run differential fuzzing Tier 0 oracle, mutations, and minimization
+        shell: bash
+        env:
+          ZOM_RUNTIME_ASSET_DIR: ${{ github.workspace }}/build-llvm/lib/zom/runtime
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-differential-fuzz-tier0
+        run: |
+          set -euo pipefail
+          tests/formal/differential/fuzzing/run.sh verify-manifest
+          tests/formal/differential/fuzzing/run.sh run --tier tier0 --mutation
+
       - name: Upload Differential Tier 0 assurance artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: assurance-run-differential-tier0
           path: ${{ runner.temp }}/zom-formal-differential-tier0
+          if-no-files-found: error
+
+      - name: Upload differential fuzzing Tier 0 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-differential-fuzz-tier0
+          path: ${{ runner.temp }}/zom-formal-differential-fuzz-tier0
           if-no-files-found: error
 
   differential-tier1:
@@ -794,4 +846,102 @@ jobs:
         with:
           name: assurance-run-differential-tier1
           path: ${{ runner.temp }}/zom-formal-differential-tier1
+          if-no-files-found: error
+
+  differential-fuzz-tier1:
+    name: Differential Fuzzing Layer 3b Stage 2c Tier 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name != 'pull_request'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install differential fuzzing build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang g++ gcc git jq curl gnupg ca-certificates
+          python3 -m pip install lit psutil PyYAML
+
+      - name: Read locked LLVM identity
+        id: llvm-lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-llvm-lock.py
+          llvm_commit=$(jq -er .commit thirdparty/llvm/llvm-lock.json)
+          printf 'commit=%s\n' "$llvm_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Restore locked LLVM prefix
+        id: cache-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/toolchains/llvm22
+          key: llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}
+
+      - name: Require cached locked LLVM prefix
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::locked LLVM 22.1.8 cache miss for key llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}; refusing to build LLVM from source in a differential fuzzing job" >&2
+          exit 1
+
+      - name: Verify locked LLVM installation
+        shell: bash
+        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" --check-only
+
+      - name: Configure and build zomc and runtime assets with locked LLVM
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          cmake --preset llvm \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
+          cmake --build --preset llvm --target zomc zom-runtime-assets --parallel 4
+          test -x build-llvm/bin/zomc
+          test -f build-llvm/lib/zom/runtime/entry.o
+          test -f build-llvm/lib/zom/runtime/libruntime.a
+          printf 'ZOMC_BIN=%s\n' "$PWD/build-llvm/bin/zomc" >> "$GITHUB_ENV"
+
+      - name: Run differential fuzzing Tier 1 regression replay
+        shell: bash
+        env:
+          ZOM_RUNTIME_ASSET_DIR: ${{ github.workspace }}/build-llvm/lib/zom/runtime
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-differential-fuzz-tier1
+        run: |
+          set -euo pipefail
+          tests/formal/differential/fuzzing/run.sh verify-manifest
+          tests/formal/differential/fuzzing/run.sh list
+          tests/formal/differential/fuzzing/run.sh replay
+
+      - name: Run differential fuzzing Tier 1 seeds, mutations, and minimization
+        shell: bash
+        env:
+          ZOM_RUNTIME_ASSET_DIR: ${{ github.workspace }}/build-llvm/lib/zom/runtime
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-differential-fuzz-tier1
+        run: |
+          set -euo pipefail
+          seed_count=32
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            seed_count=128
+          fi
+          tests/formal/differential/fuzzing/run.sh run --tier tier1 --seed-count "$seed_count" --workers 4 --wall-budget-seconds 1800 --mutation
+
+      - name: Upload differential fuzzing Tier 1 assurance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-run-differential-fuzz-tier1
+          path: ${{ runner.temp }}/zom-formal-differential-fuzz-tier1
           if-no-files-found: error

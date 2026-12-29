@@ -58,7 +58,7 @@ their stage lands. The one canonical assurance manifest path is
 | `tests/formal/cbmc/` | Layer 1 | Bounded CBMC harnesses for `runtime/` C units with `--unwinding-assertions`, `__CPROVER_cover` reachability, and seeded mutation |
 | `tests/formal/genmc/` | Layer 2 | GenMC RC11 and IMM harnesses for allocator free lists, reference counts, panic spin lock, RFC 0063 atomics, futex, channels, select, and RFC 0064 work-stealing and cancellation |
 | `tests/formal/alive2/` | Layer 3a | Stage 2a x86-64 Alive2 `-O0` and `-O2` LLVM IR translation validation with Summary-count gating, independent function-set equality, a manifest TCB allowlist, and seeded semantic mutations; AArch64 validation and the RFC 0067 Level 4 digest binding remain OPEN and deferred |
-| `tests/formal/differential/` | Layer 3b | Stage 2b deterministic MIR reference interpreter with Tree-Borrows-inspired aliasing and three-way differential oracle over native `-O0` and `-O2` runs, including lexical `Deinitialize` lifecycle, error union propagation, and RFC 0046 panic-101 abort; type/ownership-directed differential fuzzing remains deferred to Stage 2c, and non-trivial user `deinit`, RFC 0070 globals and initializers, and signed integer overflow remain OPEN |
+| `tests/formal/differential/` | Layer 3b | Stage 2b deterministic MIR reference interpreter with Tree-Borrows-inspired aliasing and three-way differential oracle over native `-O0` and `-O2` runs, including lexical `Deinitialize` lifecycle, error union propagation, and RFC 0046 panic-101 abort; Stage 2c type/ownership-directed differential fuzzing lives under `tests/formal/differential/fuzzing/` with deterministic seeds, coverage contracts, mutation self-tests, minimization, minimized regressions, and manifest-admitted Alive2 checks; non-trivial user `deinit`, RFC 0070 globals and initializers, and signed integer overflow remain OPEN and fail closed |
 | `tests/formal/assurance-manifest.json` | All layers | Deterministic unversioned assurance manifest and TCB ledger |
 | `docs/formal/specs/` | Layer 4 | TLA+/Apalache or Quint protocol specifications with runtime trace validation |
 | `formal/lean/` | Layer 5 | Lean 4 ZOM Core Calculus with pinned kernel identity and Alethe/Carcara SMT certificates |
@@ -77,10 +77,21 @@ MIR and interpreter meta mutations validated by both the independent decoder
 and `tests/tools/decode-built-mir.py`. Non-trivial user `deinit`, RFC 0070
 globals and module initializers, multi-module symbols, and language-level
 signed integer overflow remain OPEN and fail closed as `unknown`. Stage 2c
-type- and ownership-directed differential fuzzing, seed management, and
-automatic minimization remain deferred; no fuzzing capability is claimed.
-Missing tools, identity mismatches, unsupported shapes, timeouts,
-and bound exhaustion fail closed or report `unknown` with nonzero status. Unit
+type- and ownership-directed differential fuzzing, seed management, mutation
+self-tests, automatic minimization, and manifest-admitted Alive2 checks landed
+under `tests/formal/differential/fuzzing/` with 128 deterministic integer seeds
+(four limited Tier 0 smoke seeds), checked-in coverage contracts, isolated
+interpreter meta mutations plus emitted MIR mutations validated by the official
+`decode-built-mir.py`, and two minimized regressions. Stage 2c commands are
+`tests/formal/differential/fuzzing/run.sh verify-manifest`, `list`, `replay`,
+`run --tier tier0 --mutation`, `run --tier tier1 --seed-count N --workers W
+--mutation`, `minimize --seed S --mutation ID`, and `alive2-check --tier
+tier0|tier1`; Tier 1 runs in the independent `differential-fuzz-tier1` job.
+Non-trivial user `deinit`, RFC 0070 globals and module initializers,
+multi-module symbols, and language-level signed integer overflow remain OPEN
+and fail closed as `unknown`. Missing tools, identity mismatches, unsupported
+shapes, timeouts, budget exhaustion, and bound exhaustion fail closed or report
+`unknown` with nonzero status. Unit
 tests, sanitizer runs, lit expectations, and log regular expressions are not
 formal verification evidence. Execute the harness entry points documented in
 each stage's `tests/formal/<layer>/README.md` once that stage lands.

@@ -1,0 +1,20 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-comparison-operator",
+  "id": "fuzz-mutation-mir-comparison-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 2
+  },
+  "selector": {
+    "block": 5,
+    "field": "comparison.op",
+    "function": "entry",
+    "statement": 3
+  },
+  "summary": "Patch the emitted MIR error-union guard comparison from eq to ne.",
+  "target": {
+    "kind": "seed",
+    "seed": 4
+  }
+}

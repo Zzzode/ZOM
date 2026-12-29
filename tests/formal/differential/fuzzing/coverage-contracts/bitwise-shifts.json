@@ -1,0 +1,48 @@
+{
+  "min_deinitializations": 1,
+  "min_steps": 15,
+  "required_blocks": [
+    "bump:bb1",
+    "mix_bits:bb1",
+    "entry:bb1"
+  ],
+  "required_calls": [
+    "bump",
+    "mix_bits"
+  ],
+  "required_edges": [
+    "entry:bb1->bb2",
+    "entry:bb2->bb3"
+  ],
+  "required_opcodes": [
+    "add",
+    "and",
+    "or",
+    "shl",
+    "shr",
+    "ushr",
+    "xor"
+  ],
+  "required_panics": [],
+  "required_projections": [
+    "dereference",
+    "field"
+  ],
+  "required_rvalues": [
+    "arithmetic",
+    "nominal_aggregate",
+    "use"
+  ],
+  "required_statements": [
+    "assign",
+    "borrow",
+    "deinitialize",
+    "storage_dead",
+    "storage_live"
+  ],
+  "required_terminators": [
+    "call",
+    "goto",
+    "return"
+  ]
+}

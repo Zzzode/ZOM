@@ -1,0 +1,25 @@
+struct Guard { value: i32, deinit() { } }
+fn bump(p: &mut i32) -> i32 { return *p; }
+fn read_val(p: &i32) -> i32 { return *p; }
+fn consume_guard(g: Guard) -> i32 { return (g.value + 1); }
+fn entry() -> i32 {
+  mut slot: i32 = 3;
+  let r: &mut i32 = &mut slot;
+  let borrowed: i32 = bump(&mut *r);
+  let a: i32 = bump(&mut *r);
+  let q: &mut i32 = &mut *r;
+  let b: i32 = bump(q);
+  let c: i32 = bump(r);
+  {
+    let s: &i32 = &slot;
+    let shared_val: i32 = read_val(s);
+    let g = Guard { value: (shared_val + 1) };
+    let consumed: i32 = consume_guard(g);
+    let live = Guard { value: consumed };
+    let lv: i32 = live.value;
+    if ((lv >= 0)) {
+      return (((((a + b) + c) + lv) + borrowed) % 101);
+    }
+  }
+  return ((borrowed + 1) % 101);
+}

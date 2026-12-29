@@ -1,0 +1,3315 @@
+{
+  "contract": "zom-differential-fuzz-seed-catalog",
+  "entries": [
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 10,
+      "max_lines": 60,
+      "profile": "arithmetic",
+      "seed": 1,
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 10,
+      "max_lines": 60,
+      "profile": "comparisons-branches",
+      "seed": 2,
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 10,
+      "max_lines": 60,
+      "profile": "ownership-move-deinit",
+      "seed": 3,
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 10,
+      "max_lines": 60,
+      "profile": "error-union",
+      "seed": 4,
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 5,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 6,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 7,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 8,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 9,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 10,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 11,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 12,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 13,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 14,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 15,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 16,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 17,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 18,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 19,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 20,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 21,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 22,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 23,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 24,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 25,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 26,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 27,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 28,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 29,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 30,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 31,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 32,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 33,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 34,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 35,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 36,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 37,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 38,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 39,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 40,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 41,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 42,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 43,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 44,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 45,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 46,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 47,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 48,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 49,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 50,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 51,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 52,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 53,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 54,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 55,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 56,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 57,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 58,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 59,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 60,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 61,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 62,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 63,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 64,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 65,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 66,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 67,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 68,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 69,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 70,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 71,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 72,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 73,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 74,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 75,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 76,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 77,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 78,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 79,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 80,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 81,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 82,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 83,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 84,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 85,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 86,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 87,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 88,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 89,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 90,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 91,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 92,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 93,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 94,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 95,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 96,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 97,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 98,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 99,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 100,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 101,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 102,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 103,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 104,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 105,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 106,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 107,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 108,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 109,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 110,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 111,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 112,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 113,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 114,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 115,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 116,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 117,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 118,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "calls-recursion.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "calls",
+        "direct-call",
+        "recursion"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "calls-recursion",
+      "seed": 119,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "panic-unwrap.json",
+      "expected_mode": "panic-forced-unwrap",
+      "feature_tags": [
+        "error-union",
+        "forced-unwrap",
+        "panic-101"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "panic-unwrap",
+      "seed": 120,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "arithmetic.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "arithmetic",
+        "div",
+        "mul",
+        "rem",
+        "safe-range",
+        "sub"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "arithmetic",
+      "seed": 121,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "comparisons-branches.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "branches",
+        "comparisons",
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "ne"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "comparisons-branches",
+      "seed": 122,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "ownership-move-deinit.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "borrow",
+        "deinit",
+        "move",
+        "mutable-borrow",
+        "reborrow",
+        "shared-borrow"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "ownership-move-deinit",
+      "seed": 123,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "error-union.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "error-union",
+        "propagate",
+        "success-chain"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "error-union",
+      "seed": 124,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "bitwise-shifts.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "and",
+        "bitwise",
+        "or",
+        "shl",
+        "shr",
+        "ushr",
+        "xor"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "bitwise-shifts",
+      "seed": 125,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "loops-control.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "break",
+        "continue",
+        "loop",
+        "while"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "loops-control",
+      "seed": 126,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "aggregates.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "array",
+        "fixed-array",
+        "struct",
+        "tuple"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "aggregates",
+      "seed": 127,
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "coverage_contract": "enums-match.json",
+      "expected_mode": "normal",
+      "feature_tags": [
+        "active-tag",
+        "enum",
+        "match"
+      ],
+      "max_functions": 12,
+      "max_lines": 80,
+      "profile": "enums-match",
+      "seed": 128,
+      "tiers": [
+        "tier1"
+      ]
+    }
+  ],
+  "profiles": [
+    "arithmetic",
+    "comparisons-branches",
+    "ownership-move-deinit",
+    "error-union",
+    "bitwise-shifts",
+    "loops-control",
+    "aggregates",
+    "enums-match",
+    "calls-recursion",
+    "panic-unwrap"
+  ],
+  "seed_count": 128
+}
