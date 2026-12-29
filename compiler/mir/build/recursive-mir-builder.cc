@@ -557,6 +557,21 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
              span);
       return true;
     }
+    case HirNodeKind::GlobalReference: {
+      const auto& reference = ZC_ASSERT_NONNULL(module.globalReferences(node));
+      for (const auto& declaration : module.declarations()) {
+        if (declaration.definition != reference.definition) continue;
+        if (declaration.constantValue == zc::none || declaration.inferredType != type) {
+          return unsupported(span);
+        }
+        assign(zc::mv(destination),
+               MirRvalue::use(MirOperand::constant(
+                   type, ZC_ASSERT_NONNULL(declaration.constantValue).clone())),
+               initialization, span);
+        return true;
+      }
+      return unsupported(span);
+    }
     case HirNodeKind::ParameterFieldProjection: {
       const auto& value = ZC_ASSERT_NONNULL(module.parameterFieldProjections(node));
       ZC_IF_SOME(source, place(node)) {

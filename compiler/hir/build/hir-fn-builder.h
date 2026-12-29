@@ -33,6 +33,8 @@ public:
 
   HirNodeId lowerDynExpression(PendingDynExpression& expression);
 
+  HirNodeTable& nodeTable() noexcept { return nodes.table; }
+
 private:
   HirNodeBuilder& nodes;
 };

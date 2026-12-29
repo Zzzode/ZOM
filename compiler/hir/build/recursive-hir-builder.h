@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/hir/build/hir-build-context.h"
 #include "compiler/hir/build/hir-fn-builder.h"
 #include "compiler/type/error-union-type.h"
@@ -38,6 +39,15 @@ private:
     ast::NodeId index;
     identity::SemanticTypeId type;
     identity::SemanticTypeId baseType;
+  };
+
+  struct ModuleBinding final {
+    identity::DefId definition;
+    identity::SemanticTypeId type;
+    identity::DefinitionKind kind;
+    type::semantic::Mutability mutability;
+    bool local = false;
+    zc::Maybe<checker::checked::CanonicalConstValue> constant;
   };
 
   struct IndirectWriteTarget final {
@@ -150,6 +160,11 @@ private:
   zc::Maybe<Local> local(binder::OwnerLocalBindingId binding) const;
   zc::Maybe<const HirParameter&> parameter(identity::CallableParameterId id) const;
   zc::Maybe<Place> place(ast::NodeId source) const;
+  zc::Maybe<ModuleBinding> moduleBinding(identity::DefId definition) const;
+  zc::Maybe<ModuleBinding> moduleBindingAt(ast::NodeId source) const;
+  zc::Maybe<checker::checked::CanonicalConstValue> projectedConstant(
+      ast::NodeId source, identity::SemanticTypeId type) const;
+  bool placeRootsAtGlobal(HirNodeId node) const;
   HirNodeId readPlace(ast::NodeId source, const Place& place, HirNodeId loweredIndex = {});
   HirNodeId temporaryReference(const Local& temporary, ir::CompactSpan sourceSpan);
   bool appendArguments(const checker::checked::CheckedCallEnvelope& invocation,

@@ -581,6 +581,14 @@ zc::Maybe<zc::String> dumpHirNodes(const VerifiedHirModule& hir,
     }
     append(output, "\n"_zc);
   }
+  for (const auto& reference : hir.globalReferences()) {
+    append(output, zc::str("global-ref h", reference.node.ordinal()));
+    if (!appendDefinition(" def="_zc, reference.definition) ||
+        !appendType(" type="_zc, reference.type)) {
+      return zc::none;
+    }
+    append(output, "\n"_zc);
+  }
   if (!dumpHirMatchAndArrays(hir, identities, types, output)) return zc::none;
   return zc::str(output.releaseAsArray());
 }
