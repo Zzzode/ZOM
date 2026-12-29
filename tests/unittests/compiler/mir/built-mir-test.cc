@@ -93,9 +93,9 @@ MirPlace place(MirLocalId localValue, identity::SemanticTypeId type, identity::D
 void expectOracle(zc::Vector<zc::Array<uint8_t>>&& functions, zc::StringPtr expectedPreimage,
                   zc::StringPtr expectedDigest) {
   const uint8_t module[] = {0xa1};
-  auto encoded = MirRevisionCodec::encodeBuiltFramed(repeatedDigest(0x00), zc::arrayPtr(module),
-                                                     repeatedDigest(0x22), repeatedDigest(0x33),
-                                                     repeatedDigest(0x44), functions.asPtr());
+  auto encoded = MirRevisionCodec::encodeBuiltFramed(
+      repeatedDigest(0x00), zc::arrayPtr(module), repeatedDigest(0x22), repeatedDigest(0x33),
+      repeatedDigest(0x44), functions.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
   ZC_REQUIRE(encoded != zc::none);
   ZC_IF_SOME(bytes, encoded) {
     ZC_EXPECT(zc::encodeHex(bytes.asPtr()) == expectedPreimage);
@@ -108,16 +108,16 @@ void expectOracle(zc::Vector<zc::Array<uint8_t>>&& functions, zc::StringPtr expe
 ZC_TEST("Built MIR revision matches the canonical non-empty oracle") {
   expectOracle(
       oneFunctionRecord(),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a122222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000010000000000000001b3"_zc,
-      "9f8de0ad0794e63ee7ed8d8ab777683956d5d9ca9bf151987bd0a60dbaad7985"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a122222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000010000000000000001b30000000000000000"_zc,
+      "ce3e525eaf7ced1a9b34ae35df25fbfed2f481a2f6e625039005ec4cb7b49be8"_zc);
 }
 
 ZC_TEST("Built MIR revision matches the canonical empty oracle") {
   zc::Vector<zc::Array<uint8_t>> functions;
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333344444444444444444444444444444444444444444444444444444444444444440000000000000000"_zc,
-      "b9a8988df033e7ce07c6708a6e2ce42e6bac1067231c8c86128e494b3238cbc9"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a122222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000000000000000000000"_zc,
+      "24adb66a5d9e8ae2057776bc265db6bf19fb6112d39f7d4a5fac8d3522e660ba"_zc);
 }
 
 ZC_TEST("Built MIR value algebras clone every supported projection statement and terminator") {
@@ -517,9 +517,9 @@ zc::String framedFunctionDigest(zc::ArrayPtr<const uint8_t> functionRecord) {
   zc::Vector<zc::Array<uint8_t>> functions;
   functions.add(zc::heapArray(functionRecord));
   const uint8_t module[] = {0xa1};
-  auto encoded = MirRevisionCodec::encodeBuiltFramed(repeatedDigest(0x00), zc::arrayPtr(module),
-                                                     repeatedDigest(0x22), repeatedDigest(0x33),
-                                                     repeatedDigest(0x44), functions.asPtr());
+  auto encoded = MirRevisionCodec::encodeBuiltFramed(
+      repeatedDigest(0x00), zc::arrayPtr(module), repeatedDigest(0x22), repeatedDigest(0x33),
+      repeatedDigest(0x44), functions.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
   ZC_REQUIRE(encoded != zc::none);
   auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
   ZC_REQUIRE(digest != zc::none);
@@ -538,8 +538,8 @@ ZC_TEST("Built MIR revision matches the canonical 283-byte unsafe-scope oracle")
   functions.add(zc::mv(record));
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000710000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c10000000000000000000000000000000000000000000000000000000000000001000000010000000100000000000000020701000000010702000000010100"_zc,
-      "c49976b9fc841ecf6cd2e2d62af3442d36a22571b52291a0601e60ea92f71aa0"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000710000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c100000000000000000000000000000000000000000000000000000000000000010000000100000001000000000000000207010000000107020000000101000000000000000000"_zc,
+      "c4b242ac92df1bf38459e60fafe4a19cc0bbfdfa70557b125999ccd95d47ab4d"_zc);
 }
 
 ZC_TEST("Built MIR unsafe-scope oracle changes when any boundary byte is mutated") {
@@ -584,8 +584,8 @@ ZC_TEST("Built MIR revision matches the canonical 274-byte goto oracle") {
   functions.add(zc::mv(record));
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000680000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c10000000000000000000000000000000000000000000000000000000000000001000000010000000100000000000000000400000002"_zc,
-      "abd657b45b17565cdf47bc2ae9b134991152959b965d237729b3416067df8988"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000680000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c100000000000000000000000000000000000000000000000000000000000000010000000100000001000000000000000004000000020000000000000000"_zc,
+      "5d10b901673f0b42d4052e9106c7dd3c3d7f37d1c2c8bbe7d6a30d3c6d0fbeda"_zc);
 }
 
 ZC_TEST("Built MIR revision matches the canonical 316-byte switch-int oracle") {
@@ -600,8 +600,8 @@ ZC_TEST("Built MIR revision matches the canonical 316-byte switch-int oracle") {
   functions.add(zc::mv(record));
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000920000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c100000000000000000000000000000000000000000000000000000000000000010000000100000001000000000000000005030000000000000001d1000000000000000203010000000000000001000000000000000203010000000300000004"_zc,
-      "4ce0d6a06e820c4a2481e5bb86dee7019b2f845b401985cbb963371aed45ae4f"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a1222222222222222222222222222222222222222222222222222222222222222233333333333333333333333333333333333333333333333333333333333333334444444444444444444444444444444444444444444444444444444444444444000000000000000100000000000000920000000000000001b101020000000000000001d1c10000000000000000000000000000000000000000000000010000000100c100000000000000000000000000000000000000000000000000000000000000010000000100000001000000000000000005030000000000000001d10000000000000002030100000000000000010000000000000002030100000003000000040000000000000000"_zc,
+      "fd801c4e8503a539730136736c479605563f8a9ba5d417e91319c221dd80f476"_zc);
 }
 
 ZC_TEST("Built MIR goto oracle changes when the terminator tag or target is mutated") {
@@ -664,8 +664,8 @@ ZC_TEST("Built MIR revision matches the canonical 1075-byte task-join oracle") {
   functions.add(zc::mv(record));
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333344444444444444444444444444444444444444444444444444444444444444440000000000000001000000000000043300000000000000208e1ace021ab68f6e20cd2d7f7bdd09338dc3be84b1e99af9f0d61db6df67f9e0020200000000000000187a6f6d2e73656d616e7469632d747970652d6b65790001040201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000005b00000000000000b7000000000000000100000001000201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000005b00000000000000b70000000000000002000000010500000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d0000000000000062000000000000006d000000020400000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000007e00000000000000840000000000000002000000010000000100000000000000010200000002090200000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000001000000000000000000000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000020000000000000000000000020000000200000001000000000000000001010200000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000020000000000000000"_zc,
-      "7d7e68ceb5d3ac1590799c22f425070bba27c7981a179f41a41981b17bc66701"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333344444444444444444444444444444444444444444444444444444444444444440000000000000001000000000000043300000000000000208e1ace021ab68f6e20cd2d7f7bdd09338dc3be84b1e99af9f0d61db6df67f9e0020200000000000000187a6f6d2e73656d616e7469632d747970652d6b65790001040201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000005b00000000000000b7000000000000000100000001000201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000005b00000000000000b70000000000000002000000010500000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d0000000000000062000000000000006d000000020400000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d000000000000007e00000000000000840000000000000002000000010000000100000000000000010200000002090200000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000001000000000000000000000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000020000000000000000000000020000000200000001000000000000000001010200000000000000187a6f6d2e73656d616e7469632d747970652d6b657900010400000000000000187a6f6d2e73656d616e7469632d747970652d6b65790001040000000200000000000000000000000000000000"_zc,
+      "5517f37bed3bec1515977e76e3d46064562654afc867cb1fb289eb11d7aab21a"_zc);
 }
 
 ZC_TEST("Built MIR task-join oracle changes when the terminator tag is mutated") {
@@ -695,8 +695,8 @@ ZC_TEST("Built MIR revision matches the canonical 1082-byte task-spawn oracle") 
   functions.add(zc::mv(record));
   expectOracle(
       zc::mv(functions),
-      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333344444444444444444444444444444444444444444444444444444444444444440000000000000001000000000000043a0000000000000020de2b03b3a7b3d9913f87c9c3fd6d2a297978017f3da996f10ee0253a94bf5d52020200000000000000187a6f6d2e73656d616e7469632d747970652d6b65790001040201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000c8000000000000011e000000000000000100000001000201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000c8000000000000011e00000000000000010000000104000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000e000000000000000e4000000000000000200000001000000010000000000000001020000000108000000000000002043a4c047a58dff9a2878296cdb2a3db9669eecdb49530a41b9528bf5636f433b0300000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000000000000b0101000000000000000115000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000010000000000000000000000020000000200000001000000000000000001010300000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000000000000a01010000000000000000"_zc,
-      "a4c4eaefe8adbcf7110bee50bbb54e759fc04b756bbf75f5551e6d9af1278da2"_zc);
+      "7a6f6d2e6d69722d7265766973696f6e0000000000000000000000000000000000000000000000000000000000000000000000000000000001a12222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333344444444444444444444444444444444444444444444444444444444444444440000000000000001000000000000043a0000000000000020de2b03b3a7b3d9913f87c9c3fd6d2a297978017f3da996f10ee0253a94bf5d52020200000000000000187a6f6d2e73656d616e7469632d747970652d6b65790001040201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000c8000000000000011e000000000000000100000001000201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000c8000000000000011e00000000000000010000000104000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000010201010000000000000004636f72650200000000000000067838365f363400000000000000037a6f6d00000000000000046e6f6e650000000000000007756e6b6e6f776e00000000000000037a6f6d00000040010000000000000000000007ea01000100050100000000000000020000000000000004636f726500000000000000087461736b2e7a6f6d00000000000000e000000000000000e4000000000000000200000001000000010000000000000001020000000108000000000000002043a4c047a58dff9a2878296cdb2a3db9669eecdb49530a41b9528bf5636f433b0300000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000000000000b0101000000000000000115000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000000000005f7a6f6d2e73656d616e7469632d747970652d6b65790008fea167766c2abb635d958eb190f7bc5d3246dc91e4ee8586701935d207f6f3570000000000000001a319742280f296f8ddfe37a074bfb0200a92bb0757f2fb9a43b7131bf0e072e6000000010000000000000000000000020000000200000001000000000000000001010300000000000000187a6f6d2e73656d616e7469632d747970652d6b6579000104000000000000000a010100000000000000000000000000000000"_zc,
+      "24b9c45d82e9bc806bc2127b0e6d55fdf40fe80cf4f34140291063db92df654d"_zc);
 }
 
 ZC_TEST("Built MIR task-spawn oracle changes when the terminator tag is mutated") {
@@ -1545,28 +1545,36 @@ ZC_TEST("Built MIR revision identity retains its digest bytes") {
   ZC_EXPECT(!(MirRevisionId::fromDigest(repeatedDigest(0x78)).digest() == revision.digest()));
 }
 
-zc::String revisionDigest(uint8_t contextByte, uint8_t moduleByte, uint8_t checkedByte,
-                          uint8_t dispatchByte, uint8_t borrowByte,
-                          zc::ArrayPtr<const zc::Array<uint8_t>> functions) {
+zc::String revisionDigestWithGlobals(uint8_t contextByte, uint8_t moduleByte, uint8_t checkedByte,
+                                     uint8_t dispatchByte, uint8_t borrowByte,
+                                     zc::ArrayPtr<const zc::Array<uint8_t>> functions,
+                                     zc::ArrayPtr<const zc::Array<uint8_t>> globals) {
   const uint8_t module[] = {moduleByte};
   auto encoded = MirRevisionCodec::encodeBuiltFramed(
       repeatedDigest(contextByte), zc::arrayPtr(module), repeatedDigest(checkedByte),
-      repeatedDigest(dispatchByte), repeatedDigest(borrowByte), functions);
+      repeatedDigest(dispatchByte), repeatedDigest(borrowByte), functions, globals);
   ZC_REQUIRE(encoded != zc::none);
   auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
   ZC_REQUIRE(digest != zc::none);
   return zc::encodeHex(ZC_REQUIRE_NONNULL(digest).bytes());
 }
 
+zc::String revisionDigest(uint8_t contextByte, uint8_t moduleByte, uint8_t checkedByte,
+                          uint8_t dispatchByte, uint8_t borrowByte,
+                          zc::ArrayPtr<const zc::Array<uint8_t>> functions) {
+  return revisionDigestWithGlobals(contextByte, moduleByte, checkedByte, dispatchByte, borrowByte,
+                                   functions, zc::ArrayPtr<const zc::Array<uint8_t>>());
+}
+
 ZC_TEST("Built MIR revision codec is deterministic for identical inputs") {
   const uint8_t module[] = {0xa1};
   const auto functions = oneFunctionRecord();
-  auto first = MirRevisionCodec::encodeBuiltFramed(repeatedDigest(0x00), zc::arrayPtr(module),
-                                                   repeatedDigest(0x22), repeatedDigest(0x33),
-                                                   repeatedDigest(0x44), functions.asPtr());
-  auto second = MirRevisionCodec::encodeBuiltFramed(repeatedDigest(0x00), zc::arrayPtr(module),
-                                                    repeatedDigest(0x22), repeatedDigest(0x33),
-                                                    repeatedDigest(0x44), functions.asPtr());
+  auto first = MirRevisionCodec::encodeBuiltFramed(
+      repeatedDigest(0x00), zc::arrayPtr(module), repeatedDigest(0x22), repeatedDigest(0x33),
+      repeatedDigest(0x44), functions.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
+  auto second = MirRevisionCodec::encodeBuiltFramed(
+      repeatedDigest(0x00), zc::arrayPtr(module), repeatedDigest(0x22), repeatedDigest(0x33),
+      repeatedDigest(0x44), functions.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
   ZC_REQUIRE(first != zc::none);
   ZC_REQUIRE(second != zc::none);
   ZC_EXPECT(ZC_REQUIRE_NONNULL(first).asPtr() == ZC_REQUIRE_NONNULL(second).asPtr());
@@ -1599,6 +1607,19 @@ ZC_TEST("Built MIR revision digest distinguishes empty and non-empty function se
   ZC_EXPECT(emptyDigest != nonEmptyDigest);
 }
 
+ZC_TEST("Built MIR revision digest changes when module globals change") {
+  const auto functions = oneFunctionRecord();
+  zc::Vector<uint8_t> bytes;
+  bytes.add(0x5a);
+  zc::Vector<zc::Array<uint8_t>> globals;
+  globals.add(bytes.releaseAsArray());
+  const auto empty = revisionDigestWithGlobals(0x00, 0xa1, 0x22, 0x33, 0x44, functions.asPtr(),
+                                               zc::ArrayPtr<const zc::Array<uint8_t>>());
+  const auto nonEmpty =
+      revisionDigestWithGlobals(0x00, 0xa1, 0x22, 0x33, 0x44, functions.asPtr(), globals.asPtr());
+  ZC_EXPECT(empty != nonEmpty);
+}
+
 // ---------------------------------------------------------------------------
 // End-to-end builder and verifier publication
 //
@@ -1611,44 +1632,65 @@ ZC_TEST("Built MIR revision digest distinguishes empty and non-empty function se
 // published VerifiedBuiltMir shape, proving a valid module is accepted.
 // ---------------------------------------------------------------------------
 
-ZC_TEST("Built MIR builder and verifier publish a verified module for a scalar initializer") {
+ZC_TEST("Built MIR builder and verifier publish a verified module for a read-only global") {
   // The production builder and verifier run inside checkSources(); reaching the
   // published ownership-checked MIR proves the verifier accepted the candidate.
   MirPipelineFixture fixture("let value = 0;"_zc);
   const auto& builtMir = fixture.builtMir();
-  ZC_REQUIRE(builtMir.functions().size() == 1);
-  const auto& function = builtMir.functions()[0];
-  ZC_EXPECT(function.kind == MirFunctionKind::ModuleInitializer);
-  ZC_REQUIRE(function.blocks.size() >= 1);
-  for (const auto& block : function.blocks) {
-    ZC_EXPECT(block.id.isValid());
-    ZC_EXPECT(block.sourceScope.isValid());
-  }
-  for (const auto& local : function.locals) {
-    ZC_EXPECT(local.id.isValid());
-    ZC_EXPECT(local.sourceScope.isValid());
-  }
-  for (const auto& scope : function.sourceScopes) { ZC_EXPECT(scope.id.isValid()); }
+  ZC_EXPECT(builtMir.functions().size() == 0);
+  ZC_REQUIRE(builtMir.globals().size() == 1);
+  const auto& global = builtMir.globals()[0];
+  ZC_EXPECT(global.definitionKind == identity::DefinitionKind::Static);
+  ZC_EXPECT(global.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(global.sourceOrdinal == 0);
+  ZC_EXPECT(global.linkage == MirGlobalLinkage::Internal);
+  ZC_EXPECT(global.visibility == MirGlobalVisibility::Module);
   const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
-  ZC_EXPECT(builtMir.encodeFunctionRecord(function, types) != zc::none);
+  ZC_EXPECT(builtMir.encodeGlobalRecord(global, types) != zc::none);
   // The revision digest is published and retrievable.
   const auto& digest = builtMir.revision().digest();
   ZC_EXPECT(digest.bytes().size() == 32);
 }
 
-ZC_TEST("Built MIR builder retains every module initializer beside a named function") {
+ZC_TEST("Built MIR builder retains module globals beside a named function") {
   MirPipelineFixture fixture(
       "let first = 1;\nconst second: i32 = 2;\nfn main() -> i32 { return 42; }\n"_zc);
-  const auto& functions = fixture.builtMir().functions();
-  ZC_REQUIRE(functions.size() == 3);
-  size_t initializers = 0;
-  size_t namedFunctions = 0;
-  for (const auto& function : functions) {
-    if (function.kind == MirFunctionKind::ModuleInitializer) ++initializers;
-    if (function.kind == MirFunctionKind::Function) ++namedFunctions;
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.functions().size() == 1);
+  ZC_EXPECT(builtMir.functions()[0].kind == MirFunctionKind::Function);
+  ZC_REQUIRE(builtMir.globals().size() == 2);
+  size_t constants = 0;
+  size_t statics = 0;
+  for (const auto& global : builtMir.globals()) {
+    if (global.definitionKind == identity::DefinitionKind::Constant) ++constants;
+    if (global.definitionKind == identity::DefinitionKind::Static) ++statics;
   }
-  ZC_EXPECT(initializers == 2);
-  ZC_EXPECT(namedFunctions == 1);
+  ZC_EXPECT(constants == 1);
+  ZC_EXPECT(statics == 1);
+  ZC_EXPECT(builtMir.globals()[0].sourceOrdinal == 0);
+  ZC_EXPECT(builtMir.globals()[1].sourceOrdinal == 1);
+}
+
+ZC_TEST("Built MIR builder retains constant dependency records on module globals") {
+  MirPipelineFixture fixture(
+      "const base: i32 = 4;\n"
+      "const derived: i32 = base + 1;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 2);
+  const auto& base = builtMir.globals()[0];
+  const auto& derived = builtMir.globals()[1];
+  ZC_EXPECT(base.sourceOrdinal == 0);
+  ZC_EXPECT(derived.sourceOrdinal == 1);
+  ZC_EXPECT(base.dependencies.empty());
+  ZC_REQUIRE(derived.dependencies.size() == 1);
+  ZC_EXPECT(derived.dependencies[0].definition == base.definition);
+  ZC_EXPECT(derived.dependencies[0].digest.bytes().size() == 32);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto baseRecord = builtMir.encodeGlobalRecord(base, types);
+  const auto derivedRecord = builtMir.encodeGlobalRecord(derived, types);
+  ZC_REQUIRE(baseRecord != zc::none);
+  ZC_REQUIRE(derivedRecord != zc::none);
+  ZC_EXPECT(ZC_REQUIRE_NONNULL(baseRecord).asPtr() != ZC_REQUIRE_NONNULL(derivedRecord).asPtr());
 }
 
 ZC_TEST("Built MIR scope calls and enclosing returns retain their source scopes") {
@@ -2335,6 +2377,102 @@ ZC_TEST("Built MIR structural verifier accepts an error-preserving missing diamo
   auto function =
       makeInitializationDiamond(boolType, intType, MirInitializationKind::Initialize, false);
   ZC_EXPECT(verifyMirStructure(function));
+}
+
+ZC_TEST("Built MIR structural verifier validates global loads and projected global addresses") {
+  tests::TestSemanticTypeContext context;
+  const auto i32 = context.internPrimitive(type::semantic::PrimitiveKind::I32);
+  const auto boolean = context.internPrimitive(type::semantic::PrimitiveKind::Bool);
+  const auto refConst = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, i32}));
+  const auto refMutable = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Mutable, i32}));
+  const auto refBool = context.internType(type::semantic::TypeData(
+      type::semantic::ReferenceTypeData{type::semantic::Mutability::Const, boolean}));
+  const auto global = context.declareStruct("Global");
+  const auto field = context.declareStruct("Field");
+  auto fieldName = identity::SemanticIdentifier::fromCanonical("value"_zc);
+  ZC_REQUIRE(fieldName != zc::none);
+  zc::Vector<type::semantic::ObjectFieldData> fields;
+  fields.add(type::semantic::ObjectFieldData{zc::mv(ZC_REQUIRE_NONNULL(fieldName)), i32,
+                                             type::semantic::Mutability::Const,
+                                             type::semantic::FieldPresence::Required});
+  const auto objectType =
+      context.internType(type::semantic::TypeData(type::semantic::ObjectTypeData{zc::mv(fields)}));
+
+  const auto copyLocal = [&](MirLocalId id, identity::SemanticTypeId type) {
+    zc::Vector<MirProjection> projections;
+    return MirOperand::copy(MirPlace(id, type, zc::mv(projections), type));
+  };
+
+  const auto loadFunction = [&](identity::DefId definition) {
+    auto function = makeMinimalValidFunction(i32);
+    function.locals.add(
+        MirLocalDeclaration{local(1), MirLocalKind::UserLocal, i32, sourceScope(1), sourceSpan()});
+    zc::Vector<MirProjection> projections;
+    function.blocks[0].statements.add(MirStatement::storageLive(local(1), sourceSpan()));
+    function.blocks[0].statements.add(MirStatement::assign(
+        MirPlace(local(1), i32, zc::mv(projections), i32), MirRvalue::globalLoad(definition, i32),
+        MirInitializationKind::Initialize, sourceSpan()));
+    function.blocks[0].terminator =
+        MirTerminator::returnValue(copyLocal(local(1), i32), sourceSpan());
+    return function;
+  };
+  ZC_EXPECT(verifyMirStructure(loadFunction(global), context.semanticTypes()));
+  ZC_EXPECT(!verifyMirStructure(loadFunction(identity::DefId{}), context.semanticTypes()));
+
+  const auto addressFunction = [&](identity::SemanticTypeId referenceType,
+                                   zc::Vector<MirProjection>&& projections, bool withLiveIndex) {
+    auto function = makeMinimalValidFunction(referenceType);
+    function.locals.add(MirLocalDeclaration{local(1), MirLocalKind::UserLocal, referenceType,
+                                            sourceScope(1), sourceSpan()});
+    function.blocks[0].statements.add(MirStatement::storageLive(local(1), sourceSpan()));
+    if (withLiveIndex) {
+      function.locals.add(MirLocalDeclaration{local(2), MirLocalKind::UserLocal, i32,
+                                              sourceScope(1), sourceSpan()});
+      function.blocks[0].statements.add(MirStatement::storageLive(local(2), sourceSpan()));
+    }
+    function.blocks[0].statements.add(MirStatement::assign(
+        [&]() {
+          zc::Vector<MirProjection> noProjections;
+          return MirPlace(local(1), referenceType, zc::mv(noProjections), referenceType);
+        }(),
+        MirRvalue::globalAddr(global, zc::mv(projections), referenceType),
+        MirInitializationKind::Initialize, sourceSpan()));
+    function.blocks[0].terminator =
+        MirTerminator::returnValue(copyLocal(local(1), referenceType), sourceSpan());
+    return function;
+  };
+
+  zc::Vector<MirProjection> fieldProjections;
+  fieldProjections.add(MirProjection::field(field, objectType, i32));
+  ZC_EXPECT(verifyMirStructure(addressFunction(refConst, zc::mv(fieldProjections), false),
+                               context.semanticTypes()));
+
+  zc::Vector<MirProjection> mutableProjections;
+  mutableProjections.add(MirProjection::field(field, objectType, i32));
+  ZC_EXPECT(!verifyMirStructure(addressFunction(refMutable, zc::mv(mutableProjections), false),
+                                context.semanticTypes()));
+
+  zc::Vector<MirProjection> mismatchedProjections;
+  mismatchedProjections.add(MirProjection::field(field, objectType, i32));
+  ZC_EXPECT(!verifyMirStructure(addressFunction(refBool, zc::mv(mismatchedProjections), false),
+                                context.semanticTypes()));
+
+  zc::Vector<MirProjection> disallowedProjections;
+  disallowedProjections.add(MirProjection::dereference(objectType, i32));
+  ZC_EXPECT(!verifyMirStructure(addressFunction(refConst, zc::mv(disallowedProjections), false),
+                                context.semanticTypes()));
+
+  zc::Vector<MirProjection> deadIndexProjections;
+  deadIndexProjections.add(MirProjection::index(local(2), objectType, i32));
+  ZC_EXPECT(!verifyMirStructure(addressFunction(refConst, zc::mv(deadIndexProjections), false),
+                                context.semanticTypes()));
+
+  zc::Vector<MirProjection> liveIndexProjections;
+  liveIndexProjections.add(MirProjection::index(local(2), objectType, i32));
+  ZC_EXPECT(verifyMirStructure(addressFunction(refConst, zc::mv(liveIndexProjections), true),
+                               context.semanticTypes()));
 }
 
 }  // namespace zomlang::compiler::mir

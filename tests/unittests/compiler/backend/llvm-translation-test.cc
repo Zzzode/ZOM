@@ -229,8 +229,8 @@ mir::MirFunction buildScalarInitializer(identity::DefId owner, identity::Semanti
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
 
   zc::Vector<mir::MirLocalDeclaration> locals;
-  locals.add(mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::ModuleInitializerResult, i32,
-                                      scopeId(1), span()});
+  locals.add(
+      mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::Temporary, i32, scopeId(1), span()});
 
   zc::Vector<mir::MirStatement> statements;
   statements.add(mir::MirStatement::storageLive(localId(1), span()));
@@ -246,8 +246,8 @@ mir::MirFunction buildScalarInitializer(identity::DefId owner, identity::Semanti
   blocks.add(mir::MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements), zc::mv(terminator)});
 
   return mir::MirFunction{owner,
-                          mir::MirFunctionKind::ModuleInitializer,
-                          identity::DefinitionKind::Static,
+                          mir::MirFunctionKind::Function,
+                          identity::DefinitionKind::Function,
                           i32,
                           span(),
                           zc::mv(scopes),
@@ -1684,8 +1684,8 @@ ZC_TEST("Boolean module initializer uses the one-bit ABI carrier") {
   zc::Vector<mir::MirSourceScope> scopes;
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
   zc::Vector<mir::MirLocalDeclaration> locals;
-  locals.add(mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::ModuleInitializerResult,
-                                      boolType, scopeId(1), span()});
+  locals.add(mir::MirLocalDeclaration{localId(1), mir::MirLocalKind::Temporary, boolType,
+                                      scopeId(1), span()});
   zc::Vector<mir::MirStatement> statements;
   statements.add(mir::MirStatement::storageLive(localId(1), span()));
   statements.add(mir::MirStatement::assign(
@@ -1698,8 +1698,8 @@ ZC_TEST("Boolean module initializer uses the one-bit ABI carrier") {
   zc::Vector<mir::MirBasicBlock> blocks;
   blocks.add(mir::MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements), zc::mv(terminator)});
   mir::MirFunction function{owner,
-                            mir::MirFunctionKind::ModuleInitializer,
-                            identity::DefinitionKind::Static,
+                            mir::MirFunctionKind::Function,
+                            identity::DefinitionKind::Function,
                             boolType,
                             span(),
                             zc::mv(scopes),

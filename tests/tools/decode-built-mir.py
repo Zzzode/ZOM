@@ -9,11 +9,13 @@ label them. The rendered text excludes paths, digests, and opaque frames.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 import re
 
 
 TYPE_DOMAIN = b"zom.semantic-type-key\0"
+MAX_SEQUENCE = 1 << 20
 PRIMITIVES = (
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
     "f32", "f64", "bool", "char", "str", "unit", "never", "any", "null",
@@ -23,7 +25,7 @@ TYPE_KINDS = (
     "nominal", "type-parameter", "union", "intersection", "reference", "pointer",
     "existential", "interface-bound", "interface-self",
 )
-LOCAL_KINDS = ("initializer-result", "temporary", "result", "local", "parameter")
+LOCAL_KINDS = ("temporary", "result", "local", "parameter")
 CAPTURE_MODES = ("shared", "mutable", "move", "copy")
 COMPARISONS = ("eq", "ne", "lt", "le", "gt", "ge")
 ARITHMETIC = ("add", "sub", "mul", "div", "rem", "pow", "shl", "shr",
@@ -75,21 +77,98 @@ class Record:
     def block(self) -> str:
         return f"bb{self.number(4)}"
 
-    def type(self) -> str:
+    def type_raw(self) -> tuple[bytes, str, dict]:
         key = self.frame()
-        if not key.startswith(TYPE_DOMAIN):
-            raise ValueError("invalid semantic type domain")
-        payload = Record(key[len(TYPE_DOMAIN):])
-        kind = payload.name(TYPE_KINDS)
-        if kind == "primitive":
-            return payload.name(PRIMITIVES)
-        if kind in {"reference", "pointer"}:
-            return f"{kind}-{payload.name(('const', 'mutable'))}"
-        return kind
+        display, meta = decode_type_key(key)
+        return key, display, meta
+
+    def type(self) -> str:
+        return self.type_raw()[1]
 
     def done(self) -> None:
         if self.offset != len(self.data):
             raise ValueError("trailing bytes in Built MIR record")
+
+
+def decode_type_key(raw: bytes) -> tuple[str, dict]:
+    if not raw.startswith(TYPE_DOMAIN):
+        raise ValueError("invalid semantic type domain")
+    payload = Record(raw[len(TYPE_DOMAIN):])
+    kind = payload.name(TYPE_KINDS)
+    meta: dict = {"kind": kind, "raw": raw}
+    if kind == "primitive":
+        primitive = payload.name(PRIMITIVES)
+        payload.done()
+        return primitive, meta
+    if kind in ("reference", "pointer"):
+        mutability = payload.name(("const", "mutable"))
+        referent = payload.take(32)
+        payload.done()
+        meta["mutability"] = mutability
+        meta["referent"] = referent
+        return f"{kind}-{mutability}", meta
+    if kind == "tuple":
+        count = payload.count()
+        if count == 0:
+            raise ValueError("tuple type must not be empty")
+        for _ in range(count):
+            payload.take(32)
+        payload.done()
+        return kind, meta
+    if kind == "object":
+        count = payload.count()
+        for _ in range(count):
+            payload.frame()
+            payload.take(32)
+            mutability = payload.number(1)
+            if mutability not in (1, 2):
+                raise ValueError(f"invalid field mutability tag {mutability}")
+            presence = payload.number(1)
+            if presence not in (1, 2):
+                raise ValueError(f"invalid field presence tag {presence}")
+        payload.done()
+        return kind, meta
+    if kind in ("array", "slice"):
+        payload.take(32)
+        payload.done()
+        return kind, meta
+    if kind == "fixed-array":
+        payload.take(32)
+        length = payload.number(8)
+        if length > MAX_SEQUENCE:
+            raise ValueError("fixed array length is too large")
+        payload.done()
+        meta["length"] = length
+        return kind, meta
+    if kind == "function":
+        count = payload.count()
+        for _ in range(count):
+            payload.take(32)
+        payload.take(32)
+        present = payload.number(1)
+        if present not in (0, 1):
+            raise ValueError(f"invalid optional raises tag {present}")
+        if present:
+            payload.take(32)
+        payload.done()
+        return kind, meta
+    if kind == "nominal":
+        payload.take(32)
+        count = payload.count()
+        for _ in range(count):
+            payload.take(32)
+        payload.done()
+        return kind, meta
+    if kind in ("union", "intersection"):
+        count = payload.count()
+        if count < 2:
+            raise ValueError(f"{kind} type must have at least two alternatives")
+        for _ in range(count):
+            payload.take(32)
+        payload.done()
+        return kind, meta
+    meta["opaque"] = True
+    return kind, meta
 
 
 def constant(record: Record) -> str:
@@ -120,6 +199,124 @@ def constant_value(payload: Record) -> str:
         return f"{left}{', '.join(parts)}{right}"
     # Other constant kinds remain opaque inside their bounded frame.
     return "opaque"
+
+
+def strict_constant_value(payload: Record) -> str:
+    tag = payload.number()
+    if tag == 1:
+        sign = payload.name(("", "-"))
+        magnitude = payload.frame()
+        if sign == "-" and not magnitude:
+            raise ValueError("negative constant has empty magnitude")
+        if magnitude and magnitude[0] == 0:
+            raise ValueError("constant magnitude has a leading zero byte")
+        return sign + str(int.from_bytes(magnitude, "big"))
+    if tag == 2:
+        width = payload.number()
+        if width == 1:
+            payload.take(4)
+        elif width == 2:
+            payload.take(8)
+        else:
+            raise ValueError(f"invalid float width tag {width}")
+        return "float"
+    if tag == 3:
+        return "true" if payload.present() else "false"
+    if tag == 4:
+        payload.take(4)
+        return "char"
+    if tag == 5:
+        payload.frame()
+        return "string"
+    if tag == 6:
+        return "null"
+    if tag == 7:
+        return "unit"
+    if tag in (8, 9):
+        count = payload.count()
+        if count > MAX_SEQUENCE:
+            raise ValueError("constant sequence is too large")
+        parts = [strict_constant_value(payload) for _ in range(count)]
+        left, right = ("(", ")") if tag == 8 else ("[", "]")
+        return f"{left}{', '.join(parts)}{right}"
+    if tag == 10:
+        count = payload.count()
+        if count > MAX_SEQUENCE:
+            raise ValueError("object constant sequence is too large")
+        for _ in range(count):
+            payload.frame()
+            strict_constant_value(payload)
+        return "object"
+    if tag == 11:
+        payload.take(32)
+        count = payload.count()
+        if count > MAX_SEQUENCE:
+            raise ValueError("enum constant sequence is too large")
+        for _ in range(count):
+            strict_constant_value(payload)
+        return "enum"
+    raise ValueError(f"unknown constant tag {tag}")
+
+
+def strict_constant(record: Record) -> str:
+    payload = Record(record.frame())
+    value = strict_constant_value(payload)
+    payload.done()
+    return value
+
+
+def decode_global_record(record: Record, index: int) -> dict:
+    definition_key = record.frame()
+    if len(definition_key) != 32:
+        raise ValueError("module global definition key is not 32 bytes")
+    kind_code = record.number()
+    if kind_code not in (0x11, 0x12):
+        raise ValueError(f"invalid module global definition kind {kind_code}")
+    mutability = record.name(("const", "mutable"))
+    type_key, _type_display, _type_meta = record.type_raw()
+    strict_constant(record)
+    dependency_count = record.count()
+    for _ in range(dependency_count):
+        dependency_key = record.frame()
+        if len(dependency_key) != 32:
+            raise ValueError("module global dependency key is not 32 bytes")
+        record.take(32)
+    if dependency_count != 0:
+        raise ValueError(
+            "module global dependencies are not supported by the "
+            "differential reference decoder"
+        )
+    source_ordinal = record.number(4)
+    if source_ordinal != index:
+        raise ValueError("module global source ordinal is not dense")
+    linkage = record.name(("internal", "external"))
+    visibility = record.name(("module", "external"))
+    if not (
+        (linkage == "internal" and visibility == "module")
+        or (linkage == "external" and visibility == "external")
+    ):
+        raise ValueError("module global linkage and visibility disagree")
+    record.done()
+    return {
+        "definition_key": definition_key,
+        "kind": kind_code,
+        "mutability": mutability,
+        "type_key": type_key,
+        "source_ordinal": source_ordinal,
+        "linkage": linkage,
+        "visibility": visibility,
+    }
+
+
+def require_static_global(
+    global_key: bytes, globals_by_key: dict[bytes, dict], operation: str
+) -> dict:
+    declaration = globals_by_key.get(global_key)
+    if declaration is None:
+        raise ValueError(f"{operation} references an undeclared module global")
+    if declaration["kind"] != 0x12:
+        raise ValueError(f"{operation} references a non-static module global")
+    return declaration
 
 
 def place(record: Record) -> str:
@@ -177,7 +374,9 @@ def callee(record: Record, names: dict[bytes, str]) -> str:
     return names.get(definition, "external") + "<instance>"
 
 
-def rvalue(record: Record, names: dict[bytes, str]) -> str:
+def rvalue(
+    record: Record, names: dict[bytes, str], globals_by_key: dict[bytes, dict]
+) -> str:
     tag = record.number()
     match tag:
         case 1:
@@ -231,15 +430,60 @@ def rvalue(record: Record, names: dict[bytes, str]) -> str:
                 raise ValueError("unknown pointer conversion")
             source, source_type, target_type = operand(record), record.type(), record.type()
             return f"{conversion} {source} ({source_type} -> {target_type})"
+        case 15:
+            global_key = record.frame()
+            if len(global_key) != 32:
+                raise ValueError("global-load definition key is not 32 bytes")
+            result_key, result, _ = record.type_raw()
+            declaration = require_static_global(global_key, globals_by_key, "global-load")
+            if result_key != declaration["type_key"]:
+                raise ValueError("global-load result type disagrees with global declaration")
+            return f"global-load {global_key.hex()} -> {result}"
+        case 16:
+            global_key = record.frame()
+            if len(global_key) != 32:
+                raise ValueError("global-address definition key is not 32 bytes")
+            result_key, result, result_meta = record.type_raw()
+            declaration = require_static_global(global_key, globals_by_key, "global-address")
+            current_type_key = declaration["type_key"]
+            suffix = ""
+            for _ in range(record.count()):
+                tag = record.number()
+                input_key, _, _ = record.type_raw()
+                projected_key, _, _ = record.type_raw()
+                if input_key != current_type_key:
+                    raise ValueError(
+                        "global-address projection input type disagrees with projected global"
+                    )
+                current_type_key = projected_key
+                if tag == 1:
+                    field_key = record.frame()
+                    if len(field_key) != 32:
+                        raise ValueError("field projection key is not 32 bytes")
+                    suffix += ".field"
+                elif tag == 2:
+                    index_local = record.number(4)
+                    if index_local == 0:
+                        raise ValueError("index projection local must be nonzero")
+                    suffix += f"[l{index_local}]"
+                else:
+                    raise ValueError("unsupported global address projection")
+            if result_meta.get("kind") != "reference" or result_meta.get("mutability") != "const":
+                raise ValueError("global-address result type is not a const reference")
+            if result_meta.get("referent") != hashlib.sha256(current_type_key).digest():
+                raise ValueError("global-address result referent disagrees with projected type")
+            return f"global-addr {global_key.hex()} -> {result}{suffix}"
         case _:
             raise ValueError(f"unknown rvalue tag {tag}")
 
 
-def statement(record: Record, names: dict[bytes, str]) -> str:
+def statement(
+    record: Record, names: dict[bytes, str], globals_by_key: dict[bytes, dict]
+) -> str:
     tag = record.number()
     match tag:
         case 1:
-            destination, value = place(record), rvalue(record, names)
+            destination, value = place(record), rvalue(record, names, globals_by_key)
             action = record.name(("initialize", "overwrite"))
             return f"{action} {destination} = {value}"
         case 2:
@@ -316,7 +560,7 @@ class Function:
     def __init__(self, data: bytes, source_path: Path, instance: bool):
         self.record = Record(data)
         self.owner = self.record.frame()
-        self.record.name(("module-initializer", "function"))
+        self.record.name(("function",))
         self.kind = self.record.number()
         self.result = self.record.type()
         # A module encodes one SourceFileKey before each span. Its last
@@ -335,7 +579,9 @@ class Function:
             raise ValueError("inconsistent Built MIR source key")
         return record.number(8), record.number(8)
 
-    def render(self, name: str, names: dict[bytes, str]) -> None:
+    def render(
+        self, name: str, names: dict[bytes, str], globals_by_key: dict[bytes, dict]
+    ) -> None:
         record = self.record
         label = "instance" if self.instance else "function"
         print(f"{label} {name} -> {self.result} bytes={len(record.data)}")
@@ -355,13 +601,15 @@ class Function:
             size = record.count()
             print(f"  block {block} statements={size}")
             for _ in range(size):
-                print(f"    {statement(record, names)}")
+                print(f"    {statement(record, names, globals_by_key)}")
             print(f"    {terminator(self, names)}")
         record.done()
         print(f"end {label} {name}")
 
 
-def read_dump(path: Path, source_path: Path) -> tuple[list[Function], list[Function]]:
+def read_dump(
+    path: Path, source_path: Path
+) -> tuple[list[Function], list[Function], dict[bytes, dict]]:
     lines = iter(path.read_text(encoding="utf-8").splitlines())
 
     def read(pattern: str) -> re.Match[str]:
@@ -383,7 +631,18 @@ def read_dump(path: Path, source_path: Path) -> tuple[list[Function], list[Funct
         size = read(rf"--- function {index} bytes ([1-9][0-9]*) ---")[1]
         functions.append(Function(payload(size), source_path, instance=False))
     instances = []
+    globals_by_key: dict[bytes, dict] = {}
     tail = next(lines, None)
+    if tail is not None:
+        global_header = re.fullmatch(r"=== module 0 globals ([1-9][0-9]*) ===", tail)
+        if global_header:
+            for index in range(int(global_header[1])):
+                size = read(rf"--- global {index} bytes ([1-9][0-9]*) ---")[1]
+                declaration = decode_global_record(Record(payload(size)), index)
+                if declaration["definition_key"] in globals_by_key:
+                    raise ValueError("duplicate module global definition key")
+                globals_by_key[declaration["definition_key"]] = declaration
+            tail = next(lines, None)
     if tail is not None:
         match = re.fullmatch(r"=== module 0 instances ([1-9][0-9]*) ===", tail)
         if not match:
@@ -397,12 +656,12 @@ def read_dump(path: Path, source_path: Path) -> tuple[list[Function], list[Funct
             instances.append(Function(payload(header[2]), source_path, instance=True))
         if next(lines, None) is not None:
             raise ValueError("trailing lines in the Built MIR dump")
-    return functions, instances
+    return functions, instances, globals_by_key
 
 
 def render(path: Path, source_path: Path) -> None:
     source = source_path.read_bytes()
-    functions, instances = read_dump(path, source_path)
+    functions, instances, globals_by_key = read_dump(path, source_path)
     declared = sorted(functions + instances, key=lambda function: function.start)
     names = {}
     closures = 0
@@ -424,7 +683,7 @@ def render(path: Path, source_path: Path) -> None:
             names[function.owner] = match[1].decode("ascii")
     print(f"built-mir functions={len(functions)} instances={len(instances)}")
     for function in declared:
-        function.render(names[function.owner], names)
+        function.render(names[function.owner], names, globals_by_key)
 
 
 def main() -> None:

@@ -194,6 +194,27 @@ bool validRvalue(const mir::MirFunction& function, const mir::MirRvalue& rvalue)
                                                       return validOperand(function, operand);
                                                     });
   }
+  if (rvalue.kind() == mir::MirRvalueKind::GlobalLoad) {
+    const auto& load = rvalue.globalLoadValue();
+    return load.global.isValid() && load.resultType.isValid();
+  }
+  if (rvalue.kind() == mir::MirRvalueKind::GlobalAddr) {
+    const auto& address = rvalue.globalAddrValue();
+    if (!address.global.isValid() || !address.resultType.isValid()) return false;
+    for (const auto& projection : address.projections) {
+      if (!projection.isStructurallyValid()) return false;
+      if (projection.kind() != mir::MirProjectionKind::Index) continue;
+      bool foundLocal = false;
+      for (const auto& index : function.locals) {
+        if (index.id == projection.indexValue().index) {
+          foundLocal = true;
+          break;
+        }
+      }
+      if (!foundLocal) return false;
+    }
+    return true;
+  }
   if (rvalue.kind() == mir::MirRvalueKind::TupleAggregate ||
       rvalue.kind() == mir::MirRvalueKind::ArrayAggregate) {
     const auto type = rvalue.kind() == mir::MirRvalueKind::TupleAggregate

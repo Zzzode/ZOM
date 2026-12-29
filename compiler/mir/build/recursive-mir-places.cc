@@ -157,6 +157,49 @@ zc::Maybe<MirPlace> FunctionBuilder::indexed(const MirPlace& base, HirNodeId ind
   return project(base, MirProjection::index(slot.local(), base.resultType(), type));
 }
 
+bool FunctionBuilder::globalAddress(HirNodeId node, identity::DefId& global,
+                                    zc::Vector<MirProjection>& projections,
+                                    SemanticTypeId& pointeeType) {
+  ZC_IF_SOME(reference, module.globalReferences(node)) {
+    if (reference.category != hir::HirValueCategory::Place) return false;
+    for (const auto& declaration : module.declarations()) {
+      if (declaration.definition != reference.definition) continue;
+      if (declaration.definitionKind != identity::DefinitionKind::Static ||
+          declaration.mutability != type::semantic::Mutability::Const ||
+          declaration.inferredType != reference.type) {
+        return false;
+      }
+      global = reference.definition;
+      pointeeType = reference.type;
+      return true;
+    }
+    return false;
+  }
+  ZC_IF_SOME(field, module.fieldProjections(node)) {
+    if (!globalAddress(field.object, global, projections, pointeeType)) return false;
+    if (pointeeType != field.receiverType) return false;
+    projections.add(MirProjection::field(field.field, field.receiverType, field.type));
+    pointeeType = field.type;
+    return true;
+  }
+  ZC_IF_SOME(index, module.indexProjections(node)) {
+    if (!globalAddress(index.object, global, projections, pointeeType)) return false;
+    if (pointeeType != index.arrayType) return false;
+    const auto indexType = expressionType(index.index);
+    if (!indexType.isValid()) return false;
+    auto slot = storage(MirLocalKind::Temporary, indexType, span(index.index));
+    if (!fallsThrough ||
+        !into(index.index, slot.clone(), MirInitializationKind::Initialize, span(index.index)) ||
+        !fallsThrough) {
+      return false;
+    }
+    projections.add(MirProjection::index(slot.local(), index.arrayType, index.type));
+    pointeeType = index.type;
+    return true;
+  }
+  return false;
+}
+
 zc::Maybe<MirPlace> FunctionBuilder::placeOrTemporary(HirNodeId node, SemanticTypeId type) {
   auto source = place(node);
   if (source != zc::none || !fallsThrough) return zc::mv(source);

@@ -265,6 +265,10 @@ MirRvalue::MirRvalue(MirDiscriminantRvalue&& value) noexcept : value(zc::mv(valu
 
 MirRvalue::MirRvalue(MirFunctionAddressRvalue&& value) noexcept : value(zc::mv(value)) {}
 
+MirRvalue::MirRvalue(MirGlobalLoadRvalue&& value) noexcept : value(zc::mv(value)) {}
+
+MirRvalue::MirRvalue(MirGlobalAddrRvalue&& value) noexcept : value(zc::mv(value)) {}
+
 MirRvalue MirRvalue::use(MirOperand&& operand) noexcept {
   return MirRvalue(MirUseRvalue{zc::mv(operand)});
 }
@@ -338,6 +342,16 @@ MirRvalue MirRvalue::functionAddress(identity::DefId function,
   return MirRvalue(MirFunctionAddressRvalue{zc::mv(function), resultType});
 }
 
+MirRvalue MirRvalue::globalLoad(identity::DefId global,
+                                identity::SemanticTypeId resultType) noexcept {
+  return MirRvalue(MirGlobalLoadRvalue{zc::mv(global), resultType});
+}
+
+MirRvalue MirRvalue::globalAddr(identity::DefId global, zc::Vector<MirProjection>&& projections,
+                                identity::SemanticTypeId resultType) noexcept {
+  return MirRvalue(MirGlobalAddrRvalue{zc::mv(global), zc::mv(projections), resultType});
+}
+
 MirRvalue MirRvalue::clone() const {
   if (value.is<MirUseRvalue>()) return use(value.get<MirUseRvalue>().operand.clone());
   if (value.is<MirComparisonRvalue>()) {
@@ -376,6 +390,16 @@ MirRvalue MirRvalue::clone() const {
   if (value.is<MirFunctionAddressRvalue>()) {
     const auto& address = value.get<MirFunctionAddressRvalue>();
     return MirRvalue::functionAddress(address.function, address.resultType);
+  }
+  if (value.is<MirGlobalLoadRvalue>()) {
+    const auto& load = value.get<MirGlobalLoadRvalue>();
+    return MirRvalue::globalLoad(load.global, load.resultType);
+  }
+  if (value.is<MirGlobalAddrRvalue>()) {
+    const auto& address = value.get<MirGlobalAddrRvalue>();
+    zc::Vector<MirProjection> projections;
+    for (const auto& projection : address.projections) { projections.add(projection.clone()); }
+    return MirRvalue::globalAddr(address.global, zc::mv(projections), address.resultType);
   }
   if (value.is<MirTupleAggregateRvalue>() || value.is<MirArrayAggregateRvalue>()) {
     const bool isTuple = value.is<MirTupleAggregateRvalue>();
@@ -417,6 +441,8 @@ MirRvalueKind MirRvalue::kind() const noexcept {
   if (value.is<MirExtractFieldRvalue>()) return MirRvalueKind::ExtractField;
   if (value.is<MirDiscriminantRvalue>()) return MirRvalueKind::Discriminant;
   if (value.is<MirFunctionAddressRvalue>()) return MirRvalueKind::FunctionAddress;
+  if (value.is<MirGlobalLoadRvalue>()) return MirRvalueKind::GlobalLoad;
+  if (value.is<MirGlobalAddrRvalue>()) return MirRvalueKind::GlobalAddr;
   if (value.is<MirTupleAggregateRvalue>()) return MirRvalueKind::TupleAggregate;
   if (value.is<MirArrayAggregateRvalue>()) return MirRvalueKind::ArrayAggregate;
   if (value.is<MirClosureEnvironment>()) return MirRvalueKind::ClosureEnvironment;
@@ -473,6 +499,14 @@ const MirDiscriminantRvalue& MirRvalue::discriminantValue() const {
 
 const MirFunctionAddressRvalue& MirRvalue::functionAddressValue() const {
   return value.get<MirFunctionAddressRvalue>();
+}
+
+const MirGlobalLoadRvalue& MirRvalue::globalLoadValue() const {
+  return value.get<MirGlobalLoadRvalue>();
+}
+
+const MirGlobalAddrRvalue& MirRvalue::globalAddrValue() const {
+  return value.get<MirGlobalAddrRvalue>();
 }
 
 MirStatement::MirStatement(MirAssignmentStatement&& value, ir::CompactSpan sourceSpan) noexcept

@@ -217,6 +217,26 @@ bool encodeRvalue(identity::CanonicalEncoder& encoder, const MirRvalue& value,
     return encodePlace(encoder, environment.source, identities, semanticTypes) &&
            encodeType(encoder, environment.resultType, semanticTypes);
   }
+  if (value.kind() == MirRvalueKind::GlobalLoad) {
+    const auto& load = value.globalLoadValue();
+    return encodeDefinition(encoder, load.global, identities) &&
+           encodeType(encoder, load.resultType, semanticTypes);
+  }
+  if (value.kind() == MirRvalueKind::GlobalAddr) {
+    const auto& address = value.globalAddrValue();
+    if (!encodeDefinition(encoder, address.global, identities) ||
+        !encodeType(encoder, address.resultType, semanticTypes)) {
+      return false;
+    }
+    encoder.encodeSequenceSize(address.projections.size());
+    for (const auto& projection : address.projections) {
+      if (!projection.isStructurallyValid() ||
+          !encodeProjection(encoder, projection, identities, semanticTypes)) {
+        return false;
+      }
+    }
+    return true;
+  }
   const auto& aggregate = value.nominalAggregateValue();
   if (!encodeDefinition(encoder, aggregate.definition, identities) ||
       !encodeType(encoder, aggregate.type, semanticTypes)) {
@@ -451,6 +471,29 @@ bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& 
 }
 
 }  // namespace
+
+zc::Maybe<zc::Array<uint8_t>> encodeGlobal(const MirGlobalDeclaration& global,
+                                           identity::ModuleId module,
+                                           const checker::CheckerIdentityAuthority& identities,
+                                           const type::SemanticTypeStore& semanticTypes) {
+  identity::CanonicalEncoder encoder;
+  if (!encodeDefinition(encoder, global.definition, identities)) return zc::none;
+  encoder.encodeUint8(static_cast<uint8_t>(global.definitionKind));
+  encoder.encodeUint8(static_cast<uint8_t>(global.mutability));
+  if (!encodeType(encoder, global.type, semanticTypes)) return zc::none;
+  if (!encodeConstant(encoder, global.constantValue, module, identities, semanticTypes)) {
+    return zc::none;
+  }
+  encoder.encodeSequenceSize(global.dependencies.size());
+  for (const auto& dependency : global.dependencies) {
+    if (!encodeDefinition(encoder, dependency.definition, identities)) return zc::none;
+    encoder.encodeDigest(dependency.digest);
+  }
+  encoder.encodeUint32(global.sourceOrdinal);
+  encoder.encodeUint8(static_cast<uint8_t>(global.linkage));
+  encoder.encodeUint8(static_cast<uint8_t>(global.visibility));
+  return encoder.finish();
+}
 
 zc::Maybe<zc::Array<uint8_t>> encodeFunction(
     const MirFunction& function, identity::ModuleId module, const ir::SourceFileTable& sourceFiles,

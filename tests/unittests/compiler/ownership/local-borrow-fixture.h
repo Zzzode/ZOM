@@ -70,7 +70,7 @@ public:
     auto revision = mir::MirRevisionCodec::computeBuilt(
         input.hir.contextFingerprint(), expanded.asPtr(), input.hir.checkedFactsRevision(),
         input.hir.dispatchFactsRevision(), input.hir.borrowEvidenceRevision(),
-        zc::arrayPtr(&ZC_REQUIRE_NONNULL(encoded), 1));
+        zc::arrayPtr(&ZC_REQUIRE_NONNULL(encoded), 1), zc::ArrayPtr<const zc::Array<uint8_t>>());
     mir::BuiltMirTestAccess::setRevision(candidate, ZC_REQUIRE_NONNULL(revision));
     auto verified = mir::BuiltMirVerifier::verify(zc::mv(candidate), mirInput);
     ZC_REQUIRE(verified.isVerified());

@@ -57,7 +57,7 @@ def entry_parameters(record: BytesIO, filename: bytes) -> list[bytes]:
     parameters = []
     for _ in range(read_size(record)):
         read_exact(record, 4)  # Local ordinal.
-        if read_exact(record, 1) != b"\x05":  # MirLocalKind::Parameter.
+        if read_exact(record, 1) != b"\x04":  # MirLocalKind::Parameter.
             break
         parameters.append(read_frame(record))
         read_exact(record, 4)  # Source scope ordinal.
@@ -80,7 +80,7 @@ def entry_symbol(dump: str, filename: bytes, function_count: int, parameters: li
         read_frame(record)  # Canonical owner identity.
         kind = read_exact(record, 2)  # MirFunctionKind and DefinitionKind.
         if read_frame(record) == I32:
-            if kind != b"\x02\x02" or entry_parameters(record, filename) != parameters:
+            if kind != b"\x01\x02" or entry_parameters(record, filename) != parameters:
                 raise ValueError("native drop entry does not match its C driver ABI")
             entries.append(index)
     if len(entries) != 1:

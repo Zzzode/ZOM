@@ -326,6 +326,20 @@ zc::MainBuilder::Validity CompilerMain::emitMir() {
         stream->write(zc::encodeHex(bytes.asPtr()).asBytes());
         stream->write("\n"_zcb);
       }
+      const auto globals = built.globals();
+      if (globals.size() != 0) {
+        stream->write(
+            zc::str("=== module ", moduleIndex, " globals ", globals.size(), " ===\n").asBytes());
+        for (size_t globalIndex = 0; globalIndex < globals.size(); ++globalIndex) {
+          auto encoded = built.encodeGlobalRecord(globals[globalIndex], ZC_ASSERT_NONNULL(types));
+          if (encoded == zc::none) { return "MIR global encoding failed."; }
+          const auto& bytes = ZC_ASSERT_NONNULL(encoded);
+          stream->write(
+              zc::str("--- global ", globalIndex, " bytes ", bytes.size(), " ---\n").asBytes());
+          stream->write(zc::encodeHex(bytes.asPtr()).asBytes());
+          stream->write("\n"_zcb);
+        }
+      }
     }
     // RFC 0056: the monomorphized instances are post-MIR artifacts, so they
     // render in their own deterministic section in byte-sorted identity

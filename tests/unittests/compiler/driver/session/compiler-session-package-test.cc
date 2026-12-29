@@ -2834,17 +2834,15 @@ ZC_TEST("CompilerSession publishes scalar initializer definition and pattern fac
   ZC_EXPECT(session.getVerifiedHirModules()[0].declarations().size() == 1);
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& builtMir = session.getOwnershipCheckedMirModules()[0].builtMir();
-  ZC_REQUIRE(builtMir.functions().size() == 1);
-  const auto& function = builtMir.functions()[0];
-  ZC_EXPECT(function.owner == session.getVerifiedHirModules()[0].declarations()[0].definition);
-  ZC_EXPECT(function.kind == mir::MirFunctionKind::ModuleInitializer);
-  ZC_REQUIRE(function.sourceScopes.size() == 1);
-  ZC_REQUIRE(function.locals.size() == 1);
-  ZC_REQUIRE(function.blocks.size() == 1);
-  ZC_REQUIRE(function.blocks[0].statements.size() == 2);
-  ZC_EXPECT(function.blocks[0].statements[0].kind() == mir::MirStatementKind::StorageLive);
-  ZC_EXPECT(function.blocks[0].statements[1].kind() == mir::MirStatementKind::Assign);
-  ZC_EXPECT(function.blocks[0].terminator.kind() == mir::MirTerminatorKind::Return);
+  ZC_EXPECT(builtMir.functions().size() == 0);
+  ZC_REQUIRE(builtMir.globals().size() == 1);
+  const auto& global = builtMir.globals()[0];
+  ZC_EXPECT(global.definition == session.getVerifiedHirModules()[0].declarations()[0].definition);
+  ZC_EXPECT(global.definitionKind == identity::DefinitionKind::Static);
+  ZC_EXPECT(global.mutability == type::semantic::Mutability::Const);
+  ZC_EXPECT(global.sourceOrdinal == 0);
+  ZC_EXPECT(global.linkage == mir::MirGlobalLinkage::Internal);
+  ZC_EXPECT(global.visibility == mir::MirGlobalVisibility::Module);
   auto repository = session.getCheckedFactsRepository();
   ZC_REQUIRE(repository != zc::none);
   ZC_IF_SOME(value, repository) {
@@ -2869,7 +2867,7 @@ ZC_TEST("CompilerSession rejects goto and switch-int terminators in scalar initi
   auto input = VerifiedPackageSessionInput::from(
       request(registry), verifiedSelection(registry), verifiedSelection(registry),
       resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
-      resolvedSourceSnapshots("app"_zc, "let value = 0;"_zc));
+      resolvedSourceSnapshots("app"_zc, "fn entry() -> i32 { let value = 0; return value; }"_zc));
   ZC_REQUIRE(input != zc::none);
   ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
   installCore(session);
