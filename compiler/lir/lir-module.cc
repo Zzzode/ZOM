@@ -397,6 +397,13 @@ Statement Statement::globalAddr(uint32_t destinationOrdinal, uint32_t globalOrdi
                    Operand::localUse(0), Operand::localUse(0), globalOrdinal);
 }
 
+Statement Statement::globalLoad(uint32_t destinationOrdinal, uint32_t globalOrdinal) noexcept {
+  // GlobalLoad reads only the destination and global ordinal; leftValue and
+  // rightValue are never-read placeholders.
+  return Statement(StatementKind::GlobalLoad, destinationOrdinal, ComparisonOp::Eq,
+                   Operand::localUse(0), Operand::localUse(0), globalOrdinal);
+}
+
 Statement Statement::functionSymbolAddr(uint32_t destinationOrdinal,
                                         uint32_t functionOrdinal) noexcept {
   // FunctionSymbolAddr reads only the destination and function ordinal;

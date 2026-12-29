@@ -1,6 +1,6 @@
 # Built MIR
 
-Updated: 2026-12-05
+Updated: 2026-12-30
 
 ## Authority And Status
 
@@ -39,17 +39,25 @@ The data model can represent:
 | Body-local identity | One-based `MirLocalId`, `MirSourceScopeId`, and `MirBlockId` |
 | Place | Local plus field, index, dereference, downcast, or subslice projections |
 | Operand | `Copy`, `Move`, or `Constant` |
-| Rvalue | `Use`, `NominalAggregate`, `Comparison`, `Arithmetic`, `Erase`, `ErrorUnion`, `ExtractField`, `Discriminant`, or `FunctionAddress` |
+| Rvalue | `Use`, `NominalAggregate`, `Comparison`, `Arithmetic`, `Erase`, `ErrorUnion`, `ExtractField`, `Discriminant`, `FunctionAddress`, `GlobalLoad`, or `GlobalAddr` |
 | Initialization | `Initialize` or `Overwrite` |
 | Statement | `Assign`, `StorageLive`, `StorageDead`, `BorrowCreation`, `SetDiscriminant`, `Deinitialize`, or `UnsafeScopeBoundary` |
 | Terminator | `Return`, `Unreachable`, `Call`, `Goto`, `SwitchInt`, `IndirectCall`, `CodePointerCall`, `TaskSpawn`, or `TaskJoin` |
 | Unreachable reason | `Unreachable` (verified-impossible edge) or `ForcedUnwrapPanic` (the RFC 0006 `!!` error edge) |
-| Local kind | `ModuleInitializerResult`, `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
-| Function kind | `ModuleInitializer` or `Function` |
+| Local kind | `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
+| Function kind | `Function` |
+| Module global | `DefId`, definition kind, mutability, semantic type, constant value, constant dependencies, source ordinal, linkage, and visibility |
 
 A `MirPlace` owns its local, root and result types, and projection sequence
 directly. A place without projections requires no allocation. Each projection
-records the input and result type for its link in the chain.
+records the input and result type for its link in the chain. Module scope has a
+canonical read-only global declaration table: `const` declarations are
+addressless values carried for revision and fallback materialization, while
+immutable `let` declarations also lower to read-only storage in LIR.
+`GlobalLoad` reads a global declaration's value with value semantics;
+`GlobalAddr` derives a shared reference and carries any field or fixed-array
+index projections to the shared-reference result. `MirPlace` remains rooted at
+a body local and never names a global.
 
 The canonical function record encodes each unreachable reason. For
 `ForcedUnwrapPanic` it also encodes the validated source key and byte range
@@ -99,8 +107,11 @@ projection chains, semantic type references, operand types, and the
 structural contract for call, task, and branch successors. It checks that
 every block is reachable and every control-flow edge stays within the
 function. It examines each represented operation and edge a bounded number
-of times. The module verifier checks owner uniqueness against HIR and
-resolves its borrow-evidence lease and callable identities.
+of times. The module verifier checks owner uniqueness against HIR, validates
+the dense source-ordinal global declaration table, unique definition
+identities, and global type and constant agreement, and resolves its
+borrow-evidence lease and callable identities. The canonical global records
+participate in the module revision and the built-MIR codec.
 
 The ownership initialization analysis owns the definite-assignment lattice.
 Its overlay records both source operands of arithmetic and comparison
@@ -130,10 +141,12 @@ hex plus the revision digest deterministically for the RFC 0048 parity
 channel; there is still no human-readable `dump()` API or pass-dump framework.
 
 Native tests cover the canonical empty and non-empty codec oracles, the
-emitted scalar/call/conditional/loop/aggregate shapes, selected corruption
-rejection, evidence lineage, and atomic session publication. The IR
-architecture gate checks direct HIR-to-Built-MIR wiring, the single canonical
-domain, target independence, and selected forbidden alternate rails.
+emitted scalar/call/conditional/loop/aggregate shapes, read-only module global
+declarations and global load/address rvalues, removed module-initializer
+metadata, selected corruption rejection, evidence lineage, and atomic session
+publication. The IR architecture gate checks direct HIR-to-Built-MIR wiring,
+the single canonical domain, target independence, and selected forbidden
+alternate rails.
 
 ## Known Gaps
 

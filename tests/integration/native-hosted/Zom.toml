@@ -66,3 +66,7 @@ path = "src/stream_probe.zom"
 [[bin]]
 name = "bad_main_called"
 path = "src/bad_main_called.zom"
+
+[[bin]]
+name = "readonly_globals"
+path = "src/readonly_globals.zom"

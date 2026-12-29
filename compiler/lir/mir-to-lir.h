@@ -36,6 +36,7 @@ class CanonicalTargetSpec;
 
 namespace zomlang::compiler::mir {
 struct MirFunction;
+struct MirGlobalDeclaration;
 class MirPlace;
 }  // namespace zomlang::compiler::mir
 
@@ -166,7 +167,8 @@ public:
   ZC_NODISCARD static LoweringResult lowerModule(
       zc::ArrayPtr<const mir::MirFunction> functions, const type::SemanticTypeStore& types,
       zc::Maybe<const target::CanonicalTargetSpec&> target,
-      zc::ArrayPtr<const InstanceBody> instances = {}, LoweringMetadata metadata = {});
+      zc::ArrayPtr<const InstanceBody> instances = {}, LoweringMetadata metadata = {},
+      zc::ArrayPtr<const mir::MirGlobalDeclaration> globals = {});
 };
 
 }  // namespace zomlang::compiler::lir

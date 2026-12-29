@@ -433,6 +433,7 @@ enum class StatementKind : uint8_t {
   OffsetAddress = 0x0e,
   BoundsCheck = 0x0f,
   FrameSentinelAddr = 0x10,
+  GlobalLoad = 0x11,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -517,6 +518,13 @@ public:
   /// must carry an opaque pointer.
   ZC_NODISCARD static Statement globalAddr(uint32_t destinationOrdinal,
                                            uint32_t globalOrdinal) noexcept;
+  /// \brief Loads the value of a module-level global data constant into a
+  /// destination slot. The global is identified by its module-local ordinal
+  /// (one-based, matching the module's global vector). The destination carrier
+  /// must equal the global value carrier; zero-sized sentinel globals are
+  /// never loaded.
+  ZC_NODISCARD static Statement globalLoad(uint32_t destinationOrdinal,
+                                           uint32_t globalOrdinal) noexcept;
   /// \brief Stores the address of a module-local function into a pointer
   /// destination slot (a non-capturing closure's bare code pointer). The
   /// function is identified by its module-local ordinal (one-based, matching
@@ -571,9 +579,9 @@ public:
   /// \brief The one-based frame sentinel ordinal for a FrameSentinelAddr
   /// statement.
   ZC_NODISCARD uint32_t frameSentinelOrdinal() const noexcept { return fieldOffsetValue; }
-  /// \brief The one-based module-local global ordinal for a GlobalAddr
-  /// statement. Reuses the field-offset storage; the two accessors name the
-  /// same slot with the semantics each statement kind requires.
+  /// \brief The one-based module-local global ordinal for a GlobalAddr or
+  /// GlobalLoad statement. Reuses the field-offset storage; the two accessors
+  /// name the same slot with the semantics each statement kind requires.
   ZC_NODISCARD uint32_t globalOrdinal() const noexcept { return fieldOffsetValue; }
   /// \brief The one-based module-local function ordinal for a
   /// FunctionSymbolAddr statement. Reuses the field-offset storage; the
@@ -995,6 +1003,25 @@ enum class GlobalStorageClass : uint8_t {
   Writable = 0x02,
 };
 
+/// \brief Linkage of one LIR global data entry.
+///
+/// Exported source bindings use external linkage; module-private bindings and
+/// compiler-generated constant data use internal linkage.
+enum class GlobalLinkage : uint8_t {
+  Internal = 0x01,
+  External = 0x02,
+};
+
+/// \brief Visibility of one LIR global data entry.
+///
+/// Module-private globals carry module visibility, while exported source
+/// bindings carry external visibility. The pair must agree with the global
+/// linkage.
+enum class GlobalVisibility : uint8_t {
+  Module = 0x01,
+  External = 0x02,
+};
+
 /// \brief One verified frame-local sentinel storage slot.
 struct FrameSentinelStorage final {
   uint32_t storageOrdinal = 0;
@@ -1289,30 +1316,49 @@ private:
   uint32_t dropThunkFunctionValue = kNullVtableFunctionIndex;
 };
 
-/// \brief One immutable LIR global data constant: a module-local ordinal and
-/// the aggregate constant it holds. The LLVM translator emits each global as a
-/// private constant or writable global struct according to its verified
-/// storage class. The ordinal is one-based and matches the module's global
-/// vector position. A GlobalAddr statement produces a pointer to this global,
-/// which outlives the function that references it.
+/// \brief One immutable LIR global data entry: a module-local ordinal, the
+/// constant operand it holds, and its linkage, visibility, and optional source
+/// provenance. Source module bindings carry their declaring `DefId` identity
+/// and deterministic `zom.global.<digest>` symbol; compiler-generated helper
+/// data has no `DefId` provenance. The LLVM translator emits each global as a
+/// constant or writable global according to its verified storage class. The
+/// ordinal is one-based and matches the module's global vector position.
 class GlobalData final {
 public:
-  GlobalData(uint32_t ordinal, AggregateConstant&& value,
+  GlobalData(uint32_t ordinal, Operand value, zc::String&& symbol,
              GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly, uint32_t sizeBytes = 1,
-             uint32_t alignmentBytes = 1, identity::SemanticTypeId sourceType = {}) noexcept
+             uint32_t alignmentBytes = 1, identity::SemanticTypeId sourceType = {},
+             GlobalLinkage linkage = GlobalLinkage::Internal,
+             GlobalVisibility visibility = GlobalVisibility::Module,
+             identity::DefId definition = {}, bool zeroSizedSentinel = false) noexcept
       : ordinalValue(ordinal),
         valueValue(zc::mv(value)),
+        symbolValue(zc::mv(symbol)),
         storageClassValue(storageClass),
         sizeBytesValue(sizeBytes),
         alignmentBytesValue(alignmentBytes),
         sourceTypeValue(sourceType),
-        hasSourceType(sourceType.isValid()) {}
+        hasSourceType(sourceType.isValid()),
+        linkageValue(linkage),
+        visibilityValue(visibility),
+        definitionValue(definition),
+        zeroSizedSentinelValue(zeroSizedSentinel) {}
+  ZC_DISALLOW_COPY(GlobalData);
+  GlobalData(GlobalData&&) noexcept = default;
+  GlobalData& operator=(GlobalData&&) noexcept = default;
+  ~GlobalData() noexcept = default;
 
   ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
-  ZC_NODISCARD const AggregateConstant& value() const noexcept { return valueValue; }
+  ZC_NODISCARD const Operand& value() const noexcept { return valueValue; }
+  ZC_NODISCARD zc::StringPtr symbol() const noexcept { return symbolValue; }
   ZC_NODISCARD GlobalStorageClass storageClass() const noexcept { return storageClassValue; }
   ZC_NODISCARD uint32_t sizeBytes() const noexcept { return sizeBytesValue; }
   ZC_NODISCARD uint32_t alignmentBytes() const noexcept { return alignmentBytesValue; }
+  ZC_NODISCARD GlobalLinkage linkage() const noexcept { return linkageValue; }
+  ZC_NODISCARD GlobalVisibility visibility() const noexcept { return visibilityValue; }
+  ZC_NODISCARD identity::DefId definition() const noexcept { return definitionValue; }
+  ZC_NODISCARD bool isSourceBinding() const noexcept { return definitionValue.isValid(); }
+  ZC_NODISCARD bool isZeroSizedSentinel() const noexcept { return zeroSizedSentinelValue; }
   ZC_NODISCARD zc::Maybe<identity::SemanticTypeId> sourceType() const noexcept {
     if (!hasSourceType) return zc::none;
     return sourceTypeValue;
@@ -1320,12 +1366,17 @@ public:
 
 private:
   uint32_t ordinalValue;
-  AggregateConstant valueValue;
+  Operand valueValue;
+  zc::String symbolValue;
   GlobalStorageClass storageClassValue = GlobalStorageClass::ReadOnly;
   uint32_t sizeBytesValue = 1;
   uint32_t alignmentBytesValue = 1;
   identity::SemanticTypeId sourceTypeValue{};
   bool hasSourceType = false;
+  GlobalLinkage linkageValue = GlobalLinkage::Internal;
+  GlobalVisibility visibilityValue = GlobalVisibility::Module;
+  identity::DefId definitionValue{};
+  bool zeroSizedSentinelValue = false;
 };
 
 enum class ExternalSymbolKind : uint8_t { Runtime, C };

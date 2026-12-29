@@ -2046,5 +2046,292 @@ ZC_TEST("Verifier rejects mismatched drop recipe bindings") {
             LirVerificationFaultKind::VtableDropThunkBindingMismatch);
 }
 
+Module globalsTestModule(zc::Vector<GlobalData>&& globals, zc::Vector<Local>&& locals,
+                         zc::Vector<Statement>&& statements) {
+  const auto resultCarrier = carrier(IntegerBitWidth::Bit32);
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements),
+                        Terminator::returnInteger(constant(resultCarrier, 0))));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(100), zc::heapString("zom.global_test"),
+                         resultCarrier, zc::Vector<Local>(), zc::mv(locals), zc::mv(blocks)));
+  return Module(zc::mv(functions), zc::Vector<Vtable>(), zc::mv(globals));
+}
+
+constexpr auto kGlobalDigest =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"_zc;
+
+GlobalData sourceGlobalData(uint32_t ordinal, zc::String&& symbol, Operand value, uint32_t size = 4,
+                            uint32_t alignment = 4, GlobalLinkage linkage = GlobalLinkage::Internal,
+                            GlobalVisibility visibility = GlobalVisibility::Module,
+                            bool sentinel = false) {
+  return GlobalData(ordinal, zc::mv(value), zc::mv(symbol), GlobalStorageClass::ReadOnly, size,
+                    alignment, tests::testSemanticType(0), linkage, visibility,
+                    tests::testDefinition(ordinal), sentinel);
+}
+
+GlobalData helperGlobalData(uint32_t ordinal, zc::String&& symbol, Operand value, uint32_t size = 4,
+                            uint32_t alignment = 4, bool sentinel = false) {
+  return GlobalData(ordinal, zc::mv(value), zc::mv(symbol), GlobalStorageClass::ReadOnly, size,
+                    alignment, identity::SemanticTypeId(), GlobalLinkage::Internal,
+                    GlobalVisibility::Module, identity::DefId(), sentinel);
+}
+
+GlobalData sentinelGlobalData(uint32_t ordinal, uint32_t size = 1, uint32_t alignment = 1,
+                              GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly,
+                              bool sourceBinding = true,
+                              GlobalLinkage linkage = GlobalLinkage::Internal,
+                              GlobalVisibility visibility = GlobalVisibility::Module) {
+  auto value = Operand::constant(constant(carrier(IntegerBitWidth::Bit8), 0));
+  if (sourceBinding) {
+    return GlobalData(ordinal, zc::mv(value), zc::str("zom.global.", kGlobalDigest), storageClass,
+                      size, alignment, tests::testSemanticType(0), linkage, visibility,
+                      tests::testDefinition(ordinal), true);
+  }
+  return GlobalData(ordinal, zc::mv(value), zc::str("zom.helper.sentinel"), storageClass, size,
+                    alignment, identity::SemanticTypeId(), linkage, visibility, identity::DefId(),
+                    true);
+}
+
+ZC_TEST("Verifier accepts source and helper globals with natural geometry") {
+  zc::Vector<GlobalData> globals;
+  globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                               Operand::constant(constant(carrier(IntegerBitWidth::Bit32), 7))));
+  globals.add(helperGlobalData(2, zc::str("zom.helper.constant"),
+                               Operand::constant(constant(carrier(IntegerBitWidth::Bit32), 9))));
+  auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+  ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+}
+
+ZC_TEST("Verifier rejects malformed global symbols, provenance, and linkage metadata") {
+  const auto i32Value = [&] {
+    return Operand::constant(constant(carrier(IntegerBitWidth::Bit32), 1));
+  };
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.short"), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value()));
+    globals.add(helperGlobalData(2, zc::str("zom.global.", kGlobalDigest), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(helperGlobalData(1, zc::str("zom.global_test"), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(GlobalData(1, i32Value(), zc::str("zom.global.", kGlobalDigest),
+                           GlobalStorageClass::ReadOnly, 4, 4, identity::SemanticTypeId(),
+                           GlobalLinkage::Internal, GlobalVisibility::Module,
+                           tests::testDefinition(1), false));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value(), 4, 4,
+                                 GlobalLinkage::External, GlobalVisibility::Module));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest, "0"), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(helperGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(helperGlobalData(1, zc::str("__zom_reserved_global"), i32Value()));
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain);
+  }
+}
+
+ZC_TEST("Verifier enforces natural geometry and zero-sized sentinel storage rules") {
+  const auto i32Value = [&] {
+    return Operand::constant(constant(carrier(IntegerBitWidth::Bit32), 1));
+  };
+  const auto expectCarrierFault = [&](zc::Vector<GlobalData>&& globals) {
+    auto module = globalsTestModule(zc::mv(globals), zc::Vector<Local>(), zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  };
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value(), 4, 3));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value(), 0, 1));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value(), 6, 4));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest), i32Value(), 4, 0));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1, 2, 1));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1, 1, 2));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1, 1, 1, GlobalStorageClass::Writable));
+    expectCarrierFault(zc::mv(globals));
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1, 1, 1, GlobalStorageClass::ReadOnly, false));
+    expectCarrierFault(zc::mv(globals));
+  }
+}
+
+ZC_TEST("Verifier validates GlobalLoad and rejects sentinel reads and writes") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i8 = carrier(IntegerBitWidth::Bit8);
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalLoad(1, 1));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalLoad(1, 2));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalAddr(1, 2));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i8));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalLoad(1, 1));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i8));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalLoad(1, 1));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    locals.add(Local(2, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalAddr(1, 1));
+    statements.add(Statement::loadField(2, 1, 0));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sentinelGlobalData(1));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalAddr(1, 1));
+    statements.add(Statement::storeField(1, Operand::constant(constant(i32, 0)), 0));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

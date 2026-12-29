@@ -249,6 +249,7 @@ def main() -> int:
                 ("valid_main_helper_b", [], "", 11),
                 ("entry_priority_a", [], "", 4),
                 ("entry_priority_b", [], "", 4),
+                ("readonly_globals", [], "", 41),
                 ("argv_options", ["--", "-n", "-x", "--", "tail"], "", 0),
             ):
                 case_work = work_directory / f"case-{case_index}"

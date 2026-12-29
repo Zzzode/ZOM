@@ -1,0 +1,13 @@
+// RUN: %zomc compile --dump-hir "%S/Inputs/module_globals_pos_01.zom" > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// CHECK: {{^}}zom.hir{{$}}
+// CHECK: {{^}}decl h{{[0-9]+}} def={{[0-9a-f]+}} type={{[0-9a-f]+}} pattern=[[LIMIT_PATTERN:h[0-9]+]] initializer=[[LIMIT_INIT:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}decl h{{[0-9]+}} def={{[0-9a-f]+}} type={{[0-9a-f]+}} pattern=[[BASE_PATTERN:h[0-9]+]] initializer=[[BASE_INIT:h[0-9]+]]{{$}}
+// CHECK-NEXT: {{^}}decl h{{[0-9]+}} def={{[0-9a-f]+}} type={{[0-9a-f]+}} pattern=[[EXPOSED_PATTERN:h[0-9]+]] initializer=[[EXPOSED_INIT:h[0-9]+]]{{$}}
+// CHECK: {{^}}function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=[[BODY:h[0-9]+]]{{$}}
+// CHECK: {{^}}return [[RET:h[0-9]+]] value=[[VALUE:h[0-9]+]]{{$}}
+// CHECK: {{^}}literal [[LIMIT_INIT]] value=0101000000000000000107{{$}}
+// CHECK: {{^}}literal [[BASE_INIT]] value=0101000000000000000109{{$}}
+// CHECK: {{^}}literal [[EXPOSED_INIT]] value=010100000000000000010b{{$}}
+// CHECK: {{^}}global-ref [[VALUE]] def={{[0-9a-f]+}} type={{[0-9a-f]+}}{{$}}

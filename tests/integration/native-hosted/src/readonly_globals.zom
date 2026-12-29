@@ -1,0 +1,11 @@
+struct Pair { left: i32, right: i32 }
+let base: i32 = 37;
+const folded: i32 = 3;
+let pair: Pair = Pair { left: 4, right: 5 };
+let exposed: i32 = 9;
+export { exposed };
+fn main() -> i32 {
+  let reference = &pair;
+  let adjusted = reference.right - 4;
+  return base + folded + adjusted;
+}

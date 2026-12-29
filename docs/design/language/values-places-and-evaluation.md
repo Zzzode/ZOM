@@ -18,11 +18,14 @@ produce values and consuming operations copy or move according to verified
 rules but does not yet define one complete source-level value/place taxonomy.
 The production compiler implements the model for the admitted constructor set
 documented in [the lowerable constructs inventory](../ir/lowerable-constructs.md):
-scalar and aggregate initializers, parameter/local reads, primitive binary
-expressions with one-level nesting, same-module calls, field projections,
-mutable writes, conditionals, reducible loops, and bounded borrows. General
-place projections, compound assignment, casts, closures, and complete
-ownership typestate remain open gaps.
+scalar and aggregate initializers, read-only module bindings (`const` value
+substitution and immutable `let` global storage), parameter/local reads,
+primitive binary expressions with one-level nesting, same-module calls, field
+projections, mutable writes, conditionals, reducible loops, and bounded
+borrows. General place projections, compound assignment, casts, closures, and
+complete ownership typestate remain open gaps. Read-only module bindings are a
+restricted slice of RFC 0070; dynamic initialization, mutable globals, and
+cross-module immutable storage remain open.
 
 ## Question
 
@@ -89,8 +92,8 @@ assignment syntax. Mutable local writes (`mut x = ...; x = <literal, parameter,
 or primitive binary>`) are implemented end to end, including repeated writes,
 and field writes land on the admitted aggregate shape. Compound assignment
 still has no producer: its fact map is emitted empty and the construct fails
-closed. The `MirStatement::Assign` operation emitted for scalar module
-initialization is not itself evidence of compound assignment.
+closed. A `MirStatement::Assign` operation emitted for an ordinary function body
+or a read-only module binding is not itself evidence of compound assignment.
 
 ### Borrows
 
@@ -106,9 +109,13 @@ is in production over admitted reducible CFGs: move paths, flow,
 initialization, bounded loans/references/reborrows, conflicting-loan and
 use-after-move rejection on the source rail, proof validation, and
 drop/coroutine elaboration into `VerifiedExecutableMir` (see the
-[ownership note](../ir/ownership-and-executable-mir.md)). General region
-liveness, capture/escape completeness, and full typestate remain gaps;
-borrow-evidence lineage alone never proved the complete rules.
+[ownership note](../ir/ownership-and-executable-mir.md)). Shared borrows of
+read-only module bindings lower through `GlobalAddr` value semantics, with
+field and fixed-array index projections decomposed into offset addresses; a
+zero-sized immutable `let` emits an on-demand one-byte read-only sentinel that
+cannot be loaded, stored, or field-accessed. General region liveness,
+capture/escape completeness, and full typestate remain gaps; borrow-evidence
+lineage alone never proved the complete rules.
 
 ### Temporaries And Cleanup
 
@@ -176,15 +183,15 @@ on the remainder.
 | Binder | Resolves definitions and constructs lexical visibility | Traversal order is not runtime evaluation order |
 | Body checker | Publishes verified literal, type, declaration, place, binary, call, and borrow facts for the admitted subset | Compound assignment, casts, generic bodies, and the empty fact families fail closed |
 | CheckedModule | Binds checked facts and verified borrow evidence into one handoff | Ownership results are produced by the successor rail |
-| HIR | Lowers admitted literals, references, binaries, aggregates with projection, local writes, calls, control, and bounded borrows through the recursive and legacy construction paths | Casts, compound assignment, closures, and generics are not admitted |
-| Built MIR | Emits single- and multi-block bodies for the inventory, including calls, diamonds, reducible loops, projections, and storage markers | General executable bodies and full ABI lowering are absent |
+| HIR | Lowers admitted literals, references, binaries, aggregates with projection, local writes, calls, control, bounded borrows, read-only module bindings through the recursive and legacy construction paths | Casts, compound assignment, closures, and generics are not admitted; imported immutable `let` and mutable globals fail closed |
+| Built MIR | Emits single- and multi-block bodies for the inventory, including calls, diamonds, reducible loops, projections, storage markers, and a canonical read-only global table with `GlobalLoad`/`GlobalAddr` | General executable bodies and full ABI lowering are absent; dynamic initialization remains absent |
 | Ownership and backend | Derives bounded ownership facts and executable MIR, then reaches LIR/LLVM/object/link/run for admitted native shapes | Partial; see the IR design notes |
 
 The admitted Built MIR shapes are enumerated construct-by-construct in
 [the lowerable constructs inventory](../ir/lowerable-constructs.md); they
-include scalar module initializers, parameterized functions with sequential
-locals, calls with continuation blocks, four-block conditionals, reducible
-loops, aggregates, and borrow scopes.
+include read-only module globals and fallback entries, parameterized functions
+with sequential locals, calls with continuation blocks, four-block
+conditionals, reducible loops, aggregates, and borrow scopes.
 
 No broader source form should be inferred from the representational capacity
 of the MIR classes.
@@ -204,6 +211,8 @@ of the MIR classes.
 | Multi-block Built MIR for the inventory | Implemented | [RFC 0010](../../rfc/0010-intermediate-representation-pipeline.md) | Calls, conditionals, reducible loops, aggregates, borrow scopes | [MIR tests](../../../tests/unittests/compiler/mir/built-mir-test.cc), session integration tests |
 | Ownership proofs and executable MIR for admitted shapes | Implemented (partial) | [RFC 0007](../../rfc/0007-borrow-lifetime-ownership-checker.md), [RFC 0013](../../rfc/0013-ownership-analysis-integration-boundary.md) | Overlay, validation, drop/coroutine elaboration, `VerifiedExecutableMir` | Ownership overlay and lineage mutation suites |
 | General ownership checking and complete cleanup | Open gap | RFC 0007 | Region/escape/capture/typestate and general drop coverage incomplete | Not established end to end |
+| Read-only module bindings (`const` substitution, immutable `let` global storage, address-taking, fallback entry synthesis) | Implemented (RFC 0070 Milestone 2b slice) | RFC 0070 | HIR value substitution and global references, Built MIR read-only global table, LIR/LLVM constant globals and `GlobalLoad`/`GlobalAddr`, source-ordinal fallback entry | HIR/MIR/LLVM/LIR tests, HIR conformance check, `native-hosted-cli` (`readonly_globals`), Alive2 and differential harnesses |
+| Dynamic module initialization, mutable globals, cross-module immutable storage | Open gap | RFC 0070 Milestone 3 | Fails closed; writable/static initialization remains absent | Not established |
 | Native execution of admitted scalar shapes | Implemented (host slice) | [RFC 0043](../../rfc/0043-platform-link-and-executable-publication.md) | LIR/LLVM/link/run on a compatible host | `native-run-cli`, object-emission fixtures |
 
 ## Known Gaps

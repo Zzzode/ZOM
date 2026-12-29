@@ -474,7 +474,15 @@ in-repo corpus that must become source diagnostics.
   docs. Structured glue and vtable thunks are the sole normal-path drop
   mechanism. `DynamicArray` and generic or open generic `dyn` drop glue remain
   fail-closed per RFC 0069 and are deferred to F3 and E1 respectively.
-- G5. Static initializers / module init execution semantics.
+- G5. Static initializers / module init execution semantics. RFC 0070
+  Milestone 2b implements the read-only slice: module-scope `const` bindings
+  value-substitute in HIR without storage, immutable `let` bindings lower to
+  deterministic read-only constant globals with natural layout, on-demand
+  zero-sized sentinels, `GlobalLoad`/`GlobalAddr` lowering, source-ordinal
+  fallback entry synthesis, and fail-closed structural/LLVM guards against
+  initializers and writable or cross-module storage. Dynamic module
+  initialization, mutable globals, and cross-module immutable storage remain
+  open for Milestone 3.
 - Exit criteria (RFC 0071): G1-G4 runtime units have Layer 1 CBMC harnesses
   with `--unwinding-assertions`, `__CPROVER_cover` reachability, and seeded
   mutation passing; `runtime/freestanding-alloc.c`, `runtime/refcount.h`,

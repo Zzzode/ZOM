@@ -869,12 +869,14 @@ fn entry() -> i32 {
   bool sawFloatZero = false;
   bool sawByteGlobal = false;
   for (const auto& global : module.globals()) {
-    const auto fields = module.aggregateTypes().fields(global.value().carrier());
+    if (!global.value().isAggregateConstant()) continue;
+    const auto& aggregate = global.value().aggregateConstantValue();
+    const auto fields = module.aggregateTypes().fields(aggregate.carrier());
     if (fields.size() == 1 &&
         fields[0].type == ZC_REQUIRE_NONNULL(ValueType::integer(IntegerBitWidth::Bit8))) {
       sawByteGlobal = true;
     }
-    for (const auto& field : global.value().fields()) {
+    for (const auto& field : aggregate.fields()) {
       if (field.isNullPointerConstant()) { sawNullPointer = true; }
       if (field.isFloatConstant() && field.floatConstantValue().bits() == 0) {
         sawFloatZero = true;

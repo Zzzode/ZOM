@@ -1,0 +1,5 @@
+const limit: i32 = 7;
+let base: i64 = 9;
+let exposed: i32 = 11;
+export { exposed };
+fn read() -> i64 { return base; }
