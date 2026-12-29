@@ -1,0 +1,15 @@
+{
+  "expect_kill": true,
+  "fault_class": "global-initializer-value",
+  "harness": "differential-global-projections",
+  "id": "mutation-global-projection-right",
+  "kind": "mir",
+  "replacement": {
+    "integer": 15
+  },
+  "selector": {
+    "field": "global.constant.magnitude",
+    "global": 1
+  },
+  "summary": "Patch the right scalar global initializer from 14 to 15."
+}

@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -33,3 +33,3 @@
+ entry:
+-  ret i32 24
++  ret i32 25
+ }

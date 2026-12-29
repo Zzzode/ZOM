@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,7 @@ MIR_MUTATION_FIELDS = {
     "terminator.switch.arms[1].target",
     "terminator.switch.default_target",
     "terminator.goto.target",
+    "global.constant.magnitude",
 }
 PANIC_STDERR_PATTERN = re.compile(
     r"^zom: panic: forced-unwrap: main\.zom:[0-9]+:[0-9]+: "
@@ -79,7 +81,7 @@ TCB_SUMMARY = [
     "Borrow tag permissions are a Tree-Borrows-inspired heuristic with Disabled, Read, and Write states over abstract AllocationId slots, not host byte addresses.",
     "Shadow initialization tracks StorageLive, Assign, StorageDead, Deinitialize, fixed-array bounds, and value ownership of references.",
     "Execution bounds: per-harness max_steps, max_stack_depth, max_allocations, max_output_bytes for interpreter and native stdout/stderr, compile timeout, and native run timeout.",
-    "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 globals and module initializers, multi-module input, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
+    "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 dynamic initialization, writable module globals, multi-module input, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
     "OPEN policies: language-level signed integer overflow semantics remain OPEN; the reference machine fails closed on overflow and does not freeze backend wrap behavior.",
     "Stage 2b boundary: deterministic curated corpus and mutation suite only; Stage 2c type and ownership directed fuzzing, coverage contracts, mutation self-tests, and automatic minimization are active in the differential fuzzing bundle.",
 ]
@@ -93,7 +95,7 @@ class ManifestFailure(Exception):
 
 def usage() -> None:
     print(
-        "usage: run.sh list | verify-manifest | run --tier tier0|tier1 "
+        "usage: run.sh list | verify-manifest | self-test | run --tier tier0|tier1 "
         "[--harness ID] [--mutation]",
         file=sys.stderr,
     )
@@ -389,10 +391,19 @@ class Runner:
                 except UnicodeDecodeError:
                     fail(f"{hid}: corpus source is not ASCII: {harness_file}")
             expected_file = harness.get("expected")
+            module_globals = harness.get("module_globals", False)
+            if not isinstance(module_globals, bool):
+                fail(f"{hid}: module_globals must be a boolean")
+                module_globals = False
             if not isinstance(expected_file, str) or expected_file not in expected_files:
                 fail(f"{hid}: expected file missing: {expected_file}")
             else:
-                self._validate_expected(hid, self.expected_dir / expected_file, fail)
+                self._validate_expected(
+                    hid,
+                    self.expected_dir / expected_file,
+                    fail,
+                    requires_module_globals=module_globals,
+                )
             for list_field in ("properties", "tcb"):
                 value = harness.get(list_field)
                 if not isinstance(value, list) or not value:
@@ -492,7 +503,13 @@ class Runner:
         print("manifest contract OK")
         return 0
 
-    def _validate_expected(self, hid: str, path: Path, fail) -> Optional[dict]:
+    def _validate_expected(
+        self,
+        hid: str,
+        path: Path,
+        fail,
+        requires_module_globals: bool = False,
+    ) -> Optional[dict]:
         try:
             raw = path.read_bytes()
             text = raw.decode("ascii")
@@ -530,7 +547,9 @@ class Runner:
             if isinstance(stderr, str) and stderr.count("\n") != 1:
                 fail(f"{hid}: panic-forced-unwrap stderr must contain one newline")
         coverage_contract = data.get("coverage")
-        for error in coverage.validate_contract_shape(coverage_contract):
+        for error in coverage.validate_contract_shape(
+            coverage_contract, requires_module_globals=requires_module_globals
+        ):
             fail(f"{hid}: {error}")
         if isinstance(coverage_contract, dict):
             panics = coverage_contract.get("required_panics", [])
@@ -569,19 +588,38 @@ class Runner:
             if not isinstance(selector, dict):
                 fail(f"mutation {mid}: MIR spec selector must be an object")
                 return
-            if not isinstance(selector.get("function"), str) or not selector.get("function"):
-                fail(f"mutation {mid}: selector function must be a non-empty string")
-            if not _valid_positive_int(selector.get("block")):
-                fail(f"mutation {mid}: selector block must be a positive integer")
-            if selector.get("terminator") is True:
-                pass
-            elif not isinstance(selector.get("statement"), int) or isinstance(
-                selector.get("statement"), bool
-            ) or selector.get("statement", -1) < 0:
-                fail(f"mutation {mid}: selector statement must be a non-negative integer")
             field = selector.get("field")
-            if field not in MIR_MUTATION_FIELDS:
+            if not isinstance(field, str):
+                fail(f"mutation {mid}: selector field must be a string")
+                return
+            if not (
+                field in MIR_MUTATION_FIELDS
+                or re.fullmatch(
+                    r"rvalue\.global-addr\.projections\[[0-9]+\]\.index_local", field
+                )
+                is not None
+            ):
                 fail(f"mutation {mid}: unsupported selector field: {field}")
+                return
+            if field == "global.constant.magnitude":
+                global_index = selector.get("global")
+                if (
+                    not isinstance(global_index, int)
+                    or isinstance(global_index, bool)
+                    or global_index < 0
+                ):
+                    fail(f"mutation {mid}: selector global must be a non-negative integer")
+            else:
+                if not isinstance(selector.get("function"), str) or not selector.get("function"):
+                    fail(f"mutation {mid}: selector function must be a non-empty string")
+                if not _valid_positive_int(selector.get("block")):
+                    fail(f"mutation {mid}: selector block must be a positive integer")
+                if selector.get("terminator") is True:
+                    pass
+                elif not isinstance(selector.get("statement"), int) or isinstance(
+                    selector.get("statement"), bool
+                ) or selector.get("statement", -1) < 0:
+                    fail(f"mutation {mid}: selector statement must be a non-negative integer")
             if not isinstance(replacement, dict) or len(replacement) != 1:
                 fail(f"mutation {mid}: replacement must contain exactly one operation")
             else:
@@ -652,6 +690,654 @@ class Runner:
             if proc.returncode == 0 and proc.stdout.strip():
                 return {"release": proc.stdout.strip(), "source": str(path)}
         return {"release": "unavailable", "source": "none"}
+
+    def self_test(self) -> int:
+        zomc_env = os.environ.get("ZOMC_BIN", "")
+        if not zomc_env:
+            print("formal-differential: ZOMC_BIN is not set", file=sys.stderr)
+            return 2
+        zomc = Path(zomc_env)
+        if not zomc.is_file() or not os.access(zomc, os.X_OK):
+            print(f"formal-differential: invalid ZOMC_BIN: {zomc_env}", file=sys.stderr)
+            return 2
+        import tempfile
+
+        source = (
+            "struct Empty {}\n"
+            "let scalar: i32 = 17;\n"
+            "let array_value: [i32; 3] = [2, 3, 5];\n"
+            "let empty_value: Empty = Empty {};\n"
+            "fn read_scalar() -> i32 { return scalar; }\n"
+            "fn project_array(index: u64) -> i32 {\n"
+            "  let element = &array_value[index];\n"
+            "  return *element;\n"
+            "}\n"
+            "fn read_empty() -> i32 {\n"
+            "  let reference = &empty_value;\n"
+            "  return 1;\n"
+            "}\n"
+            "fn entry() -> i32 { let a = read_scalar(); let b = read_empty(); return a + b; }\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="zom-differential-self-test-") as temporary:
+            root = Path(temporary)
+            (root / "src").mkdir()
+            (root / "src" / "main.zom").write_text(source, encoding="ascii")
+            (root / "Zom.toml").write_text(
+                '[package]\nname = "oracle"\nversion = "0.1.0"\nedition = "2026"\n\n'
+                '[[bin]]\nname = "oracle"\npath = "src/main.zom"\n',
+                encoding="ascii",
+            )
+            command = [
+                str(zomc),
+                "compile",
+                "--manifest-path",
+                str(root / "Zom.toml"),
+                "--package",
+                "oracle",
+                "--bin",
+                "oracle",
+                "--emit=mir",
+            ]
+            proc = subprocess.run(
+                command,
+                cwd=root,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                print("formal-differential self-test: failed to compile fixture", file=sys.stderr)
+                return 1
+            try:
+                dump = proc.stdout.decode("ascii")
+                module = built_mir.decode_dump(dump)
+            except (UnicodeDecodeError, DecodeError) as error:
+                print(f"formal-differential self-test: fixture decode failed: {error}", file=sys.stderr)
+                return 1
+            bounds = machine.Bounds(10000, 64, 1024, 4096)
+            source_bytes = source.encode("ascii")
+            if not module.globals or module.globals[0].mutability_offset is None:
+                print("formal-differential self-test: fixture has no mutable-capable global", file=sys.stderr)
+                return 1
+            lines = list(module.dump_lines)
+            declaration = module.globals[0]
+            changed = bytearray(declaration.record_bytes)
+            changed[declaration.mutability_offset] = 2
+            lines[declaration.hex_line_index or 0] = bytes(changed).hex()
+            writable = built_mir.decode_dump(built_mir.render_dump_from_lines(lines))
+            bad_kind_lines = list(module.dump_lines)
+            bad_kind = bytearray(declaration.record_bytes)
+            if declaration.mutability_offset is None:
+                print("formal-differential self-test: global has no mutability offset", file=sys.stderr)
+                return 1
+            bad_kind[declaration.mutability_offset - 1] = 0x11
+            bad_kind_lines[declaration.hex_line_index or 0] = bytes(bad_kind).hex()
+            bad_kind_dump = built_mir.render_dump_from_lines(bad_kind_lines)
+            try:
+                built_mir.decode_dump(bad_kind_dump)
+            except DecodeError:
+                print("negative self-test: corrupted-global-kind: rejected")
+            else:
+                print(
+                    "formal-differential self-test: corrupted global kind was accepted",
+                    file=sys.stderr,
+                )
+                return 1
+            bad_kind_dump_path = root / "bad-kind.mir"
+            bad_kind_dump_path.write_text(bad_kind_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(bad_kind_dump_path),
+                 str(root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode == 0:
+                print(
+                    "formal-differential self-test: official decoder accepted corrupted global kind",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: official-decoder-corrupted-global-kind: rejected")
+            global_address = None
+            for function in module.functions:
+                for block in function.blocks:
+                    for statement in block.statements:
+                        if (
+                            statement.kind == "assign"
+                            and statement.rvalue is not None
+                            and statement.rvalue.kind == "global-addr"
+                            and statement.rvalue.projections
+                        ):
+                            global_address = (function, statement.rvalue)
+                            break
+                    if global_address is not None:
+                        break
+                if global_address is not None:
+                    break
+            if global_address is None:
+                print(
+                    "formal-differential self-test: fixture has no projected global address",
+                    file=sys.stderr,
+                )
+                return 1
+            address_function, address_rvalue = global_address
+            projection = address_rvalue.projections[0]
+            input_type = projection.input_type.raw
+            result_type = projection.result_type.raw
+            payload = bytearray(
+                bytes.fromhex(module.dump_lines[address_function.hex_line_index or 0])
+            )
+            projection_offset = projection.tag_offset
+            original_size = (
+                1
+                + 8
+                + len(input_type)
+                + 8
+                + len(result_type)
+                + 4
+            )
+            replacement = (
+                bytes([6])
+                + len(input_type).to_bytes(8, "big")
+                + input_type
+                + len(result_type).to_bytes(8, "big")
+                + result_type
+                + (0).to_bytes(4, "big")
+                + bytes([0])
+            )
+            payload = (
+                payload[:projection_offset]
+                + replacement
+                + payload[projection_offset + original_size:]
+            )
+            positional_lines = list(module.dump_lines)
+            header_index = (address_function.hex_line_index or 0) - 1
+            header = re.fullmatch(
+                r"--- function ([0-9]+) bytes ([1-9][0-9]*) ---",
+                positional_lines[header_index],
+            )
+            if header is None:
+                print("formal-differential self-test: bad function header", file=sys.stderr)
+                return 1
+            positional_lines[header_index] = (
+                f"--- function {header.group(1)} bytes {len(payload)} ---"
+            )
+            positional_lines[address_function.hex_line_index or 0] = bytes(payload).hex()
+            positional_dump = built_mir.render_dump_from_lines(positional_lines)
+            try:
+                built_mir.decode_dump(positional_dump)
+            except DecodeError:
+                print("negative self-test: global-positional-projection: rejected")
+            else:
+                print(
+                    "formal-differential self-test: positional-field global projection was accepted",
+                    file=sys.stderr,
+                )
+                return 1
+            positional_dump_path = root / "positional.mir"
+            positional_dump_path.write_text(positional_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(positional_dump_path),
+                 str(root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode == 0:
+                print(
+                    "formal-differential self-test: official decoder accepted positional projection",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: official-decoder-global-positional-projection: rejected")
+            mutated_kind_module = copy.deepcopy(module)
+            mutated_kind_module.globals[0].definition_kind = "constant"
+            try:
+                machine.Machine(mutated_kind_module, source_bytes, bounds)
+            except DecodeError:
+                print("negative self-test: machine-corrupted-global-kind: rejected")
+            else:
+                print(
+                    "formal-differential self-test: machine accepted non-static global reference",
+                    file=sys.stderr,
+                )
+                return 1
+            mutated_projection_module = copy.deepcopy(module)
+            for function in mutated_projection_module.functions:
+                for block in function.blocks:
+                    for statement in block.statements:
+                        if (
+                            statement.kind == "assign"
+                            and statement.rvalue is not None
+                            and statement.rvalue.kind == "global-addr"
+                            and statement.rvalue.projections
+                        ):
+                            statement.rvalue.projections[0].kind = "positional-field"
+            try:
+                machine.Machine(mutated_projection_module, source_bytes, bounds)
+            except DecodeError:
+                print("negative self-test: machine-global-positional-projection: rejected")
+            else:
+                print(
+                    "formal-differential self-test: machine accepted positional projection",
+                    file=sys.stderr,
+                )
+                return 1
+            dynamic = copy.deepcopy(module)
+            dynamic.functions[0].source_definition_kind = "static"
+            multi = copy.deepcopy(module)
+            multi.module_count = 2
+            cases = (
+                ("writable-global", writable, "writable module globals"),
+                ("dynamic-initializer", dynamic, "module initializer"),
+                ("multi-module", multi, "multi-module"),
+            )
+            for label, candidate, marker in cases:
+                try:
+                    machine.Machine(candidate, source_bytes, bounds)
+                except UnsupportedModel as error:
+                    if marker not in str(error):
+                        print(
+                            f"formal-differential self-test: {label} wrong error: {error}",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    print(f"negative self-test: {label}: {error}")
+                else:
+                    print(
+                        f"formal-differential self-test: {label} did not fail closed",
+                        file=sys.stderr,
+                    )
+                    return 1
+        for filename in (
+            "differential-readonly-globals.json",
+            "differential-global-projections.json",
+        ):
+            path = self.expected_dir / filename
+            try:
+                contract = json.loads(path.read_bytes().decode("ascii"))["coverage"]
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError) as error:
+                print(
+                    f"formal-differential self-test: cannot load {filename}: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            if coverage.validate_contract_shape(contract, requires_module_globals=True):
+                print(
+                    f"formal-differential self-test: {filename} global contract is invalid",
+                    file=sys.stderr,
+                )
+                return 1
+            for field in coverage.GLOBAL_COVERAGE_REQUIRED_KEYS:
+                if field not in contract:
+                    print(
+                        f"formal-differential self-test: {filename} lacks {field}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                mutated_contract = dict(contract)
+                del mutated_contract[field]
+                if not coverage.validate_contract_shape(
+                    mutated_contract, requires_module_globals=True
+                ):
+                    print(
+                        f"formal-differential self-test: {filename} accepted missing {field}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                result = coverage.check_coverage(
+                    TraceEvents(), mutated_contract, requires_module_globals=True
+                )
+                if result.ok:
+                    print(
+                        f"formal-differential self-test: coverage accepted missing {field}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"negative self-test: {filename} missing {field}: rejected")
+
+        def compile_corpus(filename: str, case_dir: Path) -> Optional[tuple[Module, bytes]]:
+            source_dir = case_dir / "src"
+            source_dir.mkdir(parents=True, exist_ok=True)
+            corpus_bytes = (self.corpus_dir / filename).read_bytes()
+            (source_dir / "main.zom").write_bytes(corpus_bytes)
+            (case_dir / "Zom.toml").write_text(
+                '[package]\nname = "oracle"\nversion = "0.1.0"\nedition = "2026"\n\n'
+                '[[bin]]\nname = "oracle"\npath = "src/main.zom"\n',
+                encoding="ascii",
+            )
+            compile_command = [
+                str(zomc),
+                "compile",
+                "--manifest-path",
+                str(case_dir / "Zom.toml"),
+                "--package",
+                "oracle",
+                "--bin",
+                "oracle",
+                "--emit=mir",
+            ]
+            compiled = subprocess.run(
+                compile_command,
+                cwd=case_dir,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if compiled.returncode != 0 or not compiled.stdout:
+                print(
+                    f"formal-differential self-test: failed to compile {filename}",
+                    file=sys.stderr,
+                )
+                return None
+            try:
+                decoded = built_mir.decode_dump(compiled.stdout.decode("ascii"))
+            except (UnicodeDecodeError, DecodeError) as error:
+                print(
+                    f"formal-differential self-test: {filename} decode failed: {error}",
+                    file=sys.stderr,
+                )
+                return None
+            return decoded, corpus_bytes
+
+        curated_cases = (
+            ("differential-readonly-globals.zom", "differential-readonly-globals.json"),
+            ("differential-global-projections.zom", "differential-global-projections.json"),
+        )
+        curated_modules: dict[str, tuple[Module, bytes, TraceEvents, dict]] = {}
+        for corpus_name, expected_name in curated_cases:
+            compiled_case = compile_corpus(corpus_name, root / f"curated-{corpus_name}")
+            if compiled_case is None:
+                return 1
+            curated_module, curated_source = compiled_case
+            try:
+                _, curated_events = machine.Machine(
+                    curated_module, curated_source, bounds
+                ).run()
+            except (UnsupportedModel, DecodeError) as error:
+                print(
+                    f"formal-differential self-test: {corpus_name} reference run failed: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            expected_path = self.expected_dir / expected_name
+            curated_contract = json.loads(expected_path.read_bytes().decode("ascii"))["coverage"]
+            curated_usage = coverage.derive_global_usage(curated_module)
+            curated_result = coverage.check_coverage(
+                curated_events,
+                curated_contract,
+                requires_module_globals=True,
+                global_usage=curated_usage,
+                manifest_declares_globals=True,
+            )
+            if not curated_result.ok:
+                print(
+                    "formal-differential self-test: curated global contract failed: "
+                    + "; ".join(curated_result.failures),
+                    file=sys.stderr,
+                )
+                return 1
+            curated_modules[corpus_name] = (
+                curated_module,
+                curated_source,
+                curated_events,
+                curated_contract,
+            )
+            print(f"positive self-test: {corpus_name}: global coverage contract passes")
+
+        readonly_module, readonly_source, readonly_events, readonly_contract = (
+            curated_modules["differential-readonly-globals.zom"]
+        )
+        readonly_usage = coverage.derive_global_usage(readonly_module)
+
+        coordinated = copy.deepcopy(readonly_contract)
+        for field in coverage.GLOBAL_COVERAGE_REQUIRED_KEYS:
+            coordinated.pop(field, None)
+        coordinated["required_rvalues"] = [
+            item
+            for item in coordinated["required_rvalues"]
+            if item not in ("global_load", "global_addr")
+        ]
+        coordinated_result = coverage.check_coverage(
+            readonly_events,
+            coordinated,
+            requires_module_globals=False,
+            global_usage=readonly_usage,
+            manifest_declares_globals=False,
+        )
+        if coordinated_result.ok:
+            print(
+                "formal-differential self-test: coordinated manifest/contract tampering "
+                "was accepted",
+                file=sys.stderr,
+            )
+            return 1
+        coordinated_errors = "\n".join(coordinated_result.failures)
+        for required_fragment in (
+            "module_globals",
+            "min_global_loads",
+            "min_global_address_takes",
+            "min_zero_sized_global_address_takes",
+            "required_global_kinds",
+            "global_load",
+            "global_addr",
+        ):
+            if required_fragment not in coordinated_errors:
+                print(
+                    "formal-differential self-test: tampered global contract missing "
+                    f"failure anchor {required_fragment}",
+                    file=sys.stderr,
+                )
+                return 1
+        print("negative self-test: coordinated global coverage tampering: rejected")
+
+        vacuous = copy.deepcopy(readonly_contract)
+        for field in (
+            "min_global_loads",
+            "min_global_address_takes",
+            "min_zero_sized_global_address_takes",
+        ):
+            vacuous[field] = 0
+        vacuous_result = coverage.check_coverage(
+            readonly_events,
+            vacuous,
+            requires_module_globals=True,
+            global_usage=readonly_usage,
+            manifest_declares_globals=True,
+        )
+        if vacuous_result.ok:
+            print(
+                "formal-differential self-test: vacuous zero global minima were accepted",
+                file=sys.stderr,
+            )
+            return 1
+        vacuous_errors = "\n".join(vacuous_result.failures)
+        for required_fragment in (
+            "min_global_loads",
+            "min_global_address_takes",
+            "min_zero_sized_global_address_takes",
+        ):
+            if required_fragment not in vacuous_errors:
+                print(
+                    "formal-differential self-test: vacuous minimum did not flag "
+                    f"{required_fragment}",
+                    file=sys.stderr,
+                )
+                return 1
+        print("negative self-test: vacuous zero global minima: rejected")
+
+        undeclared_usage = coverage.GlobalUsage(global_count=0, global_load_count=0,
+                                                global_address_count=0, rvalue_kinds=())
+        manifest_mismatch = coverage.check_coverage(
+            TraceEvents(),
+            readonly_contract,
+            requires_module_globals=True,
+            global_usage=undeclared_usage,
+            manifest_declares_globals=True,
+        )
+        if manifest_mismatch.ok or "module globals" not in "\n".join(manifest_mismatch.failures):
+            print(
+                "formal-differential self-test: manifest true without MIR globals was accepted",
+                file=sys.stderr,
+            )
+            return 1
+        print("negative self-test: manifest global declaration mismatch: rejected")
+
+        ordinal_declaration = module.globals[0]
+        if ordinal_declaration.source_ordinal_offset is None:
+            print(
+                "formal-differential self-test: global ordinal offset unavailable",
+                file=sys.stderr,
+            )
+            return 1
+        ordinal_lines = list(module.dump_lines)
+        ordinal_record = bytearray(ordinal_declaration.record_bytes)
+        ordinal_offset = ordinal_declaration.source_ordinal_offset
+        ordinal_record[ordinal_offset : ordinal_offset + 4] = (999).to_bytes(4, "big")
+        ordinal_lines[ordinal_declaration.hex_line_index or 0] = bytes(ordinal_record).hex()
+        ordinal_dump = built_mir.render_dump_from_lines(ordinal_lines)
+        try:
+            built_mir.decode_dump(ordinal_dump)
+        except DecodeError:
+            print("negative self-test: global-source-ordinal-non-dense: rejected")
+        else:
+            print(
+                "formal-differential self-test: non-dense source ordinal accepted by decoder",
+                file=sys.stderr,
+            )
+            return 1
+        ordinal_dump_path = root / "ordinal-999.mir"
+        ordinal_dump_path.write_text(ordinal_dump, encoding="ascii")
+        ordinal_decoder_proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.official_decoder),
+                str(ordinal_dump_path),
+                str(root / "src" / "main.zom"),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if ordinal_decoder_proc.returncode == 0:
+            print(
+                "formal-differential self-test: official decoder accepted ordinal 999",
+                file=sys.stderr,
+            )
+            return 1
+        print("negative self-test: official-decoder-source-ordinal: rejected")
+        ordinal_machine_module = copy.deepcopy(module)
+        ordinal_machine_module.globals[0].source_ordinal = 999
+        try:
+            machine.Machine(ordinal_machine_module, source_bytes, bounds)
+        except DecodeError:
+            print("negative self-test: machine-source-ordinal: rejected")
+        else:
+            print(
+                "formal-differential self-test: machine accepted non-dense source ordinal",
+                file=sys.stderr,
+            )
+            return 1
+
+        dependency_declaration = module.globals[0]
+        if dependency_declaration.dependencies_offset is None:
+            print(
+                "formal-differential self-test: dependency offset unavailable",
+                file=sys.stderr,
+            )
+            return 1
+        dependency_lines = list(module.dump_lines)
+        dependency_record = bytearray(dependency_declaration.record_bytes)
+        dependency_offset = dependency_declaration.dependencies_offset
+        original_count = int.from_bytes(
+            dependency_record[dependency_offset : dependency_offset + 8], "big"
+        )
+        if original_count != 0:
+            print(
+                "formal-differential self-test: fixture global already has dependencies",
+                file=sys.stderr,
+            )
+            return 1
+        forged_entry = (
+            (32).to_bytes(8, "big") + b"\x11" * 32 + b"\x22" * 32
+        )
+        dependency_record[dependency_offset : dependency_offset + 8] = (1).to_bytes(8, "big")
+        dependency_record[dependency_offset + 8 : dependency_offset + 8] = forged_entry
+        dependency_hex_index = dependency_declaration.hex_line_index or 0
+        dependency_lines[dependency_hex_index] = bytes(dependency_record).hex()
+        dependency_header_index = dependency_hex_index - 1
+        dependency_header = re.fullmatch(
+            r"--- global ([0-9]+) bytes ([1-9][0-9]*) ---",
+            dependency_lines[dependency_header_index],
+        )
+        if dependency_header is None:
+            print(
+                "formal-differential self-test: invalid global header while injecting dependency",
+                file=sys.stderr,
+            )
+            return 1
+        dependency_lines[dependency_header_index] = (
+            f"--- global {dependency_header.group(1)} bytes {len(dependency_record)} ---"
+        )
+        dependency_dump = built_mir.render_dump_from_lines(dependency_lines)
+        try:
+            built_mir.decode_dump(dependency_dump)
+        except DecodeError:
+            print("negative self-test: forged-global-dependency: rejected")
+        else:
+            print(
+                "formal-differential self-test: decoder accepted a forged dependency",
+                file=sys.stderr,
+            )
+            return 1
+        dependency_dump_path = root / "forged-dependency.mir"
+        dependency_dump_path.write_text(dependency_dump, encoding="ascii")
+        dependency_decoder_proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.official_decoder),
+                str(dependency_dump_path),
+                str(root / "src" / "main.zom"),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if dependency_decoder_proc.returncode == 0:
+            print(
+                "formal-differential self-test: official decoder accepted forged dependency",
+                file=sys.stderr,
+            )
+            return 1
+        print("negative self-test: official-decoder-forged-dependency: rejected")
+        dependency_machine_module = copy.deepcopy(module)
+        dependency_machine_module.globals[0].dependencies.append(
+            built_mir.GlobalDependency(b"\x11" * 32, b"\x22" * 32)
+        )
+        try:
+            machine.Machine(dependency_machine_module, source_bytes, bounds)
+        except UnsupportedModel as error:
+            if "dependencies" not in str(error):
+                print(
+                    f"formal-differential self-test: dependency rejection wrong reason: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: machine-forged-dependency: rejected")
+        else:
+            print(
+                "formal-differential self-test: machine accepted a forged dependency",
+                file=sys.stderr,
+            )
+            return 1
+
+        print(
+            "negative self-test OK: writable, dynamic-initializer, multi-module, "
+            "global coverage anchors, dense ordinals, dependencies, and missing "
+            "global coverage contracts fail closed"
+        )
+        return 0
 
     def check_tools(self) -> tuple[Optional[dict], int]:
         python_info = {
@@ -943,7 +1629,7 @@ class Runner:
                 "integer_overflow_policy": "OPEN: signed overflow is not a frozen language contract; reference model fails closed",
                 "unsupported_boundaries": [
                     "nontrivial user deinit and destructors (OPEN)",
-                    "RFC 0070 globals, module initializers, and multi-module input (OPEN)",
+                    "RFC 0070 dynamic initialization, writable globals, and multi-module input (OPEN)",
                 ],
             },
             "bounds": {
@@ -1321,8 +2007,14 @@ class Runner:
             errors.append("three-way oracle inputs are incomplete")
 
         if baseline_events is not None:
+            manifest_declares_globals = harness.get("module_globals", False) is True
+            global_usage = coverage.derive_global_usage(module)
             coverage_result = coverage.check_coverage(
-                baseline_events, expected_data.get("coverage", {})
+                baseline_events,
+                expected_data.get("coverage", {}),
+                requires_module_globals=manifest_declares_globals,
+                global_usage=global_usage,
+                manifest_declares_globals=manifest_declares_globals,
             )
             record["coverage"] = {
                 "ok": coverage_result.ok,
@@ -1819,134 +2511,213 @@ def apply_mir_mutation(
 ) -> tuple[str, bool, str]:
     if not isinstance(selector, dict):
         raise MutationError("MIR mutation selector must be an object")
-    function_name = selector.get("function")
-    if not isinstance(function_name, str):
-        raise MutationError("MIR mutation selector lacks a function name")
-    function = _find_function(module, function_name)
-    block_id = selector.get("block")
-    if not isinstance(block_id, int) or isinstance(block_id, bool):
-        raise MutationError("MIR mutation selector block is invalid")
-    block = function.block_by_id(block_id)
-    if block is None:
-        raise MutationError(f"mutation selector block {block_id} is not present")
     field = selector.get("field")
-    if not isinstance(field, str) or field not in MIR_MUTATION_FIELDS:
+    field_valid = isinstance(field, str) and (
+        field in MIR_MUTATION_FIELDS
+        or re.fullmatch(
+            r"rvalue\.global-addr\.projections\[[0-9]+\]\.index_local", field
+        )
+        is not None
+    )
+    if not field_valid:
         raise MutationError(f"unsupported mutation selector field: {field}")
 
+    target_record = b""
+    target_hex_line_index: Optional[int] = None
     offset: Optional[int] = None
     size = 0
     current_bytes = b""
     description = ""
     constant_patch = False
-    if selector.get("terminator") is True:
-        terminator = block.terminator
-        if field.startswith("terminator.switch.arms["):
-            match = re.fullmatch(r"terminator\.switch\.arms\[([0-9]+)\]\.target", field)
-            if terminator.kind != "switch" or match is None:
-                raise MutationError("switch arm target selector does not match a switch terminator")
-            arm_index = int(match.group(1))
-            if arm_index >= len(terminator.arms):
-                raise MutationError("switch arm index is out of range")
-            offset = terminator.arms[arm_index].target_offset
-            size = 4
-            description = f"switch arm {arm_index} target"
-        elif field == "terminator.switch.default_target":
-            if terminator.kind != "switch" or terminator.default_target_offset is None:
-                raise MutationError("default target selector requires a switch terminator")
-            offset = terminator.default_target_offset
-            size = 4
-            description = "switch default target"
-        elif field == "terminator.goto.target":
-            if terminator.kind != "goto" or terminator.target_offset is None:
-                raise MutationError("goto target selector requires a goto terminator")
-            offset = terminator.target_offset
-            size = 4
-            description = "goto target"
-        else:
-            raise MutationError(f"unsupported terminator mutation field: {field}")
-    else:
-        statement_index = selector.get("statement")
+
+    if field == "global.constant.magnitude":
+        global_index = selector.get("global")
         if (
-            not isinstance(statement_index, int)
-            or isinstance(statement_index, bool)
-            or statement_index < 0
-            or statement_index >= len(block.statements)
+            not isinstance(global_index, int)
+            or isinstance(global_index, bool)
+            or global_index < 0
+            or global_index >= len(module.globals)
         ):
-            raise MutationError("mutation selector statement index is out of range")
-        statement = block.statements[statement_index]
-        if statement.kind != "assign" or statement.rvalue is None:
-            raise MutationError("statement mutation selector requires an assignment")
-        rvalue = statement.rvalue
-        if field == "arithmetic.op":
-            if rvalue.kind != "arithmetic" or rvalue.op_offset is None:
-                raise MutationError("arithmetic.op selector requires an arithmetic rvalue")
-            offset = rvalue.op_offset
-            size = 1
-            description = "arithmetic operator tag"
-        elif field == "comparison.op":
-            if rvalue.kind != "comparison" or rvalue.op_offset is None:
-                raise MutationError("comparison.op selector requires a comparison rvalue")
-            offset = rvalue.op_offset
-            size = 1
-            description = "comparison operator tag"
-        elif field in (
-            "arithmetic.left.constant.magnitude",
-            "arithmetic.right.constant.magnitude",
-        ):
-            if rvalue.kind != "arithmetic":
-                raise MutationError("constant magnitude selector requires an arithmetic rvalue")
-            operand = rvalue.left if ".left." in field else rvalue.right
-            if operand is None or operand.kind != "const" or operand.constant is None:
-                raise MutationError("selected arithmetic operand is not a constant")
-            constant = operand.constant
-            if constant.tag != "integer" or constant.magnitude_offset is None:
-                raise MutationError("selected constant is not an integer literal")
-            offset = constant.magnitude_offset
-            size = constant.magnitude_len or 0
-            current_bytes = function.record_bytes[offset : offset + size]
-            description = f"constant magnitude of {field}"
-            constant_patch = True
-        elif field == "use.operand.constant.magnitude":
-            if rvalue.kind != "use" or rvalue.operand is None or rvalue.operand.kind != "const":
-                raise MutationError("use constant selector requires a use rvalue constant")
-            constant = rvalue.operand.constant
-            if constant is None or constant.tag != "integer" or constant.magnitude_offset is None:
-                raise MutationError("selected constant is not an integer literal")
-            offset = constant.magnitude_offset
-            size = constant.magnitude_len or 0
-            current_bytes = function.record_bytes[offset : offset + size]
-            description = "use operand constant magnitude"
-            constant_patch = True
-        elif field.startswith("destination.projections[") or field.startswith(
-            "use.operand.place.projections["
-        ):
-            match = re.fullmatch(
-                r"(destination|use\.operand\.place)\.projections\[([0-9]+)\]\.positional_index",
-                field,
+            raise MutationError("mutation selector global index is invalid")
+        declaration = module.globals[global_index]
+        constant = declaration.constant
+        if constant.tag != "integer" or constant.magnitude_offset is None:
+            raise MutationError("selected global constant is not an integer literal")
+        target_record = declaration.record_bytes
+        target_hex_line_index = declaration.hex_line_index
+        offset = constant.magnitude_offset
+        size = constant.magnitude_len or 0
+        current_bytes = target_record[offset : offset + size]
+        description = f"constant magnitude of global {global_index}"
+        constant_patch = True
+    else:
+        function_name = selector.get("function")
+        if not isinstance(function_name, str):
+            raise MutationError("MIR mutation selector lacks a function name")
+        function = _find_function(module, function_name)
+        block_id = selector.get("block")
+        if not isinstance(block_id, int) or isinstance(block_id, bool):
+            raise MutationError("MIR mutation selector block is invalid")
+        block = function.block_by_id(block_id)
+        if block is None:
+            raise MutationError(f"mutation selector block {block_id} is not present")
+        target_record = function.record_bytes
+        target_hex_line_index = function.hex_line_index
+        projection_match = (
+            re.fullmatch(
+                r"rvalue\.global-addr\.projections\[([0-9]+)\]\.index_local", field
             )
-            if match is None:
-                raise MutationError("unsupported projection selector")
-            projection_index = int(match.group(2))
-            if match.group(1) == "destination":
-                place = statement.destination
-            else:
-                if rvalue.kind != "use" or rvalue.operand is None:
-                    raise MutationError("use.operand.place selector requires a use rvalue")
-                place = rvalue.operand.place
-            if place is None:
-                raise MutationError("selected statement lacks a place")
-            projection = _place_and_projection(place, projection_index)
+            if isinstance(field, str)
+            else None
+        )
+        if projection_match is not None:
+            statement_index = selector.get("statement")
+            if (
+                not isinstance(statement_index, int)
+                or isinstance(statement_index, bool)
+                or statement_index < 0
+                or statement_index >= len(block.statements)
+            ):
+                raise MutationError("mutation selector statement index is out of range")
+            statement = block.statements[statement_index]
+            if statement.kind != "assign" or statement.rvalue is None:
+                raise MutationError("statement mutation selector requires an assignment")
+            rvalue = statement.rvalue
+            if rvalue.kind != "global-addr":
+                raise MutationError(
+                    "global-addr projection selector requires a global-addr rvalue"
+                )
+            projection_index = int(projection_match.group(1))
+            if projection_index >= len(rvalue.projections):
+                raise MutationError("mutation projection index is out of range")
+            projection = rvalue.projections[projection_index]
+            if projection.kind != "index" or projection.index_offset is None:
+                raise MutationError("selected projection is not an indexed projection")
             offset = projection.index_offset
             size = 4
-            description = f"projection {projection_index} positional index"
+            description = f"index local of global-addr projection {projection_index}"
+        elif selector.get("terminator") is True:
+            terminator = block.terminator
+            if field.startswith("terminator.switch.arms["):
+                match = re.fullmatch(r"terminator\.switch\.arms\[([0-9]+)\]\.target", field)
+                if terminator.kind != "switch" or match is None:
+                    raise MutationError(
+                        "switch arm target selector does not match a switch terminator"
+                    )
+                arm_index = int(match.group(1))
+                if arm_index >= len(terminator.arms):
+                    raise MutationError("switch arm index is out of range")
+                offset = terminator.arms[arm_index].target_offset
+                size = 4
+                description = f"switch arm {arm_index} target"
+            elif field == "terminator.switch.default_target":
+                if terminator.kind != "switch" or terminator.default_target_offset is None:
+                    raise MutationError("default target selector requires a switch terminator")
+                offset = terminator.default_target_offset
+                size = 4
+                description = "switch default target"
+            elif field == "terminator.goto.target":
+                if terminator.kind != "goto" or terminator.target_offset is None:
+                    raise MutationError("goto target selector requires a goto terminator")
+                offset = terminator.target_offset
+                size = 4
+                description = "goto target"
+            else:
+                raise MutationError(f"unsupported terminator mutation field: {field}")
         else:
-            raise MutationError(f"unsupported statement mutation field: {field}")
+            statement_index = selector.get("statement")
+            if (
+                not isinstance(statement_index, int)
+                or isinstance(statement_index, bool)
+                or statement_index < 0
+                or statement_index >= len(block.statements)
+            ):
+                raise MutationError("mutation selector statement index is out of range")
+            statement = block.statements[statement_index]
+            if statement.kind != "assign" or statement.rvalue is None:
+                raise MutationError("statement mutation selector requires an assignment")
+            rvalue = statement.rvalue
+            if field == "arithmetic.op":
+                if rvalue.kind != "arithmetic" or rvalue.op_offset is None:
+                    raise MutationError("arithmetic.op selector requires an arithmetic rvalue")
+                offset = rvalue.op_offset
+                size = 1
+                description = "arithmetic operator tag"
+            elif field == "comparison.op":
+                if rvalue.kind != "comparison" or rvalue.op_offset is None:
+                    raise MutationError("comparison.op selector requires a comparison rvalue")
+                offset = rvalue.op_offset
+                size = 1
+                description = "comparison operator tag"
+            elif field in (
+                "arithmetic.left.constant.magnitude",
+                "arithmetic.right.constant.magnitude",
+            ):
+                if rvalue.kind != "arithmetic":
+                    raise MutationError(
+                        "constant magnitude selector requires an arithmetic rvalue"
+                    )
+                operand = rvalue.left if ".left." in field else rvalue.right
+                if operand is None or operand.kind != "const" or operand.constant is None:
+                    raise MutationError("selected arithmetic operand is not a constant")
+                constant = operand.constant
+                if constant.tag != "integer" or constant.magnitude_offset is None:
+                    raise MutationError("selected constant is not an integer literal")
+                offset = constant.magnitude_offset
+                size = constant.magnitude_len or 0
+                current_bytes = target_record[offset : offset + size]
+                description = f"constant magnitude of {field}"
+                constant_patch = True
+            elif field == "use.operand.constant.magnitude":
+                if (
+                    rvalue.kind != "use"
+                    or rvalue.operand is None
+                    or rvalue.operand.kind != "const"
+                ):
+                    raise MutationError("use constant selector requires a use rvalue constant")
+                constant = rvalue.operand.constant
+                if (
+                    constant is None
+                    or constant.tag != "integer"
+                    or constant.magnitude_offset is None
+                ):
+                    raise MutationError("selected constant is not an integer literal")
+                offset = constant.magnitude_offset
+                size = constant.magnitude_len or 0
+                current_bytes = target_record[offset : offset + size]
+                description = "use operand constant magnitude"
+                constant_patch = True
+            elif field.startswith("destination.projections[") or field.startswith(
+                "use.operand.place.projections["
+            ):
+                match = re.fullmatch(
+                    r"(destination|use\.operand\.place)\.projections\[([0-9]+)\]"
+                    r"\.positional_index",
+                    field,
+                )
+                if match is None:
+                    raise MutationError("unsupported projection selector")
+                projection_index = int(match.group(2))
+                if match.group(1) == "destination":
+                    place = statement.destination
+                else:
+                    if rvalue.kind != "use" or rvalue.operand is None:
+                        raise MutationError("use.operand.place selector requires a use rvalue")
+                    place = rvalue.operand.place
+                if place is None:
+                    raise MutationError("selected statement lacks a place")
+                projection = _place_and_projection(place, projection_index)
+                offset = projection.index_offset
+                size = 4
+                description = f"projection {projection_index} positional index"
+            else:
+                raise MutationError(f"unsupported statement mutation field: {field}")
 
     if offset is None or size <= 0:
         raise MutationError("mutation target offset is invalid")
-    old_bytes = function.record_bytes[offset : offset + size]
+    old_bytes = target_record[offset : offset + size]
     if len(old_bytes) != size:
-        raise MutationError("mutation target lies outside the function record")
+        raise MutationError("mutation target lies outside the record")
     if constant_patch:
         if set(replacement.keys()) != {"integer"}:
             raise MutationError("constant magnitude mutation requires an integer replacement")
@@ -1968,7 +2739,7 @@ def apply_mir_mutation(
                 raise MutationError("replacement magnitude would have a leading zero")
         if new_bytes == old_bytes:
             return module.raw_dump, False, description
-        patched_record = bytearray(function.record_bytes)
+        patched_record = bytearray(target_record)
         patched_record[offset : offset + size] = new_bytes
     else:
         if size == 1:
@@ -1993,14 +2764,13 @@ def apply_mir_mutation(
             raise MutationError("unsupported mutation patch width")
         if new_bytes == old_bytes:
             return module.raw_dump, False, description
-        patched_record = bytearray(function.record_bytes)
+        patched_record = bytearray(target_record)
         patched_record[offset : offset + size] = new_bytes
+    if target_hex_line_index is None:
+        raise MutationError("mutation target record lacks a dump line index")
     lines = list(module.dump_lines)
-    if function.hex_line_index is None:
-        raise MutationError("mutation target function lacks a dump line index")
-    lines[function.hex_line_index] = bytes(patched_record).hex()
+    lines[target_hex_line_index] = bytes(patched_record).hex()
     return built_mir.render_dump_from_lines(lines), True, description
-
 
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
@@ -2019,6 +2789,8 @@ def main(argv: list[str]) -> int:
         return runner.list_harnesses()
     if command == "verify-manifest":
         return runner.verify_manifest()
+    if command == "self-test":
+        return runner.self_test()
     if command == "run":
         return runner.run_command(rest)
     print(f"formal-differential: unknown subcommand: {command}", file=sys.stderr)

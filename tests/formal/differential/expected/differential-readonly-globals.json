@@ -1,0 +1,70 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_global_address_takes": 2,
+    "min_global_loads": 3,
+    "min_steps": 46,
+    "min_zero_sized_global_address_takes": 1,
+    "required_blocks": [
+      "combine:bb1",
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "entry:bb4",
+      "entry:bb5",
+      "entry:bb6",
+      "project_aggregate:bb1",
+      "read_aggregate:bb1",
+      "read_empty:bb1",
+      "read_scalar:bb1"
+    ],
+    "required_calls": [
+      "combine",
+      "project_aggregate",
+      "read_aggregate",
+      "read_empty",
+      "read_scalar"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "entry:bb3->bb4",
+      "entry:bb4->bb5",
+      "entry:bb5->bb6"
+    ],
+    "required_global_kinds": [
+      "aggregate",
+      "empty-aggregate",
+      "scalar"
+    ],
+    "required_opcodes": [
+      "add"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "dereference",
+      "field",
+      "index"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "global_addr",
+      "global_load",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return"
+    ]
+  },
+  "exit_code": 61,
+  "harness": "differential-readonly-globals",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

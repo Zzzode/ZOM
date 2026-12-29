@@ -4,6 +4,7 @@
 # Subcommands:
 #   list
 #   verify-manifest
+#   self-test
 #   run --tier tier0|tier1 [--harness ID] [--mutation]
 #
 # Exit codes: 0 success, 1 semantic mismatch, survived mutation, insufficient

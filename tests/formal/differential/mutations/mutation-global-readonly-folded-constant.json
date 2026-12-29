@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-constant-value",
+  "harness": "differential-readonly-globals",
+  "id": "mutation-global-readonly-folded-constant",
+  "kind": "mir",
+  "replacement": {
+    "integer": 8
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.right.constant.magnitude",
+    "function": "read_scalar",
+    "statement": 5
+  },
+  "summary": "Patch the substituted folded constant operand from 7 to 8."
+}

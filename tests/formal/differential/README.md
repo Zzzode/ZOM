@@ -13,8 +13,8 @@ The oracle is three-way:
 
 1. An independent Built MIR binary decoder and operational reference machine
    read the emitted `--emit=mir` dump, decode the record framing directly from
-   `compiler/mir/mir-encoding.cc`, and execute the single-module no-global
-   `entry() -> i32` program.
+   `compiler/mir/mir-encoding.cc`, and execute the single-module `entry() ->
+   i32` program with controlled read-only module globals.
 2. Native `-O0` execution compiles the same package with
    `zomc compile --emit=binary -O0`, links `entry.o`, the package object, and
    `libruntime.a` with `cc`, and observes the process exit code, stdout,
@@ -42,28 +42,37 @@ The reference model in `interpreter/` contains:
   initialization state for `StorageLive`, `Assign`, `StorageDead`, and
   `Deinitialize`, fixed-array bounds checks, ownership tracking for
   references, and a Tree-Borrows-inspired parent/child borrow tag permission
-  tree with `Disabled`, `Read`, and `Write` states. Reserved `zom.global.*`,
-  `zom.module.init.*`, and multi-module hooks fail closed as unsupported.
+  tree with `Disabled`, `Read`, and `Write` states plus read-only global root
+  tags. `GlobalModel` validates dense source ordinals, immutable `const`/`let`
+  declarations, linkage/visibility agreement, and converts scalar, aggregate,
+  and empty-aggregate constants into read-only abstract allocations or
+  addressless constants. Reserved module initializers, writable globals, and
+  multi-module inputs fail closed as unsupported.
 - `machine.py`: operational evaluation of the admitted MIR subset with explicit
   step, stack-depth, allocation, and output bounds and explicit fail-closed
   handling for unsupported constructs.
 - `events.py` and `coverage.py`: trace collection and anti-vacuity validation
   against per-harness required block, edge, opcode, projection, call, statement,
-  rvalue, terminator, panic, step, and deinitialization contracts.
+  rvalue, terminator, panic, step, global-load, global-address-take,
+  zero-sized-global-address, global-kind, and deinitialization contracts.
+  Manifest entries or contracts that declare module globals must declare all
+  four global coverage fields, and the manifest gate and runtime share the same
+  strict schema check.
 - `oracle.py`: manifest contract gate, tool identity probing, three-way
   comparison, mutation engine, and receipt writer.
 
 ## Scope
 
-Tier 0 contains 13 deterministic curated harnesses covering the core executable
+Tier 0 contains 14 deterministic curated harnesses covering the core executable
 subset: integer and bitwise arithmetic, shifts, comparisons, branches, while
 loops with break and continue, structs, fixed arrays, nested aggregates,
 enums and match, direct calls, bounded recursion, error union success
-propagation, trivial user `deinit` acceptance and lexical `Deinitialize` lifecycle. Tier 1 includes all
-Tier 0 harnesses plus five deeper harnesses for shared and mutable borrows,
-nested tuples, multi-level error union propagation, nested control flow, and
-the exact RFC 0046 forced-unwrap panic with exit code 101, empty stdout, and a
-single-line panic stderr record.
+propagation, trivial user `deinit` acceptance, lexical `Deinitialize`
+lifecycle, and read-only module globals. Tier 1 includes all Tier 0 harnesses
+plus six deeper harnesses for shared and mutable borrows, nested tuples,
+multi-level error union propagation, nested control flow, global address
+binary projections, and the exact RFC 0046 forced-unwrap panic with exit code
+101, empty stdout, and a single-line panic stderr record.
 
 Normal harnesses return exit codes in `0..125` excluding `101`. Signed
 arithmetic in the corpus stays in well-defined ranges. Language-level signed
@@ -74,19 +83,26 @@ repeated `Deinitialize`, out-of-bounds fixed-array access, and borrow
 conflicts. No backend wrap probe is included, and no implementation wrap
 behavior is claimed as a language contract.
 
-Non-trivial user `deinit` and dynamic drop thunks, RFC 0070 globals and module
-initializers, multi-module symbols, generic instances, indirect and
+Read-only single-module module bindings are modeled through `GlobalLoad` and
+`GlobalAddr`, including scalar, fixed-array aggregate, zero-sized empty
+aggregate, field/index projections, and read-only borrow storage. Non-trivial
+user `deinit` and dynamic drop thunks, RFC 0070 dynamic initialization,
+writable module globals, multi-module storage, generic instances, indirect and
 code-pointer calls, task spawn and join, closures, raw pointer casts, extern
 Cdecl calls, `SetDiscriminant`, float, char, str, and slice types fail closed
 and report `status: "unknown"` with a nonzero exit code. They are registered as
-OPEN boundaries rather than silently skipped.
+OPEN boundaries rather than silently skipped. The `self-test` command verifies that writable globals, module initializers,
+multi-module input, corrupted global declaration kinds, positional global
+address projections, and removed global coverage fields still fail closed as
+`UnsupportedModel` or decoded structure errors.
 
 ## Mutation Suite
 
 The mutation suite contains structured JSON specifications executed at run
 time against the real emitted Built MIR, not source-text replacements. MIR
-semantic mutations patch operator tags, constant magnitudes, comparison
-operators, switch and goto targets, and positional projection indexes. Every
+semantic mutations patch operator tags, global declaration constant magnitudes,
+constant magnitudes, comparison operators, switch and goto targets, positional
+projection indexes, and global-address index-projection locals. Every
 mutated dump must pass both the independent decoder and the official
 `tests/tools/decode-built-mir.py` renderer before it is classified as killed.
 Corrupted or truncated MIR is recorded as `status: "error"` and is never counted
@@ -115,9 +131,10 @@ fail-closed Alive2 Summary checks; it runs in Tier 0 and in the independent
 `differential-fuzz-tier1` job. The RFC 0067 Level 4 digest binding remains OPEN;
 the receipt does not claim an erased-MIR digest identity, coverage digest,
 pre-erasure evidence, or artifact binding. OPEN boundaries for signed integer
-overflow, non-trivial user `deinit`, dynamic drop thunks, RFC 0070 globals and
-module initializers, multi-module symbols, generics, closures, FFI, and
-float/char/str/slice types remain fail-closed and are avoided by the generator.
+overflow, non-trivial user `deinit`, dynamic drop thunks, RFC 0070 dynamic
+initialization, writable globals, multi-module storage, generics, closures,
+FFI, and float/char/str/slice types remain fail-closed and are avoided by the
+generator; the generator remains isolated from module globals.
 
 ## Running Locally
 
@@ -131,6 +148,7 @@ outside the repository.
 export ZOMC_BIN="$PWD/build-llvm/bin/zomc"
 export ZOM_FORMAL_OUTPUT_DIR="$(mktemp -d)"
 tests/formal/differential/run.sh verify-manifest
+tests/formal/differential/run.sh self-test
 tests/formal/differential/run.sh list
 tests/formal/differential/run.sh run --tier tier0 --mutation
 tests/formal/differential/run.sh run --tier tier1 --mutation

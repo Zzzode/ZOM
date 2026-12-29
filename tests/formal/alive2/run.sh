@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Alive2 LLVM IR translation validation runner for RFC 0071 Track A Layer 3 Stage 2a.
+# Alive2 LLVM IR translation validation runner for RFC 0071 Track A Layer 3 Stages 2a and 2b.
 #
 # Subcommands:
 #   list
 #   verify-manifest
+#   self-test
 #   run --tier tier0|tier1 [--harness ID] [--mutation]
 #
 # Exit codes: 0 success, 1 verification, mutation, or anti-vacuity failure,
@@ -69,7 +70,7 @@ SUMMARY_PATTERNS = {
 
 def usage():
     print(
-        "usage: run.sh list | verify-manifest | run --tier tier0|tier1 [--harness ID] [--mutation]",
+        "usage: run.sh list | verify-manifest | self-test | run --tier tier0|tier1 [--harness ID] [--mutation]",
         file=sys.stderr,
     )
 
@@ -245,10 +246,65 @@ def verify_manifest():
             fail(f"{hid}: invalid harness id")
         if harness.get("layer") != "Layer 3a":
             fail(f"{hid}: layer must be Layer 3a")
-        if harness.get("stage") != "Stage 2a":
-            fail(f"{hid}: stage must be Stage 2a")
+        if harness.get("stage") not in ("Stage 2a", "Stage 2b"):
+            fail(f"{hid}: stage must be Stage 2a or Stage 2b")
         if harness.get("target") != EXPECTED_TARGET:
             fail(f"{hid}: target must be {EXPECTED_TARGET}")
+        declared_globals = harness.get("globals")
+        if declared_globals is None:
+            if harness.get("stage") == "Stage 2b":
+                fail(f"{hid}: Stage 2b harness must declare source global metadata")
+        elif not isinstance(declared_globals, dict):
+            fail(f"{hid}: globals must be an object keyed by opt level")
+        else:
+            if set(declared_globals.keys()) != set(EXPECTED_OPT_LEVELS):
+                fail(f"{hid}: globals must declare exactly -O0 and -O2")
+            stage_symbols = {}
+            for opt in EXPECTED_OPT_LEVELS:
+                entries = declared_globals.get(opt)
+                if not isinstance(entries, list) or not entries:
+                    fail(f"{hid}: globals {opt} must be a non-empty list")
+                    continue
+                seen_symbols = set()
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        fail(f"{hid}: globals {opt} entry must be an object")
+                        continue
+                    if set(entry.keys()) != {
+                        "symbol", "alignment", "linkage", "visibility", "storage_class"
+                    }:
+                        fail(f"{hid}: globals {opt} entry has unexpected fields")
+                        continue
+                    symbol = entry.get("symbol")
+                    if not isinstance(symbol, str) or re.fullmatch(
+                        r"zom\.global\.[0-9a-f]{64}", symbol
+                    ) is None:
+                        fail(f"{hid}: globals {opt} symbol is malformed: {symbol}")
+                        continue
+                    if symbol in seen_symbols:
+                        fail(f"{hid}: globals {opt} repeats symbol {symbol}")
+                        continue
+                    seen_symbols.add(symbol)
+                    alignment = entry.get("alignment")
+                    if (
+                        not isinstance(alignment, int)
+                        or isinstance(alignment, bool)
+                        or alignment <= 0
+                        or (alignment & (alignment - 1)) != 0
+                    ):
+                        fail(f"{hid}: globals {opt} alignment must be a positive power of two")
+                    if entry.get("linkage") not in ("internal", "external"):
+                        fail(f"{hid}: globals {opt} linkage must be internal or external")
+                    if entry.get("visibility") != "default":
+                        fail(f"{hid}: globals {opt} visibility must be default")
+                    if entry.get("storage_class") != "constant":
+                        fail(f"{hid}: globals {opt} storage_class must be constant")
+                if not seen_symbols:
+                    fail(f"{hid}: globals {opt} must declare at least one global")
+                stage_symbols[opt] = seen_symbols
+            if "-O0" in stage_symbols and "-O2" in stage_symbols:
+                if not stage_symbols["-O2"].issubset(stage_symbols["-O0"]):
+                    fail(f"{hid}: globals -O2 symbols must be declared by -O0")
         harness_file = harness.get("harness")
         if not isinstance(harness_file, str) or harness_file not in corpus_files:
             fail(f"{hid}: harness source file missing: {harness_file}")
@@ -859,6 +915,34 @@ def parse_alive2_output(text):
     return {"counts": counts, "functions": functions, "counterexample_logged": "ERROR:" in text and "Example:" in text}, None
 
 
+def mutation_kill_gate(parsed, mutation):
+    """Classify a mutation verdict, failing closed on inconclusive runs.
+
+    A nonzero ``failed_to_prove`` count invalidates the kill even when the
+    report also prints an incorrect transformation and a counterexample,
+    because the validator did not complete the equivalence proof.
+    """
+
+    counts = parsed["counts"]
+    if counts["alive2_errors"] != 0:
+        return "invalid", (
+            f"alive2_errors={counts['alive2_errors']}; invalid mutation harness"
+        )
+    if counts["failed_to_prove"] != 0:
+        return "invalid", (
+            f"failed_to_prove={counts['failed_to_prove']}; mutation verdict is "
+            "inconclusive"
+        )
+    if counts["incorrect"] < mutation["expect_incorrect_min"]:
+        return "survived", (
+            f"incorrect={counts['incorrect']} below expected minimum "
+            f"{mutation['expect_incorrect_min']}"
+        )
+    if not parsed["counterexample_logged"]:
+        return "invalid", "incorrect result without logged counterexample"
+    return "killed", None
+
+
 def parse_patch_stem(name):
     return Path(name).stem
 
@@ -1006,7 +1090,276 @@ def validate_modules(harness, ll_paths):
                 errors.append(
                     f"{hid} {opt}: external symbol @{symbol} is outside the manifest TCB allowlist"
                 )
+    for opt, module in modules.items():
+        text = ll_paths[opt].read_text(encoding="ascii", errors="strict")
+        errors.extend(source_ir_guard_errors(hid, opt, text, harness))
     return modules, errors
+
+
+SOURCE_GLOBAL_FIELDS = ("alignment", "linkage", "visibility", "storage_class")
+SOURCE_GLOBAL_LINKAGES = {
+    "private", "internal", "external", "available_externally", "linkonce", "weak",
+    "common", "appending", "extern_weak", "linkonce_odr", "weak_odr",
+}
+SOURCE_GLOBAL_VISIBILITIES = {"default", "hidden", "protected"}
+SOURCE_GLOBAL_IGNORED_PREFIX_TOKENS = {
+    "dso_local", "dso_preemptable", "unnamed_addr", "local_unnamed_addr",
+    "externally_initialized",
+}
+
+
+def parse_source_global_line(line):
+    stripped = line.split(";", 1)[0].rstrip()
+    match = re.match(r"^@([A-Za-z0-9_.$-]+)\s*=\s*(.*)$", stripped)
+    if match is None:
+        return None
+    name, rest = match.group(1), match.group(2)
+    if not name.startswith("zom.global"):
+        return None
+    if re.fullmatch(r"zom\.global\.[0-9a-f]{64}", name) is None:
+        return name, None, f"malformed source global symbol @{name}"
+    tokens = rest.split()
+    linkage = None
+    visibility = None
+    storage_class = None
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in SOURCE_GLOBAL_LINKAGES:
+            if linkage is not None:
+                return name, None, f"source global @{name} repeats a linkage attribute"
+            linkage = token
+            index += 1
+            continue
+        if token in SOURCE_GLOBAL_VISIBILITIES:
+            if visibility is not None:
+                return name, None, f"source global @{name} repeats a visibility attribute"
+            visibility = token
+            index += 1
+            continue
+        if token in SOURCE_GLOBAL_IGNORED_PREFIX_TOKENS or re.fullmatch(
+            r"addrspace\([0-9]+\)", token
+        ):
+            index += 1
+            continue
+        if token in ("constant", "global"):
+            storage_class = token
+            index += 1
+            break
+        return name, None, f"source global @{name} has an unsupported attribute {token}"
+    if storage_class is None:
+        return name, None, f"source global @{name} has no storage class"
+    if storage_class != "constant":
+        return name, None, f"source global @{name} is not constant"
+    remainder = " ".join(tokens[index:])
+    alignments = re.findall(r",\s*align\s+([0-9]+)\b", remainder)
+    if len(alignments) != 1:
+        return name, None, f"source global @{name} has no unique alignment"
+    if linkage in (None, "external"):
+        linkage = "external"
+    if visibility is None:
+        visibility = "default"
+    return name, {
+        "symbol": name,
+        "alignment": int(alignments[0]),
+        "linkage": linkage,
+        "visibility": visibility,
+        "storage_class": storage_class,
+    }, None
+
+
+def source_ir_guard_errors(hid, opt, text, harness):
+    errors = []
+    declared_globals = harness.get("globals", {}) if isinstance(harness, dict) else {}
+    if not isinstance(declared_globals, dict):
+        declared_globals = {}
+    expected = {
+        entry["symbol"]: entry
+        for entry in declared_globals.get(opt, [])
+        if isinstance(entry, dict) and isinstance(entry.get("symbol"), str)
+    }
+    forbidden_ir_tokens = (
+        "llvm.global_ctors",
+        "llvm.global_dtors",
+        "__mod_init_func",
+        ".init_array",
+    )
+    no_comments = "\n".join(line.split(";", 1)[0] for line in text.splitlines())
+    if re.search(r"\bundef\b", no_comments):
+        errors.append(f"{hid} {opt}: source IR contains undef")
+    if re.search(r"\bpoison\b", no_comments):
+        errors.append(f"{hid} {opt}: source IR contains poison")
+    for token in forbidden_ir_tokens:
+        if token in no_comments:
+            errors.append(f"{hid} {opt}: source IR contains forbidden token {token}")
+    seen = set()
+    for line in text.splitlines():
+        parsed = parse_source_global_line(line)
+        if parsed is None:
+            continue
+        name, metadata, error = parsed
+        if error is not None:
+            errors.append(f"{hid} {opt}: {error}")
+            seen.add(name)
+            continue
+        if name in seen:
+            errors.append(f"{hid} {opt}: duplicate source global @{name}")
+            continue
+        seen.add(name)
+        if name not in expected:
+            errors.append(f"{hid} {opt}: unexpected source global @{name}")
+            continue
+        want = expected[name]
+        for field in SOURCE_GLOBAL_FIELDS:
+            if metadata.get(field) != want.get(field):
+                errors.append(
+                    f"{hid} {opt}: source global @{name} {field} is "
+                    f"{metadata.get(field)!r}, expected {want.get(field)!r}"
+                )
+    for name in sorted(set(expected) - seen):
+        errors.append(f"{hid} {opt}: missing source global @{name}")
+    return errors
+
+
+def self_test_ir_guards():
+    digest = "a" * 64
+    symbol = f"zom.global.{digest}"
+    expected = [
+        {
+            "symbol": symbol,
+            "alignment": 4,
+            "linkage": "internal",
+            "visibility": "default",
+            "storage_class": "constant",
+        }
+    ]
+    harness = {
+        "id": "self-test",
+        "target": "x86_64-unknown-linux-gnu",
+        "tcb_allowlist": {"intrinsic_prefixes": ["llvm."], "runtime_symbols": []},
+        "globals": {"-O0": expected, "-O2": expected},
+    }
+    function_text = (
+        'target triple = "x86_64-unknown-linux-gnu"\n'
+        "define i32 @zom.function.0(i32 %0) {\n"
+        "entry:\n"
+        "  %add = add i32 %0, 1\n"
+        "  ret i32 %add\n"
+        "}\n"
+    )
+    global_line = f"@{symbol} = internal constant i32 17, align 4\n"
+    valid = function_text + global_line
+    if source_ir_guard_errors("self-test", "-O0", valid, harness):
+        print("formal-alive2: negative self-test valid IR rejected", file=sys.stderr)
+        return 1
+    cases = (
+        ("undef", "  %x = add i32 undef, 1\n"),
+        ("poison", "  %x = add i32 poison, 1\n"),
+        ("init-array", "@zom.array = global [1 x ptr] zeroinitializer, section \".init_array\"\n"),
+        ("global-ctors", "@llvm.global_ctors = appending global [0 x {}] []\n"),
+        ("mod-init-func", "@__mod_init_func = global [1 x ptr] zeroinitializer\n"),
+        ("symbol", "@zom.global.short = internal constant i32 17\n"),
+        ("constant", f"@{symbol} = internal global i32 17, align 4\n"),
+        ("alignment-one", f"@{symbol} = internal constant i32 17, align 1\n"),
+        ("alignment-eight", f"@{symbol} = internal constant i32 17, align 8\n"),
+        ("linkage-private", f"@{symbol} = private constant i32 17, align 4\n"),
+        ("visibility-hidden", f"@{symbol} = internal hidden constant i32 17, align 4\n"),
+        ("missing-alignment", f"@{symbol} = internal constant i32 17\n"),
+        (
+            "extra-global",
+            f"@zom.global.{'b' * 64} = internal constant i32 17, align 4\n",
+        ),
+    )
+    for label, snippet in cases:
+        if source_ir_guard_errors("self-test", "-O0", function_text + snippet, harness):
+            print(f"negative self-test: {label}: rejected")
+            continue
+        print(f"formal-alive2: negative self-test failed to reject {label}", file=sys.stderr)
+        return 1
+    if not source_ir_guard_errors("self-test", "-O0", function_text, harness):
+        print("formal-alive2: negative self-test failed to reject missing-global", file=sys.stderr)
+        return 1
+    print("negative self-test: missing-global: rejected")
+    expected_mismatch = function_text + f"@{symbol} = internal constant i32 17, align 1\n"
+    mutated_harness = dict(harness)
+    mutated_harness["globals"] = {"-O2": expected}
+    error = validate_mutated_target(mutated_harness, valid, expected_mismatch)
+    if error is None:
+        print(
+            "formal-alive2: negative self-test failed to reject mutated target global",
+            file=sys.stderr,
+        )
+        return 1
+    print("negative self-test: mutated-target-global: rejected")
+    print(
+        "negative self-test OK: undef, poison, initializer sections, source symbols, "
+        "and global attributes fail closed"
+    )
+    return 0
+
+
+def self_test_mutation_gate():
+    """Exercise the mutation verdict gate against crafted Alive2 summaries."""
+
+    mutation = {"expect_incorrect_min": 1}
+
+    def report(*, incorrect, failed_to_prove, alive2_errors, example):
+        verdict_text = (
+            "Transformation doesn't verify!\n"
+            + ("ERROR: counterexample\nExample: fake\n" if example else "")
+        )
+        text = (
+            "define i32 @zom.function.0(i32 %0) {\n"
+            "entry:\n"
+            "  ret i32 %0\n"
+            "}\n"
+            + verdict_text
+            + "----------------------------------------\n"
+            "Summary:\n"
+            f"  0 correct transformations\n"
+            f"  {incorrect} incorrect transformations\n"
+            f"  {failed_to_prove} failed-to-prove transformations\n"
+            f"  {alive2_errors} Alive2 errors\n"
+        )
+        parsed, parse_error = parse_alive2_output(text)
+        if parse_error is not None:
+            print(f"formal-alive2: gate self-test parse failed: {parse_error}", file=sys.stderr)
+            return None
+        return mutation_kill_gate(parsed, mutation)
+
+    cases = (
+        ("killed", dict(incorrect=1, failed_to_prove=0, alive2_errors=0, example=True), "killed"),
+        ("survived", dict(incorrect=0, failed_to_prove=0, alive2_errors=0, example=False), "survived"),
+        (
+            "failed-to-prove-with-fake-example",
+            dict(incorrect=1, failed_to_prove=1, alive2_errors=0, example=True),
+            "invalid",
+        ),
+        (
+            "alive2-error",
+            dict(incorrect=1, failed_to_prove=0, alive2_errors=1, example=True),
+            "invalid",
+        ),
+        (
+            "missing-example",
+            dict(incorrect=1, failed_to_prove=0, alive2_errors=0, example=False),
+            "invalid",
+        ),
+    )
+    for label, kwargs, expected_status in cases:
+        verdict = report(**kwargs)
+        if verdict is None:
+            return 1
+        status, error = verdict
+        if status != expected_status:
+            print(
+                f"formal-alive2: mutation gate self-test {label}: expected "
+                f"{expected_status}, got {status} ({error})",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"mutation gate self-test: {label}: {status}")
+    return 0
 
 
 def validate_mutated_target(harness, source_text, target_text):
@@ -1033,6 +1386,11 @@ def validate_mutated_target(harness, source_text, target_text):
         if any(symbol.startswith(prefix) for prefix in prefixes):
             continue
         return f"mutated target external symbol @{symbol} is outside the manifest TCB allowlist"
+    guard_errors = source_ir_guard_errors(
+        harness.get("id", "<missing>"), "-O2", target_text, harness
+    )
+    if guard_errors:
+        return "; ".join(guard_errors)
     return None
 
 
@@ -1432,35 +1790,24 @@ def run_command(args):
                             for item in sorted(parsed["functions"], key=lambda item: item["function"])
                         ]
                         mutation_record["counterexample_logged"] = parsed["counterexample_logged"]
-                        if parsed["counts"]["alive2_errors"] != 0:
-                            mutation_record["error"] = "Alive2 errors reported; invalid mutation harness"
+                        verdict, gate_error = mutation_kill_gate(parsed, mutation)
+                        if verdict == "invalid":
+                            mutation_record["error"] = gate_error
                             harness_failed = True
                             overall_failed = True
                             print(
                                 f"formal-alive2: {hid} mutation {patch_name} {tier_name}: "
-                                f"alive2_errors={parsed['counts']['alive2_errors']}",
+                                f"{gate_error}",
                                 file=sys.stderr,
                             )
-                        elif parsed["counts"]["incorrect"] < mutation["expect_incorrect_min"]:
+                        elif verdict == "survived":
                             mutation_record["status"] = "survived"
-                            mutation_record["error"] = (
-                                f"incorrect={parsed['counts']['incorrect']} below "
-                                f"expected minimum {mutation['expect_incorrect_min']}"
-                            )
+                            mutation_record["error"] = gate_error
                             harness_failed = True
                             overall_failed = True
                             print(
                                 f"formal-alive2: {hid} mutation {patch_name} {tier_name}: survived "
-                                f"(incorrect={parsed['counts']['incorrect']})",
-                                file=sys.stderr,
-                            )
-                        elif not parsed["counterexample_logged"]:
-                            mutation_record["error"] = "incorrect result without logged counterexample"
-                            harness_failed = True
-                            overall_failed = True
-                            print(
-                                f"formal-alive2: {hid} mutation {patch_name} {tier_name}: "
-                                f"missing counterexample log",
+                                f"({gate_error})",
                                 file=sys.stderr,
                             )
                         else:
@@ -1468,6 +1815,7 @@ def run_command(args):
                             print(
                                 f"formal-alive2: {hid} mutation {patch_name} {tier_name}: killed "
                                 f"(incorrect={parsed['counts']['incorrect']}, "
+                                f"failed-to-prove={parsed['counts']['failed_to_prove']}, "
                                 f"alive2-errors={parsed['counts']['alive2_errors']})"
                             )
                 mutation_record["duration_seconds"] = round(time.time() - mutation_start, 3)
@@ -1549,6 +1897,10 @@ def main():
         return list_harnesses()
     if command == "verify-manifest":
         return verify_manifest()
+    if command == "self-test":
+        if self_test_ir_guards() != 0:
+            return 1
+        return self_test_mutation_gate()
     if command == "run":
         return run_command(rest)
     print(f"formal-alive2: unknown subcommand: {command}", file=sys.stderr)

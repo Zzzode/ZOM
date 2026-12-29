@@ -1,0 +1,7 @@
+--- a/target.ll
++++ b/target.ll
+@@ -62,3 +62,3 @@
+ index.ok:                                         ; preds = %entry
+-  %offset = shl nuw nsw i64 %0, 2
++  %offset = shl nuw nsw i64 %0, 1
+   %address = getelementptr i8, ptr @zom.global.b46f92c54152a6b49b81a6e1ec2971c00d1e4bcd0e617dc492ec129a0e1dacf9, i64 %offset

@@ -1,6 +1,94 @@
 {
   "alive2_harnesses": [
     {
+      "component": "backend-aggregates",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "pair_right"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "pair_left"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "zero_sized"
+        },
+        {
+          "function": "zom.function.3",
+          "source": "array_reduce"
+        }
+      ],
+      "harness": "aggregates.zom",
+      "id": "alive2-aggregates",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-boolean-extension",
+          "opt_level": "-O2",
+          "patch": "aggregates_zext_to_sext.patch",
+          "side": "target",
+          "summary": "Replace the zero_sized zext with sext so true returns negative one."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-struct-field-index",
+          "opt_level": "-O2",
+          "patch": "aggregates_wrong_field_index.patch",
+          "side": "target",
+          "summary": "Read the left field instead of the right field in pair_right."
+        }
+      ],
+      "properties": [
+        "struct field extraction preserves LLVM IR semantics",
+        "fixed-size local array initialization, writes, and reads lower to equivalent LLVM IR",
+        "zero-sized type construction and boolean branch lower equivalently",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc aggregate layout and promotion to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 aggregate slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 4,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 4,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
       "component": "backend-integer-arithmetic",
       "entries": [
         {
@@ -118,165 +206,6 @@
           "bounds": {
             "alive2_process_timeout_seconds": 240,
             "expected_functions": 10,
-            "opt_levels": [
-              "-O0",
-              "-O2"
-            ],
-            "smt_timeout_ms": 15000,
-            "target_triple": "x86_64-unknown-linux-gnu"
-          }
-        }
-      }
-    },
-    {
-      "component": "backend-aggregates",
-      "entries": [
-        {
-          "function": "zom.function.0",
-          "source": "pair_right"
-        },
-        {
-          "function": "zom.function.1",
-          "source": "pair_left"
-        },
-        {
-          "function": "zom.function.2",
-          "source": "zero_sized"
-        },
-        {
-          "function": "zom.function.3",
-          "source": "array_reduce"
-        }
-      ],
-      "harness": "aggregates.zom",
-      "id": "alive2-aggregates",
-      "layer": "Layer 3a",
-      "mutations": [
-        {
-          "expect_incorrect_min": 1,
-          "fault_class": "wrong-boolean-extension",
-          "opt_level": "-O2",
-          "patch": "aggregates_zext_to_sext.patch",
-          "side": "target",
-          "summary": "Replace the zero_sized zext with sext so true returns negative one."
-        },
-        {
-          "expect_incorrect_min": 1,
-          "fault_class": "wrong-struct-field-index",
-          "opt_level": "-O2",
-          "patch": "aggregates_wrong_field_index.patch",
-          "side": "target",
-          "summary": "Read the left field instead of the right field in pair_right."
-        }
-      ],
-      "properties": [
-        "struct field extraction preserves LLVM IR semantics",
-        "fixed-size local array initialization, writes, and reads lower to equivalent LLVM IR",
-        "zero-sized type construction and boolean branch lower equivalently",
-        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
-      ],
-      "stage": "Stage 2a",
-      "target": "x86_64-unknown-linux-gnu",
-      "tcb": [
-        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
-        "zomc aggregate layout and promotion to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
-        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 aggregate slice; object code, linking, and execution are outside the model.",
-        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
-      ],
-      "tcb_allowlist": {
-        "intrinsic_prefixes": [
-          "llvm."
-        ],
-        "runtime_symbols": []
-      },
-      "tiers": {
-        "tier0": {
-          "bounds": {
-            "alive2_process_timeout_seconds": 120,
-            "expected_functions": 4,
-            "opt_levels": [
-              "-O0",
-              "-O2"
-            ],
-            "smt_timeout_ms": 5000,
-            "target_triple": "x86_64-unknown-linux-gnu"
-          }
-        },
-        "tier1": {
-          "bounds": {
-            "alive2_process_timeout_seconds": 240,
-            "expected_functions": 4,
-            "opt_levels": [
-              "-O0",
-              "-O2"
-            ],
-            "smt_timeout_ms": 15000,
-            "target_triple": "x86_64-unknown-linux-gnu"
-          }
-        }
-      }
-    },
-    {
-      "component": "backend-enum-dispatch",
-      "entries": [
-        {
-          "function": "zom.function.0",
-          "source": "active_tag"
-        },
-        {
-          "function": "zom.function.1",
-          "source": "tone_weight"
-        }
-      ],
-      "harness": "enum_tag.zom",
-      "id": "alive2-enum-tag",
-      "layer": "Layer 3a",
-      "mutations": [
-        {
-          "expect_incorrect_min": 1,
-          "fault_class": "altered-enum-tag-mapping",
-          "opt_level": "-O2",
-          "patch": "enum_wrong_tag_mapping.patch",
-          "side": "target",
-          "summary": "Change the Circle tag result in active_tag from two to five."
-        }
-      ],
-      "properties": [
-        "enum active-tag dispatch preserves LLVM IR semantics for unit-like and payload alternatives",
-        "fieldless enum match returns equivalent tag weights",
-        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
-      ],
-      "stage": "Stage 2a",
-      "target": "x86_64-unknown-linux-gnu",
-      "tcb": [
-        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
-        "zomc enum layout and dispatch lowering to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
-        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 enum slice; object code, linking, and execution are outside the model.",
-        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
-      ],
-      "tcb_allowlist": {
-        "intrinsic_prefixes": [
-          "llvm."
-        ],
-        "runtime_symbols": []
-      },
-      "tiers": {
-        "tier0": {
-          "bounds": {
-            "alive2_process_timeout_seconds": 120,
-            "expected_functions": 2,
-            "opt_levels": [
-              "-O0",
-              "-O2"
-            ],
-            "smt_timeout_ms": 5000,
-            "target_triple": "x86_64-unknown-linux-gnu"
-          }
-        },
-        "tier1": {
-          "bounds": {
-            "alive2_process_timeout_seconds": 240,
-            "expected_functions": 2,
             "opt_levels": [
               "-O0",
               "-O2"
@@ -489,6 +418,232 @@
           }
         }
       }
+    },
+    {
+      "component": "backend-enum-dispatch",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "active_tag"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "tone_weight"
+        }
+      ],
+      "harness": "enum_tag.zom",
+      "id": "alive2-enum-tag",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "altered-enum-tag-mapping",
+          "opt_level": "-O2",
+          "patch": "enum_wrong_tag_mapping.patch",
+          "side": "target",
+          "summary": "Change the Circle tag result in active_tag from two to five."
+        }
+      ],
+      "properties": [
+        "enum active-tag dispatch preserves LLVM IR semantics for unit-like and payload alternatives",
+        "fieldless enum match returns equivalent tag weights",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc enum layout and dispatch lowering to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 enum slice; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-module-globals",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "read_aggregate"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "combine"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "read_scalar"
+        },
+        {
+          "function": "zom.function.3",
+          "source": "read_empty"
+        },
+        {
+          "function": "zom.function.4",
+          "source": "main"
+        },
+        {
+          "function": "zom.function.5",
+          "source": "project_aggregate"
+        }
+      ],
+      "globals": {
+        "-O0": [
+          {
+            "alignment": 4,
+            "linkage": "internal",
+            "storage_class": "constant",
+            "symbol": "zom.global.aea4e551f07e9648abae2c6bd25f02c28e2c43b8488f0ab49d849dea3eeee445",
+            "visibility": "default"
+          },
+          {
+            "alignment": 4,
+            "linkage": "internal",
+            "storage_class": "constant",
+            "symbol": "zom.global.b46f92c54152a6b49b81a6e1ec2971c00d1e4bcd0e617dc492ec129a0e1dacf9",
+            "visibility": "default"
+          },
+          {
+            "alignment": 1,
+            "linkage": "internal",
+            "storage_class": "constant",
+            "symbol": "zom.global.527bef2bce0041b584418d1a63639e4c638562d008c81aee1097b681b3268236",
+            "visibility": "default"
+          }
+        ],
+        "-O2": [
+          {
+            "alignment": 4,
+            "linkage": "internal",
+            "storage_class": "constant",
+            "symbol": "zom.global.b46f92c54152a6b49b81a6e1ec2971c00d1e4bcd0e617dc492ec129a0e1dacf9",
+            "visibility": "default"
+          }
+        ]
+      },
+      "harness": "module_globals.zom",
+      "id": "alive2-module-globals",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-global-scalar-constant",
+          "opt_level": "-O2",
+          "patch": "module_globals_scalar_constant.patch",
+          "side": "target",
+          "summary": "Change the folded read-only scalar global contribution from 24 to 25."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-global-aggregate-constant",
+          "opt_level": "-O2",
+          "patch": "module_globals_combine_constant.patch",
+          "side": "target",
+          "summary": "Change the combined folded global aggregate result from 24 to 25."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-global-array-element",
+          "opt_level": "-O2",
+          "patch": "module_globals_array_element.patch",
+          "side": "target",
+          "summary": "Change the first copied fixed-array global element from 2 to 4."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-global-address-stride",
+          "opt_level": "-O2",
+          "patch": "module_globals_address_stride.patch",
+          "side": "target",
+          "summary": "Halve the global-address index projection stride from four bytes to two."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-empty-global-result",
+          "opt_level": "-O2",
+          "patch": "module_globals_empty_result.patch",
+          "side": "target",
+          "summary": "Change the zero-sized global address-taking function result from 1 to 2."
+        }
+      ],
+      "properties": [
+        "read-only scalar and const module globals lower to equivalent LLVM IR",
+        "fixed-array aggregate global loads and global-address index projections lower equivalently",
+        "zero-sized immutable global address-taking lowers without load or store on the sentinel",
+        "source IR contains no undef, poison, constructor, or initializer sections and uses canonical zom.global digest symbols",
+        "manifest-declared function set matches independently parsed defines at -O0 and -O2"
+      ],
+      "stage": "Stage 2b",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc read-only global layout, symbol derivation, sentinel selection, and promotion to the tested x86-64 target are the translation subject; source and target modules are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted parameterized x86-64 global corpus; object code, linking, and execution are outside the model.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 6,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 6,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
     }
   ],
   "contract": "zom-assurance-manifest",
@@ -510,7 +665,7 @@
     {
       "component": "Stage 3 Alive2 AArch64 and RFC 0067 Level 4 binding",
       "files": [],
-      "reason": "x86-64 Stage 2a Layer 3a Alive2 translation validation is active in the Alive2 formal bundle. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
+      "reason": "x86-64 Stage 2a and Stage 2b Layer 3a Alive2 translation validation is active in the Alive2 formal bundle, including read-only module global lowering. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
       "stage": "Stage 3",
       "status": "deferred"
     },
@@ -537,7 +692,7 @@
     {
       "component": "Layer 3b Tier 0 unsupported boundaries and OPEN policies",
       "files": [],
-      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
+      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 dynamic module initialization, writable module globals, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; single-module read-only module globals are modeled, and Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
       "stage": "Stage 2b",
       "status": "OPEN"
     }
@@ -886,6 +1041,42 @@
         "max_steps": 10000,
         "run_timeout_seconds": 10
       },
+      "component": "mir-reference-global-projections",
+      "entry": "entry",
+      "expected": "differential-global-projections.json",
+      "harness": "differential-global-projections.zom",
+      "id": "differential-global-projections",
+      "layer": "Layer 3b",
+      "module_globals": true,
+      "mutations": [
+        "mutation-global-projection-left",
+        "mutation-global-projection-right",
+        "mutation-global-projection-index-local"
+      ],
+      "properties": [
+        "entry exits with code 41 and empty standard streams",
+        "global-address index projections resolve through the read-only global allocation path",
+        "global scalar and array reads, address-taking, and zero-sized empty aggregate address-taking satisfy the anti-vacuity coverage contract"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder, GlobalModel read-only abstract allocations, and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
       "component": "mir-reference-loop-break-continue",
       "entry": "entry",
       "expected": "differential-loop-break-continue.json",
@@ -1004,6 +1195,43 @@
         "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
       ],
       "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-readonly-globals",
+      "entry": "entry",
+      "expected": "differential-readonly-globals.json",
+      "harness": "differential-readonly-globals.zom",
+      "id": "differential-readonly-globals",
+      "layer": "Layer 3b",
+      "module_globals": true,
+      "mutations": [
+        "mutation-global-readonly-scalar",
+        "mutation-global-readonly-arithmetic-op",
+        "mutation-global-readonly-folded-constant"
+      ],
+      "properties": [
+        "entry exits with code 61 and empty standard streams",
+        "read-only module globals model scalar, fixed-array aggregate, and zero-sized empty aggregate values with read-only allocations",
+        "global loads, address-taking, field and index projections, and empty aggregate address-taking satisfy the anti-vacuity coverage contract"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder, GlobalModel read-only abstract allocations, and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
         "tier1"
       ]
     },
@@ -1205,6 +1433,60 @@
       "kind": "mir",
       "spec": "mutation-error-union-guard.json",
       "summary": "Patch the error-return guard comparison from lt to gt to force a panic path."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "global-address-projection",
+      "harness": "differential-global-projections",
+      "id": "mutation-global-projection-index-local",
+      "kind": "mir",
+      "spec": "mutation-global-projection-index-local.json",
+      "summary": "Patch the global-address index projection to use the unadjusted parameter local."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "global-initializer-value",
+      "harness": "differential-global-projections",
+      "id": "mutation-global-projection-left",
+      "kind": "mir",
+      "spec": "mutation-global-projection-left.json",
+      "summary": "Patch the left scalar global initializer from 9 to 8."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "global-initializer-value",
+      "harness": "differential-global-projections",
+      "id": "mutation-global-projection-right",
+      "kind": "mir",
+      "spec": "mutation-global-projection-right.json",
+      "summary": "Patch the right scalar global initializer from 14 to 15."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-arithmetic-operator",
+      "harness": "differential-readonly-globals",
+      "id": "mutation-global-readonly-arithmetic-op",
+      "kind": "mir",
+      "spec": "mutation-global-readonly-arithmetic-op.json",
+      "summary": "Patch the global-and-parameter arithmetic operator from add to sub."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-constant-value",
+      "harness": "differential-readonly-globals",
+      "id": "mutation-global-readonly-folded-constant",
+      "kind": "mir",
+      "spec": "mutation-global-readonly-folded-constant.json",
+      "summary": "Patch the substituted folded constant operand from 7 to 8."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "global-initializer-value",
+      "harness": "differential-readonly-globals",
+      "id": "mutation-global-readonly-scalar",
+      "kind": "mir",
+      "spec": "mutation-global-readonly-scalar.json",
+      "summary": "Patch the read-only scalar global initializer from 17 to 16."
     },
     {
       "expect_kill": true,
@@ -3408,7 +3690,7 @@
     },
     {
       "class": "differential-unsupported-boundary",
-      "identity": "Non-trivial user deinit, RFC 0070 globals and module initializers, multi-module and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown."
+      "identity": "Non-trivial user deinit, RFC 0070 dynamic initialization, writable module globals, multi-module storage, and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown; single-module read-only module globals are modeled."
     },
     {
       "class": "differential-rfc0067-binding",
@@ -3477,7 +3759,7 @@
       "open_items": [
         "Stage 2c type and ownership directed differential fuzzing and automatic minimization are active in the differential fuzz bundle",
         "Non-trivial user deinit and dynamic drop thunks remain OPEN and fail closed as unknown in Tier 0",
-        "RFC 0070 globals, module initializers, and multi-module symbols remain OPEN and fail closed as unknown",
+        "RFC 0070 dynamic module initialization, writable module globals, and multi-module immutable storage remain OPEN and fail closed as unknown; read-only single-module module globals are modeled",
         "Language-level signed integer overflow semantics remain OPEN and are not frozen to backend wrap behavior"
       ],
       "oracle": "three-way oracle comparing independent MIR reference machine, native -O0, and native -O2 edge runs",

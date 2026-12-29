@@ -1,0 +1,32 @@
+struct Pair { left: i32, right: i32 }
+struct Empty {}
+let scalar: i32 = 17;
+let array_value: [i32; 3] = [2, 3, 5];
+let empty_value: Empty = Empty {};
+const folded: i32 = 7;
+
+fn read_scalar(bias: i32) -> i32 {
+  return scalar + bias + folded;
+}
+
+fn read_aggregate(index: u64) -> i32 {
+  let values = array_value;
+  return values[index];
+}
+
+fn project_aggregate(index: u64) -> i32 {
+  let element = &array_value[index];
+  return *element;
+}
+
+fn read_empty() -> i32 {
+  let reference = &empty_value;
+  return 1;
+}
+
+fn combine() -> i32 {
+  let pair = Pair { left: scalar, right: folded };
+  return pair.left + pair.right;
+}
+
+fn main(value: i32) -> i32 { return value; }

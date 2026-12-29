@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from .events import TraceEvents
 
@@ -28,7 +28,69 @@ REQUIRED_NONEMPTY_SETS = (
 )
 
 
-def validate_contract_shape(contract: Any) -> list[str]:
+GLOBAL_COVERAGE_REQUIRED_KEYS = (
+    "min_global_loads",
+    "min_global_address_takes",
+    "min_zero_sized_global_address_takes",
+    "required_global_kinds",
+)
+
+GLOBAL_RVALUE_KINDS = ("global_load", "global_addr")
+
+
+@dataclass(frozen=True)
+class GlobalUsage:
+    """Global facts derived from a decoded Built MIR module."""
+
+    global_count: int
+    global_load_count: int
+    global_address_count: int
+    rvalue_kinds: tuple[str, ...]
+
+    @property
+    def has_globals(self) -> bool:
+        return self.global_count > 0
+
+
+def derive_global_usage(module: Any) -> GlobalUsage:
+    """Derive global declarations and global rvalue kinds from decoded MIR."""
+
+    declarations = list(getattr(module, "globals", None) or [])
+    bodies = list(getattr(module, "functions", None) or [])
+    for instance in getattr(module, "instances", None) or []:
+        body = getattr(instance, "body", None)
+        if body is not None:
+            bodies.append(body)
+
+    load_count = 0
+    address_count = 0
+    kinds: set[str] = set()
+    for function in bodies:
+        for block in getattr(function, "blocks", None) or []:
+            for statement in getattr(block, "statements", None) or []:
+                rvalue = getattr(statement, "rvalue", None)
+                kind = getattr(rvalue, "kind", None)
+                if kind == "global-load":
+                    load_count += 1
+                    kinds.add("global_load")
+                elif kind == "global-addr":
+                    address_count += 1
+                    kinds.add("global_addr")
+    return GlobalUsage(
+        global_count=len(declarations),
+        global_load_count=load_count,
+        global_address_count=address_count,
+        rvalue_kinds=tuple(sorted(kinds)),
+    )
+
+
+def validate_contract_shape(
+    contract: Any,
+    requires_module_globals: bool = False,
+    required_global_rvalues: Optional[set[str]] = None,
+    global_usage: Optional[GlobalUsage] = None,
+    events: Optional[TraceEvents] = None,
+) -> list[str]:
     errors: list[str] = []
     if not isinstance(contract, dict):
         return ["coverage contract must be an object"]
@@ -56,6 +118,80 @@ def validate_contract_shape(contract: Any) -> list[str]:
         not isinstance(min_deinit, int) or isinstance(min_deinit, bool) or min_deinit < 0
     ):
         errors.append("coverage contract min_deinitializations must be a non-negative integer")
+    required_rvalues = contract.get("required_rvalues")
+    schema_declares_globals = any(
+        key in contract for key in GLOBAL_COVERAGE_REQUIRED_KEYS
+    ) or (
+        isinstance(required_rvalues, list)
+        and any(item in ("global_load", "global_addr") for item in required_rvalues)
+    )
+    effective_requires_globals = requires_module_globals or schema_declares_globals
+    if effective_requires_globals:
+        for key in GLOBAL_COVERAGE_REQUIRED_KEYS:
+            if key not in contract:
+                errors.append(
+                    f"coverage contract {key} is required for module global harnesses"
+                )
+        if required_global_rvalues is None:
+            required_global_rvalues = set(GLOBAL_RVALUE_KINDS)
+        if isinstance(required_rvalues, list) and required_rvalues:
+            for required in sorted(required_global_rvalues):
+                if required not in required_rvalues:
+                    errors.append(
+                        f"coverage contract required_rvalues must include {required} "
+                        "for module global harnesses"
+                    )
+    for key in (
+        "min_global_loads",
+        "min_global_address_takes",
+        "min_zero_sized_global_address_takes",
+    ):
+        if key in contract:
+            value = contract.get(key)
+            if value is None and effective_requires_globals:
+                errors.append(f"coverage contract {key} must not be null")
+            elif value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 0
+            ):
+                errors.append(f"coverage contract {key} must be a non-negative integer")
+    if effective_requires_globals:
+        # A declared minimum of zero is vacuous once the decoded MIR or the
+        # observed trace proves the corresponding access actually occurs.
+        positive_minima: list[tuple[str, int]] = []
+        if global_usage is not None:
+            if global_usage.global_load_count > 0:
+                positive_minima.append(("min_global_loads", global_usage.global_load_count))
+            if global_usage.global_address_count > 0:
+                positive_minima.append(
+                    ("min_global_address_takes", global_usage.global_address_count)
+                )
+        if events is not None and events.zero_sized_global_address_count > 0:
+            positive_minima.append(
+                (
+                    "min_zero_sized_global_address_takes",
+                    events.zero_sized_global_address_count,
+                )
+            )
+        for key, observed in positive_minima:
+            value = contract.get(key) if isinstance(contract, dict) else None
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                errors.append(
+                    f"coverage contract {key} must be a positive integer (>= 1) "
+                    f"because {observed} matching global access(es) were observed"
+                )
+    if "required_global_kinds" in contract:
+        global_kinds = contract.get("required_global_kinds")
+        if global_kinds is None and effective_requires_globals:
+            errors.append("coverage contract required_global_kinds must not be null")
+        elif global_kinds is not None:
+            if not isinstance(global_kinds, list) or not global_kinds:
+                errors.append("coverage contract required_global_kinds must be a non-empty list")
+            elif any(not isinstance(item, str) or not item for item in global_kinds):
+                errors.append(
+                    "coverage contract required_global_kinds entries must be non-empty strings"
+                )
+            elif len(set(global_kinds)) != len(global_kinds):
+                errors.append("coverage contract required_global_kinds contains duplicate entries")
     return errors
 
 
@@ -76,8 +212,36 @@ class CoverageResult:
     observed: dict[str, Any]
 
 
-def check_coverage(events: TraceEvents, contract: dict[str, Any]) -> CoverageResult:
-    failures = validate_contract_shape(contract)
+def check_coverage(
+    events: TraceEvents,
+    contract: dict[str, Any],
+    requires_module_globals: bool = False,
+    global_usage: Optional[GlobalUsage] = None,
+    manifest_declares_globals: Optional[bool] = None,
+) -> CoverageResult:
+    actual_requires_globals = (
+        global_usage.has_globals if global_usage is not None else requires_module_globals
+    )
+    actual_global_rvalues = (
+        set(global_usage.rvalue_kinds) if global_usage is not None else None
+    )
+    failures = validate_contract_shape(
+        contract,
+        requires_module_globals=actual_requires_globals,
+        required_global_rvalues=actual_global_rvalues,
+        global_usage=global_usage,
+        events=events,
+    )
+    if global_usage is not None and manifest_declares_globals is not None:
+        if global_usage.has_globals and not manifest_declares_globals:
+            failures.append(
+                "manifest module_globals is missing or false but Built MIR declares "
+                f"{global_usage.global_count} module global(s)"
+            )
+        elif manifest_declares_globals and not global_usage.has_globals:
+            failures.append(
+                "manifest module_globals is true but Built MIR declares no module globals"
+            )
     snapshot = events.snapshot()
     if failures:
         return CoverageResult(False, failures, contract, snapshot)
@@ -88,6 +252,22 @@ def check_coverage(events: TraceEvents, contract: dict[str, Any]) -> CoverageRes
         failures.append(
             f"deinitialization count {events.deinitialize_count} is below required minimum "
             f"{contract.get('min_deinitializations', 0)}"
+        )
+    for key, observed, label in (
+        ("min_global_loads", events.global_load_count, "global load count"),
+        ("min_global_address_takes", events.global_address_count, "global address-take count"),
+        (
+            "min_zero_sized_global_address_takes",
+            events.zero_sized_global_address_count,
+            "zero-sized global address-take count",
+        ),
+    ):
+        required = contract.get(key, 0)
+        if observed < required:
+            failures.append(f"{label} {observed} is below required minimum {required}")
+    if "required_global_kinds" in contract:
+        failures.extend(
+            _set_errors("global kinds", events.global_kinds, contract.get("required_global_kinds"))
         )
     checks = (
         ("blocks", events.blocks, "required_blocks"),

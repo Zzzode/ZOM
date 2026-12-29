@@ -1,0 +1,29 @@
+struct Empty {}
+let left: i32 = 9;
+let right: i32 = 14;
+let table: [i32; 4] = [1, 2, 3, 4];
+let empty_value: Empty = Empty {};
+const scale: i32 = 3;
+
+fn shifted(index: u64) -> i32 {
+  return table[index + 1];
+}
+
+fn address(index: u64) -> i32 {
+  let adjusted = index + 1;
+  let pointer = &table[adjusted];
+  return *pointer;
+}
+
+fn empty_address() -> i32 {
+  let pointer = &empty_value;
+  return left;
+}
+
+fn entry() -> i32 {
+  let a = left + right + scale;
+  let b = shifted(1);
+  let c = address(1);
+  let d = empty_address();
+  return a + b + c + d;
+}
