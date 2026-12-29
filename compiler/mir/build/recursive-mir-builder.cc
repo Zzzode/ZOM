@@ -559,18 +559,10 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
     }
     case HirNodeKind::GlobalReference: {
       const auto& reference = ZC_ASSERT_NONNULL(module.globalReferences(node));
-      for (const auto& declaration : module.declarations()) {
-        if (declaration.definition != reference.definition) continue;
-        if (declaration.constantValue == zc::none || declaration.inferredType != type) {
-          return unsupported(span);
-        }
-        assign(zc::mv(destination),
-               MirRvalue::use(MirOperand::constant(
-                   type, ZC_ASSERT_NONNULL(declaration.constantValue).clone())),
-               initialization, span);
-        return true;
-      }
-      return unsupported(span);
+      if (reference.type != type) return unsupported(span);
+      assign(zc::mv(destination), MirRvalue::globalLoad(reference.definition, type), initialization,
+             span);
+      return true;
     }
     case HirNodeKind::ParameterFieldProjection: {
       const auto& value = ZC_ASSERT_NONNULL(module.parameterFieldProjections(node));
@@ -675,8 +667,35 @@ bool FunctionBuilder::into(HirNodeId node, MirPlace destination,
                                     zc::mv(destination), initialization, span);
     case HirNodeKind::Borrow: {
       const auto& value = ZC_ASSERT_NONNULL(module.borrows(node));
+      if (fallsThrough) {
+        identity::DefId global;
+        identity::SemanticTypeId pointeeType;
+        zc::Vector<MirProjection> projections;
+        if (globalAddress(value.place, global, projections, pointeeType)) {
+          if (pointeeType != value.sourceType || value.type != type ||
+              value.mutability != type::semantic::Mutability::Const) {
+            return unsupported(span);
+          }
+          auto address = MirRvalue::globalAddr(global, zc::mv(projections), value.type);
+          if (initialization == MirInitializationKind::Initialize &&
+              destination.projections().size() == 0) {
+            assign(zc::mv(destination), zc::mv(address), initialization, span);
+            return true;
+          }
+          auto fresh = storage(MirLocalKind::Temporary, type, span);
+          assign(fresh.clone(), zc::mv(address), MirInitializationKind::Initialize, span);
+          auto reference = read(zc::mv(fresh));
+          if (reference == zc::none) return false;
+          assign(zc::mv(destination), MirRvalue::use(zc::mv(ZC_ASSERT_NONNULL(reference))),
+                 initialization, span);
+          return true;
+        }
+      }
       auto source = place(value.place);
-      if (source == zc::none) return !fallsThrough;
+      if (source == zc::none) {
+        if (!fallsThrough) return true;
+        return unsupported(span);
+      }
       const auto kind = value.mutability == type::semantic::Mutability::Const
                             ? MirBorrowKind::Shared
                             : MirBorrowKind::Mutable;
@@ -873,32 +892,6 @@ RecursiveMirResult buildRecursiveFunction(const hir::VerifiedHirModule& module,
                                           checker::marker::MarkerProofEngine& proofs,
                                           identity::DefId copyMarker) {
   return FunctionBuilder(module, declaration, identities, types, proofs, copyMarker).build();
-}
-
-RecursiveMirResult buildModuleInitializer(const hir::VerifiedHirModule& module,
-                                          const hir::HirValueDeclaration& declaration,
-                                          checker::marker::MarkerProofEngine& proofs,
-                                          identity::DefId copyMarker) {
-  const auto source = module.expressions(declaration.initializer);
-  if (source == zc::none) return UnsupportedHirConstruct{declaration.sourceSpan};
-  const auto& literal = ZC_ASSERT_NONNULL(source);
-  detail::MirFnCtx ctx;
-  const auto scope = ctx.pushRootScope(declaration.sourceSpan);
-  ctx.selectBlock(ctx.reserveBlock(scope));
-  const auto local = ctx.declareLocal(MirLocalKind::ModuleInitializerResult,
-                                      declaration.inferredType, scope, literal.sourceSpan);
-  ctx.appendStatement(MirStatement::storageLive(local, literal.sourceSpan));
-  ctx.appendStatement(MirStatement::assign(
-      localPlace(local, declaration.inferredType),
-      MirRvalue::use(MirOperand::constant(declaration.inferredType, literal.value.clone())),
-      MirInitializationKind::Initialize, literal.sourceSpan));
-  auto result = placeUse(proofs, copyMarker, localPlace(local, declaration.inferredType),
-                         /*carrierTransfer=*/false);
-  if (result == zc::none) return InvalidHirInput{};
-  ctx.terminateBlock(
-      MirTerminator::returnValue(zc::mv(ZC_ASSERT_NONNULL(result)), literal.sourceSpan));
-  return ctx.finish(declaration.definition, MirFunctionKind::ModuleInitializer,
-                    declaration.definitionKind, declaration.inferredType, declaration.sourceSpan);
 }
 
 }  // namespace zomlang::compiler::mir

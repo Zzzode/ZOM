@@ -10,6 +10,7 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/marker-proof.h"
 #include "compiler/checker/core/marker-authority.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/ir/diagnostics/ir-failure.h"
@@ -248,6 +249,10 @@ static identity::SemanticTypeId rvalueResultType(const MirRvalue& rvalue) {
       return rvalue.discriminantValue().resultType;
     case MirRvalueKind::FunctionAddress:
       return rvalue.functionAddressValue().resultType;
+    case MirRvalueKind::GlobalLoad:
+      return rvalue.globalLoadValue().resultType;
+    case MirRvalueKind::GlobalAddr:
+      return rvalue.globalAddrValue().resultType;
   }
   ZC_UNREACHABLE
 }
@@ -625,6 +630,45 @@ bool verifyMirStructure(const MirFunction& function, MirStructureTypes semanticT
         }
         return true;
       }
+      case MirRvalueKind::GlobalLoad: {
+        const auto& load = rvalue.globalLoadValue();
+        return validDefinition(load.global) && validType(load.resultType);
+      }
+      case MirRvalueKind::GlobalAddr: {
+        const auto& address = rvalue.globalAddrValue();
+        if (!validDefinition(address.global) || !validType(address.resultType)) return false;
+        identity::SemanticTypeId previous;
+        for (const auto& projection : address.projections) {
+          if (!projection.isStructurallyValid() || !validType(projection.inputType()) ||
+              !validType(projection.resultType()) ||
+              (previous.isValid() && projection.inputType() != previous)) {
+            return false;
+          }
+          if (projection.kind() == MirProjectionKind::Field) {
+            if (!validDefinition(projection.fieldValue().field)) return false;
+          } else if (projection.kind() == MirProjectionKind::Index) {
+            if (!liveLocal(projection.indexValue().index)) return false;
+          } else {
+            return false;
+          }
+          previous = projection.resultType();
+        }
+        ZC_IF_SOME(store, types) {
+          const auto found = store.get(address.resultType);
+          if (!found.is<type::SemanticTypeLookup>()) return false;
+          const auto& data = found.get<type::SemanticTypeLookup>().data();
+          if (!data.is<type::semantic::ReferenceTypeData>() ||
+              data.get<type::semantic::ReferenceTypeData>().mutability !=
+                  type::semantic::Mutability::Const) {
+            return false;
+          }
+          if (previous.isValid() &&
+              data.get<type::semantic::ReferenceTypeData>().referent != previous) {
+            return false;
+          }
+        }
+        return true;
+      }
     }
     ZC_UNREACHABLE
   };
@@ -755,7 +799,8 @@ zc::Maybe<zc::Array<uint8_t>> MirRevisionCodec::encodeBuiltFramed(
     const identity::Sha256Digest& checkedFactsRevision,
     const identity::Sha256Digest& dispatchFactsRevision,
     const identity::Sha256Digest& borrowEvidenceRevision,
-    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions) {
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals) {
   if (expandedModuleKey.size() == 0) return zc::none;
   identity::CanonicalEncoder encoder;
   constexpr char domain[] = "zom.mir-revision";
@@ -773,6 +818,11 @@ zc::Maybe<zc::Array<uint8_t>> MirRevisionCodec::encodeBuiltFramed(
     if (function.size() == 0) return zc::none;
     encoder.encodeByteString(function.asPtr());
   }
+  encoder.encodeSequenceSize(canonicalGlobals.size());
+  for (const auto& global : canonicalGlobals) {
+    if (global.size() == 0) return zc::none;
+    encoder.encodeByteString(global.asPtr());
+  }
   return encoder.finish();
 }
 
@@ -782,10 +832,11 @@ zc::Maybe<zc::Array<uint8_t>> MirRevisionCodec::encodeBuilt(
     const checker::checked::CheckedFactsRevision& checkedFactsRevision,
     const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
     const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
-    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions) {
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals) {
   return encodeBuiltFramed(contextFingerprint.digest(), expandedModuleKey,
                            checkedFactsRevision.digest(), dispatchFactsRevision.digest(),
-                           borrowEvidenceRevision.digest(), canonicalFunctions);
+                           borrowEvidenceRevision.digest(), canonicalFunctions, canonicalGlobals);
 }
 
 zc::Maybe<MirRevisionId> MirRevisionCodec::computeBuilt(
@@ -794,9 +845,11 @@ zc::Maybe<MirRevisionId> MirRevisionCodec::computeBuilt(
     const checker::checked::CheckedFactsRevision& checkedFactsRevision,
     const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
     const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
-    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions) {
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+    zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals) {
   auto bytes = encodeBuilt(contextFingerprint, expandedModuleKey, checkedFactsRevision,
-                           dispatchFactsRevision, borrowEvidenceRevision, canonicalFunctions);
+                           dispatchFactsRevision, borrowEvidenceRevision, canonicalFunctions,
+                           canonicalGlobals);
   if (bytes == zc::none) return zc::none;
   ZC_IF_SOME(value, bytes) {
     auto digest = identity::sha256(value.asPtr());
@@ -807,8 +860,12 @@ zc::Maybe<MirRevisionId> MirRevisionCodec::computeBuilt(
 
 BuiltMirCandidate::BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir,
                                      zc::Vector<MirFunction>&& functions,
+                                     zc::Vector<MirGlobalDeclaration>&& globals,
                                      MirRevisionId revision) noexcept
-    : sourceHir(sourceHir), builtFunctions(zc::mv(functions)), revision(revision) {}
+    : sourceHir(sourceHir),
+      builtFunctions(zc::mv(functions)),
+      builtGlobals(zc::mv(globals)),
+      revision(revision) {}
 
 struct VerifiedBuiltMir::Impl final {
   Impl(identity::SemanticContextBrand semanticContext,
@@ -821,8 +878,8 @@ struct VerifiedBuiltMir::Impl final {
        ownership::AdmittedBoundModule&& boundModule, checker::CheckerIdentityAuthority&& identities,
        interface::borrow_evidence::VerifiedBorrowEvidenceLease&& borrowEvidenceLease,
        interface::borrow_evidence::BorrowEvidenceRepositoryCapability&& borrowEvidenceCapability,
-       zc::Vector<MirFunction>&& functions, MirRevisionId revision,
-       const ir::SourceFileTable& sourceFiles)
+       zc::Vector<MirFunction>&& functions, zc::Vector<MirGlobalDeclaration>&& globals,
+       MirRevisionId revision, const ir::SourceFileTable& sourceFiles)
       : boundModule(zc::mv(boundModule)),
         identities(zc::mv(identities)),
         semanticContext(semanticContext),
@@ -835,6 +892,7 @@ struct VerifiedBuiltMir::Impl final {
         borrowEvidenceRevision(borrowEvidenceRevision),
         borrowEvidenceCapability(zc::mv(borrowEvidenceCapability)),
         functions(zc::mv(functions)),
+        globals(zc::mv(globals)),
         revision(revision),
         borrowEvidenceLease(zc::mv(borrowEvidenceLease)),
         sourceFileTable(sourceFiles) {}
@@ -851,6 +909,7 @@ struct VerifiedBuiltMir::Impl final {
   interface::borrow_evidence::BorrowEvidenceRevision borrowEvidenceRevision;
   interface::borrow_evidence::BorrowEvidenceRepositoryCapability borrowEvidenceCapability;
   zc::Vector<MirFunction> functions;
+  zc::Vector<MirGlobalDeclaration> globals;
   MirRevisionId revision;
   interface::borrow_evidence::VerifiedBorrowEvidenceLease borrowEvidenceLease;
   ir::SourceFileTable sourceFileTable;
@@ -946,11 +1005,20 @@ zc::ArrayPtr<const MirFunction> VerifiedBuiltMir::functions() const noexcept {
   return impl->functions.asPtr();
 }
 
+zc::ArrayPtr<const MirGlobalDeclaration> VerifiedBuiltMir::globals() const noexcept {
+  return impl->globals.asPtr();
+}
+
 zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeFunctionRecord(
     const MirFunction& function, const type::SemanticTypeStore& semanticTypes,
     zc::Maybe<checker::checked::CheckedFactsRecordView> records) const {
   return detail::encodeFunction(function, module(), sourceFiles(), impl->identities, semanticTypes,
                                 zc::mv(records));
+}
+
+zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeGlobalRecord(
+    const MirGlobalDeclaration& global, const type::SemanticTypeStore& semanticTypes) const {
+  return detail::encodeGlobal(global, module(), impl->identities, semanticTypes);
 }
 
 ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirInput& input) {
@@ -1001,11 +1069,33 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
                                    ZC_ASSERT_NONNULL(owner).key().encode()});
     return zc::none;
   };
+  zc::Vector<MirGlobalDeclaration> globals;
   for (const auto& declaration : hirModule.declarations()) {
-    auto failure = collect(declaration.definition,
-                           buildModuleInitializer(hirModule, declaration, proofs, copy));
-    ZC_IF_SOME(rejected, failure) { return zc::mv(rejected); }
+    const bool immutableConstant =
+        declaration.definitionKind == identity::DefinitionKind::Constant ||
+        (declaration.definitionKind == identity::DefinitionKind::Static &&
+         declaration.mutability == type::semantic::Mutability::Const);
+    if (!immutableConstant || declaration.constantValue == zc::none ||
+        declaration.inferredType != declaration.declaredType) {
+      return rejectMirCapability<BuiltMirCandidate>(
+          ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
+          hirModule.sourceFiles().expand(declaration.sourceSpan));
+    }
+    zc::Vector<MirGlobalDependency> dependencies;
+    for (const auto& dependency : declaration.dependencies) {
+      dependencies.add(MirGlobalDependency{dependency.definition, dependency.digest});
+    }
+    const bool external = declaration.visibility.kind() == hir::HirVisibilityKind::External;
+    globals.add(MirGlobalDeclaration{
+        declaration.definition, declaration.definitionKind, declaration.mutability,
+        declaration.inferredType, ZC_ASSERT_NONNULL(declaration.constantValue).clone(),
+        zc::mv(dependencies), declaration.sourceOrdinal,
+        external ? MirGlobalLinkage::External : MirGlobalLinkage::Internal,
+        external ? MirGlobalVisibility::External : MirGlobalVisibility::Module});
   }
+  basic::stableSort(globals.asPtr(), [](const auto& left, const auto& right) {
+    return left.sourceOrdinal < right.sourceOrdinal;
+  });
   for (const auto& declaration : hirModule.functions()) {
     auto failure = collect(
         declaration.definition,
@@ -1027,6 +1117,16 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     ZC_IF_SOME(record, encoded) { canonicalFunctions.add(zc::mv(record)); }
     functions.add(zc::mv(item.function));
   }
+  zc::Vector<zc::Array<uint8_t>> canonicalGlobals;
+  for (size_t index = 0; index < globals.size(); ++index) {
+    auto encoded = detail::encodeGlobal(globals[index], module, identities, semanticTypes);
+    if (encoded == zc::none) {
+      return rejectMir<BuiltMirCandidate>(
+          ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::CanonicalCodecMismatch, module,
+          globals[index].definition, identities, static_cast<uint32_t>(index + 1));
+    }
+    ZC_IF_SOME(record, encoded) { canonicalGlobals.add(zc::mv(record)); }
+  }
   auto moduleKey = identities.module(module);
   if (moduleKey == zc::none) {
     return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
@@ -1039,7 +1139,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     revision = MirRevisionCodec::computeBuilt(
         hirModule.contextFingerprint(), expanded.asPtr(), hirModule.checkedFactsRevision(),
         hirModule.dispatchFactsRevision(), hirModule.borrowEvidenceRevision(),
-        canonicalFunctions.asPtr());
+        canonicalFunctions.asPtr(), canonicalGlobals.asPtr());
   }
   if (revision == zc::none) {
     return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
@@ -1048,7 +1148,7 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
   }
   ZC_IF_SOME(value, revision) {
     return ir::IrOperationResult<BuiltMirCandidate>::verified(
-        BuiltMirCandidate(hirModule, zc::mv(functions), value));
+        BuiltMirCandidate(hirModule, zc::mv(functions), zc::mv(globals), value));
   }
   ZC_UNREACHABLE
 }
@@ -1072,24 +1172,75 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
   };
   if (!evidence.isResolved() ||
       evidence.evidence().revision().digest() != hirModule.borrowEvidenceRevision().digest() ||
-      candidate.builtFunctions.size() !=
-          hirModule.declarations().size() + hirModule.functions().size()) {
+      candidate.builtFunctions.size() != hirModule.functions().size()) {
     return rejectModule(ir::IrFailureKind::InputRevisionMismatch);
   }
 
-  struct SourceOwner {
-    identity::SemanticTypeId type;
-    zc::Maybe<identity::DefinitionKind> valueKind;
-  };
-  zc::HashMap<identity::DefId, SourceOwner> owners;
-  for (const auto& declaration : hirModule.declarations()) {
-    owners.insert(declaration.definition,
-                  SourceOwner{declaration.inferredType, declaration.definitionKind});
-  }
-  for (const auto& function : hirModule.functions()) {
-    owners.insert(function.definition, SourceOwner{function.resultType, zc::none});
-  }
   using identity::DefinitionKind;
+  const auto& semanticStore = hirModule.semanticTypes();
+  zc::HashMap<identity::DefId, size_t> globalIndex;
+  if (candidate.builtGlobals.size() != hirModule.declarations().size()) {
+    return rejectModule(ir::IrFailureKind::AdditionalFact);
+  }
+  for (size_t index = 0; index < candidate.builtGlobals.size(); ++index) {
+    const auto& global = candidate.builtGlobals[index];
+    if (global.sourceOrdinal != index || globalIndex.find(global.definition) != zc::none ||
+        identities.definition(global.definition) == zc::none) {
+      return rejectModule(ir::IrFailureKind::InvalidFact);
+    }
+    globalIndex.insert(global.definition, index);
+  }
+  const auto sameConstantValue = [&](const checker::checked::CanonicalConstValue& left,
+                                     const checker::checked::CanonicalConstValue& right) {
+    auto leftBytes =
+        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
+            left, module, identities, semanticStore);
+    auto rightBytes =
+        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
+            right, module, identities, semanticStore);
+    if (leftBytes == zc::none || rightBytes == zc::none) return false;
+    bool equal = false;
+    ZC_IF_SOME(leftValue, leftBytes) {
+      ZC_IF_SOME(rightValue, rightBytes) { equal = leftValue.asPtr() == rightValue.asPtr(); }
+    }
+    return equal;
+  };
+  for (const auto& declaration : hirModule.declarations()) {
+    const bool immutableConstant = declaration.definitionKind == DefinitionKind::Constant ||
+                                   (declaration.definitionKind == DefinitionKind::Static &&
+                                    declaration.mutability == type::semantic::Mutability::Const);
+    if (!immutableConstant || declaration.constantValue == zc::none) {
+      return rejectModule(ir::IrFailureKind::InvalidFact);
+    }
+    auto found = globalIndex.find(declaration.definition);
+    if (found == zc::none) return rejectModule(ir::IrFailureKind::InvalidFact);
+    const auto& global = candidate.builtGlobals[ZC_ASSERT_NONNULL(found)];
+    const bool external = declaration.visibility.kind() == hir::HirVisibilityKind::External;
+    if (global.definitionKind != declaration.definitionKind ||
+        global.mutability != type::semantic::Mutability::Const ||
+        global.type != declaration.inferredType ||
+        global.sourceOrdinal != declaration.sourceOrdinal ||
+        global.linkage != (external ? MirGlobalLinkage::External : MirGlobalLinkage::Internal) ||
+        global.visibility !=
+            (external ? MirGlobalVisibility::External : MirGlobalVisibility::Module) ||
+        global.dependencies.size() != declaration.dependencies.size() ||
+        !sameConstantValue(global.constantValue, ZC_ASSERT_NONNULL(declaration.constantValue))) {
+      return rejectModule(ir::IrFailureKind::InvalidFact);
+    }
+    for (size_t dependencyIndex = 0; dependencyIndex < global.dependencies.size();
+         ++dependencyIndex) {
+      if (global.dependencies[dependencyIndex].definition !=
+              declaration.dependencies[dependencyIndex].definition ||
+          global.dependencies[dependencyIndex].digest !=
+              declaration.dependencies[dependencyIndex].digest) {
+        return rejectModule(ir::IrFailureKind::InvalidFact);
+      }
+    }
+  }
+  zc::HashMap<identity::DefId, identity::SemanticTypeId> owners;
+  for (const auto& function : hirModule.functions()) {
+    owners.insert(function.definition, function.resultType);
+  }
   zc::HashMap<identity::DefId, DefinitionKind> definitions;
   for (const auto& retained : identities.modules()) {
     const auto& inventory = retained.definitions();
@@ -1154,20 +1305,14 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
     };
     auto owner = owners.findEntry(function.owner);
     if (owner == zc::none) { return rejectFunction(ir::IrFailureKind::AdditionalFact); }
-    const auto& source = ZC_ASSERT_NONNULL(owner).value;
-    if (source.type != function.resultType) return rejectFunction(ir::IrFailureKind::InvalidFact);
-    ZC_IF_SOME(kind, source.valueKind) {
-      if (function.kind != MirFunctionKind::ModuleInitializer ||
-          function.sourceDefinitionKind != kind) {
-        return rejectFunction(ir::IrFailureKind::InvalidFact);
-      }
-    } else {
-      const auto kind = definitions.find(function.owner);
-      if (kind == zc::none || function.kind != MirFunctionKind::Function ||
-          (ZC_ASSERT_NONNULL(kind) == DefinitionKind::Destructor) !=
-              (function.sourceDefinitionKind == DefinitionKind::Destructor)) {
-        return rejectFunction(ir::IrFailureKind::InvalidFact);
-      }
+    if (ZC_ASSERT_NONNULL(owner).value != function.resultType) {
+      return rejectFunction(ir::IrFailureKind::InvalidFact);
+    }
+    const auto kind = definitions.find(function.owner);
+    if (kind == zc::none || function.kind != MirFunctionKind::Function ||
+        (ZC_ASSERT_NONNULL(kind) == DefinitionKind::Destructor) !=
+            (function.sourceDefinitionKind == DefinitionKind::Destructor)) {
+      return rejectFunction(ir::IrFailureKind::InvalidFact);
     }
     owners.erase(ZC_ASSERT_NONNULL(owner));
     const auto& sourceFiles = hirModule.sourceFiles();
@@ -1195,6 +1340,46 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
         if (!sourceFiles.contains(statement.sourceSpan())) {
           return rejectFunction(ir::IrFailureKind::InvalidFact);
         }
+        if (statement.kind() != MirStatementKind::Assign) continue;
+        const auto& rvalue = statement.assignmentValue().value;
+        if (rvalue.kind() == MirRvalueKind::GlobalLoad) {
+          const auto& load = rvalue.globalLoadValue();
+          auto found = globalIndex.find(load.global);
+          if (found == zc::none) return rejectFunction(ir::IrFailureKind::InvalidFact);
+          const auto& global = candidate.builtGlobals[ZC_ASSERT_NONNULL(found)];
+          if (global.definitionKind != DefinitionKind::Static ||
+              global.mutability != type::semantic::Mutability::Const ||
+              global.type != load.resultType) {
+            return rejectFunction(ir::IrFailureKind::InvalidFact);
+          }
+        } else if (rvalue.kind() == MirRvalueKind::GlobalAddr) {
+          const auto& address = rvalue.globalAddrValue();
+          auto found = globalIndex.find(address.global);
+          if (found == zc::none) return rejectFunction(ir::IrFailureKind::InvalidFact);
+          const auto& global = candidate.builtGlobals[ZC_ASSERT_NONNULL(found)];
+          if (global.definitionKind != DefinitionKind::Static ||
+              global.mutability != type::semantic::Mutability::Const) {
+            return rejectFunction(ir::IrFailureKind::InvalidFact);
+          }
+          identity::SemanticTypeId current = global.type;
+          for (const auto& projection : address.projections) {
+            if (projection.inputType() != current) {
+              return rejectFunction(ir::IrFailureKind::InvalidFact);
+            }
+            current = projection.resultType();
+          }
+          const auto reference = semanticStore.get(address.resultType);
+          if (!reference.is<type::SemanticTypeLookup>()) {
+            return rejectFunction(ir::IrFailureKind::InvalidFact);
+          }
+          const auto& data = reference.get<type::SemanticTypeLookup>().data();
+          if (!data.is<type::semantic::ReferenceTypeData>() ||
+              data.get<type::semantic::ReferenceTypeData>().mutability !=
+                  type::semantic::Mutability::Const ||
+              data.get<type::semantic::ReferenceTypeData>().referent != current) {
+            return rejectFunction(ir::IrFailureKind::InvalidFact);
+          }
+        }
       }
       if (terminator.kind() == MirTerminatorKind::Call &&
           !validCallee(terminator.callValue(), terminator.sourceSpan())) {
@@ -1215,7 +1400,8 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
       hirModule.dispatchFactsRevision(), hirModule.borrowEvidenceRevision(),
       hirModule.retainAdmittedBoundModule(), hirModule.retainIdentityAuthority(),
       hirModule.borrowEvidenceLease().clone(), hirModule.borrowEvidenceCapability(),
-      zc::mv(candidate.builtFunctions), candidate.revision, hirModule.sourceFiles());
+      zc::mv(candidate.builtFunctions), zc::mv(candidate.builtGlobals), candidate.revision,
+      hirModule.sourceFiles());
   return ir::IrOperationResult<VerifiedBuiltMir>::verified(VerifiedBuiltMir(zc::mv(impl)));
 }
 

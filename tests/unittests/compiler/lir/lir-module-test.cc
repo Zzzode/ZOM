@@ -600,7 +600,7 @@ ZC_TEST("A string module initializer lowers to a pointer producer and an i32 ent
   tests::TestSemanticTypeContext context;
   const auto string = context.internPrimitive(semantic::PrimitiveKind::Str);
   auto function = mirFunction(0, string);
-  function.kind = mir::MirFunctionKind::ModuleInitializer;
+  function.kind = mir::MirFunctionKind::Function;
   auto bytes = zc::heapArray<uint8_t>(3);
   bytes[0] = 'z';
   bytes[1] = 0;

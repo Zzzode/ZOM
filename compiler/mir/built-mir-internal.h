@@ -15,6 +15,11 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
     const type::SemanticTypeStore& semanticTypes,
     zc::Maybe<checker::checked::CheckedFactsRecordView> records);
 
+zc::Maybe<zc::Array<uint8_t>> encodeGlobal(const MirGlobalDeclaration& global,
+                                           identity::ModuleId module,
+                                           const checker::CheckerIdentityAuthority& identities,
+                                           const type::SemanticTypeStore& semanticTypes);
+
 bool verifyClosureBoundaries(const MirFunction& function, const hir::VerifiedHirModule& hir);
 
 }  // namespace zomlang::compiler::mir::detail

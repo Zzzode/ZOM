@@ -669,6 +669,10 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
       }
       note("function address has no emitted target");
       return false;
+    case mir::MirRvalueKind::GlobalLoad:
+    case mir::MirRvalueKind::GlobalAddr:
+      note("module global lowering is unavailable");
+      return false;
   }
   ZC_UNREACHABLE;
 }

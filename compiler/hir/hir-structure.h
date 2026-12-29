@@ -359,6 +359,10 @@ struct HirStructure final {
         return !writing && parameter.category == HirValueCategory::Place &&
                parameterType(place, parameter.parameter) == parameter.type;
       }
+      ZC_IF_SOME(reference, table.globalReferences(place)) {
+        return !writing && reference.category == HirValueCategory::Place &&
+               reference.type.isValid();
+      }
       ZC_IF_SOME(deref, table.dereferences(place)) {
         return !crossesRawPointer(place) &&
                (!writing || ZC_ASSERT_NONNULL(hirIndirection(types, deref.sourceType)).mutability ==

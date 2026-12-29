@@ -234,6 +234,24 @@ zc::Maybe<MirRvalue> substituteRvalue(const MirRvalue& rvalue, SubstitutionWalk&
       // cloner keeps the identity and maps only the function type.
       return MirRvalue::functionAddress(address.function, result);
     }
+    case mir::MirRvalueKind::GlobalLoad: {
+      const auto& load = rvalue.globalLoadValue();
+      auto result = load.resultType;
+      if (!walk.mapType(result)) { return zc::none; }
+      return MirRvalue::globalLoad(load.global, result);
+    }
+    case mir::MirRvalueKind::GlobalAddr: {
+      const auto& address = rvalue.globalAddrValue();
+      auto result = address.resultType;
+      if (!walk.mapType(result)) { return zc::none; }
+      zc::Vector<MirProjection> projections;
+      for (const auto& projection : address.projections) {
+        auto mapped = substituteProjection(projection, walk);
+        if (mapped == zc::none) { return zc::none; }
+        projections.add(zc::mv(ZC_ASSERT_NONNULL(mapped)));
+      }
+      return MirRvalue::globalAddr(address.global, zc::mv(projections), result);
+    }
   }
   return zc::none;
 }
@@ -498,6 +516,17 @@ void forEachRvalueTypeSlot(const MirRvalue& rvalue,
     case mir::MirRvalueKind::FunctionAddress:
       callback(rvalue.functionAddressValue().resultType);
       return;
+    case mir::MirRvalueKind::GlobalLoad:
+      callback(rvalue.globalLoadValue().resultType);
+      return;
+    case mir::MirRvalueKind::GlobalAddr: {
+      const auto& address = rvalue.globalAddrValue();
+      callback(address.resultType);
+      for (const auto& projection : address.projections) {
+        forEachProjectionTypeSlot(projection, callback);
+      }
+      return;
+    }
   }
 }
 

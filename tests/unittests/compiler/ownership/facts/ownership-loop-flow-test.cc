@@ -640,7 +640,8 @@ void verifyLoopFixpoints(const mir::MirPipelineFixture& seed, LoopShape shape,
   auto expanded = ZC_REQUIRE_NONNULL(module).key().encode();
   auto revision = mir::MirRevisionCodec::computeBuilt(
       source.hir.contextFingerprint(), expanded.asPtr(), source.hir.checkedFactsRevision(),
-      source.hir.dispatchFactsRevision(), source.hir.borrowEvidenceRevision(), records.asPtr());
+      source.hir.dispatchFactsRevision(), source.hir.borrowEvidenceRevision(), records.asPtr(),
+      zc::ArrayPtr<const zc::Array<uint8_t>>());
   mir::BuiltMirTestAccess::setRevision(candidate, ZC_REQUIRE_NONNULL(revision));
   auto builtResult = mir::BuiltMirVerifier::verify(zc::mv(candidate), input);
   const auto& verifiedMir = requireVerified(builtResult);

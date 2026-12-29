@@ -1385,4 +1385,114 @@ ZC_TEST("MonoTypeWalk rejects a foreign carrier without charging the node budget
   ZC_EXPECT(body.resultType == result);
 }
 
+ZC_TEST("MonoTypeWalk substitutes global-load and global-address carriers") {
+  MonoCoreFixture fixture;
+  const auto owner = fixture.functionDefinition("global_reader"_zc);
+  const auto globalDefinition = fixture.functionDefinition("module_global"_zc);
+  const auto field = fixture.functionDefinition("global_field"_zc);
+  auto key = fixture.genericKey(owner, 0);
+  const auto parameter = fixture.typeParameter(key);
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto reference = referenceTo(fixture, tpsem::Mutability::Const, parameter);
+  const auto concreteReference = referenceTo(fixture, tpsem::Mutability::Const, i32);
+
+  zc::Vector<MirProjection> projections;
+  projections.add(MirProjection::field(field, parameter, parameter));
+  projections.add(MirProjection::index(localId(1), parameter, parameter));
+
+  zc::Vector<MirStatement> statements;
+  statements.add(MirStatement::assign(placeOf(localId(1), parameter),
+                                      MirRvalue::globalLoad(globalDefinition, parameter),
+                                      MirInitializationKind::Initialize, span()));
+  statements.add(
+      MirStatement::assign(placeOf(localId(2), reference),
+                           MirRvalue::globalAddr(globalDefinition, zc::mv(projections), reference),
+                           MirInitializationKind::Initialize, span()));
+  zc::Vector<MirBasicBlock> blocks;
+  blocks.add(
+      MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements), MirTerminator::returnVoid(span())});
+  auto original = functionWithBlocks(owner, parameter, zc::mv(blocks));
+  original.locals.add(
+      MirLocalDeclaration{localId(2), MirLocalKind::UserLocal, reference, scopeId(1), span()});
+
+  auto instance = cloneTemplateFunction(original);
+  const tpsem::TypeSubstitution substitution[] = {{zc::mv(key), i32}};
+  uint64_t rewritten = 0;
+  ZC_REQUIRE(substituteFunctionTypes(instance, zc::arrayPtr(substitution), fixture.store(),
+                                     rewritten) == zc::none);
+  ZC_EXPECT(rewritten == 13);
+  ZC_EXPECT(countFunctionTypeCarriers(instance) == rewritten);
+  uint64_t referenceSlots = 0;
+  forEachFunctionTypeSlot(instance, [&](auto type) {
+    ZC_EXPECT(type == i32 || type == concreteReference);
+    if (type == concreteReference) ++referenceSlots;
+  });
+  ZC_EXPECT(referenceSlots == 4);
+  ZC_EXPECT(countFunctionTypeCarriers(original) == 13);
+  forEachFunctionTypeSlot(original,
+                          [&](auto type) { ZC_EXPECT(type == parameter || type == reference); });
+
+  const auto& cloned = instance.blocks[0].statements;
+  ZC_REQUIRE(cloned.size() == 2);
+  const auto& loadAssignment = cloned[0].assignmentValue();
+  ZC_REQUIRE(loadAssignment.value.kind() == mir::MirRvalueKind::GlobalLoad);
+  const auto& load = loadAssignment.value.globalLoadValue();
+  ZC_EXPECT(load.global == globalDefinition);
+  ZC_EXPECT(load.resultType == i32);
+  const auto& addressAssignment = cloned[1].assignmentValue();
+  ZC_REQUIRE(addressAssignment.value.kind() == mir::MirRvalueKind::GlobalAddr);
+  const auto& address = addressAssignment.value.globalAddrValue();
+  ZC_EXPECT(address.global == globalDefinition);
+  ZC_EXPECT(address.resultType == concreteReference);
+  ZC_REQUIRE(address.projections.size() == 2);
+  ZC_EXPECT(address.projections[0].kind() == mir::MirProjectionKind::Field);
+  ZC_EXPECT(address.projections[0].fieldValue().field == field);
+  ZC_EXPECT(address.projections[0].inputType() == i32);
+  ZC_EXPECT(address.projections[0].resultType() == i32);
+  ZC_EXPECT(address.projections[1].kind() == mir::MirProjectionKind::Index);
+  ZC_EXPECT(address.projections[1].indexValue().index == localId(1));
+  ZC_EXPECT(address.projections[1].inputType() == i32);
+  ZC_EXPECT(address.projections[1].resultType() == i32);
+}
+
+ZC_TEST("MonoTypeWalk rejects foreign global-load and global-address carriers") {
+  MonoCoreFixture fixture;
+  MonoCoreFixture foreign;
+  const auto owner = fixture.functionDefinition("foreign_globals"_zc);
+  const auto globalDefinition = fixture.functionDefinition("module_global"_zc);
+  const auto field = fixture.functionDefinition("global_field"_zc);
+  auto key = fixture.genericKey(owner, 0);
+  auto substitutionKey = key.clone();
+  const auto i32 = fixture.primitive(tpsem::PrimitiveKind::I32);
+  const auto foreignI32 = foreign.primitive(tpsem::PrimitiveKind::I32);
+  const auto concreteReference = referenceTo(fixture, tpsem::Mutability::Const, i32);
+  const auto foreignReference = referenceTo(foreign, tpsem::Mutability::Const, foreignI32);
+  const tpsem::TypeSubstitution substitution[] = {{zc::mv(substitutionKey), i32}};
+
+  const auto expectForeignRejection = [&](MirRvalue value) {
+    zc::Vector<MirStatement> statements;
+    statements.add(MirStatement::assign(placeOf(localId(1), i32), zc::mv(value),
+                                        MirInitializationKind::Initialize, span()));
+    zc::Vector<MirBasicBlock> blocks;
+    blocks.add(MirBasicBlock{blockId(1), scopeId(1), zc::mv(statements),
+                             MirTerminator::returnVoid(span())});
+    auto body = functionWithBlocks(owner, i32, zc::mv(blocks));
+    auto instance = cloneTemplateFunction(body);
+    uint64_t rewritten = 7;
+    auto failure =
+        substituteFunctionTypes(instance, zc::arrayPtr(substitution), fixture.store(), rewritten);
+    const auto& invariant = ZC_REQUIRE_NONNULL(failure);
+    ZC_EXPECT(invariant.kind() == identity::IdentityInvariantKind::ForeignContext);
+    ZC_EXPECT(rewritten == 7);
+  };
+
+  expectForeignRejection(MirRvalue::globalLoad(globalDefinition, foreignI32));
+  expectForeignRejection(
+      MirRvalue::globalAddr(globalDefinition, zc::Vector<MirProjection>(), foreignReference));
+  zc::Vector<MirProjection> projections;
+  projections.add(MirProjection::field(field, foreignI32, foreignI32));
+  expectForeignRejection(
+      MirRvalue::globalAddr(globalDefinition, zc::mv(projections), concreteReference));
+}
+
 }  // namespace zomlang::compiler::mono

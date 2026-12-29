@@ -695,9 +695,9 @@ zc::String framedRecordDigest(zc::ArrayPtr<const uint8_t> record) {
     const uint8_t moduleId[] = {0xa1};
     zc::Vector<zc::Array<uint8_t>> records;
     records.add(zc::heapArray(record));
-    auto encoded =
-        mir::MirRevisionCodec::encodeBuiltFramed(fingerprint, zc::arrayPtr(moduleId), fingerprint,
-                                                 fingerprint, fingerprint, records.asPtr());
+    auto encoded = mir::MirRevisionCodec::encodeBuiltFramed(
+        fingerprint, zc::arrayPtr(moduleId), fingerprint, fingerprint, fingerprint, records.asPtr(),
+        zc::ArrayPtr<const zc::Array<uint8_t>>());
     ZC_REQUIRE(encoded != zc::none);
     auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
     ZC_REQUIRE(digest != zc::none);
@@ -4878,9 +4878,9 @@ ZC_TEST("Built MIR comparison rvalue byte oracle is stable and mutation sensitiv
       const uint8_t moduleId[] = {0xa1};
       zc::Vector<zc::Array<uint8_t>> records;
       records.add(zc::heapArray(record));
-      auto encoded =
-          mir::MirRevisionCodec::encodeBuiltFramed(fingerprint, zc::arrayPtr(moduleId), fingerprint,
-                                                   fingerprint, fingerprint, records.asPtr());
+      auto encoded = mir::MirRevisionCodec::encodeBuiltFramed(
+          fingerprint, zc::arrayPtr(moduleId), fingerprint, fingerprint, fingerprint,
+          records.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
       ZC_REQUIRE(encoded != zc::none);
       auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
       ZC_REQUIRE(digest != zc::none);
@@ -4949,9 +4949,9 @@ ZC_TEST(
       const uint8_t moduleId[] = {0xa1};
       zc::Vector<zc::Array<uint8_t>> records;
       records.add(zc::heapArray(record));
-      auto encoded =
-          mir::MirRevisionCodec::encodeBuiltFramed(fingerprint, zc::arrayPtr(moduleId), fingerprint,
-                                                   fingerprint, fingerprint, records.asPtr());
+      auto encoded = mir::MirRevisionCodec::encodeBuiltFramed(
+          fingerprint, zc::arrayPtr(moduleId), fingerprint, fingerprint, fingerprint,
+          records.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
       ZC_REQUIRE(encoded != zc::none);
       auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
       ZC_REQUIRE(digest != zc::none);
@@ -5261,9 +5261,9 @@ ZC_TEST("Built MIR arithmetic rvalue byte oracle is stable and mutation sensitiv
       const uint8_t moduleId[] = {0xa1};
       zc::Vector<zc::Array<uint8_t>> records;
       records.add(zc::heapArray(record));
-      auto encoded =
-          mir::MirRevisionCodec::encodeBuiltFramed(fingerprint, zc::arrayPtr(moduleId), fingerprint,
-                                                   fingerprint, fingerprint, records.asPtr());
+      auto encoded = mir::MirRevisionCodec::encodeBuiltFramed(
+          fingerprint, zc::arrayPtr(moduleId), fingerprint, fingerprint, fingerprint,
+          records.asPtr(), zc::ArrayPtr<const zc::Array<uint8_t>>());
       ZC_REQUIRE(encoded != zc::none);
       auto digest = identity::sha256(ZC_REQUIRE_NONNULL(encoded).asPtr());
       ZC_REQUIRE(digest != zc::none);
@@ -8290,6 +8290,49 @@ fn entry() -> i32 {
   auto dump = module.dump();
   ZC_REQUIRE(dump != zc::none);
   ZC_IF_SOME(text, dump) { ZC_EXPECT(text.contains("global-ref h"_zc)); }
+}
+
+ZC_TEST("HIR pipeline lowers shared borrows of immutable module lets to global addresses") {
+  HirPipelineFixture fixture(R"zom(
+struct Pair { value: i32, flag: bool }
+let pair: Pair = Pair { value: 3, flag: true };
+fn entry() -> i32 {
+  let reference: &i32 = &pair.value;
+  return *reference;
+}
+)zom"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.borrows().size() == 1);
+  const auto& borrow = module.borrows()[0];
+  ZC_EXPECT(borrow.mutability == type::semantic::Mutability::Const);
+  ZC_REQUIRE(module.fieldProjections().size() == 1);
+  ZC_EXPECT(module.lookupHirNodeKind(module.fieldProjections()[0].object)
+                .orDefault(HirNodeKind::Invalid) == HirNodeKind::GlobalReference);
+  const auto builtMir = fixture.compilerSession().getOwnershipCheckedMirModules();
+  ZC_REQUIRE(builtMir.size() == 1);
+  const zc::Maybe<const mir::VerifiedBuiltMir&> verified = builtMir[0].builtMir();
+  ZC_REQUIRE(verified != zc::none);
+  bool foundAddress = false;
+  ZC_IF_SOME(mir, verified) {
+    ZC_REQUIRE(mir.globals().size() == 1);
+    ZC_EXPECT(mir.globals()[0].definitionKind == identity::DefinitionKind::Static);
+    ZC_EXPECT(mir.globals()[0].mutability == type::semantic::Mutability::Const);
+    for (const auto& function : mir.functions()) {
+      for (const auto& block : function.blocks) {
+        for (const auto& statement : block.statements) {
+          if (statement.kind() != mir::MirStatementKind::Assign) continue;
+          const auto& value = statement.assignmentValue().value;
+          if (value.kind() != mir::MirRvalueKind::GlobalAddr) continue;
+          const auto& address = value.globalAddrValue();
+          ZC_EXPECT(address.global == mir.globals()[0].definition);
+          ZC_REQUIRE(address.projections.size() == 1);
+          ZC_EXPECT(address.projections[0].kind() == mir::MirProjectionKind::Field);
+          foundAddress = true;
+        }
+      }
+    }
+  }
+  ZC_EXPECT(foundAddress);
 }
 
 ZC_TEST("HIR pipeline drains a mutable module binding read as ZOM4099") {

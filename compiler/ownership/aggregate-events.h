@@ -95,6 +95,8 @@ bool visitRvalueOperands(const mir::MirRvalue& value, Visitor&& visit) {
       return visitAggregateOperands(value, visit);
     case mir::MirRvalueKind::Discriminant:
     case mir::MirRvalueKind::FunctionAddress:
+    case mir::MirRvalueKind::GlobalLoad:
+    case mir::MirRvalueKind::GlobalAddr:
       return true;
   }
   return false;
@@ -161,6 +163,10 @@ inline zc::Maybe<mir::MirPlace> consumedEnvironmentPlace(const mir::MirFunction&
 
 inline uint32_t assignmentCommitOrdinal(const mir::MirRvalue& rvalue) {
   ZC_IF_SOME(count, aggregateOperandCount(rvalue)) { return count + 1; }
+  if (rvalue.kind() == mir::MirRvalueKind::GlobalLoad ||
+      rvalue.kind() == mir::MirRvalueKind::GlobalAddr) {
+    return 1;
+  }
   if (rvalue.kind() == mir::MirRvalueKind::Comparison ||
       rvalue.kind() == mir::MirRvalueKind::Arithmetic) {
     return 3;

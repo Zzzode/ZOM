@@ -784,7 +784,7 @@ def check(values: dict[Path, str]) -> list[str]:
     for marker in (
         "Built MIR revision matches the canonical 283-byte unsafe-scope oracle",
         "Built MIR unsafe-scope oracle changes when any boundary byte is mutated",
-        "c49976b9fc841ecf6cd2e2d62af3442d36a22571b52291a0601e60ea92f71aa0",
+        "c4b242ac92df1bf38459e60fafe4a19cc0bbfdfa70557b125999ccd95d47ab4d",
     ):
         if marker not in built_mir_test:
             errors.append(f"{BUILT_MIR_TEST}: missing unsafe-scope oracle test: {marker}")

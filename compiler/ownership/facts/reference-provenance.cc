@@ -407,6 +407,8 @@ private:
       case mir::MirRvalueKind::Arithmetic:
       case mir::MirRvalueKind::Comparison:
       case mir::MirRvalueKind::FunctionAddress:
+      case mir::MirRvalueKind::GlobalLoad:
+      case mir::MirRvalueKind::GlobalAddr:
         break;
     }
   }

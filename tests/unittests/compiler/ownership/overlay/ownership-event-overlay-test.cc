@@ -417,8 +417,8 @@ RejectedBorrowInventory buildRejectedBorrowInventory(const test::LocalBorrowFixt
       zc::mv(states).takeVerified(),         zc::mv(resources).takeVerified()};
 }
 
-ZC_TEST("Ownership event overlay builder and verifier accept one scalar initializer module") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+ZC_TEST("Ownership event overlay builder and verifier accept one scalar local function module") {
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& builtMir = fixture.builtMir();
   ZC_REQUIRE(builtMir.functions().size() == 1);
 
@@ -578,8 +578,8 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered event source span")
 }
 
 ZC_TEST("Ownership event overlay builder rejects a cross-session MIR capability") {
-  OwnershipPipelineFixture first("let value = 0;"_zc);
-  OwnershipPipelineFixture second("let value = 0;"_zc);
+  OwnershipPipelineFixture first("fn entry() -> i32 { let value = 0; return value; }"_zc);
+  OwnershipPipelineFixture second("fn entry() -> i32 { let value = 0; return value; }"_zc);
   auto firstInput = first.overlayInput();
   auto secondInput = second.overlayInput();
   auto firstBody = first.overlayInput();
@@ -594,8 +594,8 @@ ZC_TEST("Ownership event overlay builder rejects a cross-session MIR capability"
 }
 
 ZC_TEST("Ownership event overlay builder rejects a body outside the admitted lease") {
-  OwnershipPipelineFixture first("let value = 0;"_zc);
-  OwnershipPipelineFixture second("let value = 0;"_zc);
+  OwnershipPipelineFixture first("fn entry() -> i32 { let value = 0; return value; }"_zc);
+  OwnershipPipelineFixture second("fn entry() -> i32 { let value = 0; return value; }"_zc);
   auto firstInput = first.overlayInput();
   auto secondInput = second.overlayInput();
   EventOverlayInput mismatched{firstInput.admitted, firstInput.checked, firstInput.hir,
@@ -609,7 +609,7 @@ ZC_TEST("Ownership event overlay builder rejects a body outside the admitted lea
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered function slot count") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -629,7 +629,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered function slot count
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a missing marker use") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -644,7 +644,7 @@ ZC_TEST("Ownership event overlay verifier rejects a missing marker use") {
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a missing logical drop plan") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -659,7 +659,7 @@ ZC_TEST("Ownership event overlay verifier rejects a missing logical drop plan") 
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a spurious scalar drop component") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -680,7 +680,7 @@ ZC_TEST("Ownership event overlay verifier rejects a spurious scalar drop compone
 }
 
 ZC_TEST("Ownership event overlay revisions distinguish two publications") {
-  OwnershipPipelineFixture first("let value = 0;"_zc);
+  OwnershipPipelineFixture first("fn entry() -> i32 { let value = 0; return value; }"_zc);
   auto firstResult = buildOverlay(first);
   ZC_REQUIRE(firstResult.isVerified());
   auto firstCandidate = zc::mv(firstResult).takeVerified();
@@ -699,7 +699,7 @@ ZC_TEST("Ownership event overlay revisions distinguish two publications") {
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a tampered slot role") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -719,7 +719,8 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered slot role") {
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a foreign event owner") {
-  OwnershipPipelineFixture fixture("let value = 0; let other = 1;"_zc);
+  OwnershipPipelineFixture fixture(
+      "fn entry() -> i32 { let value = 0; return value; }\nfn other() -> i32 { let other = 1; return other; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -734,7 +735,7 @@ ZC_TEST("Ownership event overlay verifier rejects a foreign event owner") {
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a statement event at the terminator point") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -750,7 +751,7 @@ ZC_TEST("Ownership event overlay verifier rejects a statement event at the termi
 }
 
 ZC_TEST("Ownership event overlay verifier rejects mismatched control-flow points") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& builtMir = fixture.builtMir();
   const auto block = builtMir.functions()[0].blocks[0].id;
 
@@ -789,7 +790,7 @@ ZC_TEST("Ownership event overlay verifier rejects mismatched control-flow points
 }
 
 ZC_TEST("Ownership points provide structural equality and order") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& function = fixture.builtMir().functions()[0];
   const auto block = function.blocks[0].id;
 
@@ -837,7 +838,7 @@ ZC_TEST("Ownership points provide structural equality and order") {
 }
 
 ZC_TEST("Ownership event overlay verifier rejects a gapped causal ordinal") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -1007,8 +1008,8 @@ ZC_TEST("Initialization lattice mergeLossCauses publishes canonical kind-event-p
 }
 
 ZC_TEST("Ownership input verifier rejects facts from a foreign analysis snapshot") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  OwnershipPipelineFixture foreignFixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
+  OwnershipPipelineFixture foreignFixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& session = fixture.compilerSession();
   auto result =
       verifyOwnershipInputs(fixture, foreignFixture.builtMir().borrowEvidenceLease(),
@@ -1020,8 +1021,8 @@ ZC_TEST("Ownership input verifier rejects facts from a foreign analysis snapshot
 }
 
 ZC_TEST("Ownership input verifier rejects a foreign borrow evidence capability") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
-  OwnershipPipelineFixture foreignFixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
+  OwnershipPipelineFixture foreignFixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto result = verifyOwnershipInputs(
       fixture, fixture.builtMir().borrowEvidenceLease(),
@@ -1034,7 +1035,7 @@ ZC_TEST("Ownership input verifier rejects a foreign borrow evidence capability")
 }
 
 ZC_TEST("Ownership input verifier rejects an equivalent evidence pair from another repository") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   auto repository = interface::borrow_evidence::BorrowEvidenceRepository::create(
       fixture.compilerSession().getSemanticContextBrand(), fixture.substitutionBrand(), 1);
   ZC_REQUIRE(repository != zc::none);
@@ -1737,8 +1738,8 @@ ZC_TEST("Mutable local borrow reference definitions derive a StorageLive origin"
 }
 
 ZC_TEST("Initialization source verifier accepts matching inputs and rejects foreign lineage") {
-  OwnershipPipelineFixture first("let value = 0;"_zc);
-  OwnershipPipelineFixture second("let value = 1;"_zc);
+  OwnershipPipelineFixture first("fn entry() -> i32 { let value = 0; return value; }"_zc);
+  OwnershipPipelineFixture second("fn entry() -> i32 { let value = 1; return value; }"_zc);
   const auto& firstSession = first.compilerSession();
   const auto& secondSession = second.compilerSession();
   ZC_REQUIRE(firstSession.getOwnershipCheckedMirModules().size() == 1);
@@ -1769,7 +1770,7 @@ ZC_TEST("Initialization source verifier accepts matching inputs and rejects fore
 }
 
 ZC_TEST("CompilerSession publishes verified ownership event overlays") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& session = fixture.compilerSession();
   ZC_REQUIRE(session.getOwnershipCheckedMirModules().size() == 1);
   const auto& inputs = ownershipInputs(session);
@@ -3381,7 +3382,7 @@ ZC_TEST("Ownership event overlay verifier rejects a tampered direct call drop pl
 }
 
 ZC_TEST("Ownership event overlay projects standard marker decisions on resource roots") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
   const auto& builtMir = fixture.builtMir();
   auto candidateResult = buildOverlay(fixture);
   ZC_REQUIRE(candidateResult.isVerified());
@@ -4307,7 +4308,7 @@ zc::Maybe<zc::Vector<driver::ParsedModuleRecord>> materializeParsedModules(
 }  // namespace
 
 ZC_TEST("Ownership source diagnostic projector maps every closed failure variant") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto parsedModules = materializeParsedModules(fixture);
   ZC_REQUIRE(parsedModules != zc::none);
   ZC_IF_SOME(modules, parsedModules) {
@@ -4384,7 +4385,7 @@ ZC_TEST("Ownership source diagnostic projector maps every closed failure variant
 }
 
 ZC_TEST("Ownership source diagnostic projector emits notes in cause order") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto parsedModules = materializeParsedModules(fixture);
   ZC_REQUIRE(parsedModules != zc::none);
   ZC_IF_SOME(modules, parsedModules) {
@@ -4419,7 +4420,7 @@ ZC_TEST("Ownership source diagnostic projector emits notes in cause order") {
 }
 
 ZC_TEST("Ownership source failure ordering distinguishes a secondary cause span") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto& function = fixture.builtMir().functions()[0];
   const auto functionSpan = fixture.builtMir().sourceFiles().expand(function.sourceSpan);
@@ -4446,7 +4447,7 @@ ZC_TEST("Ownership source failure ordering distinguishes a secondary cause span"
 }
 
 ZC_TEST("Ownership source failure ordering distinguishes the primary diagnostic ID") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
 
   // UninitializedPlaceUse (diag 4093, variant tag 2) and SharedBorrowConflict
@@ -4478,7 +4479,7 @@ ZC_TEST("Ownership source failure ordering distinguishes the primary diagnostic 
 }
 
 ZC_TEST("Ownership source failure equality distinguishes the owner key") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto otherOwner = identity::DefId{};
 
@@ -4504,7 +4505,7 @@ ZC_TEST("Ownership source failure equality distinguishes the owner key") {
 }
 
 ZC_TEST("Ownership source failure deduplication collapses byte-identical failures") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
 
   auto make = [&] {
@@ -4527,7 +4528,7 @@ ZC_TEST("Ownership source failure deduplication collapses byte-identical failure
 }
 
 ZC_TEST("Ownership source failure deduplication retains distinct owners") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto otherOwner = identity::DefId{};
 
@@ -4551,7 +4552,7 @@ ZC_TEST("Ownership source failure deduplication retains distinct owners") {
 }
 
 ZC_TEST("Ownership source failure ordering distinguishes unsafe boundaries on one place event") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
 
   auto left =
@@ -4668,7 +4669,7 @@ ZC_TEST("Ownership event overlay projects unsafe scope boundaries from a local r
 }
 
 ZC_TEST("Source suppression rule 3 suppresses UseAfterMove at the second-consumption event") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
 
@@ -4702,7 +4703,7 @@ ZC_TEST("Source suppression rule 3 suppresses UseAfterMove at the second-consump
 }
 
 ZC_TEST("Source suppression rule 4 suppresses UseAfterMove at the blocked-move event") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
 
@@ -4737,7 +4738,7 @@ ZC_TEST("Source suppression rule 4 suppresses UseAfterMove at the blocked-move e
 }
 
 ZC_TEST("Source suppression rule 7 retains unsafe and independent safe failures") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
 
@@ -4767,7 +4768,7 @@ ZC_TEST("Source suppression rule 7 retains unsafe and independent safe failures"
 }
 
 ZC_TEST("Source suppression retains UseAfterMove at a different event") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
   const MirEventKey otherEvent{MirLocation{identity.owner, MirPoint::entry()}, 1};
@@ -4801,7 +4802,7 @@ ZC_TEST("Source suppression retains UseAfterMove at a different event") {
 }
 
 ZC_TEST("Source suppression retains UninitializedPlaceUse at a suppressed event") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
 
@@ -4836,7 +4837,7 @@ ZC_TEST("Source suppression retains UninitializedPlaceUse at a suppressed event"
 }
 
 ZC_TEST("Source suppression retains every first-consumption cause on the primary") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
   const MirEventKey firstConsumption{MirLocation{identity.owner, MirPoint::entry()}, 2};
@@ -4868,7 +4869,7 @@ ZC_TEST("Source suppression retains every first-consumption cause on the primary
 }
 
 ZC_TEST("Source suppression is a no-op without a suppressing primary") {
-  OwnershipPipelineFixture fixture("let a = 0; let b = 1;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let a = 0; return a; }"_zc);
   auto identity = syntheticIdentity(fixture);
   const auto event = identity.event;
 
@@ -4933,7 +4934,7 @@ identity::SemanticTypeId internPrimitive(type::SemanticTypeStore& semanticTypes,
 }  // namespace
 
 ZC_TEST("Ownership event overlay verifier rejects a forged raw-to-reference cast plan") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto overlayInput = fixture.overlayInput();
   auto& semanticTypes = overlayInput.body.semanticTypes;
@@ -4962,7 +4963,7 @@ ZC_TEST("Ownership event overlay verifier rejects a forged raw-to-reference cast
 
 ZC_TEST(
     "Ownership event overlay verifier rejects a forged raw-to-reference cast plan on result type") {
-  OwnershipPipelineFixture fixture("let value = 0;"_zc);
+  OwnershipPipelineFixture fixture("fn entry() -> i32 { let value = 0; return value; }"_zc);
 
   auto overlayInput = fixture.overlayInput();
   auto& semanticTypes = overlayInput.body.semanticTypes;

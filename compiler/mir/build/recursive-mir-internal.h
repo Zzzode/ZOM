@@ -98,6 +98,8 @@ private:
   zc::Maybe<MirPlace> localReference(hir::HirLocalId local);
   zc::Maybe<MirPlace> place(HirNodeId node);
   zc::Maybe<MirPlace> placeOrTemporary(HirNodeId node, SemanticTypeId type);
+  bool globalAddress(HirNodeId node, identity::DefId& global,
+                     zc::Vector<MirProjection>& projections, SemanticTypeId& pointeeType);
   zc::Maybe<MirPlace> dereferenced(HirNodeId node, SemanticTypeId type, bool isRawPointer,
                                    CompactSpan access);
   bool hasRawDereference(const MirPlace& place) const;

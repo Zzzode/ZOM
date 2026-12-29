@@ -26,10 +26,4 @@ using RecursiveMirResult = zc::OneOf<MirFunction, UnsupportedHirConstruct, Inval
     const checker::CheckerIdentityAuthority& identities, const type::SemanticTypeStore& types,
     checker::marker::MarkerProofEngine& proofs, identity::DefId copyMarker);
 
-/// \brief Lowers the initializer of a module-owned value.
-[[nodiscard]] RecursiveMirResult buildModuleInitializer(const hir::VerifiedHirModule& module,
-                                                        const hir::HirValueDeclaration& declaration,
-                                                        checker::marker::MarkerProofEngine& proofs,
-                                                        identity::DefId copyMarker);
-
 }  // namespace zomlang::compiler::mir

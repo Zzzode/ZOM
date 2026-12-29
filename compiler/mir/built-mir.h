@@ -265,6 +265,8 @@ enum class MirRvalueKind : uint8_t {
   ClosureEnvironment = 0x0c,
   TakeClosureEnvironment = 0x0d,
   PointerCast = 0x0e,
+  GlobalLoad = 0x0f,
+  GlobalAddr = 0x10,
 };
 
 /// \brief Closed comparison operator produced by primitive comparison lowering.
@@ -430,6 +432,23 @@ struct MirFunctionAddressRvalue final {
   identity::SemanticTypeId resultType;
 };
 
+/// \brief Value-semantics read from one module-scope read-only global.
+struct MirGlobalLoadRvalue final {
+  identity::DefId global;
+  identity::SemanticTypeId resultType;
+};
+
+/// \brief Address derivation from one module-scope read-only global.
+///
+/// `projections` starts at the global's declared type and ends at the
+/// referent of `resultType`, which is a shared reference type. The chain is
+/// used only for address-taking borrows, never for writable storage.
+struct MirGlobalAddrRvalue final {
+  identity::DefId global;
+  zc::Vector<MirProjection> projections;
+  identity::SemanticTypeId resultType;
+};
+
 /// \brief Canonical target-independent assignment value for the Built MIR boundary.
 class MirRvalue final {
 public:
@@ -473,6 +492,11 @@ public:
                                              identity::SemanticTypeId resultType) noexcept;
   ZC_NODISCARD static MirRvalue functionAddress(identity::DefId function,
                                                 identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirRvalue globalLoad(identity::DefId global,
+                                           identity::SemanticTypeId resultType) noexcept;
+  ZC_NODISCARD static MirRvalue globalAddr(identity::DefId global,
+                                           zc::Vector<MirProjection>&& projections,
+                                           identity::SemanticTypeId resultType) noexcept;
   ZC_NODISCARD MirRvalue clone() const;
   ZC_NODISCARD MirRvalueKind kind() const noexcept;
   ZC_NODISCARD const MirUseRvalue& useValue() const;
@@ -489,6 +513,8 @@ public:
   ZC_NODISCARD const MirExtractFieldRvalue& extractFieldValue() const;
   ZC_NODISCARD const MirDiscriminantRvalue& discriminantValue() const;
   ZC_NODISCARD const MirFunctionAddressRvalue& functionAddressValue() const;
+  ZC_NODISCARD const MirGlobalLoadRvalue& globalLoadValue() const;
+  ZC_NODISCARD const MirGlobalAddrRvalue& globalAddrValue() const;
 
 private:
   explicit MirRvalue(MirUseRvalue&& value) noexcept;
@@ -505,10 +531,13 @@ private:
   explicit MirRvalue(MirExtractFieldRvalue&& value) noexcept;
   explicit MirRvalue(MirDiscriminantRvalue&& value) noexcept;
   explicit MirRvalue(MirFunctionAddressRvalue&& value) noexcept;
+  explicit MirRvalue(MirGlobalLoadRvalue&& value) noexcept;
+  explicit MirRvalue(MirGlobalAddrRvalue&& value) noexcept;
   zc::OneOf<MirUseRvalue, MirNominalAggregateRvalue, MirComparisonRvalue, MirArithmeticRvalue,
             MirEraseRvalue, MirErrorUnionRvalue, MirExtractFieldRvalue, MirFunctionAddressRvalue,
             MirDiscriminantRvalue, MirTupleAggregateRvalue, MirArrayAggregateRvalue,
-            MirClosureEnvironment, MirTakeClosureEnvironment, MirPointerCastRvalue>
+            MirClosureEnvironment, MirTakeClosureEnvironment, MirPointerCastRvalue,
+            MirGlobalLoadRvalue, MirGlobalAddrRvalue>
       value;
 };
 
@@ -886,13 +915,12 @@ private:
 };
 
 enum class MirLocalKind : uint8_t {
-  ModuleInitializerResult = 0x01,
-  Temporary = 0x02,
-  FunctionResult = 0x03,
-  UserLocal = 0x04,
-  Parameter = 0x05,
+  Temporary = 0x01,
+  FunctionResult = 0x02,
+  UserLocal = 0x03,
+  Parameter = 0x04,
 };
-enum class MirFunctionKind : uint8_t { ModuleInitializer = 0x01, Function = 0x02 };
+enum class MirFunctionKind : uint8_t { Function = 0x01 };
 
 struct MirSourceScope final {
   MirSourceScopeId id;
@@ -925,6 +953,32 @@ struct MirFunction final {
   zc::Vector<MirSourceScope> sourceScopes;
   zc::Vector<MirLocalDeclaration> locals;
   zc::Vector<MirBasicBlock> blocks;
+};
+
+enum class MirGlobalLinkage : uint8_t { Internal = 0x01, External = 0x02 };
+enum class MirGlobalVisibility : uint8_t { Module = 0x01, External = 0x02 };
+
+/// \brief One canonical constant dependency retained by a module global.
+struct MirGlobalDependency final {
+  identity::DefId definition;
+  identity::Sha256Digest digest;
+};
+
+/// \brief One module-scope read-only global declaration.
+///
+/// Constants are addressless and only carried for revision and fallback entry
+/// materialization; immutable `let` declarations also lower to read-only
+/// storage in LIR. The table is canonical and participates in the revision.
+struct MirGlobalDeclaration final {
+  identity::DefId definition;
+  identity::DefinitionKind definitionKind;
+  type::semantic::Mutability mutability;
+  identity::SemanticTypeId type;
+  checker::checked::CanonicalConstValue constantValue;
+  zc::Vector<MirGlobalDependency> dependencies;
+  uint32_t sourceOrdinal = 0;
+  MirGlobalLinkage linkage;
+  MirGlobalVisibility visibility;
 };
 
 /// \brief Whether one Built MIR function is a standalone subject of the
@@ -981,21 +1035,24 @@ public:
       const identity::Sha256Digest& checkedFactsRevision,
       const identity::Sha256Digest& dispatchFactsRevision,
       const identity::Sha256Digest& borrowEvidenceRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeBuilt(
       const identity::ContextFingerprint& contextFingerprint,
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
       const checker::checked::CheckedFactsRevision& checkedFactsRevision,
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
   ZC_NODISCARD static zc::Maybe<MirRevisionId> computeBuilt(
       const identity::ContextFingerprint& contextFingerprint,
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
       const checker::checked::CheckedFactsRevision& checkedFactsRevision,
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
 };
 
 /// \brief Builder-owned MIR and lineage awaiting structural verification.
@@ -1008,13 +1065,17 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept {
     return builtFunctions.asPtr();
   }
+  ZC_NODISCARD zc::ArrayPtr<const MirGlobalDeclaration> globals() const noexcept {
+    return builtGlobals.asPtr();
+  }
 
 private:
   BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir, zc::Vector<MirFunction>&& functions,
-                    MirRevisionId revision) noexcept;
+                    zc::Vector<MirGlobalDeclaration>&& globals, MirRevisionId revision) noexcept;
 
   const hir::VerifiedHirModule& sourceHir;
   zc::Vector<MirFunction> builtFunctions;
+  zc::Vector<MirGlobalDeclaration> builtGlobals;
   MirRevisionId revision;
 
   friend class BuiltMirBuilder;
@@ -1047,10 +1108,14 @@ public:
       const noexcept;
   ZC_NODISCARD const MirRevisionId& revision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept;
+  ZC_NODISCARD zc::ArrayPtr<const MirGlobalDeclaration> globals() const noexcept;
   /// \brief Encodes a body for an explicit MIR dump.
   ZC_NODISCARD zc::Maybe<zc::Array<uint8_t>> encodeFunctionRecord(
       const MirFunction& function, const type::SemanticTypeStore& semanticTypes,
       zc::Maybe<checker::checked::CheckedFactsRecordView> records = zc::none) const;
+  /// \brief Encodes one module global declaration for an explicit MIR dump.
+  ZC_NODISCARD zc::Maybe<zc::Array<uint8_t>> encodeGlobalRecord(
+      const MirGlobalDeclaration& global, const type::SemanticTypeStore& semanticTypes) const;
 
 private:
   ZC_NODISCARD ownership::AdmittedBoundModule retainAdmittedBoundModule() const;

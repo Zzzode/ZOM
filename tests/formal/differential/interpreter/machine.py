@@ -157,10 +157,7 @@ def resolve_function_names(module: Module, source: bytes) -> dict[bytes, str]:
     names: dict[bytes, str] = {}
     hooks = GlobalInitHooks()
     for function in module.functions:
-        if (
-            function.kind == "module-initializer"
-            or function.source_definition_kind == "static"
-        ):
+        if function.source_definition_kind == "static":
             hooks.check_module_initializer(function.owner_key)
             name = "module-initializer"
         elif function.source_definition_kind == "destructor":
@@ -252,6 +249,8 @@ def validate_module(module: Module) -> None:
     hooks = GlobalInitHooks()
     if module.module_count != 1:
         hooks.check_multi_module()
+    if module.globals:
+        raise UnsupportedModel("RFC 0070 module globals are not modeled")
     if module.instances:
         raise UnsupportedModel("generic monomorphized instance section is not modeled")
     for type_info in module.types.values():
@@ -263,8 +262,8 @@ def validate_module(module: Module) -> None:
             raise UnsupportedModel(f"type shape is not modeled: {type_info.kind}")
     function_by_owner: dict[bytes, Function] = {}
     for function in module.functions:
-        if function.kind == "module-initializer":
-            hooks.check_module_initializer(function.owner_key)
+        if function.kind != "function":
+            raise DecodeError(f"unknown MIR function kind: {function.kind}")
         if function.source_definition_kind == "destructor":
             if not _is_trivial_destructor(function):
                 raise UnsupportedModel(

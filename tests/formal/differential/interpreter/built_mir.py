@@ -124,6 +124,7 @@ class Rvalue:
     closure_definition: Optional[bytes] = None
     cast_kind: Optional[int] = None
     cast_kind_offset: Optional[int] = None
+    projections: list[Projection] = field(default_factory=list)
 
 
 @dataclass
@@ -224,7 +225,6 @@ class Local:
 
 
 LOCAL_KINDS = (
-    "initializer-result",
     "temporary",
     "result",
     "local",
@@ -279,7 +279,7 @@ DEFINITION_KINDS = {
     0x14: "pattern-binding",
     0x15: "closure",
 }
-FUNCTION_KINDS = {0x01: "module-initializer", 0x02: "function"}
+FUNCTION_KINDS = {0x01: "function"}
 STATEMENT_KINDS = {
     0x01: "assign",
     0x02: "storage-live",
@@ -304,6 +304,8 @@ RVALUE_KINDS = {
     0x0C: "closure-environment",
     0x0D: "take-closure-environment",
     0x0E: "pointer-cast",
+    0x0F: "global-load",
+    0x10: "global-addr",
 }
 TERMINATOR_KINDS = {
     0x01: "return",
@@ -605,6 +607,59 @@ def _parse_type_frame(cur: _Cursor, types: dict[bytes, TypeInfo]) -> TypeInfo:
     return info
 
 
+def _parse_projection(cur: _Cursor, types: dict[bytes, TypeInfo]) -> Projection:
+    proj_offset = cur.pos
+    tag_offset = cur.pos
+    tag = cur.u8()
+    input_type = _parse_type_frame(cur, types)
+    proj_result_type = _parse_type_frame(cur, types)
+    projection = Projection(
+        kind="",
+        input_type=input_type,
+        result_type=proj_result_type,
+        tag_offset=tag_offset,
+        offset=proj_offset,
+    )
+    if tag == 1:
+        projection.kind = "field"
+        projection.field_key = cur.byte_string()
+        if len(projection.field_key) != 32:
+            raise DecodeError("field projection key is not 32 bytes")
+    elif tag == 2:
+        projection.kind = "index"
+        projection.index_offset = cur.pos
+        projection.index_local = cur.u32()
+        if projection.index_local == 0:
+            raise DecodeError("index projection local must be nonzero")
+    elif tag == 3:
+        projection.kind = "dereference"
+    elif tag == 4:
+        projection.kind = "downcast"
+        projection.variant_key = cur.byte_string()
+        if len(projection.variant_key) != 32:
+            raise DecodeError("downcast variant key is not 32 bytes")
+    elif tag == 5:
+        projection.kind = "subslice"
+        projection.index_offset = cur.pos
+        projection.first = cur.u32()
+        projection.past_last = cur.u32()
+        if projection.first > projection.past_last:
+            raise DecodeError("invalid subslice projection bounds")
+    elif tag == 6:
+        projection.kind = "positional-field"
+        projection.index_offset = cur.pos
+        projection.index = cur.u32()
+        projection.variant_present = cur.present()
+        if projection.variant_present:
+            projection.variant_offset = cur.pos
+            projection.variant_key = cur.byte_string()
+            if len(projection.variant_key) != 32:
+                raise DecodeError("positional field variant key is not 32 bytes")
+    else:
+        raise DecodeError(f"unknown projection tag {tag}")
+    return projection
+
+
 def _parse_place(cur: _Cursor, types: dict[bytes, TypeInfo]) -> Place:
     offset = cur.pos
     root_type = _parse_type_frame(cur, types)
@@ -612,58 +667,7 @@ def _parse_place(cur: _Cursor, types: dict[bytes, TypeInfo]) -> Place:
     local = cur.u32()
     if local == 0:
         raise DecodeError("place local ordinal must be nonzero")
-    projections = []
-    for _ in range(cur.count()):
-        proj_offset = cur.pos
-        tag_offset = cur.pos
-        tag = cur.u8()
-        input_type = _parse_type_frame(cur, types)
-        proj_result_type = _parse_type_frame(cur, types)
-        projection = Projection(
-            kind="",
-            input_type=input_type,
-            result_type=proj_result_type,
-            tag_offset=tag_offset,
-            offset=proj_offset,
-        )
-        if tag == 1:
-            projection.kind = "field"
-            projection.field_key = cur.byte_string()
-            if len(projection.field_key) != 32:
-                raise DecodeError("field projection key is not 32 bytes")
-        elif tag == 2:
-            projection.kind = "index"
-            projection.index_offset = cur.pos
-            projection.index_local = cur.u32()
-            if projection.index_local == 0:
-                raise DecodeError("index projection local must be nonzero")
-        elif tag == 3:
-            projection.kind = "dereference"
-        elif tag == 4:
-            projection.kind = "downcast"
-            projection.variant_key = cur.byte_string()
-            if len(projection.variant_key) != 32:
-                raise DecodeError("downcast variant key is not 32 bytes")
-        elif tag == 5:
-            projection.kind = "subslice"
-            projection.index_offset = cur.pos
-            projection.first = cur.u32()
-            projection.past_last = cur.u32()
-            if projection.first > projection.past_last:
-                raise DecodeError("invalid subslice projection bounds")
-        elif tag == 6:
-            projection.kind = "positional-field"
-            projection.index_offset = cur.pos
-            projection.index = cur.u32()
-            projection.variant_present = cur.present()
-            if projection.variant_present:
-                projection.variant_offset = cur.pos
-                projection.variant_key = cur.byte_string()
-                if len(projection.variant_key) != 32:
-                    raise DecodeError("positional field variant key is not 32 bytes")
-        else:
-            raise DecodeError(f"unknown projection tag {tag}")
-        projections.append(projection)
+    projections = [_parse_projection(cur, types) for _ in range(cur.count())]
     return Place(
         root_type=root_type,
         result_type=result_type,
@@ -776,6 +780,13 @@ def _parse_rvalue(cur: _Cursor, types: dict[bytes, TypeInfo]) -> Rvalue:
         if not 1 <= cast_kind <= 0x0F:
             raise DecodeError(f"unknown pointer cast kind {cast_kind}")
         value.cast_kind = cast_kind
+    elif kind == "global-load":
+        value.function_definition = _parse_definition_key_frame(cur)
+        value.result_type = _parse_type_frame(cur, types)
+    elif kind == "global-addr":
+        value.function_definition = _parse_definition_key_frame(cur)
+        value.result_type = _parse_type_frame(cur, types)
+        value.projections = [_parse_projection(cur, types) for _ in range(cur.count())]
     else:
         raise DecodeError(f"unhandled rvalue kind {kind}")
     return value
@@ -1093,6 +1104,67 @@ class Function:
 
 
 @dataclass
+class GlobalDependency:
+    definition: bytes
+    digest: bytes
+
+
+@dataclass
+class GlobalDeclaration:
+    definition_key: bytes
+    definition_kind: str
+    mutability: str
+    type: TypeInfo
+    constant: ConstValue
+    dependencies: list[GlobalDependency]
+    source_ordinal: int
+    linkage: str
+    visibility: str
+    record_bytes: bytes
+
+
+def decode_global_record(data: bytes, types: Optional[dict[bytes, TypeInfo]] = None) -> GlobalDeclaration:
+    """Decode one framed module global declaration strictly."""
+
+    if types is None:
+        types = {}
+    cur = _Cursor(data)
+    definition_key = _parse_definition_key_frame(cur)
+    kind_code = cur.u8()
+    if kind_code not in (0x11, 0x12):
+        raise DecodeError(f"global definition kind is not constant or static: {kind_code}")
+    mutability = cur.name(("const", "mutable"))
+    type_info = _parse_type_frame(cur, types)
+    constant = _parse_const_frame(cur, types)
+    dependencies = []
+    for _ in range(cur.count()):
+        dependency_key = _parse_definition_key_frame(cur)
+        digest = cur.take(32)
+        dependencies.append(GlobalDependency(dependency_key, digest))
+    source_ordinal = cur.u32()
+    linkage = cur.name(("internal", "external"))
+    visibility = cur.name(("module", "external"))
+    if not (
+        (linkage == "internal" and visibility == "module")
+        or (linkage == "external" and visibility == "external")
+    ):
+        raise DecodeError("module global linkage and visibility disagree")
+    cur.done()
+    return GlobalDeclaration(
+        definition_key=definition_key,
+        definition_kind=DEFINITION_KINDS[kind_code],
+        mutability=mutability,
+        type=type_info,
+        constant=constant,
+        dependencies=dependencies,
+        source_ordinal=source_ordinal,
+        linkage=linkage,
+        visibility=visibility,
+        record_bytes=data,
+    )
+
+
+@dataclass
 class InstanceRecord:
     index: int
     symbol: str
@@ -1108,6 +1180,7 @@ class Module:
     dump_lines: list[str]
     module_count: int = 1
     instances: list[InstanceRecord] = field(default_factory=list)
+    globals: list[GlobalDeclaration] = field(default_factory=list)
     raw_dump: str = ""
 
     @property
@@ -1115,10 +1188,70 @@ class Module:
         return bytes.fromhex(self.revision)
 
 
+def validate_module_global_references(module: Module) -> None:
+    """Require global rvalues to target static declarations with matching types."""
+
+    by_key: dict[bytes, GlobalDeclaration] = {}
+    for declaration in module.globals:
+        if declaration.definition_key in by_key:
+            raise DecodeError("duplicate module global definition key")
+        by_key[declaration.definition_key] = declaration
+    bodies = list(module.functions) + [instance.body for instance in module.instances]
+    for function in bodies:
+        for block in function.blocks:
+            for statement in block.statements:
+                if statement.kind != "assign" or statement.rvalue is None:
+                    continue
+                rvalue = statement.rvalue
+                if rvalue.kind not in ("global-load", "global-addr"):
+                    continue
+                if rvalue.function_definition is None:
+                    raise DecodeError("global rvalue lacks a global definition")
+                declaration = by_key.get(rvalue.function_definition)
+                if declaration is None:
+                    raise DecodeError("global rvalue references an undeclared module global")
+                if declaration.definition_kind != "static":
+                    raise DecodeError("global rvalue references a non-static module global")
+                if rvalue.kind == "global-load":
+                    if rvalue.projections:
+                        raise DecodeError("global-load rvalue cannot carry projections")
+                    if (
+                        rvalue.result_type is None
+                        or rvalue.result_type.digest != declaration.type.digest
+                    ):
+                        raise DecodeError(
+                            "global-load result type disagrees with global declaration"
+                        )
+                    continue
+                current_type = declaration.type
+                for projection in rvalue.projections:
+                    if projection.kind not in ("field", "index"):
+                        raise DecodeError(
+                            "global-address projection kind is not allowed: "
+                            f"{projection.kind}"
+                        )
+                    if projection.input_type.digest != current_type.digest:
+                        raise DecodeError(
+                            "global-address projection input type disagrees with projected global"
+                        )
+                    current_type = projection.result_type
+                if (
+                    rvalue.result_type is None
+                    or rvalue.result_type.kind != "reference"
+                    or rvalue.result_type.mutability != 1
+                    or rvalue.result_type.referent != current_type.digest
+                ):
+                    raise DecodeError(
+                        "global-address result type disagrees with projected global"
+                    )
+
+
 _MODULE_HEADER = re.compile(
     r"^=== module ([0-9]+) revision ([0-9a-f]{64}) functions ([0-9]+) ===$"
 )
 _FUNCTION_HEADER = re.compile(r"^--- function ([0-9]+) bytes ([1-9][0-9]*) ---$")
+_GLOBALS_HEADER = re.compile(r"^=== module ([0-9]+) globals ([1-9][0-9]*) ===$")
+_GLOBAL_HEADER = re.compile(r"^--- global ([0-9]+) bytes ([1-9][0-9]*) ---$")
 _INSTANCE_HEADER = re.compile(
     r"^=== module ([0-9]+) instances ([1-9][0-9]*) ===$"
 )
@@ -1202,6 +1335,10 @@ def _validate_rvalue(value: Rvalue, local_ids: set[int]) -> None:
         _validate_place(value.place, local_ids)
     elif value.kind == "take-closure-environment" and value.place is not None:
         _validate_place(value.place, local_ids)
+    elif value.kind == "global-addr":
+        for projection in value.projections:
+            if projection.kind == "index" and projection.index_local not in local_ids:
+                raise DecodeError("global-addr index projection references an undeclared local")
 
 
 def _validate_statement(statement: Statement, local_ids: set[int], block_ids: set[int]) -> None:
@@ -1256,6 +1393,7 @@ def decode_dump(text: str) -> Module:
     types: dict[bytes, TypeInfo] = {}
     functions: list[Function] = []
     instances: list[InstanceRecord] = []
+    globals_list: list[GlobalDeclaration] = []
     index = 0
     module_count = 0
     revision = None
@@ -1275,8 +1413,6 @@ def decode_dump(text: str) -> Module:
         index += 1
         first_function_expected = 0
         for function_offset in range(function_count):
-            if function_count == 0 and function_offset == 0:
-                raise DecodeError("module has no functions")
             if index >= len(lines):
                 raise DecodeError("truncated Built MIR dump before function header")
             header = _FUNCTION_HEADER.fullmatch(lines[index])
@@ -1295,8 +1431,32 @@ def decode_dump(text: str) -> Module:
             function.hex_line_index = index
             functions.append(function)
             index += 1
-        if function_count == 0:
-            raise DecodeError("module has no functions")
+        module_globals: list[GlobalDeclaration] = []
+        if index < len(lines):
+            globals_match = _GLOBALS_HEADER.fullmatch(lines[index])
+            if globals_match:
+                if int(globals_match.group(1)) != module_index:
+                    raise DecodeError("globals section module index mismatch")
+                global_count = int(globals_match.group(2))
+                index += 1
+                for global_offset in range(global_count):
+                    if index >= len(lines):
+                        raise DecodeError("truncated Built MIR dump before global header")
+                    global_header = _GLOBAL_HEADER.fullmatch(lines[index])
+                    if not global_header:
+                        raise DecodeError(
+                            f"invalid Built MIR global header: {lines[index][:120]!r}"
+                        )
+                    if int(global_header.group(1)) != global_offset:
+                        raise DecodeError("global index is not sequential")
+                    byte_count = int(global_header.group(2))
+                    index += 1
+                    if index >= len(lines):
+                        raise DecodeError("truncated Built MIR dump before global payload")
+                    record = _decode_hex_line(lines[index], byte_count)
+                    module_globals.append(decode_global_record(record, types))
+                    index += 1
+        globals_list.extend(module_globals)
         if index < len(lines) and _INSTANCE_HEADER.fullmatch(lines[index]):
             while index < len(lines):
                 header_match = _INSTANCE_HEADER.fullmatch(lines[index])
@@ -1336,15 +1496,18 @@ def decode_dump(text: str) -> Module:
                     index += 1
     if revision is None:
         raise DecodeError("Built MIR dump has no module header")
-    return Module(
+    module = Module(
         revision=revision,
         functions=functions,
         types=types,
         dump_lines=lines,
         module_count=module_count,
         instances=instances,
+        globals=globals_list,
         raw_dump=text,
     )
+    validate_module_global_references(module)
+    return module
 
 
 def decode_dump_file(path: Path) -> Module:
