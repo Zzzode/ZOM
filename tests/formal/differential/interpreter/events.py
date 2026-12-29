@@ -44,7 +44,11 @@ class TraceEvents:
     rvalues: set[str] = field(default_factory=set)
     terminators: set[str] = field(default_factory=set)
     panics: set[str] = field(default_factory=set)
+    global_kinds: set[str] = field(default_factory=set)
     deinitialize_count: int = 0
+    global_load_count: int = 0
+    global_address_count: int = 0
+    zero_sized_global_address_count: int = 0
     steps: int = 0
 
     def add_block(self, function_name: str, block_id: int) -> None:
@@ -76,10 +80,28 @@ class TraceEvents:
     def add_panic(self, kind: str) -> None:
         self.panics.add(kind)
 
+    def add_global_access(
+        self,
+        kind_label: str,
+        address_take: bool = False,
+        zero_sized: bool = False,
+    ) -> None:
+        self.global_kinds.add(kind_label)
+        if address_take:
+            self.global_address_count += 1
+            if zero_sized:
+                self.zero_sized_global_address_count += 1
+        else:
+            self.global_load_count += 1
+
     def snapshot(self) -> dict:
         return {
             "steps": self.steps,
             "deinitialize_count": self.deinitialize_count,
+            "global_load_count": self.global_load_count,
+            "global_address_count": self.global_address_count,
+            "zero_sized_global_address_count": self.zero_sized_global_address_count,
+            "global_kinds": sorted(self.global_kinds),
             "blocks": sorted(self.blocks),
             "edges": sorted(self.edges),
             "opcodes": sorted(self.opcodes),

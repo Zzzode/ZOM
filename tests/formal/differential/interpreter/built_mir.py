@@ -1121,10 +1121,22 @@ class GlobalDeclaration:
     linkage: str
     visibility: str
     record_bytes: bytes
+    hex_line_index: Optional[int] = None
+    mutability_offset: Optional[int] = None
+    dependencies_offset: Optional[int] = None
+    source_ordinal_offset: Optional[int] = None
 
 
-def decode_global_record(data: bytes, types: Optional[dict[bytes, TypeInfo]] = None) -> GlobalDeclaration:
-    """Decode one framed module global declaration strictly."""
+def decode_global_record(
+    data: bytes,
+    types: Optional[dict[bytes, TypeInfo]] = None,
+    index: Optional[int] = None,
+) -> GlobalDeclaration:
+    """Decode one framed module global declaration strictly.
+
+    ``index`` is the dense section ordinal assigned by the encoder. When
+    provided, the embedded ``source_ordinal`` must match it exactly.
+    """
 
     if types is None:
         types = {}
@@ -1133,15 +1145,29 @@ def decode_global_record(data: bytes, types: Optional[dict[bytes, TypeInfo]] = N
     kind_code = cur.u8()
     if kind_code not in (0x11, 0x12):
         raise DecodeError(f"global definition kind is not constant or static: {kind_code}")
+    mutability_offset = cur.pos
     mutability = cur.name(("const", "mutable"))
     type_info = _parse_type_frame(cur, types)
     constant = _parse_const_frame(cur, types)
+    dependencies_offset = cur.pos
+    dependency_count = cur.count()
     dependencies = []
-    for _ in range(cur.count()):
+    for _ in range(dependency_count):
         dependency_key = _parse_definition_key_frame(cur)
         digest = cur.take(32)
         dependencies.append(GlobalDependency(dependency_key, digest))
+    if dependencies:
+        raise DecodeError(
+            "module global constant dependencies are not supported by the "
+            "differential reference model"
+        )
+    source_ordinal_offset = cur.pos
     source_ordinal = cur.u32()
+    if index is not None and source_ordinal != index:
+        raise DecodeError(
+            f"module global source ordinal {source_ordinal} does not match its "
+            f"dense section index {index}"
+        )
     linkage = cur.name(("internal", "external"))
     visibility = cur.name(("module", "external"))
     if not (
@@ -1161,6 +1187,9 @@ def decode_global_record(data: bytes, types: Optional[dict[bytes, TypeInfo]] = N
         linkage=linkage,
         visibility=visibility,
         record_bytes=data,
+        mutability_offset=mutability_offset,
+        dependencies_offset=dependencies_offset,
+        source_ordinal_offset=source_ordinal_offset,
     )
 
 
@@ -1192,7 +1221,9 @@ def validate_module_global_references(module: Module) -> None:
     """Require global rvalues to target static declarations with matching types."""
 
     by_key: dict[bytes, GlobalDeclaration] = {}
-    for declaration in module.globals:
+    for index, declaration in enumerate(module.globals):
+        if declaration.source_ordinal != index:
+            raise DecodeError("module global source ordinals are not dense")
         if declaration.definition_key in by_key:
             raise DecodeError("duplicate module global definition key")
         by_key[declaration.definition_key] = declaration
@@ -1215,10 +1246,7 @@ def validate_module_global_references(module: Module) -> None:
                 if rvalue.kind == "global-load":
                     if rvalue.projections:
                         raise DecodeError("global-load rvalue cannot carry projections")
-                    if (
-                        rvalue.result_type is None
-                        or rvalue.result_type.digest != declaration.type.digest
-                    ):
+                    if rvalue.result_type is None or rvalue.result_type.digest != declaration.type.digest:
                         raise DecodeError(
                             "global-load result type disagrees with global declaration"
                         )
@@ -1454,7 +1482,9 @@ def decode_dump(text: str) -> Module:
                     if index >= len(lines):
                         raise DecodeError("truncated Built MIR dump before global payload")
                     record = _decode_hex_line(lines[index], byte_count)
-                    module_globals.append(decode_global_record(record, types))
+                    global_decl = decode_global_record(record, types, global_offset)
+                    global_decl.hex_line_index = index
+                    module_globals.append(global_decl)
                     index += 1
         globals_list.extend(module_globals)
         if index < len(lines) and _INSTANCE_HEADER.fullmatch(lines[index]):

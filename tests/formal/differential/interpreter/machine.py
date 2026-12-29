@@ -1,9 +1,9 @@
 """Operational reference machine over decoded Built MIR for Layer 3b.
 
-The machine executes one single-module, no-global ``entry() -> i32`` function
-using the abstract memory in memory.py.  It records trace events for coverage
-and raises typed errors for definite UB/traps (failed) versus unsupported or
-bound-exhausted behavior (unknown).
+The machine executes one single-module ``entry() -> i32`` function with
+read-only module globals using the abstract memory in memory.py.  It records
+trace events for coverage and raises typed errors for definite UB/traps
+(failed) versus unsupported or bound-exhausted behavior (unknown).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from .built_mir import (
     Statement,
     Terminator,
     TypeInfo,
+    validate_module_global_references,
 )
 from .events import Outcome, TraceEvents, format_forced_unwrap_panic
 from .memory import (
@@ -36,6 +37,7 @@ from .memory import (
     FieldValue,
     FrameMemory,
     GlobalInitHooks,
+    GlobalModel,
     IntValue,
     Memory,
     ModelError,
@@ -60,6 +62,8 @@ SUPPORTED_RVALUES = {
     "discriminant",
     "tuple-aggregate",
     "array-aggregate",
+    "global-load",
+    "global-addr",
 }
 SUPPORTED_STATEMENTS = {
     "assign",
@@ -88,6 +92,8 @@ RVALUE_NAMES = {
     "discriminant": "discriminant",
     "tuple-aggregate": "tuple_aggregate",
     "array-aggregate": "array_aggregate",
+    "global-load": "global_load",
+    "global-addr": "global_addr",
 }
 STATEMENT_NAMES = {
     "assign": "assign",
@@ -249,8 +255,7 @@ def validate_module(module: Module) -> None:
     hooks = GlobalInitHooks()
     if module.module_count != 1:
         hooks.check_multi_module()
-    if module.globals:
-        raise UnsupportedModel("RFC 0070 module globals are not modeled")
+    validate_module_global_references(module)
     if module.instances:
         raise UnsupportedModel("generic monomorphized instance section is not modeled")
     for type_info in module.types.values():
@@ -341,6 +346,12 @@ def _validate_const(value: ConstValue, type_info: TypeInfo, module: Module) -> N
         if type_info.kind != "primitive" or type_info.primitive != "unit":
             raise TrapUB("unit constant does not have unit type")
         return
+    if value.tag == "object":
+        if type_info.kind != "nominal":
+            raise TrapUB("object constant type mismatch")
+        for _, child in value.fields:
+            _validate_untyped_const(child)
+        return
     if value.tag in ("tuple", "array"):
         if value.tag == "tuple":
             if type_info.kind != "tuple" or type_info.elements is None:
@@ -359,6 +370,20 @@ def _validate_const(value: ConstValue, type_info: TypeInfo, module: Module) -> N
             if child_type is None:
                 raise UnsupportedModel("unresolved aggregate constant element type")
             _validate_const(child, child_type, module)
+        return
+    raise UnsupportedModel(f"constant tag is not modeled: {value.tag}")
+
+
+def _validate_untyped_const(value: ConstValue) -> None:
+    if value.tag in ("integer", "bool", "unit"):
+        return
+    if value.tag in ("tuple", "array"):
+        for child in value.children:
+            _validate_untyped_const(child)
+        return
+    if value.tag == "object":
+        for _, child in value.fields:
+            _validate_untyped_const(child)
         return
     raise UnsupportedModel(f"constant tag is not modeled: {value.tag}")
 
@@ -384,6 +409,20 @@ def _validate_rvalue(value: Rvalue, module: Module) -> None:
             _validate_operand(operand, module)
     elif value.kind in ("discriminant",) and value.place is not None:
         _validate_place(value.place)
+    elif value.kind in ("global-load", "global-addr"):
+        if value.function_definition is None or value.result_type is None:
+            raise DecodeError("global rvalue lacks a global definition or result type")
+        if value.kind == "global-load":
+            if value.projections:
+                raise DecodeError("global-load rvalue cannot carry projections")
+        else:
+            if value.result_type.kind != "reference":
+                raise DecodeError("global-address rvalue result is not a reference")
+            for projection in value.projections:
+                if projection.kind not in ("field", "index"):
+                    raise DecodeError(
+                        f"global-address projection is not allowed: {projection.kind}"
+                    )
 
 
 def _validate_statement(statement: Statement, module: Module) -> None:
@@ -454,9 +493,12 @@ class Machine:
             raise ValueError(f"unknown interpreter meta mutation: {meta_mutation}")
         self.names = resolve_function_names(module, source)
         validate_module(module)
+        for declaration in module.globals:
+            _validate_const(declaration.constant, declaration.type, module)
+        self.globals_model = GlobalModel(module, self._global_constant_to_value)
         self.functions_by_owner = {function.owner_key: function for function in module.functions}
         self.functions_by_name = {function.name: function for function in module.functions}
-        self.memory = Memory(bounds.max_allocations)
+        self.memory = Memory(bounds.max_allocations, globals_model=self.globals_model)
         self.events = TraceEvents()
         self.steps = 0
         self.depth = 0
@@ -725,7 +767,50 @@ class Machine:
                 raise UnsupportedModel("unresolved array constant element type")
             children = [self._constant_to_value(child, child_type) for child in constant.children]
             return ArrayValue(type_info.digest, tuple(children))
+        if constant.tag == "object":
+            if type_info.kind != "nominal":
+                raise TrapUB("object constant lacks a nominal type")
+            elements = tuple(
+                FieldValue(field_key, self._untyped_const_to_value(child))
+                for field_key, child in constant.fields
+            )
+            return NominalValue(
+                definition=type_info.definition or b"",
+                type_digest=type_info.digest,
+                elements=elements,
+            )
         raise UnsupportedModel(f"constant tag is not modeled: {constant.tag}")
+
+    def _untyped_const_to_value(self, constant: ConstValue) -> Any:
+        if constant.tag == "integer":
+            return IntValue(value=constant.value)
+        if constant.tag == "bool":
+            return BoolValue(value=bool(constant.value))
+        if constant.tag == "unit":
+            return UnitValue()
+        if constant.tag == "tuple":
+            return TupleValue(
+                None,
+                tuple(self._untyped_const_to_value(child) for child in constant.children),
+            )
+        if constant.tag == "array":
+            return ArrayValue(
+                None,
+                tuple(self._untyped_const_to_value(child) for child in constant.children),
+            )
+        if constant.tag == "object":
+            return NominalValue(
+                definition=b"",
+                type_digest=None,
+                elements=tuple(
+                    FieldValue(field_key, self._untyped_const_to_value(child))
+                    for field_key, child in constant.fields
+                ),
+            )
+        raise UnsupportedModel(f"constant tag is not modeled: {constant.tag}")
+
+    def _global_constant_to_value(self, constant: ConstValue, type_info: TypeInfo) -> Any:
+        return self._constant_to_value(constant, type_info)
 
     def _values_equal(self, left: Any, right: Any) -> bool:
         if isinstance(left, IntValue) and isinstance(right, IntValue):
@@ -891,7 +976,71 @@ class Machine:
                     raise TrapUB("nominal discriminant is not an integer")
                 return IntValue(first.value, rvalue.result_type)
             raise TrapUB("discriminant requires a tagged value")
+        if kind == "global-load":
+            if rvalue.function_definition is None or rvalue.result_type is None:
+                raise DecodeError("global-load rvalue lacks a definition or result type")
+            entry = self.globals_model.entry(rvalue.function_definition)
+            if entry.kind != "static":
+                raise DecodeError("global-load requires a static module global")
+            if entry.type_info.digest != rvalue.result_type.digest:
+                raise TrapUB("global-load result type does not match the global declaration")
+            self.events.add_global_access(entry.kind_label, address_take=False)
+            return self.memory.read_global(entry)
+        if kind == "global-addr":
+            return self._eval_global_address(frame, rvalue)
         raise UnsupportedModel(f"rvalue kind is not modeled: {kind}")
+
+    def _eval_global_address(self, frame: _Frame, rvalue: Rvalue) -> Any:
+        if rvalue.function_definition is None or rvalue.result_type is None:
+            raise DecodeError("global-address rvalue lacks a definition or result type")
+        entry = self.globals_model.entry(rvalue.function_definition)
+        if entry.kind != "static":
+            raise DecodeError("global-address requires a static module global")
+        if not entry.addressable:
+            raise UnsupportedModel("address of an addressless const global is not modeled")
+        self.events.add_global_access(
+            entry.kind_label, address_take=True, zero_sized=entry.zero_sized
+        )
+        current_value = entry.value
+        current_type = entry.type_info
+        path: list[tuple[str, Any]] = []
+        for projection in rvalue.projections:
+            if projection.kind == "field":
+                if not isinstance(current_value, NominalValue):
+                    raise TrapUB("global field projection requires a nominal aggregate")
+                matches = [
+                    item
+                    for item in current_value.elements
+                    if item.field_key == projection.field_key
+                ]
+                if len(matches) != 1:
+                    raise TrapUB("global field projection names a missing or ambiguous field")
+                path.append(("field", projection.field_key))
+                current_value = matches[0].value
+            elif projection.kind == "index":
+                if projection.index_local is None:
+                    raise TrapUB("global index projection lacks an index local")
+                index_value = self.memory.read_local_value(frame.memory, projection.index_local)
+                if not isinstance(index_value, IntValue):
+                    raise TrapUB("global array index requires an integer value")
+                index = index_value.value
+                if index < 0:
+                    raise TrapUB("negative global array index")
+                if not isinstance(current_value, ArrayValue):
+                    raise TrapUB("global index projection requires a fixed array")
+                if index >= len(current_value.elements):
+                    raise TrapUB("global array index is out of bounds")
+                path.append(("index", index))
+                current_value = current_value.elements[index]
+            else:
+                raise DecodeError(f"global-address projection is not allowed: {projection.kind}")
+            current_type = projection.result_type
+        if (
+            rvalue.result_type.kind != "reference"
+            or rvalue.result_type.referent != current_type.digest
+        ):
+            raise TrapUB("global-address result type does not match the projected global")
+        return self.memory.global_reference(entry, tuple(path))
 
     def _eval_arithmetic(
         self,

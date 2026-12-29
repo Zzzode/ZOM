@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-arithmetic-operator",
+  "harness": "differential-readonly-globals",
+  "id": "mutation-global-readonly-arithmetic-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 2
+  },
+  "selector": {
+    "block": 1,
+    "field": "arithmetic.op",
+    "function": "read_scalar",
+    "statement": 4
+  },
+  "summary": "Patch the global-and-parameter arithmetic operator from add to sub."
+}

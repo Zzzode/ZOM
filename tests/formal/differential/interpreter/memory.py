@@ -9,9 +9,10 @@ Each allocation carries:
 * explicit storage live/dead tracking for locals.
 
 The model is fail-closed: uninitialized reads, use after StorageDead, repeated
-Deinitialize, fixed-array bounds violations, borrow conflicts, and reserved
-global/init hooks raise a typed model error.  Unsupported shapes raise
-UnsupportedModel so the oracle reports ``status: unknown``.
+Deinitialize, fixed-array bounds violations, borrow conflicts, writes through
+read-only globals, and reserved init hooks raise a typed model error.
+Unsupported shapes raise UnsupportedModel so the oracle reports
+``status: unknown``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from .built_mir import Place, Projection, Span, Statement
+from .built_mir import DecodeError, Place, Projection, Span, Statement
 from .type_keys import TypeInfo
 
 
@@ -149,6 +150,112 @@ class Allocation:
     value: Any = UNINIT
     root_tag_id: int = 0
     tags: dict[int, BorrowTag] = field(default_factory=dict)
+    is_global: bool = False
+
+
+@dataclass
+class GlobalEntry:
+    definition_key: bytes
+    kind: str
+    type_info: TypeInfo
+    value: Any
+    source_ordinal: int
+    linkage: str
+    visibility: str
+    addressable: bool
+    zero_sized: bool
+    kind_label: str
+    alloc_id: Optional[int] = None
+    tag_id: Optional[int] = None
+
+
+class GlobalModel:
+    """Controlled read-only module global table for RFC 0070 Milestone 2b."""
+
+    def __init__(self, module: Any, convert_const: Callable[[Any, TypeInfo], Any]):
+        self.entries: dict[bytes, GlobalEntry] = {}
+        self.order: list[GlobalEntry] = []
+        for index, declaration in enumerate(module.globals):
+            if declaration.source_ordinal != index:
+                raise DecodeError("module global source ordinals are not dense")
+            if declaration.definition_key in self.entries:
+                raise DecodeError("duplicate module global definition key")
+            if declaration.mutability != "const":
+                raise UnsupportedModel("writable module globals are OPEN and not modeled")
+            if declaration.definition_kind == "constant":
+                addressable = False
+            elif declaration.definition_kind == "static":
+                addressable = True
+            else:
+                raise UnsupportedModel(
+                    "module global definition kind is not modeled: "
+                    f"{declaration.definition_kind}"
+                )
+            if declaration.dependencies:
+                raise UnsupportedModel("module global constant dependencies are not modeled")
+            if (declaration.linkage == "internal" and declaration.visibility != "module") or (
+                declaration.linkage == "external" and declaration.visibility != "external"
+            ):
+                raise DecodeError("module global linkage and visibility disagree")
+            type_info = module.types.get(declaration.type.digest)
+            if type_info is None:
+                raise DecodeError("module global type is missing from the type table")
+            value = convert_const(declaration.constant, type_info)
+            if _contains_reference(value):
+                raise UnsupportedModel("module global constant contains a reference")
+            zero_sized = _is_zero_sized_value(value)
+            if zero_sized:
+                kind_label = "empty-aggregate"
+            elif isinstance(value, NominalValue) or isinstance(
+                value, (TupleValue, ArrayValue, ErrorUnionValue)
+            ):
+                kind_label = "aggregate"
+            elif isinstance(value, (IntValue, BoolValue)):
+                kind_label = "scalar"
+            else:
+                raise UnsupportedModel("module global constant value shape is not modeled")
+            entry = GlobalEntry(
+                definition_key=declaration.definition_key,
+                kind=declaration.definition_kind,
+                type_info=type_info,
+                value=value,
+                source_ordinal=declaration.source_ordinal,
+                linkage=declaration.linkage,
+                visibility=declaration.visibility,
+                addressable=addressable,
+                zero_sized=zero_sized,
+                kind_label=kind_label,
+            )
+            self.entries[declaration.definition_key] = entry
+            self.order.append(entry)
+
+    def entry(self, definition_key: bytes) -> GlobalEntry:
+        entry = self.entries.get(definition_key)
+        if entry is None:
+            raise DecodeError("global operation names an undeclared module global")
+        return entry
+
+
+def _is_zero_sized_value(value: Any) -> bool:
+    if isinstance(value, UnitValue):
+        return True
+    if isinstance(value, NominalValue):
+        return not value.elements
+    if isinstance(value, (TupleValue, ArrayValue)):
+        return not value.elements
+    return False
+
+
+def _contains_reference(value: Any) -> bool:
+    if isinstance(value, ReferenceValue):
+        return True
+    if isinstance(value, (TupleValue, ArrayValue)):
+        return any(_contains_reference(element) for element in value.elements)
+    if isinstance(value, NominalValue):
+        return any(_contains_reference(item.value) for item in value.elements)
+    if isinstance(value, ErrorUnionValue):
+        return _contains_reference(value.payload)
+    return False
 
 
 @dataclass
@@ -167,10 +274,11 @@ class ResolvedPlace:
 
 
 class GlobalInitHooks:
-    """Reserved hooks for RFC 0070 globals and module initialization.
+    """Fail-closed hooks for reserved module initialization and runtime symbols.
 
-    Stage 2b intentionally has no global or initialization model.  Any global
-    symbol, module initializer, or multi-module input must fail closed.
+    Read-only module bindings are modeled through GlobalModel rvalues. Any
+    module initializer function, external zom.global symbol call, or
+    multi-module input still fails closed.
     """
 
     def check_external_symbol(self, symbol: str) -> None:
@@ -201,7 +309,12 @@ def _expect_int(value: Any, purpose: str) -> int:
 class Memory:
     """Abstract allocation table with Tree-Borrows-inspired tag permissions."""
 
-    def __init__(self, max_allocations: int, hooks: Optional[GlobalInitHooks] = None):
+    def __init__(
+        self,
+        max_allocations: int,
+        hooks: Optional[GlobalInitHooks] = None,
+        globals_model: Optional[GlobalModel] = None,
+    ):
         self.max_allocations = max_allocations
         self.hooks = hooks or GlobalInitHooks()
         self.allocations: dict[int, Allocation] = {}
@@ -209,11 +322,29 @@ class Memory:
         self.next_alloc_id = 1
         self.next_tag_id = 1
         self.total_allocations = 0
+        if globals_model is not None:
+            for entry in globals_model.order:
+                if not entry.addressable:
+                    continue
+                allocation = self._new_allocation(
+                    owner_local=0,
+                    value=entry.value,
+                    root_kind="readonly",
+                    is_global=True,
+                )
+                entry.alloc_id = allocation.alloc_id
+                entry.tag_id = allocation.root_tag_id
 
     # ------------------------------------------------------------------
     # Allocation and tag lifecycle
     # ------------------------------------------------------------------
-    def _new_allocation(self, owner_local: int, value: Any) -> Allocation:
+    def _new_allocation(
+        self,
+        owner_local: int,
+        value: Any,
+        root_kind: str = "mutable",
+        is_global: bool = False,
+    ) -> Allocation:
         if self.total_allocations >= self.max_allocations:
             raise BoundExhausted("allocation-limit")
         alloc_id = self.next_alloc_id
@@ -224,13 +355,14 @@ class Memory:
             alloc_id=alloc_id,
             owner_local=owner_local,
             value=value,
+            is_global=is_global,
         )
         allocation.root_tag_id = root_tag_id
         allocation.tags[root_tag_id] = BorrowTag(
             tag_id=root_tag_id,
             alloc_id=alloc_id,
             parent_id=None,
-            kind="mutable",
+            kind=root_kind,
             path=(),
             refcount=1,
             alive=True,
@@ -300,7 +432,7 @@ class Memory:
 
     def release_all(self) -> None:
         for frame_alloc in list(self.allocations.values()):
-            if frame_alloc.live:
+            if frame_alloc.live and not frame_alloc.is_global:
                 self.release_value(frame_alloc.value)
                 frame_alloc.value = UNINIT
                 frame_alloc.live = False
@@ -511,6 +643,10 @@ class Memory:
             for item in active
             if item.tag_id != tag_id and self._is_descendant(allocation, item, tag_id)
         ]
+        if tag.kind == "readonly":
+            if any(item.kind == "mutable" for item in descendants):
+                return "disabled"
+            return "read"
         if any(item.kind == "mutable" for item in descendants):
             return "disabled"
         if tag.kind == "root" or tag.kind == "mutable":
@@ -599,6 +735,29 @@ class Memory:
             path=path,
             type_info=place.result_type,
         )
+
+    def read_local_value(self, frame: FrameMemory, local_id: int) -> Any:
+        return self._read_local_raw(frame, local_id)
+
+    def read_global(self, entry: GlobalEntry) -> Any:
+        if not entry.addressable:
+            return self.copy_value(entry.value)
+        allocation = self.allocations.get(entry.alloc_id)
+        if allocation is None or not allocation.live:
+            raise TrapUB("module global storage is unavailable")
+        self._check_access(allocation, entry.tag_id or 0, (), "read")
+        return self.copy_value(allocation.value)
+
+    def global_reference(
+        self,
+        entry: GlobalEntry,
+        path: tuple[PathStep, ...],
+    ) -> ReferenceValue:
+        allocation = self.allocations.get(entry.alloc_id)
+        if allocation is None or not allocation.live:
+            raise TrapUB("module global storage is unavailable")
+        self._check_access(allocation, entry.tag_id or 0, path, "read")
+        return ReferenceValue(entry.alloc_id or 0, entry.tag_id or 0, path)
 
     def _read_local_raw(self, frame: FrameMemory, local_id: int) -> Any:
         allocation = self._allocation_for(frame, local_id)
@@ -825,6 +984,8 @@ class Memory:
                 raise TrapUB("borrow conflict while creating a shared borrow")
             child_kind = "shared"
         elif kind == "mutable":
+            if parent_tag.kind == "readonly":
+                raise TrapUB("borrow conflict: mutable borrow of read-only storage")
             if parent_permission != "write" or parent_tag.kind not in ("root", "mutable"):
                 raise TrapUB("borrow conflict while creating a mutable borrow")
             child_kind = "mutable"

@@ -94,11 +94,12 @@ minimization writes status `failed` and returns exit code 1.
 Unsupported-model and bound-exhaustion outcomes are recorded as `unknown` and
 still fail the run.
 
-Generated programs actively avoid OPEN boundaries: signed integer overflow
-policy, non-trivial user `deinit` and dynamic drop thunks, RFC 0070 globals and
-module initializers, multi-module symbols, generic instances, closures, FFI,
-float, char, str, and slice types. These boundaries remain OPEN and are not
-claimed as modeled.
+Generated programs actively avoid OPEN boundaries and unsupported shapes:
+signed integer overflow policy, non-trivial user `deinit` and dynamic drop
+thunks, RFC 0070 dynamic initialization, writable globals, multi-module
+storage, generic instances, closures, FFI, float, char, str, and slice types.
+The Stage 2c generator remains isolated from module globals. These boundaries
+remain OPEN and are not claimed as modeled.
 
 ## Alive2 Fourth Path Admission
 

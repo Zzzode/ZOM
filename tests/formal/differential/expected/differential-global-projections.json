@@ -1,0 +1,60 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_global_address_takes": 2,
+    "min_global_loads": 4,
+    "min_steps": 38,
+    "min_zero_sized_global_address_takes": 1,
+    "required_blocks": [
+      "address:bb1",
+      "empty_address:bb1",
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "entry:bb4",
+      "shifted:bb1"
+    ],
+    "required_calls": [
+      "address",
+      "empty_address",
+      "shifted"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "entry:bb3->bb4"
+    ],
+    "required_global_kinds": [
+      "aggregate",
+      "empty-aggregate",
+      "scalar"
+    ],
+    "required_opcodes": [
+      "add"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "dereference",
+      "index"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "global_addr",
+      "global_load",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return"
+    ]
+  },
+  "exit_code": 41,
+  "harness": "differential-global-projections",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

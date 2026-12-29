@@ -1,0 +1,11 @@
+--- a/target.ll
++++ b/target.ll
+@@ -9,7 +9,7 @@
+ define i32 @zom.function.0(i64 %0) local_unnamed_addr #0 {
+ entry:
+   %slot1 = alloca { i32, i32, i32 }, align 8
+-  store i32 2, ptr %slot1, align 8
++  store i32 4, ptr %slot1, align 8
+   %global.fca.1.gep = getelementptr inbounds nuw i8, ptr %slot1, i64 4
+   store i32 3, ptr %global.fca.1.gep, align 4
+   %global.fca.2.gep = getelementptr inbounds nuw i8, ptr %slot1, i64 8

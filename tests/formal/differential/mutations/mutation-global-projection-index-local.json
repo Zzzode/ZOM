@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "global-address-projection",
+  "harness": "differential-global-projections",
+  "id": "mutation-global-projection-index-local",
+  "kind": "mir",
+  "replacement": {
+    "uint32": 1
+  },
+  "selector": {
+    "block": 1,
+    "field": "rvalue.global-addr.projections[0].index_local",
+    "function": "address",
+    "statement": 5
+  },
+  "summary": "Patch the global-address index projection to use the unadjusted parameter local."
+}
