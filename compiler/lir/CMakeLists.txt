@@ -6,6 +6,7 @@ set(LIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-fat-pointers.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-function-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-legalization.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/lir-module-globals.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module-lowerer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-module.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/lir-panic-lowering.cc

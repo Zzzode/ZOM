@@ -60,6 +60,7 @@ struct Prov final {
   identity::SemanticTypeId tableConcreteType{};
   uint64_t tablePairOrigin = 0;
   bool receiverDerived = false;
+  bool zeroSizedSentinel = false;
 
   bool operator==(const Prov& other) const noexcept {
     return kind == other.kind && interfaceIndex == other.interfaceIndex &&
@@ -72,7 +73,8 @@ struct Prov final {
            dataConcreteType == other.dataConcreteType && dataPairOrigin == other.dataPairOrigin &&
            tableConcreteKnown == other.tableConcreteKnown &&
            tableConcreteType == other.tableConcreteType &&
-           tablePairOrigin == other.tablePairOrigin && receiverDerived == other.receiverDerived;
+           tablePairOrigin == other.tablePairOrigin && receiverDerived == other.receiverDerived &&
+           zeroSizedSentinel == other.zeroSizedSentinel;
   }
   bool operator!=(const Prov& other) const noexcept { return !(*this == other); }
 };
@@ -384,6 +386,10 @@ struct Analysis final {
       case StatementKind::LoadField: {
         const uint32_t destination = statement.destinationOrdinal();
         const Prov base = state[statement.basePointerOrdinal() - 1];
+        if (base.zeroSizedSentinel) {
+          setConflict(destination, LirVerificationFaultKind::CarrierMismatch);
+          break;
+        }
         const auto destinationKind = declared(destination);
         if (destinationKind == AbiProvenanceKind::OwnedDyn) {
           if (base.kind == Prov::Kind::RefToDyn &&
@@ -456,6 +462,12 @@ struct Analysis final {
       }
       case StatementKind::StoreField: {
         const Prov base = state[statement.basePointerOrdinal() - 1];
+        if (base.zeroSizedSentinel) {
+          if (checkErrors) {
+            fail(LirVerificationFaultKind::CarrierMismatch, blockOrdinal, statementIndex);
+          }
+          break;
+        }
         const Prov value = operandProv(statement.storedValue(), state);
         if (base.kind == Prov::Kind::AddrOf) {
           if (base.storageKind == AbiProvenanceKind::VtablePointer) {
@@ -627,7 +639,21 @@ struct Analysis final {
           result.concreteKnown = true;
           result.concreteType = sourceType;
         }
+        result.zeroSizedSentinel = module.globals()[ordinal - 1].isZeroSizedSentinel();
         state[destination - 1] = result;
+        break;
+      }
+      case StatementKind::GlobalLoad: {
+        const uint32_t destination = statement.destinationOrdinal();
+        const auto ordinal = statement.globalOrdinal();
+        if (ordinal == 0 || ordinal > module.globals().size() ||
+            module.globals()[ordinal - 1].isZeroSizedSentinel()) {
+          setConflict(destination, ordinal == 0 || ordinal > module.globals().size()
+                                       ? LirVerificationFaultKind::GlobalOrdinalOutOfRange
+                                       : LirVerificationFaultKind::CarrierMismatch);
+          break;
+        }
+        state[destination - 1] = makeProv(Prov::Kind::Opaque);
         break;
       }
       case StatementKind::FunctionSymbolAddr:
@@ -650,6 +676,7 @@ struct Analysis final {
         Prov result = makeProv(Prov::Kind::Opaque);
         const auto& base = state[statement.basePointerOrdinal() - 1];
         result.receiverDerived = base.receiverDerived;
+        result.zeroSizedSentinel = base.zeroSizedSentinel;
         state[statement.destinationOrdinal() - 1] = result;
         break;
       }

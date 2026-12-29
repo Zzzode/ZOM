@@ -174,7 +174,7 @@ zc::Maybe<uint32_t> ModuleLowerer::zeroSizedDataGlobal() {
   members.add(integerOperand(byteType, 0));
   auto constant = AggregateConstant::from(layouts, ZC_ASSERT_NONNULL(carrier), zc::mv(members));
   if (constant == zc::none) { return zc::none; }
-  const auto ordinal = addGlobal(zc::mv(ZC_ASSERT_NONNULL(constant)));
+  const auto ordinal = addGlobal(Operand::constant(zc::mv(ZC_ASSERT_NONNULL(constant))));
   zeroSizedGlobalOrdinal = ordinal;
   return ordinal;
 }
@@ -912,8 +912,8 @@ bool FunctionLowerer::eraseConcrete(uint32_t destination, const mir::MirOperand&
       const uint32_t alignment = geometry.alignment == 0 ? 1 : geometry.alignment;
       const uint32_t size = geometry.bytes == 0 ? alignment : geometry.bytes;
       const auto ordinal =
-          module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(constant)), GlobalStorageClass::ReadOnly, size,
-                           alignment, sourceType);
+          module.addGlobal(Operand::constant(zc::mv(ZC_ASSERT_NONNULL(constant))),
+                           GlobalStorageClass::ReadOnly, size, alignment, sourceType);
       data = temporary(ValueType::pointer(0));
       statements.add(Statement::globalAddr(data, ordinal));
       sharedConstant = true;
@@ -940,7 +940,7 @@ bool FunctionLowerer::eraseConcrete(uint32_t destination, const mir::MirOperand&
         const uint32_t alignment = geometry.alignment == 0 ? 1 : geometry.alignment;
         const uint32_t size = geometry.bytes == 0 ? alignment : geometry.bytes;
         const auto ordinal =
-            module.addGlobal(zc::mv(ZC_ASSERT_NONNULL(globalConstant)),
+            module.addGlobal(Operand::constant(zc::mv(ZC_ASSERT_NONNULL(globalConstant))),
                              GlobalStorageClass::ReadOnly, size, alignment, sourceType);
         data = temporary(ValueType::pointer(0));
         statements.add(Statement::globalAddr(data, ordinal));

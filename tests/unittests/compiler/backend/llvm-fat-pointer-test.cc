@@ -451,9 +451,11 @@ lir::Module buildFatPointerModule() {
   auto nullConstant = lir::AggregateConstant::from(types, nullCarrier, zc::mv(nullValues));
   ZC_REQUIRE(nullConstant != zc::none);
   zc::Vector<lir::GlobalData> globals;
-  globals.add(lir::GlobalData(1, zc::mv(ZC_ASSERT_NONNULL(byteConstant)),
-                              lir::GlobalStorageClass::ReadOnly, 1, 1, concreteType));
-  globals.add(lir::GlobalData(2, zc::mv(ZC_ASSERT_NONNULL(nullConstant))));
+  globals.add(lir::GlobalData(1, lir::Operand::constant(zc::mv(ZC_ASSERT_NONNULL(byteConstant))),
+                              zc::str("zom.internal.global.1"), lir::GlobalStorageClass::ReadOnly,
+                              1, 1, concreteType));
+  globals.add(lir::GlobalData(2, lir::Operand::constant(zc::mv(ZC_ASSERT_NONNULL(nullConstant))),
+                              zc::str("zom.internal.global.2")));
   {
     zc::Vector<lir::Local> thunkParameters;
     thunkParameters.add(lir::Local(1, pointer));
@@ -510,7 +512,7 @@ ZC_TEST("LLVM translates fat-pointer lowering and bounds traps on all four targe
     ZC_EXPECT(ir.contains("index.fail"_zc));
     ZC_EXPECT(ir.contains("llvm.trap"_zc));
     ZC_EXPECT(ir.contains("unreachable"_zc));
-    ZC_EXPECT(ir.contains("@.global = private constant"_zc));
+    ZC_EXPECT(ir.contains("@zom.internal.global.1 = internal constant"_zc));
     ZC_EXPECT(ir.contains("@zom_f3_null_ptr("_zc));
     ZC_EXPECT(ir.contains("@.vtable = private constant { i64, i64, i64, [2 x ptr] }"_zc));
     ZC_EXPECT(ir.contains("@zom_f3_method"_zc));

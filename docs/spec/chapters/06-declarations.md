@@ -107,7 +107,7 @@ ConstExpression    ::= AssignmentExpression
                           by the constant evaluator *)
 ```
 
-Runtime bindings are block-scoped. `const` declarations are available wherever declarations are accepted, but their initializer must be evaluable by the constant evaluator.
+Runtime bindings are block-scoped. Module-scope value declarations use the same `let`, `mut`, and `const` heads: a module-scope `let` binding declares read-only runtime storage, while a module-scope `const` remains a compile-time value with no storage address. `const` declarations are available wherever declarations are accepted, but their initializer must be evaluable by the constant evaluator.
 
 Only `mut` bindings may be reassigned or used as mutable places, including calls that require a mutable receiver or mutable borrow. `let` bindings may be read, moved, or immutably borrowed, but may not be reassigned or mutably borrowed. A single write that initializes a previously uninitialized place is an initialization, not a reassignment: assigning an initializer-less `let` place once on a reaching path (see Definite Assignment below) does not violate this rule, while any further write to that place on the same path is a reassignment and is rejected as mutation of an immutable binding.
 

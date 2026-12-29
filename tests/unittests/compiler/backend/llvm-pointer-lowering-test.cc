@@ -408,7 +408,8 @@ lir::Module buildPointerModule() {
   auto byteConstant = lir::AggregateConstant::from(types, byteCarrier, zc::mv(byteMembers));
   ZC_REQUIRE(byteConstant != zc::none);
   zc::Vector<lir::GlobalData> globals;
-  globals.add(lir::GlobalData(1, zc::mv(ZC_REQUIRE_NONNULL(byteConstant))));
+  globals.add(lir::GlobalData(1, lir::Operand::constant(zc::mv(ZC_REQUIRE_NONNULL(byteConstant))),
+                              zc::str("zom.internal.global.1")));
 
   // The C recorder/destructor invoked by the overwrite-order function.
   zc::Vector<lir::ValueType> recordParameters;

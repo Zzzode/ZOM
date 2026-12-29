@@ -92,7 +92,8 @@ LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
       instances.asPtr(),
       LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
                        session.getFrozenCoherenceView(), session.getImportedSignatureViews(), drops,
-                       panicSource});
+                       panicSource},
+      fixture.builtMir().globals());
 }
 
 LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true,
@@ -1455,8 +1456,9 @@ ZC_TEST("MIR to LIR publishes shared existential data and resolves the exact dis
   ZC_EXPECT(fields[1].type == fields[0].type);
   ZC_REQUIRE(module.globals().size() == 1);
   const auto& global = module.globals()[0];
-  ZC_REQUIRE(global.value().fields().size() == 1);
-  ZC_EXPECT(global.value().fields()[0].constantValue().bits() == 7);
+  ZC_REQUIRE(global.value().isAggregateConstant());
+  ZC_REQUIRE(global.value().aggregateConstantValue().fields().size() == 1);
+  ZC_EXPECT(global.value().aggregateConstantValue().fields()[0].constantValue().bits() == 7);
   const auto& globalAddress = operation(make, StatementKind::GlobalAddr);
   ZC_EXPECT(globalAddress.globalOrdinal() == global.ordinal());
   ZC_REQUIRE(module.vtables().size() == 1);
@@ -2143,7 +2145,8 @@ void appendBlock(mir::MirFunction& function, mir::MirTerminator&& terminator,
 
 LoweringResult lowerCustomFunctions(const mir::MirPipelineFixture& fixture,
                                     zc::ArrayPtr<const mir::MirFunction> functions,
-                                    zc::ArrayPtr<const NativeDropAction> drops = {}) {
+                                    zc::ArrayPtr<const NativeDropAction> drops = {},
+                                    zc::ArrayPtr<const mir::MirGlobalDeclaration> globals = {}) {
   const auto& session = fixture.sessionRef();
   const auto types = session.getSemanticTypeStore();
   ZC_REQUIRE(types != zc::none);
@@ -2161,7 +2164,8 @@ LoweringResult lowerCustomFunctions(const mir::MirPipelineFixture& fixture,
                        session.getFrozenCoherenceView(),
                        session.getImportedSignatureViews(),
                        drops,
-                       {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+                       {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}},
+      globals);
 }
 
 identity::SemanticTypeId mirOperandSemanticType(const mir::MirOperand& operand) {
@@ -2786,6 +2790,150 @@ fn entry() -> i32 { return 0; }
   ZC_REQUIRE(cleanup.callArguments().size() == 1);
   ZC_EXPECT(!cleanup.callArguments()[0].isConstant());
   ZC_EXPECT(lowered.blocks()[2].terminator().kind() == TerminatorKind::ReturnInteger);
+}
+
+mir::MirFunction globalAccessFunction(identity::SemanticTypeId resultType,
+                                      identity::SemanticTypeId localType, mir::MirRvalue&& rvalue) {
+  auto function = mirFunction(0, resultType);
+  declareLocal(function, localType);
+  zc::Vector<mir::MirStatement> statements;
+  statements.add(mir::MirStatement::assign(place(1, localType), zc::mv(rvalue),
+                                           mir::MirInitializationKind::Initialize, kMirSpan));
+  appendBlock(function,
+              mir::MirTerminator::returnValue(mir::MirOperand::copy(place(1, localType)), kMirSpan),
+              zc::mv(statements));
+  return function;
+}
+
+identity::SemanticTypeId fixtureFunctionResultType(const mir::MirPipelineFixture& fixture,
+                                                   zc::StringPtr name) {
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  for (const auto& function : fixture.builtMir().functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+      if (definition.record().name() == name) return function.resultType;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing fixture function", name);
+}
+
+const mir::MirGlobalDeclaration& fixtureGlobal(const mir::MirPipelineFixture& fixture,
+                                               identity::DefinitionKind kind) {
+  for (const auto& global : fixture.builtMir().globals()) {
+    if (global.definitionKind == kind) return global;
+  }
+  ZC_FAIL_REQUIRE("missing fixture global");
+}
+
+ZC_TEST("Global load lowering rejects invalid declarations and carriers") {
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+let stored: i32 = 3;
+fn other(value: i64) -> i64 { return value; }
+)zom"_zc);
+    const auto& stored = fixtureGlobal(fixture, identity::DefinitionKind::Static);
+    const auto otherType = fixtureFunctionResultType(fixture, "other"_zc);
+    {
+      auto function =
+          globalAccessFunction(stored.type, stored.type,
+                               mir::MirRvalue::globalLoad(tests::testDefinition(99), stored.type));
+      const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {},
+                                               fixture.builtMir().globals());
+      ZC_EXPECT(result.is<UnsupportedFeature>());
+    }
+    {
+      auto function = globalAccessFunction(
+          otherType, otherType, mir::MirRvalue::globalLoad(stored.definition, otherType));
+      const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {},
+                                               fixture.builtMir().globals());
+      ZC_EXPECT(result.is<UnsupportedFeature>());
+    }
+    {
+      auto function = globalAccessFunction(
+          otherType, otherType, mir::MirRvalue::globalLoad(stored.definition, stored.type));
+      const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {},
+                                               fixture.builtMir().globals());
+      ZC_EXPECT(result.is<UnsupportedFeature>());
+    }
+  }
+  {
+    const mir::MirPipelineFixture fixture("const seed: i32 = 1;"_zc);
+    const auto& seed = fixtureGlobal(fixture, identity::DefinitionKind::Constant);
+    auto function = globalAccessFunction(seed.type, seed.type,
+                                         mir::MirRvalue::globalLoad(seed.definition, seed.type));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+let empty: Empty = Empty {};
+fn borrow() -> &Empty { return &empty; }
+fn number(value: i32) -> i32 { return value; }
+)zom"_zc);
+    const auto& empty = fixtureGlobal(fixture, identity::DefinitionKind::Static);
+    const auto i32Type = fixtureFunctionResultType(fixture, "number"_zc);
+    auto function = globalAccessFunction(i32Type, i32Type,
+                                         mir::MirRvalue::globalLoad(empty.definition, empty.type));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+}
+
+ZC_TEST("Global address lowering rejects invalid declarations and result types") {
+  const mir::MirPipelineFixture fixture(R"zom(
+const seed: i32 = 1;
+let stored: i32 = 2;
+fn borrow() -> &i32 { return &stored; }
+)zom"_zc);
+  const auto& seed = fixtureGlobal(fixture, identity::DefinitionKind::Constant);
+  const auto& stored = fixtureGlobal(fixture, identity::DefinitionKind::Static);
+  const auto refType = fixtureFunctionResultType(fixture, "borrow"_zc);
+  {
+    auto function =
+        globalAccessFunction(refType, refType,
+                             mir::MirRvalue::globalAddr(tests::testDefinition(99),
+                                                        zc::Vector<mir::MirProjection>(), refType));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto function = globalAccessFunction(
+        refType, refType,
+        mir::MirRvalue::globalAddr(seed.definition, zc::Vector<mir::MirProjection>(), refType));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto function = globalAccessFunction(
+        stored.type, stored.type,
+        mir::MirRvalue::globalAddr(stored.definition, zc::Vector<mir::MirProjection>(), refType));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto function =
+        globalAccessFunction(refType, refType,
+                             mir::MirRvalue::globalAddr(
+                                 stored.definition, zc::Vector<mir::MirProjection>(), stored.type));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto function = globalAccessFunction(
+        refType, refType,
+        mir::MirRvalue::globalAddr(stored.definition, zc::Vector<mir::MirProjection>(),
+                                   identity::SemanticTypeId{}));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
 }
 
 }  // namespace

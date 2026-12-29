@@ -55,7 +55,7 @@ instance.
   symbol), one-based local slot ordinals, blocks, the
   `Assign`/`Compare`/`TakeAddress`/`LoadField`/`StoreField`/`Arithmetic`/
   `ExtractField`/`InsertField`/`VtableAddr`/`VtableSlotLoad`/`GlobalAddr`/
-  `FunctionSymbolAddr`/`ZeroInitialize`/`OffsetAddress`/`BoundsCheck`
+  `GlobalLoad`/`FunctionSymbolAddr`/`ZeroInitialize`/`OffsetAddress`/`BoundsCheck`
   statement set, and the terminators `ReturnInteger`, `ReturnFloat`, `Goto`,
   `CondBranch`, `ReturnLocal`, `Call`, `ReturnAggregate`, `ReturnVoid`,
   `ReturnString`, `Unreachable`, `IndirectCall`, `ExternCall`, and `SwitchInt`.
@@ -158,6 +158,27 @@ instance.
   with `ULt` followed by a stride-scaled `OffsetAddress` and a field load; a
   zero-sized element still executes the dynamic check and returns unit without
   an address computation.
+- Module-scope read-only bindings lower to `GlobalData`. A source binding
+  carries its `DefId`, `sourceType`, source symbol, linkage, and visibility;
+  helper globals (for example existential constants) carry no source
+  `DefId`. Source `const` bindings are addressless: the HIR substitutes their
+  constant values and no `GlobalData` is emitted. A non-zero-sized immutable
+  `let` emits a read-only `GlobalData` with its natural layout size and
+  alignment, its constant value, and the complete zero-padding value. The
+  source symbol is `zom.global.` followed by the lowercase hex SHA-256 of the
+  ASCII domain `zom.global`, one zero byte, and the canonical definition-key
+  bytes. Exported source bindings use external linkage and external
+  visibility; module-private bindings use internal linkage and module
+  visibility. A zero-sized immutable `let` emits no storage by default; when
+  its address is taken, lowering emits a one-byte alignment-one read-only
+  sentinel `GlobalData` with `DefId` provenance that is distinct from
+  per-function `FrameSentinelStorage`. The structural verifier and the LLVM
+  translator reject loads, field accesses, and stores on a sentinel.
+  `GlobalLoad` reads a value from a read-only global slot; `GlobalAddr`
+  derives a shared reference to a source global, and field or fixed-array
+  index projections decompose into `GlobalAddr` plus `OffsetAddress` chains.
+  Imported immutable `let` bindings remain fail-closed until cross-module
+  lowering lands.
 - `Subslice` projections lower in `lir-fat-pointers.cc`. A fixed-array source
   validates constant bounds at lowering time, offsets the base by
   `first * sizeof(T)`, and builds the result carrier with length
@@ -301,23 +322,31 @@ signature
 three parameters with a unit, string, or raising result). If no admissible named
 entry exists, any explicit `main` or `entry` function with an unsupported
 signature blocks every fallback. When no named entry exists, selection takes the
-first eligible module initializer, then the first unreferenced zero-argument
-free function, then the first unreferenced zero-argument static method;
-parameterized functions without the hosted signature remain
-object-emission-only and are never selected. The baseline first-eligible module
-initializer follows Built MIR function order (owner key bytes); RFC 0070
-Milestone 3 changes that fallback to source-ordinal selection in the module
-initialization plan. The process entry `zom.module_init -> i32` for a
-unit-returning entry calls it and returns `0`; for a raising entry whose success
-component is `i32` it returns the tag-zero payload and `1` on a residual, or for
-a zero-sized success it returns `0` on tag zero and `1` on a residual. An
-integer-returning selected entry keeps its parameter list (three parameters for
-the hosted signature or none for a zero-argument fallback) and is renamed
-`zom.module_init`; unit, string, and raising entries synthesize a
+first eligible module binding in source-ordinal order, then the first
+unreferenced zero-argument free function, then the first unreferenced
+zero-argument static method; parameterized functions without the hosted
+signature remain object-emission-only and are never selected. An eligible module
+binding is a scalar integer, `str`, unit, or raising error union whose success
+component is `i32` or unit. A synthesized fallback entry materializes a `const`
+binding from its constant value without global storage, loads a non-zero-sized
+immutable `let` from its `GlobalData` slot with `GlobalLoad`, and materializes a
+zero-sized immutable `let` without loading a sentinel. It returns the original
+integer carrier (adapted to `i32` at the LLVM boundary), returns status `0` for
+`str` and unit bindings, and decodes a raising result as tag zero success
+payload/unit or tag-one residual. The synthesized entry is the nullary
+`zom.module_init` function associated with the selected binding's definition.
+The process entry `zom.module_init -> i32` for a unit-returning named entry
+calls it and returns `0`; for a raising named entry whose success component is
+`i32` it returns the tag-zero payload and `1` on a residual, or for a zero-sized
+success it returns `0` on tag zero and `1` on a residual. An integer-returning
+selected named entry keeps its parameter list (three parameters for the hosted
+signature or none for a zero-argument fallback) and is renamed
+`zom.module_init`; unit, string, and raising named entries synthesize a
 `zom.module_init` wrapper with the selected entry's parameter list (the hosted
 three parameters or none for a zero-argument fallback) that forwards locals 1-3
 when present to the source function. A module with no selected entry lowers
-without `zom.module_init` and remains object-emission-only.
+without `zom.module_init` and remains object-emission-only. A global-only module
+still lowers its selected binding as a valid entry.
 
 The source construct inventory is [lowerable-constructs.md](lowerable-constructs.md).
 Backend target and execution limits are
@@ -334,9 +363,17 @@ every `PointerAttributes` record (non-empty attributes require an
 address-space-zero pointer carrier, alignment is a power of two, and
 dereferenceable bytes imply non-null) and enforces the closed comparison
 carrier matrix described above. A finding projects an internal incident
-before object bytes are written. LLVM independently checks its module with
-`llvm::verifyModule`. Native execution tests exercise the semantics of source
-constructs through both boundaries.
+before object bytes are written. The verifier also validates global ordinals,
+constant carriers, safe unique symbols, linkage/visibility pairing, natural
+geometry, source-symbol digest format, sentinel geometry, and rejects
+`GlobalLoad` or field access through a zero-sized sentinel pointer. LLVM
+independently checks its module with `llvm::verifyModule`, emits source globals
+as constant LLVM globals with matching symbol, linkage, visibility, alignment,
+and initializer, verifies the emitted globals against LIR after translation,
+and rejects `undef`/`poison` initializers or operands and forbidden
+constructor/initializer sections (`llvm.global_ctors`, `llvm.global_dtors`,
+`__mod_init_func`, `.init_array`). Native execution tests exercise the
+semantics of source constructs through both boundaries.
 
 ## Identity, Lineage, And Determinism
 
@@ -352,6 +389,11 @@ channels.
 - `tests/unittests/compiler/lir/lir-module-test.cc` checks the lowered
   statements and terminators for admitted operations, carrier construction, and
   pointer address spaces;
+- `mir-to-lir-hosted-entry-test.cc` also covers source-ordinal global fallback
+  for `const`, immutable `let`, string, zero-sized, and aggregate-projection
+  bindings, and the on-demand zero-sized sentinel;
+- `lir-verifier-test.cc` covers source/helper global metadata, natural geometry,
+  sentinel storage rules, and `GlobalLoad`/sentinel rejection;
 - `lir-algebra-codec-oracle-test.cc` pins the empty-registry framing;
 - `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
@@ -359,9 +401,9 @@ channels.
 - `mir-to-lir-hosted-entry-test.cc` covers hosted `main(argc, argv, envp)`
   selection, argument forwarding in unit wrappers, rejection of unsupported
   parameterized entry signatures, invalid named-entry fallback blocking in
-  either function order, zero-argument helper fallback, module-initializer
-  fallback ahead of a helper, multiple module initializers beside a named
-  entry, and `entry`/`main` priority;
+  either function order, zero-argument helper fallback, read-only global
+  fallback ahead of a helper, multiple read-only bindings beside a named entry,
+  and `entry`/`main` priority;
 - `lir-fat-pointers-test.cc` covers slice carriers and checked indexing,
   fixed-array and slice subslices, zero-sized slices, `BoundsCheck` structural
   verification, nominal aggregate and enum constants, alias-safe construction,

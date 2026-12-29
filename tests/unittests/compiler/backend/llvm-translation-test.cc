@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and limitations under
 // the License.
 
-// RFC 0021 O2/KR2.4 first vertical slice: build one verified scalar module
-// initializer Built MIR shape, lower it to LIR, translate it to an LLVM module,
+// RFC 0021 O2/KR2.4 first vertical slice: build one verified scalar entry
+// Built MIR shape, lower it to LIR, translate it to an LLVM module,
 // and assert llvm::verifyModule reports no broken module (success) and the IR
 // carries the expected `ret i32 42`. This test links LLVM and is built ONLY when
 // ZOM_ENABLE_LLVM_BACKEND is ON.
@@ -220,11 +220,11 @@ mir::MirPlace resultPlace(mir::MirLocalId local, identity::SemanticTypeId type) 
   return mir::MirPlace(local, type, zc::mv(projections), type);
 }
 
-// Build the exact verified scalar module-initializer MIR shape:
-//   scope#1; local#1 = ModuleInitializerResult : i32;
+// Build the verified scalar entry MIR shape:
+//   scope#1; local#1 : i32 temporary;
 //   block#1: StorageLive(local#1); local#1 = const 42; return move local#1;
-mir::MirFunction buildScalarInitializer(identity::DefId owner, identity::SemanticTypeId i32,
-                                        uint8_t constantValue) {
+mir::MirFunction buildScalarEntry(identity::DefId owner, identity::SemanticTypeId i32,
+                                  uint8_t constantValue) {
   zc::Vector<mir::MirSourceScope> scopes;
   scopes.add(mir::MirSourceScope{scopeId(1), zc::none, span()});
 
@@ -255,12 +255,12 @@ mir::MirFunction buildScalarInitializer(identity::DefId owner, identity::Semanti
                           zc::mv(blocks)};
 }
 
-ZC_TEST("Scalar module initializer keeps its i32 initialization and return") {
+ZC_TEST("Scalar entry keeps its i32 value and return") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto owner = tests::testDefinition(0);
 
-  auto function = buildScalarInitializer(owner, i32, 42);
+  auto function = buildScalarEntry(owner, i32, 42);
 
   // MIR -> LIR.
   auto lir = lowerFixture(typeContext.semanticTypes(), function);
@@ -330,7 +330,8 @@ fn entry() -> i32 { return apply(fetch, 41)!!; }
                             session.getFrozenCoherenceView(),
                             session.getImportedSignatureViews(),
                             {},
-                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}},
+      fixture.builtMir().globals());
   if (lowered.is<lir::UnsupportedFeature>())
     ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
   ZC_REQUIRE(lowered.is<lir::Module>());
@@ -570,12 +571,12 @@ ZC_TEST("Aggregate lowering rejects field identities missing from construction l
   ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), whole) == zc::none);
 }
 
-ZC_TEST("The module initializer uses its declared scalar carrier") {
+ZC_TEST("The scalar entry uses its declared scalar carrier") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
   const auto owner = tests::testDefinition(0);
 
-  auto scalar = buildScalarInitializer(owner, i32, 42);
+  auto scalar = buildScalarEntry(owner, i32, 42);
   ZC_EXPECT(lowerFixture(typeContext.semanticTypes(), scalar) != zc::none);
 }
 
@@ -611,7 +612,7 @@ ZC_TEST("An unknown result carrier reports an unsupported feature explicitly") {
   tests::TestSemanticTypeContext typeContext;
   const auto type = typeContext.internPrimitive(type::semantic::PrimitiveKind::Any);
   zc::Vector<mir::MirFunction> functions;
-  functions.add(buildScalarInitializer(tests::testDefinition(0), type, 42));
+  functions.add(buildScalarEntry(tests::testDefinition(0), type, 42));
   auto result =
       lir::MirToLirLowering::lowerModule(functions.asPtr(), typeContext.semanticTypes(), zc::none);
   ZC_REQUIRE(result.is<lir::UnsupportedFeature>());
@@ -635,7 +636,7 @@ ZC_TEST("The native process entry adapts narrow and wide integer results to i32"
     const auto carrier = typeContext.internPrimitive(widthCase.kind);
     const auto owner = tests::testDefinition(0);
 
-    auto function = buildScalarInitializer(owner, carrier, widthCase.value);
+    auto function = buildScalarEntry(owner, carrier, widthCase.value);
 
     auto lir = lowerFixture(typeContext.semanticTypes(), function);
     ZC_REQUIRE(lir != zc::none);
@@ -1676,7 +1677,7 @@ ZC_TEST("Argument call lowering rejects a callee whose owner differs from the ca
   ZC_EXPECT(lir == zc::none);
 }
 
-ZC_TEST("Boolean module initializer uses the one-bit ABI carrier") {
+ZC_TEST("Boolean scalar entry uses the one-bit ABI carrier") {
   tests::TestSemanticTypeContext typeContext;
   const auto boolType = typeContext.internPrimitive(type::semantic::PrimitiveKind::Bool);
   const auto owner = tests::testDefinition(0);
@@ -3828,7 +3829,7 @@ void expectVerifiedElf(const LlvmTranslationResult& result) {
 ZC_TEST("Explicit AArch64 targets emit ELF and Mach-O relocatable objects") {
   tests::TestSemanticTypeContext typeContext;
   const auto i32 = typeContext.internPrimitive(type::semantic::PrimitiveKind::I32);
-  auto function = buildScalarInitializer(tests::testDefinition(0), i32, 42);
+  auto function = buildScalarEntry(tests::testDefinition(0), i32, 42);
   auto lir = lowerFixture(typeContext.semanticTypes(), function);
   const auto& module = ZC_REQUIRE_NONNULL(lir);
 
@@ -6102,7 +6103,8 @@ lir::Module requireSourceModule(const mir::MirPipelineFixture& fixture) {
                             session.getFrozenCoherenceView(),
                             session.getImportedSignatureViews(),
                             {},
-                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}},
+      fixture.builtMir().globals());
   if (lowered.is<lir::UnsupportedFeature>()) {
     ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
   }
@@ -6152,7 +6154,8 @@ fn entry() -> i32 { return power(2); }
                             session.getFrozenCoherenceView(),
                             session.getImportedSignatureViews(),
                             {},
-                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}});
+                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}},
+      dynamicFixture.builtMir().globals());
   ZC_REQUIRE(lowered.is<lir::UnsupportedFeature>());
   ZC_EXPECT(lowered.get<lir::UnsupportedFeature>().reason.contains(
       "non-negative constant integer exponent"_zc));
@@ -6695,6 +6698,240 @@ ZC_TEST("Freestanding allocator runtime extern calls link and execute at O0 and 
 }
 #endif
 #endif
+
+ZC_TEST("LLVM translates read-only source globals without constructors") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let private_value: i64 = 7;
+let exported_value: i32 = 9;
+export { exported_value };
+const folded: i32 = 11;
+fn main() -> i64 { return private_value; }
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  ZC_REQUIRE(module.globals().size() == 2u);
+  const auto& privateGlobal = module.globals()[0];
+  const auto& exportedGlobal = module.globals()[1];
+  ZC_EXPECT(privateGlobal.isSourceBinding());
+  ZC_EXPECT(exportedGlobal.isSourceBinding());
+  ZC_EXPECT(privateGlobal.linkage() == lir::GlobalLinkage::Internal);
+  ZC_EXPECT(privateGlobal.visibility() == lir::GlobalVisibility::Module);
+  ZC_EXPECT(exportedGlobal.linkage() == lir::GlobalLinkage::External);
+  ZC_EXPECT(exportedGlobal.visibility() == lir::GlobalVisibility::External);
+  ZC_EXPECT(privateGlobal.symbol().startsWith("zom.global."_zc));
+  ZC_EXPECT(exportedGlobal.symbol().startsWith("zom.global."_zc));
+  ZC_EXPECT(privateGlobal.symbol() != exportedGlobal.symbol());
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const std::string text(result.textualIr().cStr());
+    const auto lineOf = [&](zc::StringPtr symbol) {
+      const std::string needle = std::string("@") + std::string(symbol.cStr());
+      const auto at = text.find(needle);
+      ZC_REQUIRE(at != std::string::npos, needle.c_str());
+      const auto start = text.rfind('\n', at) + 1;
+      const auto end = text.find('\n', at);
+      return text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    };
+    const std::string privateLine = lineOf(privateGlobal.symbol());
+    ZC_EXPECT(privateLine.find("internal constant i64 7, align 8") != std::string::npos,
+              privateLine.c_str());
+    const std::string exportedLine = lineOf(exportedGlobal.symbol());
+    ZC_EXPECT(exportedLine.find(" = constant i32 9, align 4") != std::string::npos,
+              exportedLine.c_str());
+    ZC_EXPECT(exportedLine.find("internal") == std::string::npos, exportedLine.c_str());
+    ZC_EXPECT(text.find("llvm.global_ctors") == std::string::npos);
+    ZC_EXPECT(text.find(".init_array") == std::string::npos);
+    ZC_EXPECT(text.find("__mod_init_func") == std::string::npos);
+    ZC_EXPECT(text.find("undef") == std::string::npos);
+    ZC_EXPECT(text.find("poison") == std::string::npos);
+    ZC_EXPECT(objectContains(result.objectCode(), exportedGlobal.symbol()));
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
+
+ZC_TEST("LLVM emits only an addressed zero-sized immutable sentinel global") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+let unaddressed: Empty = Empty {};
+let addressed: Empty = Empty {};
+fn main() -> i32 {
+  let reference = &addressed;
+  return 0;
+}
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  ZC_REQUIRE(module.globals().size() == 1u);
+  const auto& sentinel = module.globals()[0];
+  ZC_EXPECT(sentinel.isSourceBinding());
+  ZC_EXPECT(sentinel.isZeroSizedSentinel());
+  ZC_EXPECT(sentinel.sizeBytes() == 1u);
+  ZC_EXPECT(sentinel.alignmentBytes() == 1u);
+  ZC_EXPECT(sentinel.symbol().startsWith("zom.global."_zc));
+  auto result = translateFixture(module);
+  if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+  const auto ir = result.textualIr();
+  const std::string text(ir.cStr());
+  const std::string needle = std::string("@") + std::string(sentinel.symbol().cStr());
+  const auto at = text.find(needle);
+  ZC_REQUIRE(at != std::string::npos);
+  const auto start = text.rfind('\n', at) + 1;
+  const auto end = text.find('\n', at);
+  const std::string line =
+      text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+  ZC_EXPECT(line.find("internal constant i8 0, align 1") != std::string::npos, line.c_str());
+  ZC_EXPECT(text.find(".init_array") == std::string::npos);
+  ZC_EXPECT(text.find("llvm.global_ctors") == std::string::npos);
+  ZC_EXPECT(text.find("undef") == std::string::npos);
+  ZC_EXPECT(text.find("poison") == std::string::npos);
+  ZC_EXPECT(result.objectCode().size() > 0);
+}
+
+namespace {
+lir::Module globalGuardModule(zc::Vector<lir::GlobalData>&& globals, bool sentinelLoad,
+                              bool sentinelFieldLoad, bool sentinelStoreField) {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto i8 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit8));
+  const auto pointer = lir::ValueType::pointer(0);
+  zc::Vector<lir::Local> locals;
+  zc::Vector<lir::Statement> statements;
+  if (sentinelLoad) {
+    locals.add(lir::Local(1, i8));
+    statements.add(lir::Statement::globalLoad(1, 1));
+  } else if (sentinelFieldLoad || sentinelStoreField) {
+    locals.add(lir::Local(1, pointer));
+    statements.add(lir::Statement::globalAddr(1, 1));
+    if (sentinelStoreField) {
+      statements.add(lir::Statement::storeField(1, lir::Operand::constant(constantI32(0)), 0));
+    } else {
+      locals.add(lir::Local(2, i32));
+      statements.add(lir::Statement::loadField(2, 1, 0));
+    }
+  } else {
+    locals.add(lir::Local(1, i32));
+  }
+  zc::Vector<lir::BasicBlock> blocks;
+  lir::Terminator ending = sentinelLoad ? lir::Terminator::returnLocal(1)
+                                        : lir::Terminator::returnInteger(constantI32(0));
+  blocks.add(lir::BasicBlock(entryBlockId(), zc::mv(statements), zc::mv(ending)));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.global_guard"),
+                              sentinelLoad ? i8 : i32, zc::Vector<lir::Local>(), zc::mv(locals),
+                              zc::mv(blocks)));
+  return lir::Module(lir::AggregateTypeTable(), zc::mv(functions), {}, zc::mv(globals));
+}
+
+lir::GlobalData sourceGuardGlobal(uint32_t ordinal, zc::String&& symbol, lir::Operand value,
+                                  uint32_t size, uint32_t alignment, lir::GlobalLinkage linkage,
+                                  lir::GlobalVisibility visibility, bool sentinel = false) {
+  return lir::GlobalData(ordinal, zc::mv(value), zc::mv(symbol), lir::GlobalStorageClass::ReadOnly,
+                         size, alignment, tests::testSemanticType(0), linkage, visibility,
+                         tests::testDefinition(ordinal), sentinel);
+}
+}  // namespace
+
+ZC_TEST("LLVM translation rejects malformed global metadata and sentinel accesses fail closed") {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto i8 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit8));
+  constexpr auto hexA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_zc;
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(sourceGuardGlobal(1, zc::str("zom.global.short"),
+                                  lir::Operand::constant(constantI32(1)), 4, 4,
+                                  lir::GlobalLinkage::Internal, lir::GlobalVisibility::Module));
+    auto module = globalGuardModule(zc::mv(globals), false, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(sourceGuardGlobal(1, zc::str("zom.global.", hexA),
+                                  lir::Operand::constant(constantI32(1)), 4, 4,
+                                  lir::GlobalLinkage::Internal, lir::GlobalVisibility::Module));
+    globals.add(lir::GlobalData(2, lir::Operand::constant(constantI32(2)),
+                                zc::str("zom.global.", hexA), lir::GlobalStorageClass::ReadOnly, 4,
+                                4, tests::testSemanticType(0), lir::GlobalLinkage::Internal,
+                                lir::GlobalVisibility::Module, {}, false));
+    auto module = globalGuardModule(zc::mv(globals), false, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(sourceGuardGlobal(1, zc::str("zom.global.", hexA),
+                                  lir::Operand::constant(constantI32(1)), 4, 4,
+                                  lir::GlobalLinkage::External, lir::GlobalVisibility::Module));
+    auto module = globalGuardModule(zc::mv(globals), false, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(lir::GlobalData(
+        1, lir::Operand::constant(ZC_REQUIRE_NONNULL(lir::IntegerConstant::from(i8, 0))),
+        zc::str("zom.global.", hexA), lir::GlobalStorageClass::ReadOnly, 1, 1,
+        tests::testSemanticType(0), lir::GlobalLinkage::Internal, lir::GlobalVisibility::Module,
+        tests::testDefinition(1), true));
+    auto module = globalGuardModule(zc::mv(globals), true, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(sourceGuardGlobal(
+        1, zc::str("zom.global.", hexA),
+        lir::Operand::constant(ZC_REQUIRE_NONNULL(lir::IntegerConstant::from(i8, 0))), 1, 1,
+        lir::GlobalLinkage::Internal, lir::GlobalVisibility::Module, true));
+    auto module = globalGuardModule(zc::mv(globals), false, true, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(sourceGuardGlobal(
+        1, zc::str("zom.global.", hexA),
+        lir::Operand::constant(ZC_REQUIRE_NONNULL(lir::IntegerConstant::from(i8, 0))), 1, 1,
+        lir::GlobalLinkage::Internal, lir::GlobalVisibility::Module, true));
+    auto module = globalGuardModule(zc::mv(globals), false, false, true);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(lir::GlobalData(1, lir::Operand::constant(constantI32(0)),
+                                zc::str("llvm.global_ctors"), lir::GlobalStorageClass::ReadOnly, 4,
+                                4));
+    auto module = globalGuardModule(zc::mv(globals), false, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+    ZC_EXPECT(result.diagnostic().contains("forbidden"_zc));
+  }
+  {
+    zc::Vector<lir::GlobalData> globals;
+    globals.add(lir::GlobalData(1, lir::Operand::constant(constantI32(0)),
+                                zc::str("__mod_init_func"), lir::GlobalStorageClass::ReadOnly, 4,
+                                4));
+    auto module = globalGuardModule(zc::mv(globals), false, false, false);
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  (void)i32;
+}
+
+ZC_TEST("LLVM O2 translation accepts optimizer-generated poison in vectorized code") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fact(n: i32) -> i32 {
+  if (n <= 1) { return 1; }
+  return n * fact(n - 1);
+}
+fn entry() -> i32 { return fact(5); }
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform, OptLevel::O2);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+}
 
 ZC_TEST("LLVM translation rejects a function definition in the runtime domain") {
   const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));

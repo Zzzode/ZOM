@@ -140,6 +140,20 @@ struct Callable final {
   zc::ArrayPtr<const uint8_t> identityFrame = {};
 };
 
+/// \brief Verified lowering facts for one source module global declaration.
+struct SourceGlobal final {
+  DefId definition{};
+  SemanticTypeId type{};
+  ValueType carrier;
+  /// One-based module global ordinal of the read-only storage or sentinel, or
+  /// zero when the binding has no physical storage (`const`, or an
+  /// unaddressed zero-sized immutable `let`).
+  uint32_t storageOrdinal = 0;
+  bool addresslessConstant = false;
+  bool zeroSized = false;
+  bool addressTaken = false;
+};
+
 struct PrincipalKey final {
   DefId definition;
   // Points to immutable storage in the type store or a cached vtable layout.
@@ -175,7 +189,8 @@ public:
                 uint32_t pointerBytes);
 
   LoweringResult lower(zc::ArrayPtr<const mir::MirFunction> functions,
-                       zc::ArrayPtr<const InstanceBody> instances);
+                       zc::ArrayPtr<const InstanceBody> instances,
+                       zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations);
   zc::Maybe<ValueType> carrier(SemanticTypeId id);
   zc::Maybe<const type::semantic::TypeData&> typeData(SemanticTypeId id) const;
   zc::Maybe<const type::semantic::ExistentialTypeData&> existential(SemanticTypeId id) const;
@@ -283,10 +298,12 @@ public:
                                  ValueType scalarCarrier);
   zc::Maybe<AggregateConstant> aggregateConstant(const mir::MirNominalAggregateRvalue& value);
   zc::Maybe<uint64_t> discriminant(DefId variant) const;
-  uint32_t addGlobal(AggregateConstant&& constant,
+  uint32_t addGlobal(Operand&& value,
                      GlobalStorageClass storageClass = GlobalStorageClass::ReadOnly,
                      uint32_t sizeBytes = 0, uint32_t alignmentBytes = 0,
                      identity::SemanticTypeId sourceType = {});
+  /// \brief Returns the verified lowering facts for one source module binding.
+  ZC_NODISCARD zc::Maybe<const SourceGlobal&> sourceGlobal(DefId definition) const;
   zc::Maybe<uint32_t> declareCFunction(DefId definition);
   uint32_t declareTaskRuntimeSymbol(bool spawn);
   uint32_t fieldOffset(ValueType aggregate, uint32_t index) const;
@@ -325,7 +342,22 @@ private:
   bool expandBuiltin(const NativeDropAction& drop);
   void markReferenced(DefId id);
   void markReferences();
-  zc::Maybe<uint32_t> selectEntry();
+  struct EntrySelection final {
+    zc::Maybe<uint32_t> named;
+    zc::Maybe<uint32_t> freeFunction;
+    zc::Maybe<uint32_t> staticMethod;
+    bool invalidNamed = false;
+  };
+  EntrySelection selectEntry();
+  bool buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> functions,
+                          zc::ArrayPtr<const InstanceBody> instances,
+                          zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations,
+                          bool& unsupported, zc::String& reason);
+  zc::Maybe<zc::String> sourceGlobalSymbol(DefId definition) const;
+  bool globalFallbackEligible(const mir::MirGlobalDeclaration& global);
+  zc::Maybe<size_t> selectGlobalFallback(zc::ArrayPtr<const mir::MirGlobalDeclaration> globals);
+  zc::OneOf<Function, UnsupportedFeature, InvalidMir> buildGlobalFallback(
+      const mir::MirGlobalDeclaration& global);
   /// \brief Counts leading MIR parameter locals of a callable body.
   uint32_t entryParameterCount(const Callable& callable) const;
   /// \brief True when the callable is the hosted main entry signature
@@ -379,6 +411,7 @@ private:
   zc::HashSet<PrincipalKey> upcastSources;
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
+  zc::HashMap<DefId, SourceGlobal> sourceGlobals;
   zc::Maybe<uint32_t> zeroSizedGlobalOrdinal = zc::none;
   zc::Vector<InterfaceInstanceId> interfaceIds;
   zc::Vector<InterfaceVtableLayout> interfaceLayouts;

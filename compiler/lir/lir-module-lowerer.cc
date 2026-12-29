@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and limitations under
 
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/closed-interface-hierarchy.h"
 #include "compiler/checker/facts/coherence-facts.h"
@@ -21,6 +22,7 @@
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
 #include "compiler/type/type-substitution.h"
+#include "zc/core/encoding.h"
 
 namespace zomlang::compiler::lir::detail {
 namespace {
@@ -125,15 +127,20 @@ zc::Maybe<uint32_t> ModuleLowerer::callable(const mir::MirCallableIdentity& id) 
   return zc::none;
 }
 
-uint32_t ModuleLowerer::addGlobal(AggregateConstant&& constant, GlobalStorageClass storageClass,
+uint32_t ModuleLowerer::addGlobal(Operand&& value, GlobalStorageClass storageClass,
                                   uint32_t sizeBytes, uint32_t alignmentBytes,
                                   SemanticTypeId sourceType) {
   if (sizeBytes == 0) sizeBytes = 1;
   if (alignmentBytes == 0) alignmentBytes = 1;
   const auto ordinal = static_cast<uint32_t>(globals.size() + 1);
-  globals.add(
-      GlobalData(ordinal, zc::mv(constant), storageClass, sizeBytes, alignmentBytes, sourceType));
+  globals.add(GlobalData(ordinal, zc::mv(value), zc::str("zom.internal.global.", ordinal),
+                         storageClass, sizeBytes, alignmentBytes, sourceType));
   return ordinal;
+}
+
+zc::Maybe<const SourceGlobal&> ModuleLowerer::sourceGlobal(DefId definition) const {
+  ZC_IF_SOME(found, sourceGlobals.find(definition)) { return found; }
+  return zc::none;
 }
 
 zc::Maybe<uint32_t> ModuleLowerer::declareCFunction(DefId definition) {
@@ -875,11 +882,8 @@ bool ModuleLowerer::isMainArgumentEntry(const Callable& callable) const {
   return isBytePointer(callable.body.locals[1].type) && isBytePointer(callable.body.locals[2].type);
 }
 
-zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
-  zc::Maybe<uint32_t> namedEntry;
-  zc::Maybe<uint32_t> freeEntry;
-  zc::Maybe<uint32_t> staticMethodEntry;
-  bool invalidNamedEntry = false;
+ModuleLowerer::EntrySelection ModuleLowerer::selectEntry() {
+  EntrySelection selection;
   for (uint32_t i = 0; i < callables.size(); ++i) {
     const auto& candidate = callables[i];
     if (candidate.instance != zc::none) { continue; }
@@ -907,35 +911,36 @@ zc::Maybe<uint32_t> ModuleLowerer::selectEntry() {
     const bool unitResult = result != zc::none && resultKind == ValueTypeKind::Unit;
     if (result == zc::none ||
         (resultKind != ValueTypeKind::Integer && !stringResult && !raisingResult && !unitResult)) {
-      if (namedProcessEntry) { invalidNamedEntry = true; }
+      if (namedProcessEntry) { selection.invalidNamed = true; }
       continue;
     }
     const uint32_t parameters = entryParameterCount(candidate);
     if (parameters != 0) {
       if (parameters != 3 || !isMainArgumentEntry(candidate) || !isFunction) {
-        if (namedProcessEntry) { invalidNamedEntry = true; }
+        if (namedProcessEntry) { selection.invalidNamed = true; }
         continue;
       }
       if (namedProcessEntry) {
-        if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) { namedEntry = i; }
+        if (name == "entry"_zc || (selection.named == zc::none && name == "main"_zc)) {
+          selection.named = i;
+        }
       }
       continue;
     }
     if (isFunction && namedProcessEntry) {
-      if (name == "entry"_zc || (namedEntry == zc::none && name == "main"_zc)) { namedEntry = i; }
+      if (name == "entry"_zc || (selection.named == zc::none && name == "main"_zc)) {
+        selection.named = i;
+      }
     }
     if (candidate.referenced) { continue; }
     if (isFunction) {
-      if (freeEntry == zc::none) { freeEntry = i; }
+      if (selection.freeFunction == zc::none) { selection.freeFunction = i; }
     } else if (candidate.body.sourceDefinitionKind == identity::DefinitionKind::Method &&
-               staticMethodEntry == zc::none) {
-      staticMethodEntry = i;
+               selection.staticMethod == zc::none) {
+      selection.staticMethod = i;
     }
   }
-  if (namedEntry != zc::none) { return namedEntry; }
-  if (invalidNamedEntry) { return zc::none; }
-  if (freeEntry != zc::none) { return freeEntry; }
-  return staticMethodEntry;
+  return selection;
 }
 
 zc::Maybe<zc::ArrayPtr<const VtableInterface>> ModuleLowerer::vtableLayout(PrincipalKey key) {
@@ -1161,7 +1166,8 @@ bool ModuleLowerer::allowsConstantData(uint32_t vtableOrdinal) const {
 }
 
 LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functions,
-                                    zc::ArrayPtr<const InstanceBody> instances) {
+                                    zc::ArrayPtr<const InstanceBody> instances,
+                                    zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations) {
   for (const auto& function : functions) {
     if (generic(function)) { continue; }
     if (sourceIndices.find(function.owner) != zc::none) {
@@ -1200,7 +1206,9 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
                            zc::none,
                            instance.identityFrame});
   }
-  if (callables.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
+  if (callables.empty() && declarations.size() == 0) {
+    return UnsupportedFeature{zc::str("module has no concrete function")};
+  }
   for (const auto& callable : callables) {
     if (!discoverTypes(callable.body)) {
       return InvalidMir{zc::str("conflicting native layout facts at ", callable.symbol)};
@@ -1216,10 +1224,40 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     return InvalidMir{zc::str("invalid native drop site or unresolved structural cleanup")};
   }
   markReferences();
+  bool globalsUnsupported = false;
+  zc::String globalsFailure = zc::str("");
+  if (!buildSourceGlobals(functions, instances, declarations, globalsUnsupported, globalsFailure)) {
+    if (globalsUnsupported) return UnsupportedFeature{zc::mv(globalsFailure)};
+    return InvalidMir{zc::mv(globalsFailure)};
+  }
+  const auto selection = selectEntry();
+  zc::Maybe<uint32_t> entryIndex;
+  zc::Maybe<size_t> globalFallbackIndex;
+  if (selection.named != zc::none) {
+    entryIndex = selection.named;
+  } else if (!selection.invalidNamed) {
+    globalFallbackIndex = selectGlobalFallback(declarations);
+    if (globalFallbackIndex == zc::none) {
+      if (selection.freeFunction != zc::none) {
+        entryIndex = selection.freeFunction;
+      } else if (selection.staticMethod != zc::none) {
+        entryIndex = selection.staticMethod;
+      }
+    }
+  }
+  zc::Maybe<Function> globalEntry;
+  ZC_IF_SOME(index, globalFallbackIndex) {
+    auto built = buildGlobalFallback(declarations[index]);
+    if (built.is<UnsupportedFeature>()) {
+      return UnsupportedFeature{zc::mv(built.get<UnsupportedFeature>())};
+    }
+    if (built.is<InvalidMir>()) { return InvalidMir{zc::mv(built.get<InvalidMir>())}; }
+    globalEntry = zc::mv(built.get<Function>());
+  }
   zc::Maybe<uint32_t> stringEntry;
   zc::Maybe<uint32_t> raisingEntry;
   zc::Maybe<uint32_t> unitEntry;
-  ZC_IF_SOME(entry, selectEntry()) {
+  ZC_IF_SOME(entry, entryIndex) {
     if (isRaisingEntry(callables[entry])) {
       // The raising callable returns its canonical error union; a synthesized
       // process-entry wrapper decodes the tag into an exit status.
@@ -1255,7 +1293,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     }
   }
   zc::Vector<Function> lowered(callables.size() + adapted.size() + (stringEntry != zc::none) +
-                               (raisingEntry != zc::none) + (unitEntry != zc::none));
+                               (raisingEntry != zc::none) + (unitEntry != zc::none) +
+                               (globalEntry != zc::none));
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
@@ -1379,6 +1418,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     lowered.add(Function(callables[index].body.owner, zc::str("zom.module_init"), status,
                          entryParameters(callables[index]), zc::mv(noLocals), zc::mv(blocks)));
   }
+  ZC_IF_SOME(entryFunction, globalEntry) { lowered.add(zc::mv(entryFunction)); }
+  if (lowered.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
   const uint32_t thunkBase = static_cast<uint32_t>(lowered.size());
   for (uint32_t ordinal = 0; ordinal < thunkConcreteTypes.size(); ++ordinal) {
     auto thunk = buildDropThunk(thunkConcreteTypes[ordinal], ordinal);

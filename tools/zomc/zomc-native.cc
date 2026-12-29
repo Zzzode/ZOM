@@ -301,7 +301,8 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   loweringMetadata.authority = loweringAuthority;
   auto lowered = lir::MirToLirLowering::lowerModule(
       mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
-      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(), loweringMetadata);
+      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(), loweringMetadata,
+      mirModules[0].builtMir().globals());
   if (lowered.is<lir::UnsupportedFeature>()) {
     return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
                                       lowered.get<lir::UnsupportedFeature>().reason, "."));

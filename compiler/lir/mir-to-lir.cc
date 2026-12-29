@@ -18,11 +18,11 @@
 
 namespace zomlang::compiler::lir {
 
-LoweringResult MirToLirLowering::lowerModule(zc::ArrayPtr<const mir::MirFunction> functions,
-                                             const type::SemanticTypeStore& types,
-                                             zc::Maybe<const target::CanonicalTargetSpec&> target,
-                                             zc::ArrayPtr<const InstanceBody> instances,
-                                             LoweringMetadata metadata) {
+LoweringResult MirToLirLowering::lowerModule(
+    zc::ArrayPtr<const mir::MirFunction> functions, const type::SemanticTypeStore& types,
+    zc::Maybe<const target::CanonicalTargetSpec&> target,
+    zc::ArrayPtr<const InstanceBody> instances, LoweringMetadata metadata,
+    zc::ArrayPtr<const mir::MirGlobalDeclaration> globals) {
   uint32_t pointerBytes = 8;
   ZC_IF_SOME(specification, target) {
     if (metadata.authority.targetLayoutIdentity.size() == 0) {
@@ -34,7 +34,7 @@ LoweringResult MirToLirLowering::lowerModule(zc::ArrayPtr<const mir::MirFunction
     }
     pointerBytes = ZC_ASSERT_NONNULL(profile).pointerWidthBits() / 8;
   }
-  return detail::ModuleLowerer(types, metadata, pointerBytes).lower(functions, instances);
+  return detail::ModuleLowerer(types, metadata, pointerBytes).lower(functions, instances, globals);
 }
 
 }  // namespace zomlang::compiler::lir

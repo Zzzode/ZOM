@@ -166,7 +166,8 @@ zc::Maybe<zc::StringPtr> llvmCarrierFailure(const lir::Module& module) {
   };
 
   for (const auto& global : module.globals()) {
-    if (!validCarrier(global.value().carrier())) return failure;
+    if (!global.value().isConstant()) return "LIR global must hold a constant value"_zc;
+    if (!validCarrier(global.value().constantCarrier())) return failure;
   }
   for (const auto& symbol : module.externalSymbols()) {
     if (!validSignature(symbol.returnCarrier(), symbol.parameterCarriers())) return failure;
@@ -286,6 +287,56 @@ void optimizeModule(::llvm::Module& module, ::llvm::TargetMachine& target, OptLe
     passes.addPass(builder.buildPerModuleDefaultPipeline(levels[static_cast<unsigned>(level)]));
   }
   passes.run(module, modules);
+}
+
+bool constantHasUndefOrPoison(const ::llvm::Constant* value) {
+  if (value == nullptr) return false;
+  if (::llvm::isa<::llvm::UndefValue>(value) || ::llvm::isa<::llvm::PoisonValue>(value)) {
+    return true;
+  }
+  for (unsigned index = 0; index < value->getNumOperands(); ++index) {
+    auto* operand = ::llvm::dyn_cast<::llvm::Constant>(value->getOperand(index));
+    if (operand != nullptr && constantHasUndefOrPoison(operand)) return true;
+  }
+  return false;
+}
+
+zc::Maybe<zc::String> forbiddenIrFailure(const ::llvm::Module& module,
+                                         bool inspectInstructionOperands) {
+  for (const auto& global : module.globals()) {
+    const ::llvm::StringRef name = global.getName();
+    if (name == "llvm.global_ctors" || name == "llvm.global_dtors" || name == "__mod_init_func" ||
+        name.starts_with("llvm.global_ctors") || name.starts_with("llvm.global_dtors")) {
+      return zc::str("LLVM module contains a forbidden initialization global: ", name.str());
+    }
+    if (global.hasSection()) {
+      const ::llvm::StringRef section = global.getSection();
+      if (section == ".init_array" || section.starts_with(".init_array") ||
+          section == "__mod_init_func" || section.contains("__mod_init_func")) {
+        return zc::str("LLVM global uses a forbidden initialization section: ", section.str());
+      }
+    }
+    if (constantHasUndefOrPoison(global.getInitializer())) {
+      return zc::str("LLVM global initializer contains undef or poison: ", name.str());
+    }
+  }
+  if (inspectInstructionOperands) {
+    for (const auto& function : module.functions()) {
+      for (const auto& block : function) {
+        for (const auto& instruction : block) {
+          for (const auto& use : instruction.operands()) {
+            const ::llvm::Value* operand = use.get();
+            if (::llvm::isa<::llvm::UndefValue>(operand) ||
+                ::llvm::isa<::llvm::PoisonValue>(operand)) {
+              return zc::str("LLVM instruction contains undef or poison in ",
+                             function.getName().str());
+            }
+          }
+        }
+      }
+    }
+  }
+  return zc::none;
 }
 
 zc::Maybe<zc::String> llvmVerificationFailure(const ::llvm::Module& module) {
@@ -517,30 +568,60 @@ LlvmTranslationResult LlvmTranslator::translate(
          arrayValue}));
   }
 
-  // 3c. Emit one private global constant per global data entry. Each global is
-  //     a literal struct holding the aggregate constant's fields; the
-  //     GlobalAddr statement lowers to the global's address.
+  // 3c. Emit one LLVM global per LIR global data entry. Source bindings carry
+  //     their deterministic symbol, linkage, and visibility; the GlobalAddr
+  //     and GlobalLoad statements lower to the global's address and value.
   const auto globals = module.globals();
   zc::Vector<::llvm::GlobalVariable*> llvmGlobals;
   for (const auto& global : globals) {
-    const auto& aggregateConstant = global.value();
-    zc::Vector<::llvm::Constant*> fieldValues;
-    for (const auto& field : aggregateConstant.fields()) {
-      fieldValues.add(lowerConstant(*llvmModule, aggregateTypes, field));
+    if (!global.value().isConstant()) {
+      return LlvmTranslationResult::failure(
+          zc::heapString("LIR global data entry does not hold a constant operand"));
     }
-    ::llvm::ArrayRef<::llvm::Constant*> fieldRef(fieldValues.begin(), fieldValues.size());
-    auto* aggregateValue =
-        ::llvm::ConstantStruct::get(::llvm::cast<::llvm::StructType>(llvmType(
-                                        *context, aggregateTypes, aggregateConstant.carrier())),
-                                    fieldRef);
+    const auto& value = global.value();
+    ::llvm::Constant* initializer = lowerConstant(*llvmModule, aggregateTypes, value);
+    if (initializer == nullptr) {
+      return LlvmTranslationResult::failure(
+          zc::heapString("LIR global data entry has no LLVM constant initializer"));
+    }
+    ::llvm::Type* valueType = llvmType(*context, aggregateTypes, value.constantCarrier());
+    const auto llvmLinkage = global.linkage() == lir::GlobalLinkage::External
+                                 ? ::llvm::GlobalValue::ExternalLinkage
+                                 : ::llvm::GlobalValue::InternalLinkage;
     auto* globalVar = new ::llvm::GlobalVariable(
-        *llvmModule, aggregateValue->getType(),
-        /*isConstant=*/global.storageClass() == lir::GlobalStorageClass::ReadOnly,
-        ::llvm::GlobalValue::PrivateLinkage, aggregateValue, ".global");
+        *llvmModule, valueType,
+        /*isConstant=*/global.storageClass() == lir::GlobalStorageClass::ReadOnly, llvmLinkage,
+        initializer, global.symbol().cStr());
+    globalVar->setVisibility(::llvm::GlobalValue::DefaultVisibility);
     if (global.alignmentBytes() != 0) {
       globalVar->setAlignment(::llvm::Align(global.alignmentBytes()));
     }
     llvmGlobals.add(globalVar);
+  }
+  for (size_t index = 0; index < globals.size(); ++index) {
+    const auto& global = globals[index];
+    auto* emitted = llvmGlobals[index];
+    const auto expectedLinkage = global.linkage() == lir::GlobalLinkage::External
+                                     ? ::llvm::GlobalValue::ExternalLinkage
+                                     : ::llvm::GlobalValue::InternalLinkage;
+    const bool alignmentMatches = global.alignmentBytes() == 0
+                                      ? !emitted->getAlign().has_value()
+                                      : emitted->getAlign().has_value() &&
+                                            emitted->getAlign()->value() == global.alignmentBytes();
+    if (emitted->getName() != ::llvm::StringRef(global.symbol().cStr()) ||
+        emitted->getLinkage() != expectedLinkage ||
+        emitted->getVisibility() != ::llvm::GlobalValue::DefaultVisibility ||
+        emitted->isConstant() != (global.storageClass() == lir::GlobalStorageClass::ReadOnly) ||
+        !emitted->hasInitializer() || !alignmentMatches ||
+        emitted->getValueType() !=
+            llvmType(*context, aggregateTypes, global.value().constantCarrier())) {
+      return LlvmTranslationResult::failure(
+          zc::str("LLVM global emission disagrees with LIR global ", global.symbol()));
+    }
+    if (constantHasUndefOrPoison(emitted->getInitializer())) {
+      return LlvmTranslationResult::failure(
+          zc::str("LLVM global initializer contains undef or poison: ", global.symbol()));
+    }
   }
 
   // Emit each function body.
@@ -895,6 +976,23 @@ LlvmTranslationResult LlvmTranslator::translate(
           ::llvm::Value* fieldValue = loadOperand(statement.storedValue(), target);
           stored = ::llvm::InsertValueInst::Create(aggregate, fieldValue, {statement.fieldIndex()},
                                                    "ins", target);
+        } else if (statement.kind() == lir::StatementKind::GlobalLoad) {
+          const uint32_t globalOrdinal = statement.globalOrdinal();
+          if (globalOrdinal == 0 || globalOrdinal > llvmGlobals.size()) {
+            return LlvmTranslationResult::failure(
+                zc::heapString("global ordinal out of range in GlobalLoad statement"));
+          }
+          const auto& sourceGlobal = globals[globalOrdinal - 1];
+          if (sourceGlobal.isZeroSizedSentinel()) {
+            return LlvmTranslationResult::failure(
+                zc::heapString("GlobalLoad cannot read from a zero-sized sentinel global"));
+          }
+          auto* globalVar = llvmGlobals[globalOrdinal - 1];
+          if (globalVar->getValueType() != destination->getAllocatedType()) {
+            return LlvmTranslationResult::failure(
+                zc::heapString("GlobalLoad destination carrier disagrees with the global value"));
+          }
+          stored = new ::llvm::LoadInst(globalVar->getValueType(), globalVar, "global", target);
         } else if (statement.kind() == lir::StatementKind::VtableAddr) {
           // The vtable address is the global's address. Vtable ordinals are
           // one-based dense (LIR-verifier validated), so the vector index is
@@ -1133,10 +1231,16 @@ LlvmTranslationResult LlvmTranslator::translate(
     }
   }
 
+  ZC_IF_SOME(diagnostic, forbiddenIrFailure(*llvmModule, /*inspectInstructionOperands=*/true)) {
+    return LlvmTranslationResult::failure(zc::mv(diagnostic));
+  }
   ZC_IF_SOME(diagnostic, llvmVerificationFailure(*llvmModule)) {
     return LlvmTranslationResult::failure(zc::mv(diagnostic));
   }
   optimizeModule(*llvmModule, *targetMachine, optLevel);
+  ZC_IF_SOME(diagnostic, forbiddenIrFailure(*llvmModule, /*inspectInstructionOperands=*/false)) {
+    return LlvmTranslationResult::failure(zc::mv(diagnostic));
+  }
   ZC_IF_SOME(diagnostic, llvmVerificationFailure(*llvmModule)) {
     return LlvmTranslationResult::failure(zc::mv(diagnostic));
   }

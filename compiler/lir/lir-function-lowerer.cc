@@ -467,6 +467,180 @@ void FunctionLowerer::buildExistential(uint32_t destination, uint32_t data, uint
   statements.add(Statement::insertField(destination, destination, 1, Operand::localUse(table)));
 }
 
+bool FunctionLowerer::lowerGlobalLoad(uint32_t destination, const mir::MirGlobalLoadRvalue& load) {
+  auto found = module.sourceGlobal(load.global);
+  if (found == zc::none) {
+    note("global load has no source declaration");
+    return false;
+  }
+  const auto& global = ZC_ASSERT_NONNULL(found);
+  if (global.addresslessConstant) {
+    note("addressless const has no global load");
+    return false;
+  }
+  if (global.type != load.resultType) {
+    note("global load result type does not match its declaration");
+    return false;
+  }
+  const auto destinationCarrier = local(destination);
+  if (destinationCarrier == zc::none) { return false; }
+  if (global.zeroSized) {
+    if (ZC_ASSERT_NONNULL(destinationCarrier) != integerType(IntegerBitWidth::Bit1)) {
+      note("zero-sized global load requires a unit carrier slot");
+      return false;
+    }
+    statements.add(
+        Statement::assign(destination, integerOperand(integerType(IntegerBitWidth::Bit1), 0)));
+    return true;
+  }
+  if (global.storageOrdinal == 0) {
+    note("global load has no read-only storage");
+    return false;
+  }
+  if (ZC_ASSERT_NONNULL(destinationCarrier) != global.carrier) {
+    note("global load destination carrier does not match its declaration");
+    return false;
+  }
+  statements.add(Statement::globalLoad(destination, global.storageOrdinal));
+  return true;
+}
+
+bool FunctionLowerer::lowerGlobalAddress(uint32_t destination,
+                                         const mir::MirGlobalAddrRvalue& address) {
+  auto found = module.sourceGlobal(address.global);
+  if (found == zc::none) {
+    note("global address has no source declaration");
+    return false;
+  }
+  const auto& global = ZC_ASSERT_NONNULL(found);
+  if (global.addresslessConstant) {
+    note("addressless const has no observable address");
+    return false;
+  }
+  if (global.storageOrdinal == 0) {
+    note("zero-sized or non-static global has no addressable sentinel");
+    return false;
+  }
+  const auto destinationCarrier = local(destination);
+  if (destinationCarrier == zc::none ||
+      ZC_ASSERT_NONNULL(destinationCarrier).kind() != ValueTypeKind::Pointer) {
+    note("global address destination must be an opaque pointer");
+    return false;
+  }
+  SemanticTypeId currentType = global.type;
+  for (const auto& projection : address.projections) {
+    if (projection.inputType() != currentType) {
+      note("global address projection chain disagrees with the global type");
+      return false;
+    }
+    currentType = projection.resultType();
+  }
+  ZC_IF_SOME(referenceData, module.typeData(address.resultType)) {
+    if (!referenceData.is<type::semantic::ReferenceTypeData>() ||
+        referenceData.get<type::semantic::ReferenceTypeData>().mutability !=
+            type::semantic::Mutability::Const ||
+        referenceData.get<type::semantic::ReferenceTypeData>().referent != currentType) {
+      note("global address result must be a shared reference to the projected type");
+      return false;
+    }
+  } else {
+    note("global address result type is not in the semantic type store");
+    return false;
+  }
+  if (address.projections.size() == 0) {
+    statements.add(Statement::globalAddr(destination, global.storageOrdinal));
+    return true;
+  }
+  const auto pointer = ValueType::pointer(0);
+  uint32_t base = temporary(pointer);
+  statements.add(Statement::globalAddr(base, global.storageOrdinal));
+  uint32_t offset = 0;
+  const auto flushOffset = [&]() -> bool {
+    if (offset == 0) return true;
+    const auto next = temporary(pointer);
+    statements.add(Statement::offsetAddress(
+        next, base, integerOperand(integerType(IntegerBitWidth::Bit32), offset), 1));
+    base = next;
+    offset = 0;
+    return true;
+  };
+  for (const auto& projection : address.projections) {
+    switch (projection.kind()) {
+      case mir::MirProjectionKind::Field: {
+        const auto aggregate = module.carrier(projection.inputType());
+        if (aggregate == zc::none) {
+          note("global field projection has no native carrier");
+          return false;
+        }
+        const auto field = module.fieldIndex(projection.inputType(), projection.fieldValue().field);
+        if (field == zc::none) {
+          note("global field projection has no declared field");
+          return false;
+        }
+        if (ZC_ASSERT_NONNULL(field) == kZeroSizedFieldIndex) break;
+        if (ZC_ASSERT_NONNULL(aggregate).kind() != ValueTypeKind::Aggregate) {
+          note("global field projection requires an aggregate carrier");
+          return false;
+        }
+        const auto fields = module.layouts.fields(ZC_ASSERT_NONNULL(aggregate));
+        if (ZC_ASSERT_NONNULL(field) >= fields.size() ||
+            module.carrier(projection.resultType()) != fields[ZC_ASSERT_NONNULL(field)].type) {
+          note("global field projection carrier mismatch");
+          return false;
+        }
+        const auto fieldOffset =
+            module.fieldOffset(ZC_ASSERT_NONNULL(aggregate), ZC_ASSERT_NONNULL(field));
+        if (offset > UINT32_MAX - fieldOffset) {
+          note("global field projection offset overflow");
+          return false;
+        }
+        offset += fieldOffset;
+        break;
+      }
+      case mir::MirProjectionKind::Index: {
+        const uint32_t indexOrdinal = projection.indexValue().index.ordinal();
+        const auto indexCarrier = local(indexOrdinal);
+        if (indexCarrier == zc::none ||
+            ZC_ASSERT_NONNULL(indexCarrier).kind() != ValueTypeKind::Integer) {
+          note("global index projection requires an integer index local");
+          return false;
+        }
+        ZC_IF_SOME(data, module.typeData(projection.inputType())) {
+          if (data.is<type::semantic::FixedArrayTypeData>()) {
+            const auto& array = data.get<type::semantic::FixedArrayTypeData>();
+            const auto element = module.carrier(array.element);
+            if (array.length == 0 || array.length > UINT32_MAX || element == zc::none ||
+                projection.resultType() != array.element ||
+                module.carrier(projection.resultType()) != element) {
+              note("global index projection is not a supported fixed-array element");
+              return false;
+            }
+            flushOffset();
+            const auto indexed = temporary(pointer);
+            statements.add(Statement::offsetAddress(indexed, base, Operand::localUse(indexOrdinal),
+                                                    module.layout(ZC_ASSERT_NONNULL(element)).bytes,
+                                                    static_cast<uint32_t>(array.length)));
+            base = indexed;
+            break;
+          }
+        }
+        note("global index projection requires a fixed-array global");
+        return false;
+      }
+      default:
+        note("global address projection kind is unsupported");
+        return false;
+    }
+  }
+  if (offset != 0) {
+    statements.add(Statement::offsetAddress(
+        destination, base, integerOperand(integerType(IntegerBitWidth::Bit32), offset), 1));
+  } else {
+    statements.add(Statement::assign(destination, Operand::localUse(base)));
+  }
+  return true;
+}
+
 bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) {
   switch (value.kind()) {
     case mir::MirRvalueKind::Use:
@@ -670,9 +844,9 @@ bool FunctionLowerer::rvalue(uint32_t destination, const mir::MirRvalue& value) 
       note("function address has no emitted target");
       return false;
     case mir::MirRvalueKind::GlobalLoad:
+      return lowerGlobalLoad(destination, value.globalLoadValue());
     case mir::MirRvalueKind::GlobalAddr:
-      note("module global lowering is unavailable");
-      return false;
+      return lowerGlobalAddress(destination, value.globalAddrValue());
   }
   ZC_UNREACHABLE;
 }
