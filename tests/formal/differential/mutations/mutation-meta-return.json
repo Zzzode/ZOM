@@ -1,0 +1,9 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-return",
+  "harness": "differential-tuple-aggregate",
+  "hook": "entry-return-plus-one",
+  "id": "mutation-meta-return",
+  "kind": "interpreter",
+  "summary": "Reference machine meta mutation adds one to the entry return value."
+}

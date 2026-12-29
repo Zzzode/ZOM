@@ -1,0 +1,47 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 20,
+    "required_blocks": [
+      "add3:bb1",
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb3",
+      "twice:bb1",
+      "twice:bb2"
+    ],
+    "required_calls": [
+      "add3",
+      "twice"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb3",
+      "twice:bb1->bb2"
+    ],
+    "required_opcodes": [
+      "add"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "nominal_aggregate"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return"
+    ]
+  },
+  "exit_code": 25,
+  "harness": "differential-direct-calls",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

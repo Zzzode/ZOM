@@ -1,0 +1,43 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 28,
+    "required_blocks": [
+      "add:bb1",
+      "entry:bb1",
+      "entry:bb2"
+    ],
+    "required_calls": [
+      "add"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2"
+    ],
+    "required_opcodes": [
+      "add"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "extract_field",
+      "nominal_aggregate",
+      "tuple_aggregate"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return"
+    ]
+  },
+  "exit_code": 14,
+  "harness": "differential-tuple-aggregate",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

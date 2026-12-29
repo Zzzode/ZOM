@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-comparison-operator",
+  "harness": "differential-error-union-success",
+  "id": "mutation-error-union-guard",
+  "kind": "mir",
+  "replacement": {
+    "byte": 5
+  },
+  "selector": {
+    "block": 1,
+    "field": "comparison.op",
+    "function": "parse",
+    "statement": 1
+  },
+  "summary": "Patch the error-return guard comparison from lt to gt to force a panic path."
+}

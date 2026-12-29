@@ -1,0 +1,16 @@
+// Stage 2b Tier 0: bitwise operators and arithmetic/logical shifts.
+struct Mask { bits: i32 }
+
+fn mix(x: i32) -> i32 {
+  return (x & 15) | 8;
+}
+
+fn entry() -> i32 {
+  let m = Mask { bits: 13 };
+  let a: i32 = mix(m.bits);
+  let b: i32 = a ^ 3;
+  let c: i32 = b << 2;
+  let d: i32 = c >> 1;
+  let e: i32 = d >>> 1;
+  return e;
+}

@@ -1,0 +1,57 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 49,
+    "required_blocks": [
+      "entry:bb1",
+      "entry:bb2",
+      "sum:bb1",
+      "sum:bb2",
+      "sum:bb3",
+      "sum:bb4",
+      "sum:bb5",
+      "sum:bb6"
+    ],
+    "required_calls": [
+      "sum"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "sum:bb1->bb2",
+      "sum:bb2->bb3",
+      "sum:bb2->bb6",
+      "sum:bb3->bb4",
+      "sum:bb4->bb5",
+      "sum:bb5->bb2"
+    ],
+    "required_opcodes": [
+      "add",
+      "lt"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "comparison",
+      "nominal_aggregate",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 10,
+  "harness": "differential-while-sum",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

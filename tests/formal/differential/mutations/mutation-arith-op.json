@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-arithmetic-operator",
+  "harness": "differential-arith-basic",
+  "id": "mutation-arith-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 5
+  },
+  "selector": {
+    "block": 2,
+    "field": "arithmetic.op",
+    "function": "entry",
+    "statement": 1
+  },
+  "summary": "Patch the MIR arithmetic operator tag from div to rem."
+}

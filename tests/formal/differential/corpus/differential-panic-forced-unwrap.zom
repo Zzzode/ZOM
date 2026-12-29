@@ -1,0 +1,14 @@
+// Stage 2b Tier 1: forced-unwrap failure aborts with RFC 0046 panic output.
+error Failure { code: i32 }
+struct Marker { value: i32 }
+
+fn fail(v: i32) -> i32 raises Failure {
+  if (v < 0) { return Failure { code: 9 }; }
+  return v;
+}
+
+fn entry() -> i32 {
+  let m = Marker { value: 1 };
+  let a: i32 = m.value;
+  return fail(-1)!! + a;
+}

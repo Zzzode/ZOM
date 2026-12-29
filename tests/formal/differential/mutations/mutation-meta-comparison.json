@@ -1,0 +1,9 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-comparison",
+  "harness": "differential-comparisons-branches",
+  "hook": "comparison-invert-result",
+  "id": "mutation-meta-comparison",
+  "kind": "interpreter",
+  "summary": "Reference machine meta mutation inverts comparison results."
+}

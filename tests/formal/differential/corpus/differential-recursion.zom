@@ -1,0 +1,12 @@
+// Stage 2b Tier 0: bounded direct recursion with a struct argument source.
+struct Seed { value: i32 }
+
+fn fact(n: i32) -> i32 {
+  if (n <= 1) { return 1; }
+  return n * fact(n - 1);
+}
+
+fn entry() -> i32 {
+  let s = Seed { value: 5 };
+  return fact(s.value);
+}

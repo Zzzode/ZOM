@@ -1,0 +1,54 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_steps": 21,
+    "required_blocks": [
+      "entry:bb1",
+      "entry:bb2",
+      "entry:bb4",
+      "entry:bb5",
+      "entry:bb6",
+      "pick:bb1",
+      "pick:bb2"
+    ],
+    "required_calls": [
+      "pick"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2",
+      "entry:bb2->bb4",
+      "entry:bb4->bb5",
+      "entry:bb5->bb6",
+      "pick:bb1->bb2"
+    ],
+    "required_opcodes": [
+      "eq",
+      "ge",
+      "lt",
+      "ne"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field"
+    ],
+    "required_rvalues": [
+      "comparison",
+      "nominal_aggregate"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "goto",
+      "return",
+      "switch"
+    ]
+  },
+  "exit_code": 10,
+  "harness": "differential-comparisons-branches",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

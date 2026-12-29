@@ -1,0 +1,9 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-arithmetic",
+  "harness": "differential-struct-field",
+  "hook": "arithmetic-add-as-sub",
+  "id": "mutation-meta-arith",
+  "kind": "interpreter",
+  "summary": "Reference machine meta mutation evaluates integer add as sub."
+}

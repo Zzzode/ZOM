@@ -1,0 +1,17 @@
+// Stage 2b Tier 0: direct source calls with multiple parameters and results.
+struct Num { value: i32 }
+
+fn add3(a: i32, b: i32, c: i32) -> i32 {
+  return a + b + c;
+}
+
+fn twice(x: i32) -> i32 {
+  return add3(x, x, 0);
+}
+
+fn entry() -> i32 {
+  let n = Num { value: 11 };
+  let a = twice(n.value);
+  let b = add3(a, 1, 2);
+  return b;
+}

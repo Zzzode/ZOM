@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-projection-index",
+  "harness": "differential-enum-match",
+  "id": "mutation-projection-index",
+  "kind": "mir",
+  "replacement": {
+    "uint32": 2
+  },
+  "selector": {
+    "block": 9,
+    "field": "use.operand.place.projections[0].positional_index",
+    "function": "area",
+    "statement": 1
+  },
+  "summary": "Patch an enum payload positional-field projection index."
+}

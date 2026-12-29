@@ -515,13 +515,6 @@
       "status": "deferred"
     },
     {
-      "component": "Stage 3 differential reference oracle",
-      "files": [],
-      "reason": "The operational MIR reference semantics interpreter and type-aware differential fuzzing oracle are deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
-      "stage": "Stage 3",
-      "status": "deferred"
-    },
-    {
       "component": "Stage 5 Lean kernel proof",
       "files": [],
       "reason": "The Lean 4 core ownership, borrowing, drop, and panic-abort semantic proof is deferred and not implemented by the Stage 1a-0 through Stage 1a-2 CBMC bundles.",
@@ -533,6 +526,766 @@
       "files": [],
       "reason": "Live compiler and runtime NDJSON traces from the implemented RFC 0070 initialization path are not emitted before acceptance; the design-time golden protocol traces do not replace this gate.",
       "status": "not-emitted-before-acceptance"
+    },
+    {
+      "component": "Stage 2c type and ownership directed differential fuzzing",
+      "files": [],
+      "reason": "Stage 2b provides deterministic curated Layer 3b differential harnesses and seeded mutations only; type and ownership directed fuzzing, seed management, and automatic minimization remain deferred to Stage 2c.",
+      "stage": "Stage 2c",
+      "status": "deferred"
+    },
+    {
+      "component": "Layer 3b Tier 0 unsupported boundaries and OPEN policies",
+      "files": [],
+      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; Stage 2c fuzzing remains deferred.",
+      "stage": "Stage 2b",
+      "status": "OPEN"
+    }
+  ],
+  "differential_harnesses": [
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-arithmetic",
+      "entry": "entry",
+      "expected": "differential-arith-basic.json",
+      "harness": "differential-arith-basic.zom",
+      "id": "differential-arith-basic",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-arith-constant",
+        "mutation-arith-op",
+        "mutation-meta-constant"
+      ],
+      "properties": [
+        "entry exits with code 16 and empty standard streams",
+        "integer add, mul, div, and rem execute in the declared signed range",
+        "struct field projection resolves by field key and direct call returns the expected value"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-bitwise-shifts",
+      "entry": "entry",
+      "expected": "differential-bitwise-shifts.json",
+      "harness": "differential-bitwise-shifts.zom",
+      "id": "differential-bitwise-shifts",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-bitwise-op"
+      ],
+      "properties": [
+        "entry exits with code 14 and empty standard streams",
+        "bitwise and, or, xor, shl, shr, and ushr preserve declared operand widths",
+        "all shift counts stay within legal bounds and match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-borrow-tags",
+      "entry": "entry",
+      "expected": "differential-borrow-reference.json",
+      "harness": "differential-borrow-reference.zom",
+      "id": "differential-borrow-reference",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 12 and empty standard streams",
+        "shared and mutable reference values retain and release borrow tags",
+        "dereference projections and borrow conflict checks agree with native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-comparisons-branches",
+      "entry": "entry",
+      "expected": "differential-comparisons-branches.json",
+      "harness": "differential-comparisons-branches.zom",
+      "id": "differential-comparisons-branches",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-branch-arm",
+        "mutation-comparison-op",
+        "mutation-meta-comparison"
+      ],
+      "properties": [
+        "entry exits with code 10 and empty standard streams",
+        "signed comparison operators and boolean logic select the expected branch",
+        "direct function call with boolean guard matches native -O0 and -O2"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-deinitialize-lifecycle",
+      "entry": "entry",
+      "expected": "differential-deinitialize-lifecycle.json",
+      "harness": "differential-deinitialize-lifecycle.zom",
+      "id": "differential-deinitialize-lifecycle",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 10 and empty standard streams",
+        "trivial empty user deinit is accepted while lexical Deinitialize and StorageDead statements execute during early return",
+        "deinitialization count and aggregate projections match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-direct-calls",
+      "entry": "entry",
+      "expected": "differential-direct-calls.json",
+      "harness": "differential-direct-calls.zom",
+      "id": "differential-direct-calls",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-call-operator"
+      ],
+      "properties": [
+        "entry exits with code 25 and empty standard streams",
+        "multi-parameter direct calls transfer arguments and results correctly",
+        "nested helper calls and struct field arguments match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-enum-match",
+      "entry": "entry",
+      "expected": "differential-enum-match.json",
+      "harness": "differential-enum-match.zom",
+      "id": "differential-enum-match",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-projection-index"
+      ],
+      "properties": [
+        "entry exits with code 63 and empty standard streams",
+        "enum aggregate tags and positional payload projections resolve per variant",
+        "match switch dispatch and discriminant reads agree with native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-error-union-chain",
+      "entry": "entry",
+      "expected": "differential-error-union-chain.json",
+      "harness": "differential-error-union-chain.zom",
+      "id": "differential-error-union-chain",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 17 and empty standard streams",
+        "multi-level error union success propagation preserves the payload value",
+        "nested propagation calls and aggregate arithmetic match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-error-union-success",
+      "entry": "entry",
+      "expected": "differential-error-union-success.json",
+      "harness": "differential-error-union-success.zom",
+      "id": "differential-error-union-success",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-error-union-guard"
+      ],
+      "properties": [
+        "entry exits with code 42 and empty standard streams",
+        "error union success construction and extraction follow the residual ABI",
+        "propagation through two direct calls matches native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-fixed-array",
+      "entry": "entry",
+      "expected": "differential-fixed-array.json",
+      "harness": "differential-fixed-array.zom",
+      "id": "differential-fixed-array",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 30 and empty standard streams",
+        "fixed array constant initialization and index projections stay in bounds",
+        "loop array writes and reads agree with native -O0 and -O2"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-loop-break-continue",
+      "entry": "entry",
+      "expected": "differential-loop-break-continue.json",
+      "harness": "differential-loop-break-continue.zom",
+      "id": "differential-loop-break-continue",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-goto-target"
+      ],
+      "properties": [
+        "entry exits with code 25 and empty standard streams",
+        "loop break and continue terminators transfer to the expected blocks",
+        "accumulation without the skipped and broken iterations matches native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-nested-aggregates",
+      "entry": "entry",
+      "expected": "differential-nested-aggregates.json",
+      "harness": "differential-nested-aggregates.zom",
+      "id": "differential-nested-aggregates",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 15 and empty standard streams",
+        "nested struct and fixed array projections resolve through aggregate layers",
+        "aggregate array constants and helper call match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-nested-control-flow",
+      "entry": "entry",
+      "expected": "differential-nested-control-flow.json",
+      "harness": "differential-nested-control-flow.zom",
+      "id": "differential-nested-control-flow",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 21 and empty standard streams",
+        "nested loop and branch dispatch handle array element values deterministically",
+        "aggregate field and index projections with calls match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-panic-101",
+      "entry": "entry",
+      "expected": "differential-panic-forced-unwrap.json",
+      "harness": "differential-panic-forced-unwrap.zom",
+      "id": "differential-panic-forced-unwrap",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-panic-condition"
+      ],
+      "properties": [
+        "entry aborts with panic exit code 101, empty stdout, and the exact forced-unwrap stderr line",
+        "forced unwrap on an error residual records the forced-unwrap panic event",
+        "panic exit code 101, empty stdout, and exact RFC 0046 stderr match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-recursion",
+      "entry": "entry",
+      "expected": "differential-recursion.json",
+      "harness": "differential-recursion.zom",
+      "id": "differential-recursion",
+      "layer": "Layer 3b",
+      "mutations": [],
+      "properties": [
+        "entry exits with code 120 and empty standard streams",
+        "bounded direct recursion returns the expected base and recursive results",
+        "recursive call frames respect the depth bound and match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-struct-projection",
+      "entry": "entry",
+      "expected": "differential-struct-field.json",
+      "harness": "differential-struct-field.zom",
+      "id": "differential-struct-field",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-meta-arith",
+        "mutation-struct-operator"
+      ],
+      "properties": [
+        "entry exits with code 18 and empty standard streams",
+        "nominal struct aggregate fields resolve by field key in call and caller",
+        "field read projection and direct struct call match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-tuple-extract",
+      "entry": "entry",
+      "expected": "differential-tuple-aggregate.json",
+      "harness": "differential-tuple-aggregate.zom",
+      "id": "differential-tuple-aggregate",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-meta-return"
+      ],
+      "properties": [
+        "entry exits with code 14 and empty standard streams",
+        "tuple aggregates and nested extract-field rvalues select the expected elements",
+        "tuple construction and field projection match native runs"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-while-loop",
+      "entry": "entry",
+      "expected": "differential-while-sum.json",
+      "harness": "differential-while-sum.zom",
+      "id": "differential-while-sum",
+      "layer": "Layer 3b",
+      "mutations": [
+        "mutation-loop-constant"
+      ],
+      "properties": [
+        "entry exits with code 10 and empty standard streams",
+        "reducible while loop executes deterministic iteration count and backedge",
+        "loop comparison and accumulation agree across interpreter and native levels"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    }
+  ],
+  "differential_mutations": [
+    {
+      "expect_kill": true,
+      "fault_class": "mir-constant-value",
+      "harness": "differential-arith-basic",
+      "id": "mutation-arith-constant",
+      "kind": "mir",
+      "spec": "mutation-arith-constant.json",
+      "summary": "Patch an integer constant magnitude in an arithmetic right operand."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-arithmetic-operator",
+      "harness": "differential-arith-basic",
+      "id": "mutation-arith-op",
+      "kind": "mir",
+      "spec": "mutation-arith-op.json",
+      "summary": "Patch the MIR arithmetic operator tag from div to rem."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-bitwise-operator",
+      "harness": "differential-bitwise-shifts",
+      "id": "mutation-bitwise-op",
+      "kind": "mir",
+      "spec": "mutation-bitwise-op.json",
+      "summary": "Patch the MIR bitwise operator tag from and to or."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-control-flow-arm-target",
+      "harness": "differential-comparisons-branches",
+      "id": "mutation-branch-arm",
+      "kind": "mir",
+      "spec": "mutation-branch-arm.json",
+      "summary": "Patch a switch arm target to the alternate return block."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-arithmetic-operator",
+      "harness": "differential-direct-calls",
+      "id": "mutation-call-operator",
+      "kind": "mir",
+      "spec": "mutation-call-operator.json",
+      "summary": "Patch a direct-call helper arithmetic operator from add to mul."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-comparison-operator",
+      "harness": "differential-comparisons-branches",
+      "id": "mutation-comparison-op",
+      "kind": "mir",
+      "spec": "mutation-comparison-op.json",
+      "summary": "Patch the MIR comparison operator tag from lt to gt."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-comparison-operator",
+      "harness": "differential-error-union-success",
+      "id": "mutation-error-union-guard",
+      "kind": "mir",
+      "spec": "mutation-error-union-guard.json",
+      "summary": "Patch the error-return guard comparison from lt to gt to force a panic path."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-control-flow-goto-target",
+      "harness": "differential-loop-break-continue",
+      "id": "mutation-goto-target",
+      "kind": "mir",
+      "spec": "mutation-goto-target.json",
+      "summary": "Patch the continue goto target to the loop return block."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-constant-value",
+      "harness": "differential-while-sum",
+      "id": "mutation-loop-constant",
+      "kind": "mir",
+      "spec": "mutation-loop-constant.json",
+      "summary": "Patch the loop increment constant magnitude."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "interpreter-arithmetic",
+      "harness": "differential-struct-field",
+      "id": "mutation-meta-arith",
+      "kind": "interpreter",
+      "spec": "mutation-meta-arith.json",
+      "summary": "Reference machine meta mutation evaluates integer add as sub."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "interpreter-comparison",
+      "harness": "differential-comparisons-branches",
+      "id": "mutation-meta-comparison",
+      "kind": "interpreter",
+      "spec": "mutation-meta-comparison.json",
+      "summary": "Reference machine meta mutation inverts comparison results."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "interpreter-constant",
+      "harness": "differential-arith-basic",
+      "id": "mutation-meta-constant",
+      "kind": "interpreter",
+      "spec": "mutation-meta-constant.json",
+      "summary": "Reference machine meta mutation increments integer constants."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "interpreter-return",
+      "harness": "differential-tuple-aggregate",
+      "id": "mutation-meta-return",
+      "kind": "interpreter",
+      "spec": "mutation-meta-return.json",
+      "summary": "Reference machine meta mutation adds one to the entry return value."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-comparison-operator",
+      "harness": "differential-panic-forced-unwrap",
+      "id": "mutation-panic-condition",
+      "kind": "mir",
+      "spec": "mutation-panic-condition.json",
+      "summary": "Patch the forced-unwrap failure guard comparison from lt to gt."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-projection-index",
+      "harness": "differential-enum-match",
+      "id": "mutation-projection-index",
+      "kind": "mir",
+      "spec": "mutation-projection-index.json",
+      "summary": "Patch an enum payload positional-field projection index."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-arithmetic-operator",
+      "harness": "differential-struct-field",
+      "id": "mutation-struct-operator",
+      "kind": "mir",
+      "spec": "mutation-struct-operator.json",
+      "summary": "Patch the struct field sum arithmetic operator from add to sub."
     }
   ],
   "genmc_harnesses": [
@@ -2207,9 +2960,9 @@
       "verdict": "proved"
     }
   ],
-  "layer": "Layer 1, Layer 2, and Layer 3a",
+  "layer": "Layer 1, Layer 2, Layer 3a, and Layer 3b",
   "manifest": "zom-formal-assurance-manifest",
-  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles, Stage 1b Layer 2 GenMC weak-memory proof bundles, and Stage 2a Layer 3a x86-64 Alive2 LLVM IR translation validation bundles",
+  "scope": "RFC 0071 Track A Stage 1a-0, Stage 1a-1, and Stage 1a-2 bounded CBMC proof bundles, Stage 1b Layer 2 GenMC weak-memory proof bundles, Stage 2a Layer 3a x86-64 Alive2 LLVM IR translation validation bundles, and Stage 2b Layer 3b deterministic MIR reference interpreter and three-way differential oracle bundles",
   "specifications": [
     {
       "bounds": {
@@ -2427,6 +3180,22 @@
     {
       "class": "alive2-rfc0067-binding",
       "identity": "RFC 0067 Level 4 erased-MIR digest binding remains OPEN; this harness makes no erased-MIR revision identity, coverage digest, pre-erasure, or artifact binding claim."
+    },
+    {
+      "class": "differential-reference-model",
+      "identity": "Independent Built MIR binary decoder, shadow initialization, Tree-Borrows-inspired borrow tags, and abstract allocation machine executed by python3."
+    },
+    {
+      "class": "differential-toolchain",
+      "identity": "zomc with locked LLVM 22.1.8, cc linker, runtime assets entry.o and libruntime.a, and the official decode-built-mir.py mutation validator."
+    },
+    {
+      "class": "differential-unsupported-boundary",
+      "identity": "Non-trivial user deinit, RFC 0070 globals and module initializers, multi-module and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown."
+    },
+    {
+      "class": "differential-rfc0067-binding",
+      "identity": "RFC 0067 Level 4 digest binding remains OPEN; receipts record manifest sha256 and MIR revision digest only and claim no erased-MIR identity or proof obligation binding."
     }
   ],
   "tools": {
@@ -2463,6 +3232,20 @@
       ],
       "name": "cbmc",
       "release": "6.11.0"
+    },
+    "differential": {
+      "layer": "Layer 3b",
+      "name": "differential-oracle",
+      "official_decoder": "decode-built-mir.py",
+      "open_items": [
+        "Stage 2c type and ownership directed differential fuzzing and automatic minimization remain deferred",
+        "Non-trivial user deinit and dynamic drop thunks remain OPEN and fail closed as unknown in Tier 0",
+        "RFC 0070 globals, module initializers, and multi-module symbols remain OPEN and fail closed as unknown",
+        "Language-level signed integer overflow semantics remain OPEN and are not frozen to backend wrap behavior"
+      ],
+      "oracle": "three-way oracle comparing independent MIR reference machine, native -O0, and native -O2 edge runs",
+      "rfc0067_level4_binding": "OPEN",
+      "stage": "Stage 2b"
     },
     "genmc": {
       "artifacts": [

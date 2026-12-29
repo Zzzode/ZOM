@@ -1,0 +1,17 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-control-flow-goto-target",
+  "harness": "differential-loop-break-continue",
+  "id": "mutation-goto-target",
+  "kind": "mir",
+  "replacement": {
+    "uint32": 10
+  },
+  "selector": {
+    "block": 5,
+    "field": "terminator.goto.target",
+    "function": "scan",
+    "terminator": true
+  },
+  "summary": "Patch the continue goto target to the loop return block."
+}

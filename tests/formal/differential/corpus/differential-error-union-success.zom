@@ -1,0 +1,18 @@
+// Stage 2b Tier 0: error union success path with custom residual propagation.
+error Failure { code: i32 }
+struct Bias { value: i32 }
+
+fn parse(v: i32) -> i32 raises Failure {
+  if (v < 0) { return Failure { code: 7 }; }
+  return v + 1;
+}
+
+fn caller(v: i32) -> i32 raises Failure {
+  let x = parse(v)?!;
+  return x * 2;
+}
+
+fn entry() -> i32 {
+  let bias = Bias { value: 0 };
+  return caller(20)!! + bias.value;
+}
