@@ -8,6 +8,7 @@ set(BINDER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-skeleton-query-codec.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-binding-allocation-plan.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-dependency-requests.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-cycle-witness.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-revision.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-graph-source-failure.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/graph/module-resolution.cc

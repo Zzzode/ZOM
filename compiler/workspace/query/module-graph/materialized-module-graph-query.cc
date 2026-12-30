@@ -16,6 +16,7 @@
 #include "compiler/type/core-distribution.h"
 #include "compiler/workspace/query/binding/incremental-package-graph-query-input.h"
 #include "compiler/workspace/query/module-graph/incremental-module-resolution-query.h"
+#include "compiler/workspace/query/module-graph/module-graph-cycle-rejection.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 #include "query-descriptor-inventory.generated.h"
 
@@ -398,7 +399,8 @@ zc::Maybe<const Entry&> inputEntryFor(zc::ArrayPtr<const Entry> entries,
   return result;
 }
 
-using GraphContextAcquisition = zc::OneOf<ProviderAcquisition, query::QueryRuntimeFailure>;
+using GraphContextAcquisition =
+    zc::OneOf<ProviderAcquisition, query::QueryRuntimeFailure, binder::ModuleGraphCycleWitness>;
 
 GraphContextAcquisition acquireProviderContext(
     query::CapabilityQueryContext<workspace::module_graph_query::MaterializeModuleGraph>& context,
@@ -508,28 +510,17 @@ GraphContextAcquisition acquireProviderContext(
   canonicalSort(modules, [](const identity::ModuleKey& module) { return module.encode(); });
 
   auto graph = requireValue<module_graph_query::ModuleGraph>(context, key);
-  auto scc = requireValue<module_graph_query::ModuleGraphScc>(context, key);
-  if (graph.isRuntimeFailure() || scc.isRuntimeFailure() ||
-      graph.value().modules().size() != modules.size()) {
-    return graph.isRuntimeFailure()
-               ? graph.runtimeFailure()
-               : (scc.isRuntimeFailure() ? scc.runtimeFailure()
-                                         : query::QueryRuntimeFailure::InvariantViolation);
+  if (graph.isRuntimeFailure()) { return graph.runtimeFailure(); }
+  auto sccResult = context.get<module_graph_query::ModuleGraphScc>(key);
+  if (sccResult.isRuntimeFailure()) { return sccResult.runtimeFailure(); }
+  auto verifiedScc = verifyModuleGraphSccResult(graph.value(), sccResult, modules.asPtr());
+  if (verifiedScc.is<query::QueryRuntimeFailure>()) {
+    return verifiedScc.get<query::QueryRuntimeFailure>();
   }
-  for (size_t index = 0; index < modules.size(); ++index) {
-    if (graph.value().modules()[index] != modules[index]) {
-      return query::QueryRuntimeFailure::InvariantViolation;
-    }
+  if (verifiedScc.is<binder::ModuleGraphCycleWitness>()) {
+    return zc::mv(verifiedScc).get<binder::ModuleGraphCycleWitness>();
   }
-  zc::Vector<module_graph_query::ModuleGraphSccComponent> components(
-      scc.value().components().size());
-  for (const auto& component : scc.value().components()) { components.add(component.clone()); }
-  auto verifiedScc =
-      module_graph_query::ModuleGraphSccRecord::fromVerified(graph.value(), zc::mv(components));
-  if (verifiedScc == zc::none || ZC_ASSERT_NONNULL(verifiedScc) != scc.value() ||
-      scc.value().hasCycle(graph.value())) {
-    return query::QueryRuntimeFailure::InvariantViolation;
-  }
+  auto scc = zc::mv(verifiedScc).get<module_graph_query::ModuleGraphSccRecord>();
 
   zc::Vector<identity::PackageDependencyEdgeKey> packageEdges;
   for (const auto& stable : packageGraph.value().selectedPackageEdges()) {
@@ -545,8 +536,7 @@ GraphContextAcquisition acquireProviderContext(
   }
   return ProviderAcquisition(key.clone(), zc::mv(units), zc::mv(toolchainInputs),
                              zc::mv(packageEdges), zc::mv(crates), zc::mv(crateEdges),
-                             zc::mv(sources), zc::mv(modules), graph.value().clone(),
-                             scc.value().clone());
+                             zc::mv(sources), zc::mv(modules), graph.value().clone(), zc::mv(scc));
 }
 
 template <typename Value>
@@ -950,6 +940,10 @@ zc::Maybe<MaterializerProviderResult> acquireGraphRejection(
     const workspace::incremental_binding_query::CompilationRootSetQueryKey& key) {
   auto acquisition = acquireProviderContext(context, key);
   if (acquisition.is<query::QueryRuntimeFailure>()) { return zc::none; }
+  if (acquisition.is<binder::ModuleGraphCycleWitness>()) {
+    return projectModuleGraphCycleRejection(
+        context, zc::mv(acquisition).get<binder::ModuleGraphCycleWitness>());
+  }
   auto resolved = acquireProviderModules(context, zc::mv(acquisition).get<ProviderAcquisition>());
   if (!resolved.is<MaterializerProviderResult>()) { return zc::none; }
   return zc::mv(resolved).get<MaterializerProviderResult>();
@@ -1418,6 +1412,10 @@ query::CapabilityProviderResult<MaterializeModuleGraph> MaterializeModuleGraph::
   if (acquisition.is<query::QueryRuntimeFailure>()) {
     return MaterializerProviderResult::runtimeRejected(
         acquisition.get<query::QueryRuntimeFailure>());
+  }
+  if (acquisition.is<binder::ModuleGraphCycleWitness>()) {
+    return projectModuleGraphCycleRejection(
+        context, zc::mv(acquisition).get<binder::ModuleGraphCycleWitness>());
   }
   auto resolved = acquireProviderModules(context, zc::mv(acquisition).get<ProviderAcquisition>());
   if (resolved.is<MaterializerProviderResult>()) {

@@ -95,6 +95,29 @@ zc::Maybe<uint32_t> schemaPreorderOrdinal(const ast::Tree& tree, ast::NodeId tar
 
 }  // namespace
 
+ModuleGraphCycleSite::ModuleGraphCycleSite(identity::ModuleKey&& requester,
+                                           identity::ModuleResolutionKey&& request,
+                                           identity::SourceSpan&& span,
+                                           uint32_t schemaPreorderOrdinal) noexcept
+    : requesterValue(zc::mv(requester)),
+      requestValue(zc::mv(request)),
+      spanValue(zc::mv(span)),
+      schemaPreorderOrdinalValue(schemaPreorderOrdinal) {}
+
+const identity::ModuleKey& ModuleGraphCycleSite::requester() const noexcept {
+  return requesterValue;
+}
+
+const identity::ModuleResolutionKey& ModuleGraphCycleSite::request() const noexcept {
+  return requestValue;
+}
+
+const identity::SourceSpan& ModuleGraphCycleSite::span() const noexcept { return spanValue; }
+
+uint32_t ModuleGraphCycleSite::schemaPreorderOrdinal() const noexcept {
+  return schemaPreorderOrdinalValue;
+}
+
 diagnostics::SemanticDiagnosticBatchProjectionResult projectModuleGraphSourceFailure(
     const VerifiedParsedModule& parsed, const ModuleGraphSourceFailure& failure) {
   if (!parsed.source().sameAs(failure.source())) {
@@ -272,6 +295,52 @@ diagnostics::SemanticDiagnosticBatchProjectionResult projectModuleDependencyReso
                        path.asPtr(), code, zc::mv(arguments), site.span, highlight(site.span)))) {
       return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
     }
+  }
+  return batch;
+}
+
+diagnostics::SemanticDiagnosticBatchProjectionResult projectModuleGraphCycleFailure(
+    const ModuleGraphCycleWitness& witness, zc::ArrayPtr<const ModuleGraphCycleSite> sites) {
+  const auto edges = witness.edges();
+  if (edges.size() == 0 || sites.size() != edges.size()) {
+    return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  const auto& closingEdge = witness.closingEdge();
+  const auto& primarySite = sites[sites.size() - 1];
+  if (primarySite.request() != closingEdge.request() ||
+      primarySite.requester() != closingEdge.request().requester()) {
+    return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
+  }
+  for (size_t index = 0; index < sites.size(); ++index) {
+    const auto& site = sites[index];
+    if (site.request() != edges[index].request() ||
+        site.requester() != edges[index].request().requester() ||
+        site.span().source().crate().encode().asPtr() !=
+            closingEdge.request().requester().crate().encode().asPtr() ||
+        site.span().byteStart() > site.span().byteEnd()) {
+      return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
+  }
+  const diagnostics::DiagID code = witness.usesForeignReexport()
+                                       ? diagnostics::DiagID::CircularReexport
+                                       : diagnostics::DiagID::CircularImport;
+  zc::Vector<diagnostics::SemanticDiagnosticRelatedSite> related;
+  related.reserve(edges.size() - 1);
+  for (size_t index = 0; index + 1 < sites.size(); ++index) {
+    const auto& site = sites[index];
+    related.add(
+        diagnostics::SemanticDiagnosticRelatedSite{diagnostics::DiagnosticSecondaryRole::Note, code,
+                                                   site.span().clone(), zc::Vector<zc::String>()});
+  }
+  auto owner = closingEdge.request().encode();
+  auto path = eventPath(primarySite.schemaPreorderOrdinal());
+  diagnostics::SemanticDiagnosticFactBatch batch;
+  if (!appendProjected(batch, diagnostics::projectSemanticDiagnosticFact(
+                                  closingEdge.request().requester(),
+                                  diagnostics::SemanticDiagnosticDomain::ModuleGraph, owner.asPtr(),
+                                  path.asPtr(), code, zc::Vector<zc::String>(), primarySite.span(),
+                                  zc::mv(related)))) {
+    return diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
   }
   return batch;
 }

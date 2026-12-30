@@ -12,6 +12,7 @@ add_library(driver_module_graph STATIC
   query/module-graph/incremental-module-resolution-query.cc
   query/module-graph/materialized-module-graph-query.cc
   query/module-graph/module-dependency-provenance-query.cc
+  query/module-graph/module-graph-cycle-rejection.cc
   query/module-graph/module-graph-query.cc
   query/module-graph/module-graph-query-input-authority.cc
   query/module-graph/module-graph-query-input-codec.cc

@@ -6,6 +6,7 @@
 #include "compiler/workspace/query/module-graph/module-graph-query.h"
 
 #include "compiler/basic/sort.h"
+#include "compiler/binder/graph/module-graph-cycle-witness.h"
 #include "compiler/identity/canonical/canonical-decoder.h"
 #include "compiler/identity/canonical/canonical-encoder.h"
 #include "compiler/query/query-database.h"
@@ -13,6 +14,7 @@
 #include "zc/core/debug.h"
 #include "zc/core/encoding.h"
 #include "zc/core/map.h"
+#include "zc/core/one-of.h"
 #include "zc/core/string.h"
 
 namespace zomlang::compiler::workspace::module_graph_query {
@@ -367,6 +369,163 @@ query::TypedQueryResult<ModuleGraphRecord> evaluateVerifierGraph(
         query::QueryRuntimeFailure::ProviderRejected);
   }
   return query::TypedQueryResult<ModuleGraphRecord>::value(zc::mv(ZC_ASSERT_NONNULL(graph)));
+}
+
+struct NoModuleGraphCycle final {};
+
+using ModuleGraphCycleDetectionResult =
+    zc::OneOf<NoModuleGraphCycle, binder::ModuleGraphCycleWitness, query::QueryRuntimeFailure>;
+
+struct ResolvedCycleEdge final {
+  ResolvedCycleEdge(identity::ModuleResolutionKey&& request, size_t target) noexcept
+      : request(zc::mv(request)), target(target) {}
+  ResolvedCycleEdge(ResolvedCycleEdge&&) noexcept = default;
+  ResolvedCycleEdge& operator=(ResolvedCycleEdge&&) noexcept = default;
+  ZC_DISALLOW_COPY(ResolvedCycleEdge);
+
+  identity::ModuleResolutionKey request;
+  size_t target;
+};
+
+class CycleWitnessFinder final {
+public:
+  CycleWitnessFinder(const ModuleGraphRecord& graph,
+                     zc::Vector<zc::Vector<ResolvedCycleEdge>>&& outgoing)
+      : graph(graph), outgoing(zc::mv(outgoing)) {
+    colors.resize(graph.modules().size());
+    for (auto& color : colors) { color = 0; }
+  }
+
+  ModuleGraphCycleDetectionResult run() {
+    for (size_t node = 0; node < graph.modules().size(); ++node) {
+      if (colors[node] == 0 && !visit(node)) {
+        return query::QueryRuntimeFailure::ProviderRejected;
+      }
+    }
+    if (best == zc::none) { return NoModuleGraphCycle{}; }
+    return ZC_ASSERT_NONNULL(best).clone();
+  }
+
+private:
+  bool betterClosingEdge(const binder::ModuleGraphCycleWitness& candidate) const {
+    const auto& candidateEdge = candidate.closingEdge();
+    const auto candidateRequester = candidateEdge.request().requester().encode();
+    const auto candidateDependency = candidateEdge.dependency().encode();
+    const auto candidateEncoding = candidate.encodeCanonical();
+    if (best == zc::none) { return true; }
+    if (candidate.usesForeignReexport() != ZC_ASSERT_NONNULL(best).usesForeignReexport()) {
+      return candidate.usesForeignReexport();
+    }
+    const auto bestRequester = ZC_ASSERT_NONNULL(best).closingEdge().request().requester().encode();
+    const int requesterCompare = compareBytes(candidateRequester.asPtr(), bestRequester.asPtr());
+    if (requesterCompare != 0) { return requesterCompare < 0; }
+    const auto bestDependency = ZC_ASSERT_NONNULL(best).closingEdge().dependency().encode();
+    const int dependencyCompare = compareBytes(candidateDependency.asPtr(), bestDependency.asPtr());
+    if (dependencyCompare != 0) { return dependencyCompare < 0; }
+    const auto bestEncoding = ZC_ASSERT_NONNULL(best).encodeCanonical();
+    return compareBytes(candidateEncoding.asPtr(), bestEncoding.asPtr()) < 0;
+  }
+
+  bool recordCycle(size_t startPosition, const ResolvedCycleEdge& closing) {
+    zc::Vector<binder::ModuleGraphCycleEdge> edges(pathEdges.size() - startPosition + 1);
+    for (size_t index = startPosition; index < pathEdges.size(); ++index) {
+      const auto& pathEdge = pathEdges[index];
+      auto edge = binder::ModuleGraphCycleEdge::from(pathEdge.request.clone(),
+                                                     graph.modules()[pathEdge.target].clone());
+      if (edge == zc::none) { return false; }
+      edges.add(zc::mv(ZC_ASSERT_NONNULL(edge)));
+    }
+    auto closingEdge = binder::ModuleGraphCycleEdge::from(closing.request.clone(),
+                                                          graph.modules()[closing.target].clone());
+    if (closingEdge == zc::none) { return false; }
+    edges.add(zc::mv(ZC_ASSERT_NONNULL(closingEdge)));
+    auto witness = binder::ModuleGraphCycleWitness::from(zc::mv(edges));
+    if (witness == zc::none) { return false; }
+    if (best == zc::none || betterClosingEdge(ZC_ASSERT_NONNULL(witness))) {
+      best = ZC_ASSERT_NONNULL(witness).clone();
+    }
+    return true;
+  }
+
+  bool visit(size_t node) {
+    colors[node] = 1;
+    stackNodes.add(node);
+    for (const auto& edge : outgoing[node]) {
+      if (colors[edge.target] == 0) {
+        pathEdges.add(ResolvedCycleEdge(edge.request.clone(), edge.target));
+        if (!visit(edge.target)) { return false; }
+        pathEdges.removeLast();
+      } else if (colors[edge.target] == 1) {
+        size_t startPosition = stackNodes.size();
+        for (size_t index = stackNodes.size(); index != 0; --index) {
+          if (stackNodes[index - 1] == edge.target) {
+            startPosition = index - 1;
+            break;
+          }
+        }
+        if (startPosition == stackNodes.size()) { return false; }
+        if (!recordCycle(startPosition, edge)) { return false; }
+      }
+    }
+    stackNodes.removeLast();
+    colors[node] = 2;
+    return true;
+  }
+
+  const ModuleGraphRecord& graph;
+  zc::Vector<zc::Vector<ResolvedCycleEdge>> outgoing;
+  zc::Vector<uint8_t> colors;
+  zc::Vector<size_t> stackNodes;
+  zc::Vector<ResolvedCycleEdge> pathEdges;
+  zc::Maybe<binder::ModuleGraphCycleWitness> best;
+};
+
+ModuleGraphCycleDetectionResult detectModuleGraphCycle(query::QueryContext& context,
+                                                       const ModuleGraphRecord& graph) {
+  const auto& modules = graph.modules();
+  zc::Vector<zc::Vector<ResolvedCycleEdge>> outgoing;
+  outgoing.resize(modules.size());
+  for (size_t moduleIndexValue = 0; moduleIndexValue < modules.size(); ++moduleIndexValue) {
+    auto requests = context.get<ModuleDependencyRequests>(modules[moduleIndexValue]);
+    if (requests.isRuntimeFailure()) { return requests.runtimeFailure(); }
+    if (requests.kind() != query::QueryValueKind::Value) {
+      return query::QueryRuntimeFailure::ProviderRejected;
+    }
+    for (const auto& request : requests.value().requests()) {
+      if (request.dependencyKind() == identity::ModuleDependencyKind::Prelude) { continue; }
+      auto candidates =
+          context.get<incremental_module_resolution_query::ResolveModuleRequest>(request);
+      if (candidates.isRuntimeFailure()) { return candidates.runtimeFailure(); }
+      if (candidates.kind() != query::QueryValueKind::Value ||
+          candidates.value().candidates().size() != 1) {
+        return query::QueryRuntimeFailure::ProviderRejected;
+      }
+      const auto& dependency = candidates.value().candidates()[0];
+      auto target = moduleIndex(graph, dependency);
+      if (target == zc::none) { return query::QueryRuntimeFailure::ProviderRejected; }
+      outgoing[moduleIndexValue].add(ResolvedCycleEdge(request.clone(), ZC_ASSERT_NONNULL(target)));
+    }
+    sortByBytes(outgoing[moduleIndexValue],
+                [](const ResolvedCycleEdge& edge) { return edge.request.encode(); });
+    zc::Vector<ResolvedCycleEdge> bestPerTarget;
+    for (auto& edge : outgoing[moduleIndexValue]) {
+      bool merged = false;
+      for (auto& selected : bestPerTarget) {
+        if (selected.target != edge.target) continue;
+        merged = true;
+        const bool edgeForeign =
+            edge.request.dependencyKind() == identity::ModuleDependencyKind::ForeignReexport;
+        const bool selectedForeign =
+            selected.request.dependencyKind() == identity::ModuleDependencyKind::ForeignReexport;
+        if (edgeForeign && !selectedForeign) { selected.request = zc::mv(edge.request); }
+        break;
+      }
+      if (!merged) bestPerTarget.add(zc::mv(edge));
+    }
+    outgoing[moduleIndexValue] = zc::mv(bestPerTarget);
+  }
+  CycleWitnessFinder finder(graph, zc::mv(outgoing));
+  return finder.run();
 }
 
 zc::Maybe<size_t> componentIndex(zc::ArrayPtr<const ModuleGraphSccComponent> components,
@@ -1090,6 +1249,14 @@ query::TypedQueryResult<ModuleGraphScc::Value> ModuleGraphScc::provide(query::Qu
   if (graph.kind() == query::QueryValueKind::Absence) {
     return query::TypedQueryResult<Value>::absence();
   }
+  auto cycle = detectModuleGraphCycle(context, graph.value());
+  if (cycle.is<query::QueryRuntimeFailure>()) {
+    return query::TypedQueryResult<Value>::runtimeFailure(cycle.get<query::QueryRuntimeFailure>());
+  }
+  if (cycle.is<binder::ModuleGraphCycleWitness>()) {
+    auto witness = zc::mv(cycle).get<binder::ModuleGraphCycleWitness>();
+    return query::TypedQueryResult<Value>::semanticFailure(witness.encodeCanonical());
+  }
   Tarjan tarjan(graph.value());
   auto components = tarjan.run();
   if (components == zc::none) {
@@ -1109,13 +1276,25 @@ bool ModuleGraphScc::verify(query::QueryContext& context, const Key& key,
                             const query::TypedQueryResult<Value>& result) {
   if (result.isRuntimeFailure()) { return false; }
   auto graph = context.get<ModuleGraph>(key);
-  if (graph.isRuntimeFailure() || graph.kind() != result.kind()) { return false; }
+  if (graph.isRuntimeFailure()) { return false; }
   if (graph.kind() == query::QueryValueKind::SemanticFailure) {
-    return graph.semanticFailureBytes() == result.semanticFailureBytes();
+    return result.kind() == query::QueryValueKind::SemanticFailure &&
+           graph.semanticFailureBytes() == result.semanticFailureBytes();
   }
   if (graph.kind() == query::QueryValueKind::Absence) {
     return result.kind() == query::QueryValueKind::Absence;
   }
+  if (graph.kind() != query::QueryValueKind::Value) { return false; }
+  auto cycle = detectModuleGraphCycle(context, graph.value());
+  if (cycle.is<query::QueryRuntimeFailure>()) { return false; }
+  if (cycle.is<binder::ModuleGraphCycleWitness>()) {
+    const auto encoded = zc::mv(cycle).get<binder::ModuleGraphCycleWitness>().encodeCanonical();
+    return result.kind() == query::QueryValueKind::SemanticFailure &&
+           result.semanticFailureBytes() == encoded &&
+           binder::ModuleGraphCycleWitness::decodeCanonical(result.semanticFailureBytes()) !=
+               zc::none;
+  }
+  if (result.kind() != query::QueryValueKind::Value) { return false; }
   Kosaraju kosaraju(graph.value());
   auto components = kosaraju.run();
   if (components == zc::none) { return false; }

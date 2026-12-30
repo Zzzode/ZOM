@@ -246,6 +246,43 @@ package::DigestVerifiedSourceSnapshot packageSourceSnapshot(zc::StringPtr mainSo
   return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
 }
 
+package::DigestVerifiedSourceSnapshot moduleCycleSnapshot(bool reexport) {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll("import app::one;\nlet main = 0;"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "one.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll(reexport ? "module one;\nexport app::two::{Item};\n"_zc
+                          : "module one;\nimport app::two;\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "two.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module two;\nimport app::one;\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
+package::DigestVerifiedSourceSnapshot moduleMultiCycleSnapshot() {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll("import app::one;\nimport app::two;\nlet main = 0;"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "one.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module one;\nimport app::two;\nexport app::three::{Item};\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "two.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module two;\nimport app::one;\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "three.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module three;\nimport app::one;\nlet value = 1;\nexport { value };\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
 package::DigestVerifiedSourceSnapshot moduleSnapshot() {
   auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
   sourceDirectory
@@ -710,6 +747,20 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> moduleSnapshots() {
   zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
   snapshots.add(
       package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc), moduleSnapshot()));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> moduleCycleSnapshots(bool reexport) {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             moduleCycleSnapshot(reexport)));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> moduleMultiCycleSnapshots() {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             moduleMultiCycleSnapshot()));
   return snapshots;
 }
 
@@ -1480,6 +1531,53 @@ ZC_TEST("CompilerSession discovers imported module sources before source identit
   ZC_EXPECT(userGraphEdgeCount(graph) == 3);
   ZC_EXPECT(userGraphEdgeCount(graph, identity::ModuleDependencyKind::Import) == 1);
   ZC_EXPECT(coreGraphEdgeCount(graph) == 1);
+}
+
+ZC_TEST("CompilerSession rejects module dependency cycles before binding") {
+  for (const bool reexport : {false, true}) {
+    basic::LangOptions languageOptions;
+    basic::CompilerOptions compilerOptions;
+    identity::SemanticContextFactory contextFactory;
+    CompilerSession session(contextFactory, languageOptions, compilerOptions);
+    auto registry = targetRegistry();
+    auto input = VerifiedPackageSessionInput::from(
+        request(registry), verifiedSelection(registry), verifiedSelection(registry),
+        resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+        moduleCycleSnapshots(reexport));
+    ZC_REQUIRE(input != zc::none);
+    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+    installCore(session);
+
+    const auto roots = session.getFinalizedCompilationRoots();
+    ZC_REQUIRE(roots.size() == 1);
+    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+    ZC_EXPECT(!session.parseSources());
+    const auto expected =
+        reexport ? diagnostics::DiagID::CircularReexport : diagnostics::DiagID::CircularImport;
+    ZC_EXPECT(diagnosticCount(session, expected) == 1);
+  }
+}
+
+ZC_TEST("CompilerSession selects the canonical closing edge across multiple module cycles") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      moduleMultiCycleSnapshots());
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_EXPECT(!session.parseSources());
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CircularReexport) == 1);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CircularImport) == 0);
 }
 
 ZC_TEST("CompilerSession materializes imported behavior implementations before checking") {
