@@ -2284,6 +2284,34 @@ ZC_TEST("Verifier validates GlobalLoad and rejects sentinel reads and writes") {
     globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
                                  Operand::constant(constant(i32, 5))));
     zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalAddr(1, 0));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalLoad(1, 0));
+    auto module = globalsTestModule(zc::mv(globals), zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 5))));
+    zc::Vector<Local> locals;
     locals.add(Local(1, i8));
     zc::Vector<Statement> statements;
     statements.add(Statement::globalLoad(1, 1));

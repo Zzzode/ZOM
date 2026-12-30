@@ -24,6 +24,10 @@ struct NominalTypeData;
 class TypeData;
 }  // namespace zomlang::compiler::type::semantic
 
+namespace zomlang::compiler::lir {
+struct ModuleLowererTestAccess;
+}
+
 namespace zomlang::compiler::lir::detail {
 
 inline constexpr uint32_t kMaxNativeFixedArrayLength = 64;
@@ -184,6 +188,8 @@ struct MachineLayout final {
 };
 
 class ModuleLowerer final {
+  friend struct zomlang::compiler::lir::ModuleLowererTestAccess;
+
 public:
   ModuleLowerer(const type::SemanticTypeStore& types, LoweringMetadata metadata,
                 uint32_t pointerBytes);

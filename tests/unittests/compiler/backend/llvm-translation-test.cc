@@ -20,6 +20,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
