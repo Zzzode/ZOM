@@ -25,6 +25,7 @@
 #include "compiler/workspace/query/binding/named-item-query.h"
 #include "compiler/workspace/query/binding/workspace-owner-body-query.h"
 #include "compiler/workspace/query/module-graph/module-dependency-provenance-query.h"
+#include "compiler/workspace/query/module-graph/module-graph-cycle-rejection.h"
 #include "compiler/workspace/query/module-graph/module-graph-query-input.h"
 #include "compiler/workspace/query/module-graph/module-graph-query.h"
 #include "query-descriptor-inventory.generated.h"
@@ -3951,6 +3952,91 @@ ZC_TEST("Final authority admits module alias source dependencies") {
             zc::none);
 }
 
+ZC_TEST("Materialized module graph rejects a self-import cycle with a source diagnostic") {
+  auto database = queryDatabase(scheduler());
+  ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
+  ContextualIdentityAuthorityInputLedger state;
+  auto roots = packageRoots();
+  constexpr auto source = "module root;\nimport dependency::{Dependency};\n"_zc;
+  stageBaseInputs(state, database, source);
+
+  auto opened = database.beginInputTransaction(database.snapshot().revision());
+  ZC_REQUIRE(opened.isOpened());
+  auto transaction = zc::mv(opened).takeTransaction();
+  auto sites =
+      dependencyBindingSites(semanticModule(), namedSource("root.zom"_zc, "authority"_zc), source,
+                             graph_query::DetachedModuleDependencySiteKind::Import);
+  ZC_REQUIRE(
+      transaction.set<graph_query::ModuleDependencySiteInput>(semanticModule(), zc::mv(sites))
+          .isApplied());
+  zc::Vector<identity::CanonicalPathSegment> workspacePath;
+  stageModuleSearchRoots(transaction, crate(),
+                         identity::CanonicalWorkspaceRelativePath::from(0, zc::mv(workspacePath)));
+  auto alias = identity::DependencyAlias::fromCanonical("dependency"_zc);
+  ZC_REQUIRE(alias != zc::none);
+  auto aliasKey = resolution_query::DependencyAliasRootQueryKey::from(
+      crate(), zc::mv(ZC_REQUIRE_NONNULL(alias)));
+  ZC_REQUIRE(aliasKey != zc::none);
+  auto targetKey = semanticModule();
+  auto target = resolution_query::ExplicitModuleTarget::present(zc::mv(targetKey));
+  ZC_REQUIRE(
+      transaction
+          .set<resolution_query::DependencyAliasRootInput>(ZC_REQUIRE_NONNULL(aliasKey), target)
+          .isApplied());
+  zc::Vector<identity::ModulePathSegment> requestPath;
+  requestPath.add(scalar<identity::ModulePathSegment>("dependency"_zc));
+  stageCatalogBucket(transaction, crate(), zc::mv(requestPath));
+  zc::Vector<identity::ModulePathSegment> ancestryRequestPath;
+  ancestryRequestPath.add(scalar<identity::ModulePathSegment>("root"_zc));
+  ancestryRequestPath.add(scalar<identity::ModulePathSegment>("dependency"_zc));
+  stageCatalogBucket(transaction, crate(), zc::mv(ancestryRequestPath));
+  zc::Vector<identity::ModulePathSegment> targetPath;
+  targetPath.add(scalar<identity::ModulePathSegment>("root"_zc));
+  zc::Maybe<identity::ModuleKey> targetSelected(semanticModule());
+  stageCatalogBucket(transaction, crate(), zc::mv(targetPath), zc::mv(targetSelected));
+  ZC_REQUIRE(transaction.commit().isCommitted());
+
+  auto sealed = sealDatabase(database, roots);
+  auto sccCheck = sealed.get<graph_query::ModuleGraphScc>(roots);
+  ZC_REQUIRE(!sccCheck.isRuntimeFailure());
+  ZC_REQUIRE(sccCheck.kind() == query::QueryValueKind::SemanticFailure);
+  auto materialized = sealed.getCapability<graph_query::MaterializeModuleGraph>(roots);
+  ZC_REQUIRE(materialized.isSourceRejected());
+  ZC_REQUIRE(materialized.diagnostics().values().size() == 1);
+  ZC_EXPECT(materialized.diagnostics().values()[0].code() == diagnostics::DiagID::CircularImport);
+}
+
+ZC_TEST("Module graph SCC verification rejects malformed cycle failure results") {
+  auto materialized = materializedGraphFixture(true);
+  const auto& graph = materialized.witness().graph();
+  auto absence = query::TypedQueryResult<graph_query::ModuleGraphSccRecord>::absence();
+  auto absenceCheck = graph_query::verifyModuleGraphSccResult(graph, absence, graph.modules());
+  ZC_REQUIRE(absenceCheck.is<query::QueryRuntimeFailure>());
+  ZC_EXPECT(absenceCheck.get<query::QueryRuntimeFailure>() ==
+            query::QueryRuntimeFailure::InvariantViolation);
+
+  auto malformedBytes = zc::heapArray<uint8_t>(1);
+  malformedBytes[0] = 0;
+  auto malformed = query::TypedQueryResult<graph_query::ModuleGraphSccRecord>::semanticFailure(
+      zc::mv(malformedBytes));
+  auto malformedCheck = graph_query::verifyModuleGraphSccResult(graph, malformed, graph.modules());
+  ZC_REQUIRE(malformedCheck.is<query::QueryRuntimeFailure>());
+  ZC_EXPECT(malformedCheck.get<query::QueryRuntimeFailure>() ==
+            query::QueryRuntimeFailure::InvariantViolation);
+}
+
+ZC_TEST("Module dependency provenance forwards a source parse rejection") {
+  auto database = queryDatabase(scheduler());
+  ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
+  ContextualIdentityAuthorityInputLedger state;
+  auto roots = packageRoots();
+  stageBaseInputs(state, database, "module root;\nclass Alpha {\n"_zc);
+  auto sealed = sealDatabase(database, roots);
+  auto provenance = sealed.getCapability<graph_query::ModuleDependencyProvenance>(semanticModule());
+  ZC_REQUIRE(provenance.isSourceRejected());
+  ZC_EXPECT(provenance.diagnostics().values().size() != 0);
+}
+
 ZC_TEST("Materialized skeleton retains dependency import surface") {
   auto database = queryDatabase(scheduler());
   ZC_REQUIRE(registerIncrementalBindingQueryAdapter(database));
@@ -4528,6 +4614,12 @@ ZC_TEST("Named-item syntax projects a missing selected module source") {
   auto provenance = sealed.getCapability<NamedItemProvenanceQuery>(itemKey);
   ZC_REQUIRE(provenance.isKeyRejected());
   ZC_EXPECT(provenance.keyFailure().kind() ==
+            binder::BinderKeyFailureKind::MissingSelectedModuleSource);
+
+  auto dependencyProvenance =
+      sealed.getCapability<graph_query::ModuleDependencyProvenance>(semanticModule());
+  ZC_REQUIRE(dependencyProvenance.isKeyRejected());
+  ZC_EXPECT(dependencyProvenance.keyFailure().kind() ==
             binder::BinderKeyFailureKind::MissingSelectedModuleSource);
 
   auto owner = binder::StableBodyOwnerKey::definition(itemKey.definition().definition().clone());

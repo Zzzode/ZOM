@@ -6,6 +6,7 @@
 #pragma once
 
 #include "compiler/ast/node-id.h"
+#include "compiler/binder/graph/parsed-module.h"
 #include "compiler/binder/stable/stable-binding-facts.h"
 #include "compiler/diagnostics/fact/diagnostic-fact.h"
 #include "compiler/identity/key/module-resolution-key.h"
@@ -110,6 +111,11 @@ private:
   identity::Sha256Digest sourceDigestValue;
   zc::Vector<ModuleDependencyProvenanceEntry> entryValues;
 };
+
+/// \brief Builds verified dependency provenance from parsed source and request inputs.
+zc::Maybe<ModuleDependencyProvenanceMap> materializeModuleDependencyProvenanceMap(
+    const identity::ModuleKey& module, const binder::CanonicalParsedModule& parsed,
+    const DetachedModuleDependencySiteSet& sites, const ModuleDependencyRequestSetRecord& requests);
 
 /// \brief Final-sealed retained dependency provenance for one selected module.
 struct ModuleDependencyProvenance final {

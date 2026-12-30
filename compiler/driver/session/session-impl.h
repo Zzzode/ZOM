@@ -258,6 +258,11 @@ struct CompilerSession::Impl final {
       zc::ArrayPtr<const binder::ParsedModuleGraphInput> parsedModuleInputs);
   bool verifyCompilationSnapshot();
   bool stageMaterializedModuleGraphInputs();
+  bool reportModuleGraphSemanticFailure(
+      const query::TypedQueryResult<workspace::module_graph_query::ModuleGraphRecord>& graph,
+      const query::TypedQueryResult<workspace::module_graph_query::ModuleGraphSccRecord>& scc,
+      zc::ArrayPtr<const binder::ModuleDependencyRequest> requests,
+      zc::ArrayPtr<const ParsedModuleRecord> parsedModules);
 };
 
 }  // namespace zomlang::compiler::driver

@@ -1140,30 +1140,7 @@ bool CompilerSession::Impl::stageVerifiedModuleGraphInputs(
       ZC_ASSERT_NONNULL(workspace.stagedCompilationRoots));
   auto scc = authorityStagingSnapshot.get<graph_query::ModuleGraphScc>(
       ZC_ASSERT_NONNULL(workspace.stagedCompilationRoots));
-  if (!graph.isRuntimeFailure() && graph.kind() == query::QueryValueKind::SemanticFailure) {
-    auto dependencyFailure =
-        graph_query::ModuleDependencyFailureRecord::decodeCanonical(graph.semanticFailureBytes());
-    if (dependencyFailure == zc::none) { return false; }
-    for (const auto& request : requests) {
-      if (request.key() != ZC_ASSERT_NONNULL(dependencyFailure).request()) { continue; }
-      for (const auto& parsed : frontend.parsedModules) {
-        const auto syntax = binder::DefinitionInventory::collect(parsed.parsedModule().tree());
-        if (syntax.modules().size() > 1) { return false; }
-        const auto moduleNode =
-            syntax.modules().size() == 1 ? syntax.modules()[0].node : ast::NodeId();
-        auto module = moduleIdentity(parsed.buffer(), moduleNode);
-        if (module == zc::none || ZC_ASSERT_NONNULL(module) != request.requester()) { continue; }
-        if (!collectSemanticDiagnostics(
-                binder::projectModuleDependencyResolutionFailure(
-                    parsed.parsedModule(), request,
-                    ZC_ASSERT_NONNULL(dependencyFailure).kind() ==
-                        graph_query::ModuleDependencyFailureKind::Ambiguous),
-                diagnostics::DiagnosticIncidentProducer::Binder)) {
-          return false;
-        }
-        return false;
-      }
-    }
+  if (reportModuleGraphSemanticFailure(graph, scc, requests, frontend.parsedModules.asPtr())) {
     return false;
   }
   if (graph.isRuntimeFailure() || scc.isRuntimeFailure() ||

@@ -27,6 +27,9 @@ CRATE_GRAPH_HEADER = Path("compiler/package/crate-graph.h")
 CRATE_GRAPH_SOURCE = Path("compiler/package/crate-graph.cc")
 MODULE_DISCOVERY_HEADER = Path("compiler/workspace/graph/module-discovery.h")
 MODULE_DISCOVERY_SOURCE = Path("compiler/workspace/graph/module-discovery.cc")
+MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE = Path(
+    "compiler/driver/session/module-graph-staging-diagnostics.cc"
+)
 COHERENCE_BUILDER_HEADER = Path("compiler/interface/coherence-builder.h")
 COHERENCE_BUILDER_SOURCE = Path("compiler/interface/coherence-builder.cc")
 IMPORTED_VIEW_PROJECTOR_HEADER = Path(
@@ -140,6 +143,12 @@ MATERIALIZED_MODULE_GRAPH_QUERY_SOURCE = Path(
 MODULE_SKELETON_QUERY_SOURCE = Path(
     "compiler/workspace/query/module-graph/module-skeleton-query.cc"
 )
+MODULE_GRAPH_CYCLE_REJECTION_HEADER = Path(
+    "compiler/workspace/query/module-graph/module-graph-cycle-rejection.h"
+)
+MODULE_GRAPH_CYCLE_REJECTION_SOURCE = Path(
+    "compiler/workspace/query/module-graph/module-graph-cycle-rejection.cc"
+)
 QUERY_DATABASE_HEADER = Path("compiler/query/query-database.h")
 QUERY_DATABASE_SOURCE = Path("compiler/query/query-database.cc")
 DRIVER_CMAKE = Path("compiler/driver/CMakeLists.txt")
@@ -183,6 +192,7 @@ EXPECTED_SESSION_FILES = {
     *MATERIALIZATION_FILES,
     SESSION_HEADER,
     *SESSION_IMPLEMENTATION,
+    MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
     CRATE_GRAPH_HEADER,
     CRATE_GRAPH_SOURCE,
     MODULE_DISCOVERY_HEADER,
@@ -230,11 +240,14 @@ EXPECTED_SESSION_FILES = {
     MATERIALIZED_MODULE_GRAPH_QUERY_HEADER,
     MATERIALIZED_MODULE_GRAPH_QUERY_SOURCE,
     MODULE_SKELETON_QUERY_SOURCE,
+    MODULE_GRAPH_CYCLE_REJECTION_HEADER,
+    MODULE_GRAPH_CYCLE_REJECTION_SOURCE,
 }
 
 SESSION_TARGET_SOURCES = {
     (DRIVER_CMAKE, "driver"): {
         *(path for path in SESSION_IMPLEMENTATION if path.suffix == ".cc"),
+        MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
         PACKAGE_GRAPH_PROJECTION_SOURCE,
         CORE_ROOT / "diagnostic-projector.cc",
     },

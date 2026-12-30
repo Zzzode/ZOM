@@ -106,7 +106,7 @@ query::TypedQueryResult<binder::CanonicalParsedModule> loadParsedModule(
       zc::mv(ZC_ASSERT_NONNULL(canonical)));
 }
 
-zc::Maybe<ModuleDependencyProvenanceMap> buildProviderCandidate(
+zc::Maybe<ModuleDependencyProvenanceMap> buildProvenanceCandidate(
     const identity::ModuleKey& module, const binder::CanonicalParsedModule& parsed,
     const DetachedModuleDependencySiteSet& sites,
     const ModuleDependencyRequestSetRecord& requests) {
@@ -297,6 +297,13 @@ query::CapabilityRejectionCheck verifyKeyRejection(
 }
 
 }  // namespace
+
+zc::Maybe<ModuleDependencyProvenanceMap> materializeModuleDependencyProvenanceMap(
+    const identity::ModuleKey& module, const binder::CanonicalParsedModule& parsed,
+    const DetachedModuleDependencySiteSet& sites,
+    const ModuleDependencyRequestSetRecord& requests) {
+  return buildProvenanceCandidate(module, parsed, sites, requests);
+}
 
 ModuleDependencyProvenanceSite::ModuleDependencyProvenanceSite(uint32_t schemaPreorderOrdinal,
                                                                ast::NodeId node,
@@ -535,8 +542,8 @@ query::CapabilityProviderResult<ModuleDependencyProvenance> ModuleDependencyProv
     return query::CapabilityProviderResult<ModuleDependencyProvenance>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);
   }
-  auto candidate =
-      buildProviderCandidate(key, ZC_ASSERT_NONNULL(parsed), sites.value(), requests.value());
+  auto candidate = materializeModuleDependencyProvenanceMap(key, ZC_ASSERT_NONNULL(parsed),
+                                                            sites.value(), requests.value());
   if (candidate == zc::none) {
     return query::CapabilityProviderResult<ModuleDependencyProvenance>::runtimeRejected(
         query::QueryRuntimeFailure::InvariantViolation);

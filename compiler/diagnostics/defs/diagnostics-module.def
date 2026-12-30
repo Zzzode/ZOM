@@ -15,6 +15,8 @@
 // RFC 0004 module-resolution diagnostics. Numeric values remain stable across
 // the binder/module ownership split.
 
+DIAG(3011, CircularImport, kError, "Import dependency forms a cycle", 0)
+DIAG(3014, CircularReexport, kError, "Re-export dependency forms a cycle", 0)
 DIAG(3012, ImportModuleNotFound, kError, "Cannot resolve module '{0}'", 1)
 DIAG(3015, ReexportModuleNotFound, kError, "Cannot resolve module '{0}' for re-export", 1)
 DIAG(3023, ImportModuleAmbiguous, kError, "Import path resolves to multiple modules", 0)
