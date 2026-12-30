@@ -61,6 +61,7 @@ struct Prov final {
   uint64_t tablePairOrigin = 0;
   bool receiverDerived = false;
   bool zeroSizedSentinel = false;
+  bool externalReadOnly = false;
 
   bool operator==(const Prov& other) const noexcept {
     return kind == other.kind && interfaceIndex == other.interfaceIndex &&
@@ -74,7 +75,8 @@ struct Prov final {
            tableConcreteKnown == other.tableConcreteKnown &&
            tableConcreteType == other.tableConcreteType &&
            tablePairOrigin == other.tablePairOrigin && receiverDerived == other.receiverDerived &&
-           zeroSizedSentinel == other.zeroSizedSentinel;
+           zeroSizedSentinel == other.zeroSizedSentinel &&
+           externalReadOnly == other.externalReadOnly;
   }
   bool operator!=(const Prov& other) const noexcept { return !(*this == other); }
 };
@@ -462,7 +464,7 @@ struct Analysis final {
       }
       case StatementKind::StoreField: {
         const Prov base = state[statement.basePointerOrdinal() - 1];
-        if (base.zeroSizedSentinel) {
+        if (base.zeroSizedSentinel || base.externalReadOnly) {
           if (checkErrors) {
             fail(LirVerificationFaultKind::CarrierMismatch, blockOrdinal, statementIndex);
           }
@@ -656,6 +658,32 @@ struct Analysis final {
         state[destination - 1] = makeProv(Prov::Kind::Opaque);
         break;
       }
+      case StatementKind::ExternalGlobalAddr: {
+        const uint32_t destination = statement.destinationOrdinal();
+        const auto ordinal = statement.externalGlobalOrdinal();
+        if (ordinal == 0 || ordinal > module.externalGlobals().size()) {
+          setConflict(destination, LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+          break;
+        }
+        const auto& external = module.externalGlobals()[ordinal - 1];
+        Prov result = makeProv(Prov::Kind::Opaque);
+        result.concreteKnown = external.sourceType().isValid();
+        result.concreteType = external.sourceType();
+        result.externalReadOnly = true;
+        state[destination - 1] = result;
+        break;
+      }
+      case StatementKind::ExternalGlobalLoad: {
+        const uint32_t destination = statement.destinationOrdinal();
+        const auto ordinal = statement.externalGlobalOrdinal();
+        if (ordinal == 0 || ordinal > module.externalGlobals().size() ||
+            module.externalGlobals()[ordinal - 1].sizeBytes() == 0) {
+          setConflict(destination, LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+          break;
+        }
+        state[destination - 1] = makeProv(Prov::Kind::Opaque);
+        break;
+      }
       case StatementKind::FunctionSymbolAddr:
         state[statement.destinationOrdinal() - 1] = makeProv(Prov::Kind::Opaque);
         break;
@@ -677,6 +705,7 @@ struct Analysis final {
         const auto& base = state[statement.basePointerOrdinal() - 1];
         result.receiverDerived = base.receiverDerived;
         result.zeroSizedSentinel = base.zeroSizedSentinel;
+        result.externalReadOnly = base.externalReadOnly;
         state[statement.destinationOrdinal() - 1] = result;
         break;
       }

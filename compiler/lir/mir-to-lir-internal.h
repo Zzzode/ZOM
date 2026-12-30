@@ -156,6 +156,7 @@ struct SourceGlobal final {
   bool addresslessConstant = false;
   bool zeroSized = false;
   bool addressTaken = false;
+  bool external = false;
 };
 
 struct PrincipalKey final {
@@ -359,6 +360,9 @@ private:
                           zc::ArrayPtr<const InstanceBody> instances,
                           zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations,
                           bool& unsupported, zc::String& reason);
+  bool buildExternalGlobals(zc::ArrayPtr<const mir::MirFunction> functions,
+                            zc::ArrayPtr<const InstanceBody> instances, bool& unsupported,
+                            zc::String& reason);
   zc::Maybe<zc::String> sourceGlobalSymbol(DefId definition) const;
   bool globalFallbackEligible(const mir::MirGlobalDeclaration& global);
   zc::Maybe<size_t> selectGlobalFallback(zc::ArrayPtr<const mir::MirGlobalDeclaration> globals);
@@ -417,6 +421,7 @@ private:
   zc::HashSet<PrincipalKey> upcastSources;
   zc::Vector<Vtable> vtables;
   zc::Vector<GlobalData> globals;
+  zc::Vector<ExternalGlobal> externalGlobals;
   zc::HashMap<DefId, SourceGlobal> sourceGlobals;
   zc::Maybe<uint32_t> zeroSizedGlobalOrdinal = zc::none;
   zc::Vector<InterfaceInstanceId> interfaceIds;

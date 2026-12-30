@@ -25,30 +25,43 @@
 
 namespace zomlang::compiler::artifact {
 
+/// \brief One verified module object input for a hosted executable link.
+///
+/// `name` is a canonical, filesystem-safe ASCII module stem without path
+/// separators. Multiple module objects must have distinct names; a single
+/// module object retains the historical `module.o` staging name.
+struct HostedModuleObject final {
+  zc::String name;
+  zc::ArrayPtr<const uint8_t> bytes;
+};
+
 /// \brief Builds the unverified hosted executable link request from runtime assets.
 ///
-/// Stages `entryObject`, `moduleObject`, and `runtimeArchive` under `outputRoot`
-/// in `outputDirectory`, projects `requiredRuntimeSymbols` from their
-/// target-independent LIR spelling into the target symbol-table spelling,
+/// Stages `entryObject`, every module object, and `runtimeArchive` under
+/// `outputRoot` in `outputDirectory`, projects `requiredRuntimeSymbols` from
+/// their target-independent LIR spelling into the target symbol-table spelling,
 /// ensures `__zom_runtime_exit` is required, sorts the required symbol set in
 /// ASCII order, and constructs the inspection profile and link request used by
-/// the hosted `zomc run` publication path.
+/// the hosted `zomc run` publication path. A single module object is staged as
+/// `module.o`; multiple module objects are staged as `module.<name>.o` in the
+/// given order.
 ///
 /// \param closure The discovered host toolchain closure.
 /// \param target The verified target specification.
 /// \param outputRoot The normalized absolute transaction output root.
 /// \param entryObject The hosted runtime entry object bytes (`entry.o`).
-/// \param moduleObject The emitted module object bytes.
+/// \param moduleObjects The emitted module object bytes in canonical order.
 /// \param runtimeArchive The runtime archive bytes (`libruntime.a`).
-/// \param requiredRuntimeSymbols Runtime symbols referenced by the module, in
+/// \param requiredRuntimeSymbols Runtime symbols referenced by the modules, in
 ///        target-independent spelling.
 /// \param outputDirectory The writable directory bound to `outputRoot`.
 /// \return The unverified link request, or none when the execution profile is
-///         unavailable or staging fails.
+///         unavailable, an input is invalid, or staging fails.
 ZC_NODISCARD zc::Maybe<ExecutableLinkRequest> makeHostedExecutableLinkRequest(
     ToolchainClosureRecord&& closure, const target::CanonicalTargetSpec& target,
     zc::StringPtr outputRoot, zc::ArrayPtr<const uint8_t> entryObject,
-    zc::ArrayPtr<const uint8_t> moduleObject, zc::ArrayPtr<const uint8_t> runtimeArchive,
+    zc::ArrayPtr<const HostedModuleObject> moduleObjects,
+    zc::ArrayPtr<const uint8_t> runtimeArchive,
     zc::ArrayPtr<const zc::String> requiredRuntimeSymbols, const zc::Directory& outputDirectory);
 
 }  // namespace zomlang::compiler::artifact

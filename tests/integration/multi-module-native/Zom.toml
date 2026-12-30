@@ -1,0 +1,8 @@
+[package]
+name = "multi_module_native"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "multi_module_native"
+path = "src/main.zom"

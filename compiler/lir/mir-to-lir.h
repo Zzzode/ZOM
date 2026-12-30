@@ -146,6 +146,11 @@ struct LoweringMetadata final {
   zc::ArrayPtr<const NativeDropAction> nativeDrops = {};
   PanicSource panicSource = {};
   LoweringAuthority authority = {};
+  /// \brief Whether a selected entry may synthesize the process `zom.module_init`.
+  ///
+  /// The crate root module sets this true; dependency module objects set it
+  /// false so only the root object carries the runtime entry symbol.
+  bool synthesizeProcessEntry = true;
 };
 
 struct UnsupportedFeature final {

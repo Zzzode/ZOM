@@ -34,6 +34,17 @@ int compareRuntimeSymbolNames(zc::StringPtr left, zc::StringPtr right) noexcept 
   return left.size() < right.size() ? -1 : 1;
 }
 
+bool validModuleObjectName(zc::StringPtr name) {
+  if (name.size() == 0 || name == "."_zc || name == ".."_zc) return false;
+  for (const char character : name) {
+    const auto byte = static_cast<uint8_t>(character);
+    const bool letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+    const bool digit = byte >= '0' && byte <= '9';
+    if (!letter && !digit && character != '_' && character != '-' && character != '.') return false;
+  }
+  return true;
+}
+
 bool stageArtifact(const zc::Directory& directory, zc::StringPtr outputRoot, zc::StringPtr name,
                    zc::ArrayPtr<const uint8_t> bytes, zc::Vector<LinkInputRecord>& records) {
   if (bytes.size() == 0) return false;
@@ -53,8 +64,19 @@ bool stageArtifact(const zc::Directory& directory, zc::StringPtr outputRoot, zc:
 zc::Maybe<ExecutableLinkRequest> makeHostedExecutableLinkRequest(
     ToolchainClosureRecord&& closure, const target::CanonicalTargetSpec& target,
     zc::StringPtr outputRoot, zc::ArrayPtr<const uint8_t> entryObject,
-    zc::ArrayPtr<const uint8_t> moduleObject, zc::ArrayPtr<const uint8_t> runtimeArchive,
+    zc::ArrayPtr<const HostedModuleObject> moduleObjects,
+    zc::ArrayPtr<const uint8_t> runtimeArchive,
     zc::ArrayPtr<const zc::String> requiredRuntimeSymbols, const zc::Directory& outputDirectory) {
+  if (moduleObjects.size() == 0) return zc::none;
+  for (size_t index = 0; index < moduleObjects.size(); ++index) {
+    if (!validModuleObjectName(moduleObjects[index].name)) return zc::none;
+    if (moduleObjects[index].bytes.size() == 0) return zc::none;
+    for (size_t previous = 0; previous < index; ++previous) {
+      if (moduleObjects[previous].name.asPtr() == moduleObjects[index].name.asPtr()) {
+        return zc::none;
+      }
+    }
+  }
   const auto profile = artifactExecutionProfileFromTargetSpec(target);
   if (profile == zc::none) return zc::none;
   const auto& intended = ZC_ASSERT_NONNULL(profile);
@@ -93,9 +115,22 @@ zc::Maybe<ExecutableLinkRequest> makeHostedExecutableLinkRequest(
   zc::Vector<LinkInputRecord> records;
   bool staged = false;
   auto exception = zc::runCatchingExceptions([&]() {
-    staged = stageArtifact(outputDirectory, outputRoot, "entry.o"_zc, entryObject, records) &&
-             stageArtifact(outputDirectory, outputRoot, "module.o"_zc, moduleObject, records) &&
-             stageArtifact(outputDirectory, outputRoot, "runtime.a"_zc, runtimeArchive, records);
+    staged = stageArtifact(outputDirectory, outputRoot, "entry.o"_zc, entryObject, records);
+    if (staged) {
+      for (size_t index = 0; index < moduleObjects.size() && staged; ++index) {
+        const auto& module = moduleObjects[index];
+        if (moduleObjects.size() == 1) {
+          staged = stageArtifact(outputDirectory, outputRoot, "module.o"_zc, module.bytes, records);
+        } else {
+          auto stagedName = zc::str("module.", module.name, ".o");
+          staged =
+              stageArtifact(outputDirectory, outputRoot, stagedName.asPtr(), module.bytes, records);
+        }
+      }
+    }
+    if (staged) {
+      staged = stageArtifact(outputDirectory, outputRoot, "runtime.a"_zc, runtimeArchive, records);
+    }
   });
   if (exception != zc::none || !staged) return zc::none;
   const auto entrySymbol = macho ? "main"_zc : "_start"_zc;

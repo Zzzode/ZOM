@@ -1230,18 +1230,24 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     if (globalsUnsupported) return UnsupportedFeature{zc::mv(globalsFailure)};
     return InvalidMir{zc::mv(globalsFailure)};
   }
-  const auto selection = selectEntry();
+  if (!buildExternalGlobals(functions, instances, globalsUnsupported, globalsFailure)) {
+    if (globalsUnsupported) return UnsupportedFeature{zc::mv(globalsFailure)};
+    return InvalidMir{zc::mv(globalsFailure)};
+  }
+  const auto selection = metadata.synthesizeProcessEntry ? selectEntry() : EntrySelection{};
   zc::Maybe<uint32_t> entryIndex;
   zc::Maybe<size_t> globalFallbackIndex;
-  if (selection.named != zc::none) {
-    entryIndex = selection.named;
-  } else if (!selection.invalidNamed) {
-    globalFallbackIndex = selectGlobalFallback(declarations);
-    if (globalFallbackIndex == zc::none) {
-      if (selection.freeFunction != zc::none) {
-        entryIndex = selection.freeFunction;
-      } else if (selection.staticMethod != zc::none) {
-        entryIndex = selection.staticMethod;
+  if (metadata.synthesizeProcessEntry) {
+    if (selection.named != zc::none) {
+      entryIndex = selection.named;
+    } else if (!selection.invalidNamed) {
+      globalFallbackIndex = selectGlobalFallback(declarations);
+      if (globalFallbackIndex == zc::none) {
+        if (selection.freeFunction != zc::none) {
+          entryIndex = selection.freeFunction;
+        } else if (selection.staticMethod != zc::none) {
+          entryIndex = selection.staticMethod;
+        }
       }
     }
   }
@@ -1297,7 +1303,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
                                (globalEntry != zc::none));
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
-    auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol), callable.taskEntry,
+    auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol),
+                                callable.taskEntry || !metadata.synthesizeProcessEntry,
                                 callable.result, callable.resultCarrier, callable.resultSuccess,
                                 callable.instance, callable.identityFrame);
     if (result.is<UnsupportedFeature>()) {
@@ -1419,7 +1426,9 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
                          entryParameters(callables[index]), zc::mv(noLocals), zc::mv(blocks)));
   }
   ZC_IF_SOME(entryFunction, globalEntry) { lowered.add(zc::mv(entryFunction)); }
-  if (lowered.empty()) { return UnsupportedFeature{zc::str("module has no concrete function")}; }
+  if (lowered.empty() && globals.empty() && externalGlobals.empty()) {
+    return UnsupportedFeature{zc::str("module has no concrete function")};
+  }
   const uint32_t thunkBase = static_cast<uint32_t>(lowered.size());
   for (uint32_t ordinal = 0; ordinal < thunkConcreteTypes.size(); ++ordinal) {
     auto thunk = buildDropThunk(thunkConcreteTypes[ordinal], ordinal);
@@ -1477,7 +1486,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   abi.checkedFactsRevision = zc::heapArray<uint8_t>(metadata.authority.checkedFactsRevision);
   abi.targetLayoutIdentity = zc::heapArray<uint8_t>(metadata.authority.targetLayoutIdentity);
   return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
-                zc::mv(externalSymbols), zc::mv(sortedLayouts), zc::mv(bindings), zc::mv(abi));
+                zc::mv(externalSymbols), zc::mv(sortedLayouts), zc::mv(bindings), zc::mv(abi),
+                zc::mv(externalGlobals));
 }
 
 }  // namespace zomlang::compiler::lir::detail

@@ -1,0 +1,13 @@
+module left;
+
+import multi_module_native::base::{shared, pair};
+
+const left_const: i32 = 11;
+let left_value_let: i32 = 13;
+
+export { left_const, left_value_let };
+
+export fn left_sum() -> i32 {
+  let p = &pair;
+  return shared + p.right + left_const;
+}

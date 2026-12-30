@@ -22,6 +22,7 @@
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-module.h"
 #include "compiler/lir/lir-store.h"
+#include "compiler/lir/verify/lir-provenance.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/core/string.h"
@@ -2358,6 +2359,236 @@ ZC_TEST("Verifier validates GlobalLoad and rejects sentinel reads and writes") {
     auto finding = LirStructuralVerifier::verify(module);
     ZC_REQUIRE(finding != zc::none);
     ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+}
+
+ExternalGlobal externalGlobal(uint32_t ordinal, zc::String&& symbol, ValueType carrierType,
+                              uint32_t sizeBytes = 4, uint32_t alignmentBytes = 4,
+                              identity::DefId definition = identity::DefId()) {
+  return ExternalGlobal(ordinal, zc::mv(symbol), carrierType, sizeBytes, alignmentBytes,
+                        tests::testSemanticType(0), definition);
+}
+
+Module externalGlobalsTestModule(zc::Vector<GlobalData>&& globals,
+                                 zc::Vector<ExternalGlobal>&& externals, zc::Vector<Local>&& locals,
+                                 zc::Vector<Statement>&& statements) {
+  const auto resultCarrier = carrier(IntegerBitWidth::Bit32);
+  zc::Vector<BasicBlock> blocks;
+  blocks.add(BasicBlock(blockId(1), zc::mv(statements),
+                        Terminator::returnInteger(constant(resultCarrier, 0))));
+  zc::Vector<Function> functions;
+  functions.add(Function(tests::testDefinition(100), zc::heapString("zom.external_global_test"),
+                         resultCarrier, zc::Vector<Local>(), zc::mv(locals), zc::mv(blocks)));
+  return Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(), zc::mv(globals),
+                zc::Vector<ExternalSymbol>(), zc::Vector<InterfaceVtableLayout>(),
+                zc::Vector<DropRecipeBinding>(), ModuleAbiMetadata(), zc::mv(externals));
+}
+
+ZC_TEST("Verifier accepts external read-only globals and rejects external writes") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i8 = carrier(IntegerBitWidth::Bit8);
+  const auto digestSymbol = zc::str("zom.global.", kGlobalDigest);
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalLoad(1, 1));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalAddr(1, 1));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalAddr(1, 1));
+    statements.add(Statement::storeField(1, Operand::constant(constant(i32, 7)), 0));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalLoad(1, 2));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalAddr(1, 0));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalAddr(1, 1));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i8));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalLoad(1, 1));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == LirVerificationFaultKind::CarrierMismatch);
+  }
+  (void)digestSymbol;
+}
+
+ZC_TEST("Provenance rejects out-of-range external global statements") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalAddr(1, 0));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = detail::verifyFunctionProvenance(module, module.functions()[0], 0);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::externalGlobalLoad(1, 2));
+    auto module = externalGlobalsTestModule(zc::Vector<GlobalData>(), zc::mv(externals),
+                                            zc::mv(locals), zc::mv(statements));
+    auto finding = detail::verifyFunctionProvenance(module, module.functions()[0], 0);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+}
+
+ZC_TEST("Verifier rejects malformed external global metadata") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto expectFault = [&](zc::Vector<GlobalData>&& globals,
+                               zc::Vector<ExternalGlobal>&& externals,
+                               LirVerificationFaultKind expected) {
+    auto module = externalGlobalsTestModule(zc::mv(globals), zc::mv(externals), zc::Vector<Local>(),
+                                            zc::Vector<Statement>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == expected);
+  };
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(
+        externalGlobal(1, zc::str("zom.global.short"), i32, 4, 4, tests::testDefinition(1)));
+    expectFault(zc::Vector<GlobalData>(), zc::mv(externals),
+                LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 7))));
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(2)));
+    expectFault(zc::mv(globals), zc::mv(externals),
+                LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 7))));
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", "0"_zc, kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    expectFault(zc::mv(globals), zc::mv(externals),
+                LirVerificationFaultKind::EmptyOrDuplicateSymbol);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 3, 4,
+                                 tests::testDefinition(1)));
+    expectFault(zc::Vector<GlobalData>(), zc::mv(externals),
+                LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), ValueType::unit(), 4, 4,
+                                 tests::testDefinition(1)));
+    expectFault(zc::Vector<GlobalData>(), zc::mv(externals),
+                LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(
+        externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4, identity::DefId()));
+    expectFault(zc::Vector<GlobalData>(), zc::mv(externals),
+                LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<ExternalGlobal> externals;
+    externals.add(externalGlobal(1, zc::str("zom.global.", kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    externals.add(externalGlobal(2, zc::str("zom.global.", "a"_zc, kGlobalDigest), i32, 4, 4,
+                                 tests::testDefinition(1)));
+    expectFault(zc::Vector<GlobalData>(), zc::mv(externals),
+                LirVerificationFaultKind::EmptyOrDuplicateSymbol);
   }
 }
 

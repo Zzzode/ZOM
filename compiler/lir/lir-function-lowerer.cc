@@ -485,6 +485,7 @@ bool FunctionLowerer::lowerGlobalLoad(uint32_t destination, const mir::MirGlobal
   const auto destinationCarrier = local(destination);
   if (destinationCarrier == zc::none) { return false; }
   if (global.zeroSized) {
+    if (global.external) return false;
     if (ZC_ASSERT_NONNULL(destinationCarrier) != integerType(IntegerBitWidth::Bit1)) {
       note("zero-sized global load requires a unit carrier slot");
       return false;
@@ -501,7 +502,8 @@ bool FunctionLowerer::lowerGlobalLoad(uint32_t destination, const mir::MirGlobal
     note("global load destination carrier does not match its declaration");
     return false;
   }
-  statements.add(Statement::globalLoad(destination, global.storageOrdinal));
+  statements.add(global.external ? Statement::externalGlobalLoad(destination, global.storageOrdinal)
+                                 : Statement::globalLoad(destination, global.storageOrdinal));
   return true;
 }
 
@@ -547,13 +549,17 @@ bool FunctionLowerer::lowerGlobalAddress(uint32_t destination,
     note("global address result type is not in the semantic type store");
     return false;
   }
+  const auto emitGlobalAddr = [&](uint32_t target) {
+    statements.add(global.external ? Statement::externalGlobalAddr(target, global.storageOrdinal)
+                                   : Statement::globalAddr(target, global.storageOrdinal));
+  };
   if (address.projections.size() == 0) {
-    statements.add(Statement::globalAddr(destination, global.storageOrdinal));
+    emitGlobalAddr(destination);
     return true;
   }
   const auto pointer = ValueType::pointer(0);
   uint32_t base = temporary(pointer);
-  statements.add(Statement::globalAddr(base, global.storageOrdinal));
+  emitGlobalAddr(base);
   uint32_t offset = 0;
   const auto flushOffset = [&]() -> bool {
     if (offset == 0) return true;

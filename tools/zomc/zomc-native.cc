@@ -34,10 +34,14 @@
 // build never references the isolation-wall shim or LIR lowering.
 #include "compiler/artifact/target/toolchain-discovery.h"
 #include "compiler/backend/llvm/llvm-translator.h"
+#include "compiler/basic/sort.h"
 #include "compiler/checker/body/marker-proof.h"
+#include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/checker/facts/coherence-facts.h"
+#include "compiler/checker/facts/cross-module-facts.h"
+#include "compiler/identity/key/source-key.h"
 #include "compiler/lir/mir-to-lir.h"
 #include "compiler/lir/verify/lir-verification-failure.h"
 #include "compiler/lir/verify/lir-verifier.h"
@@ -45,6 +49,9 @@
 #include "compiler/mono/instance-set.h"
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #include "compiler/type/core-distribution.h"
+#include "compiler/workspace/query/module-graph/materialized-module-graph-query.h"
+#include "zc/core/array.h"
+#include "zc/core/encoding.h"
 #endif
 
 #include "tools/zomc/zomc-internal.h"
@@ -192,87 +199,202 @@ zc::Maybe<zc::Vector<lir::NativeDropAction>> nativeDropActions(
   return drops;
 }
 
+int compareBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) {
+  const size_t shared = left.size() < right.size() ? left.size() : right.size();
+  for (size_t index = 0; index < shared; ++index) {
+    if (left[index] != right[index]) return left[index] < right[index] ? -1 : 1;
+  }
+  if (left.size() == right.size()) return 0;
+  return left.size() < right.size() ? -1 : 1;
+}
+
+zc::String moduleObjectStem(const identity::ModuleKey& key) {
+  zc::Vector<char> stem;
+  for (size_t index = 0; index < key.path().size(); ++index) {
+    if (index != 0) stem.add('.');
+    for (const char character : key.path()[index].text()) {
+      const auto byte = static_cast<uint8_t>(character);
+      const bool letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+      const bool digit = byte >= '0' && byte <= '9';
+      stem.add(letter || digit || character == '_' || character == '-' ? character : '_');
+    }
+  }
+  if (stem.size() == 0) return zc::heapString("module"_zc);
+  return zc::heapString(stem.releaseAsArray().asPtr());
+}
+
+zc::String digestSuffix(zc::ArrayPtr<const uint8_t> bytes) {
+  auto digest = identity::sha256(bytes);
+  if (digest == zc::none) return zc::str("");
+  auto encoded = zc::encodeHex(ZC_ASSERT_NONNULL(digest).bytes());
+  if (encoded.size() < 8) return zc::str("");
+  return zc::heapString(encoded.asPtr().first(8));
+}
+
+struct OrderedNativeModule final {
+  size_t index;
+  zc::Array<uint8_t> keyBytes;
+  zc::String name;
+  bool isRoot;
+};
+
 }  // namespace
 
 CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   const auto mirModules = session->getOwnershipCheckedMirModules();
-  if (mirModules.size() != 1) {
-    return NativeObjectResult(zc::str("Binary emission currently supports exactly one module; got ",
-                                      mirModules.size(), "."));
+  if (mirModules.size() == 0) {
+    return NativeObjectResult(zc::str("Binary emission requires at least one checked module."));
   }
   const auto semanticTypes = session->getSemanticTypeStore();
   const auto verifiedTarget = session->getVerifiedTarget();
   if (semanticTypes == zc::none || verifiedTarget == zc::none) {
     return NativeObjectResult(zc::str("Binary emission requires semantic types and a target."));
   }
-
-  zc::Vector<lir::InstanceBody> instances;
-  for (const auto& monoSet : session->getVerifiedMonoInstanceSets()) {
-    for (const auto& instance : monoSet.instances()) {
-      instances.add(
-          lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
-    }
-  }
   const auto identities = session->materializeCheckerIdentityAuthority();
   zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
   ZC_IF_SOME(authority, identities) { identityView = authority; }
-  const auto drops = nativeDropActions(session->getVerifiedExecutableMirModules());
-  if (drops == zc::none) {
-    return NativeObjectResult(zc::str("A verified drop has no executable native action."));
+  if (identityView == zc::none) {
+    return NativeObjectResult(zc::str("Binary emission requires verified checker identities."));
   }
-  // RFC 0006 panic metadata needs the verified logical file name and source
-  // text of this module; a panic site without that provenance fails closed
-  // instead of publishing a zero location.
-  zc::Maybe<zc::String> panicFileName;
-  zc::ArrayPtr<const char> panicSourceText;
-  bool hasPanicSite = false;
-  for (const auto& function : mirModules[0].builtMir().functions()) {
-    for (const auto& block : function.blocks) {
-      if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable &&
-          block.terminator.unreachableValue().kind == mir::MirUnreachableKind::ForcedUnwrapPanic) {
-        hasPanicSite = true;
+  const auto& identityAuthority = ZC_ASSERT_NONNULL(identityView);
+  const auto rootCrates = session->getRequestedCompilationRoots();
+  const auto isRootCrate = [&](const identity::CrateKey& crate) {
+    if (rootCrates.size() == 0) return true;
+    const auto crateBytes = crate.encode();
+    for (const auto& root : rootCrates) {
+      if (root.crateKey().encode().asPtr() == crateBytes.asPtr()) return true;
+    }
+    return false;
+  };
+  const auto rootCandidate = [&]() -> zc::Maybe<size_t> {
+    zc::Maybe<size_t> selected;
+    for (size_t index = 0; index < mirModules.size(); ++index) {
+      auto entry = identityAuthority.module(mirModules[index].module());
+      if (entry == zc::none) return zc::none;
+      const auto& key = ZC_ASSERT_NONNULL(entry).key();
+      if (!isRootCrate(key.crate()) || key.path().size() != 1) continue;
+      if (key.path()[0].text() != key.crate().targetName()) continue;
+      if (selected != zc::none) return zc::none;
+      selected = index;
+    }
+    return selected;
+  }();
+  if (rootCandidate == zc::none) {
+    return NativeObjectResult(
+        zc::str("Binary emission could not identify a unique canonical crate root module."));
+  }
+  const size_t rootIndex = ZC_ASSERT_NONNULL(rootCandidate);
+
+  zc::Vector<OrderedNativeModule> ordered;
+  for (size_t index = 0; index < mirModules.size(); ++index) {
+    auto entry = identityAuthority.module(mirModules[index].module());
+    if (entry == zc::none) {
+      return NativeObjectResult(zc::str("A checked module has no verified identity entry."));
+    }
+    const auto& key = ZC_ASSERT_NONNULL(entry).key();
+    auto keyBytes = key.encode();
+    auto name = moduleObjectStem(key);
+    ordered.add(OrderedNativeModule{index, zc::mv(keyBytes), zc::mv(name), index == rootIndex});
+  }
+  basic::stableSort(ordered.asPtr(), [](const auto& left, const auto& right) {
+    return compareBytes(left.keyBytes.asPtr(), right.keyBytes.asPtr()) < 0;
+  });
+  for (size_t index = 0; index < ordered.size(); ++index) {
+    for (size_t previous = 0; previous < index; ++previous) {
+      if (ordered[previous].name.asPtr() == ordered[index].name.asPtr()) {
+        ordered[index].name =
+            zc::str(ordered[index].name, ".", digestSuffix(ordered[index].keyBytes.asPtr()));
+        break;
       }
     }
   }
-  if (hasPanicSite) {
-    const auto& files = mirModules[0].builtMir().sourceFiles();
-    auto parsedModules = session->materializeParsedModules();
-    if (parsedModules != zc::none) {
-      ZC_IF_SOME(sourceKey, files.find(ir::SourceFileId::ModuleSource)) {
-        for (const auto& record : ZC_ASSERT_NONNULL(parsedModules)) {
-          if (!(record.parsedModule().source() == sourceKey)) { continue; }
-          const auto text = session->getSourceManager().getEntireTextForBuffer(record.buffer());
-          if (!files.matches(sourceKey, text.size())) continue;
-          ZC_IF_SOME(name, sourceKey.logicalFileName()) { panicFileName = zc::mv(name); }
-          panicSourceText = text.asChars();
-          break;
+
+  const auto executableModules = session->getVerifiedExecutableMirModules();
+  const auto monoSets = session->getVerifiedMonoInstanceSets();
+  const auto signatureFactSets = session->getVerifiedSignatureFacts();
+  const auto importedViews = session->getImportedSignatureViews();
+  const auto evidenceLeases = session->getCheckedEvidenceLeases();
+  const auto standardMarkers = session->getStandardMarkerAuthority();
+  const auto frozenCoherence = session->getFrozenCoherenceView();
+  const auto parsedModules = session->materializeParsedModules();
+  const auto level =
+      static_cast<backend::llvm::OptLevel>(session->getCompilerOptions().optimization.level);
+  const bool emitLlvmIr = session->getCompilerOptions().emission.outputType ==
+                          basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr;
+
+  zc::Vector<NativeModuleObject> nativeModules;
+  zc::Vector<zc::String> requiredRuntimeSymbols;
+  bool rootHasModuleInitializer = false;
+  for (auto& orderedModule : ordered) {
+    const auto& mirModule = mirModules[orderedModule.index];
+    const auto requester = mirModule.module();
+
+    zc::Vector<lir::InstanceBody> instances;
+    for (const auto& monoSet : monoSets) {
+      if (monoSet.module() != requester) continue;
+      for (const auto& instance : monoSet.instances()) {
+        instances.add(
+            lir::InstanceBody{instance.identity, instance.body, instance.identityFrame.asPtr()});
+      }
+    }
+
+    zc::Vector<lir::NativeDropAction> drops;
+    for (size_t index = 0; index < executableModules.size(); ++index) {
+      if (executableModules[index].module() != requester) continue;
+      auto moduleDrops = nativeDropActions(executableModules.slice(index, index + 1));
+      if (moduleDrops == zc::none) {
+        return NativeObjectResult(zc::str("A verified drop has no executable native action."));
+      }
+      for (auto& drop : ZC_ASSERT_NONNULL(moduleDrops)) { drops.add(zc::mv(drop)); }
+    }
+
+    bool hasPanicSite = false;
+    for (const auto& function : mirModule.builtMir().functions()) {
+      for (const auto& block : function.blocks) {
+        if (block.terminator.kind() == mir::MirTerminatorKind::Unreachable &&
+            block.terminator.unreachableValue().kind ==
+                mir::MirUnreachableKind::ForcedUnwrapPanic) {
+          hasPanicSite = true;
         }
       }
     }
-    if (panicFileName == zc::none) {
-      return NativeObjectResult(
-          zc::str("A forced-unwrap panic site has no verified source provenance."));
+    lir::PanicSource panicSource;
+    zc::Maybe<zc::String> panicFileName;
+    zc::ArrayPtr<const char> panicSourceText;
+    if (hasPanicSite) {
+      const auto& files = mirModule.builtMir().sourceFiles();
+      if (parsedModules != zc::none) {
+        ZC_IF_SOME(sourceKey, files.find(ir::SourceFileId::ModuleSource)) {
+          for (const auto& record : ZC_ASSERT_NONNULL(parsedModules)) {
+            if (!(record.parsedModule().source() == sourceKey)) continue;
+            const auto text = session->getSourceManager().getEntireTextForBuffer(record.buffer());
+            if (!files.matches(sourceKey, text.size())) continue;
+            ZC_IF_SOME(name, sourceKey.logicalFileName()) { panicFileName = zc::mv(name); }
+            panicSourceText = text.asChars();
+            break;
+          }
+        }
+      }
+      if (panicFileName == zc::none) {
+        return NativeObjectResult(
+            zc::str("A forced-unwrap panic site has no verified source provenance."));
+      }
+      panicSource.name = ZC_ASSERT_NONNULL(panicFileName);
+      panicSource.text = panicSourceText;
     }
-  }
-  lir::PanicSource panicSource;
-  ZC_IF_SOME(name, panicFileName) { panicSource.name = name; }
-  panicSource.text = panicSourceText;
-  const auto requester = mirModules[0].module();
-  lir::LoweringAuthority loweringAuthority;
-  loweringAuthority.requester = requester;
-  loweringAuthority.targetLayoutIdentity = ZC_ASSERT_NONNULL(verifiedTarget).targetSpecId().bytes();
-  zc::Maybe<SessionMarkerProvider> markerProvider;
-  const auto standardMarkers = session->getStandardMarkerAuthority();
-  const auto frozenCoherence = session->getFrozenCoherenceView();
-  if (identityView != zc::none && standardMarkers != zc::none && frozenCoherence != zc::none) {
-    const auto& signatureFacts = session->getVerifiedSignatureFacts();
+
+    lir::LoweringAuthority loweringAuthority;
+    loweringAuthority.requester = requester;
+    loweringAuthority.targetLayoutIdentity =
+        ZC_ASSERT_NONNULL(verifiedTarget).targetSpecId().bytes();
+    zc::Maybe<SessionMarkerProvider> markerProvider;
     const checker::signature::VerifiedSignatureFacts* selectedFacts = nullptr;
-    for (const auto& facts : signatureFacts) {
+    for (const auto& facts : signatureFactSets) {
       if (facts.module() != requester) continue;
       selectedFacts = &facts;
       break;
     }
-    for (const auto& lease : session->getCheckedEvidenceLeases()) {
+    for (const auto& lease : evidenceLeases) {
       if (lease.module() != requester) continue;
       loweringAuthority.checkedFactsRevision = lease.revision().digest().bytes();
       break;
@@ -282,107 +404,129 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
       loweringAuthority.markerPolicyRevision =
           selectedFacts->markerPolicyRegistryRevision().digest().bytes();
     }
-    loweringAuthority.coherenceRevision =
-        ZC_ASSERT_NONNULL(frozenCoherence).revision().digest().bytes();
-    if (loweringAuthority.signatureFactsRevision.size() != 0 &&
+    if (frozenCoherence != zc::none) {
+      loweringAuthority.coherenceRevision =
+          ZC_ASSERT_NONNULL(frozenCoherence).revision().digest().bytes();
+    }
+    if (identityView != zc::none && standardMarkers != zc::none && frozenCoherence != zc::none &&
+        loweringAuthority.signatureFactsRevision.size() != 0 &&
         loweringAuthority.markerPolicyRevision.size() != 0 &&
         loweringAuthority.coherenceRevision.size() != 0 &&
         loweringAuthority.checkedFactsRevision.size() != 0) {
       markerProvider =
           SessionMarkerProvider(*session, requester, ZC_ASSERT_NONNULL(standardMarkers),
-                                ZC_ASSERT_NONNULL(identityView), ZC_ASSERT_NONNULL(semanticTypes));
+                                identityAuthority, ZC_ASSERT_NONNULL(semanticTypes));
       loweringAuthority.markers = &ZC_ASSERT_NONNULL(markerProvider);
     }
-  }
-  lir::LoweringMetadata loweringMetadata{
-      session->getVerifiedSignatureFacts(), identityView,
-      session->getFrozenCoherenceView(),    session->getImportedSignatureViews(),
-      ZC_ASSERT_NONNULL(drops).asPtr(),     panicSource};
-  loweringMetadata.authority = loweringAuthority;
-  auto lowered = lir::MirToLirLowering::lowerModule(
-      mirModules[0].builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
-      ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(), loweringMetadata,
-      mirModules[0].builtMir().globals());
-  if (lowered.is<lir::UnsupportedFeature>()) {
-    return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
-                                      lowered.get<lir::UnsupportedFeature>().reason, "."));
-  }
-  if (lowered.is<lir::InvalidMir>()) {
-    return NativeObjectResult(zc::str("Internal compiler error during MIR to LIR lowering: ",
-                                      lowered.get<lir::InvalidMir>().reason));
-  }
-  const auto& lirModule = lowered.get<lir::Module>();
-  bool hasModuleInitializer = false;
-  for (const auto& function : lirModule.functions()) {
-    if (function.symbolName() == "zom.module_init"_zc) {
-      hasModuleInitializer = true;
+
+    zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> localSignatures;
+    for (size_t index = 0; index < signatureFactSets.size(); ++index) {
+      if (signatureFactSets[index].module() != requester) continue;
+      localSignatures = signatureFactSets.slice(index, index + 1);
       break;
     }
-  }
-  backend::llvm::LlvmTranslator translator;
-  // RFC 0053: check LIR structure before handing the module to LLVM.
-  auto structural = lir::LirStructuralVerifier::verify(lirModule);
-  // Use the same projection path for structural findings and the CLI test.
-  if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
-    if (forced[0] != '\0') {
-      structural =
-          lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget, 1, 1, 0};
+    zc::ArrayPtr<const checker::cross_module::ImportedSignatureView> moduleImports;
+    for (size_t index = 0; index < importedViews.size(); ++index) {
+      if (importedViews[index].requester() != requester) continue;
+      moduleImports = importedViews.slice(index, index + 1);
+      break;
     }
-  }
-  // Per-instance rail probe: only fires for a module that actually contains a
-  // monomorphized instance function, and never masks a real structural fault.
-  if (const char* forcedInstance = getenv("ZOM_FORCE_LIR_VERIFICATION_INSTANCE_FAULT")) {
-    if (forcedInstance[0] != '\0' && structural == zc::none) {
-      for (uint32_t index = 0; index < lirModule.functions().size(); ++index) {
-        const auto& function = lirModule.functions()[index];
-        if (function.instance() == zc::none) { continue; }
-        structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::CarrierMismatch,
-                                                 index,
-                                                 1,
-                                                 0,
-                                                 function.instance(),
-                                                 function.instanceIdentityFrame()};
+    lir::LoweringMetadata loweringMetadata{localSignatures, identityView,  frozenCoherence,
+                                           moduleImports,   drops.asPtr(), panicSource};
+    loweringMetadata.authority = loweringAuthority;
+    loweringMetadata.synthesizeProcessEntry = orderedModule.isRoot;
+
+    auto lowered = lir::MirToLirLowering::lowerModule(
+        mirModule.builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
+        ZC_ASSERT_NONNULL(verifiedTarget).targetSpec(), instances.asPtr(), loweringMetadata,
+        mirModule.builtMir().globals());
+    if (lowered.is<lir::UnsupportedFeature>()) {
+      return NativeObjectResult(zc::str("MIR to LIR lowering is unavailable for ",
+                                        lowered.get<lir::UnsupportedFeature>().reason, "."));
+    }
+    if (lowered.is<lir::InvalidMir>()) {
+      return NativeObjectResult(zc::str("Internal compiler error during MIR to LIR lowering: ",
+                                        lowered.get<lir::InvalidMir>().reason));
+    }
+    const auto& lirModule = lowered.get<lir::Module>();
+    bool hasModuleInitializer = false;
+    for (const auto& function : lirModule.functions()) {
+      if (function.symbolName() == "zom.module_init"_zc) {
+        hasModuleInitializer = true;
         break;
       }
     }
-  }
-  if (structural != zc::none) {
-    // Project the finding through the internal incident rail and abort
-    // before the emitter writes any object bytes.
-    auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
-    if (rejected == zc::none) {
+    if (!orderedModule.isRoot && hasModuleInitializer) {
       return NativeObjectResult(
-          zc::str("Internal compiler error: LIR structural verification failed (fault ",
-                  static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
+          zc::str("A dependency module object unexpectedly contains zom.module_init."));
     }
-    ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
-               "LIR verification incident must fit the registered inventory");
-    return NativeObjectResult(ReportedLirIncident{});
+    if (orderedModule.isRoot) rootHasModuleInitializer = hasModuleInitializer;
+
+    backend::llvm::LlvmTranslator translator;
+    auto structural = lir::LirStructuralVerifier::verify(lirModule);
+    if (const char* forced = getenv("ZOM_FORCE_LIR_VERIFICATION_FAULT")) {
+      if (forced[0] != '\0') {
+        structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::DanglingBlockTarget,
+                                                 1, 1, 0};
+      }
+    }
+    if (const char* forcedInstance = getenv("ZOM_FORCE_LIR_VERIFICATION_INSTANCE_FAULT")) {
+      if (forcedInstance[0] != '\0' && structural == zc::none) {
+        for (uint32_t index = 0; index < lirModule.functions().size(); ++index) {
+          const auto& function = lirModule.functions()[index];
+          if (function.instance() == zc::none) continue;
+          structural = lir::LirVerificationFinding{lir::LirVerificationFaultKind::CarrierMismatch,
+                                                   index,
+                                                   1,
+                                                   0,
+                                                   function.instance(),
+                                                   function.instanceIdentityFrame()};
+          break;
+        }
+      }
+    }
+    if (structural != zc::none) {
+      auto rejected = lir::projectLirVerificationIncident(ZC_ASSERT_NONNULL(structural));
+      if (rejected == zc::none) {
+        return NativeObjectResult(
+            zc::str("Internal compiler error: LIR structural verification failed (fault ",
+                    static_cast<unsigned>(ZC_ASSERT_NONNULL(structural).fault), ")."));
+      }
+      ZC_REQUIRE(commandIncidents.merge(zc::mv(ZC_ASSERT_NONNULL(rejected).incidents)),
+                 "LIR verification incident must fit the registered inventory");
+      return NativeObjectResult(ReportedLirIncident{});
+    }
+    auto result = translator.translate(lirModule, ZC_ASSERT_NONNULL(verifiedTarget), level);
+    if (!result.verified()) {
+      return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
+    }
+    for (const auto& symbol : result.requiredRuntimeSymbols()) {
+      bool present = false;
+      for (const auto& existing : requiredRuntimeSymbols) {
+        if (existing.asPtr() == symbol.asPtr()) {
+          present = true;
+          break;
+        }
+      }
+      if (!present) requiredRuntimeSymbols.add(zc::str(symbol.asPtr()));
+    }
+    if (emitLlvmIr) {
+      auto textualIr = zc::heapString(result.textualIr());
+      const auto bytes = textualIr.asBytes();
+      auto ownedIr = zc::heapArray<uint8_t>(bytes.size());
+      for (size_t index = 0; index < bytes.size(); ++index) ownedIr[index] = bytes[index];
+      nativeModules.add(
+          NativeModuleObject{zc::mv(orderedModule.name), zc::mv(ownedIr), orderedModule.isRoot});
+    } else {
+      const auto object = result.objectCode();
+      auto owned = zc::heapArray<uint8_t>(object.size());
+      for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
+      nativeModules.add(
+          NativeModuleObject{zc::mv(orderedModule.name), zc::mv(owned), orderedModule.isRoot});
+    }
   }
-  const auto level =
-      static_cast<backend::llvm::OptLevel>(session->getCompilerOptions().optimization.level);
-  auto result = translator.translate(lirModule, ZC_ASSERT_NONNULL(verifiedTarget), level);
-  if (!result.verified()) {
-    return NativeObjectResult(zc::str("LLVM translation failed: ", result.diagnostic()));
-  }
-  zc::Vector<zc::String> requiredRuntimeSymbols;
-  for (const auto& symbol : result.requiredRuntimeSymbols()) {
-    requiredRuntimeSymbols.add(zc::str(symbol.asPtr()));
-  }
-  if (session->getCompilerOptions().emission.outputType ==
-      basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr) {
-    auto textualIr = zc::heapString(result.textualIr());
-    const auto bytes = textualIr.asBytes();
-    auto ownedIr = zc::heapArray<uint8_t>(bytes.size());
-    for (size_t index = 0; index < bytes.size(); ++index) ownedIr[index] = bytes[index];
-    return NativeObjectResult(
-        NativeObject{zc::mv(ownedIr), hasModuleInitializer, zc::mv(requiredRuntimeSymbols)});
-  }
-  const auto object = result.objectCode();
-  auto owned = zc::heapArray<uint8_t>(object.size());
-  for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
-  return NativeObjectResult(
-      NativeObject{zc::mv(owned), hasModuleInitializer, zc::mv(requiredRuntimeSymbols)});
+  return NativeObjectResult(NativeObject{zc::mv(nativeModules), rootHasModuleInitializer,
+                                         zc::mv(requiredRuntimeSymbols)});
 }
 
 // An execution request needs both an admitted target and a known host profile.
@@ -423,21 +567,52 @@ zc::MainBuilder::Validity CompilerMain::emitNativeObject() {
   NativeObjectResult result = buildNativeObject();
   if (result.is<ReportedLirIncident>()) return true;
   if (result.is<zc::String>()) { return zc::mv(result).get<zc::String>(); }
+  auto native = zc::mv(result).get<NativeObject>();
   const auto& options = session->getCompilerOptions();
   const bool emitLlvmIr =
       options.emission.outputType == basic::CompilerOptions::EmissionOptions::OutputType::LlvmIr;
   if (emitLlvmIr && options.emission.outputPath == zc::none) {
+    if (native.modules.size() != 1) {
+      return zc::str("Multi-module LLVM IR emission requires an output directory (-o <dir>).");
+    }
     zc::FdOutputStream output(STDOUT_FILENO);
-    output.write(result.get<NativeObject>().bytes.asPtr());
+    output.write(native.modules[0].bytes.asPtr());
     return true;
   }
   if (options.emission.outputPath == zc::none) {
     return zc::str("Binary emission requires an output path (-o <file>).");
   }
   ZC_IF_SOME(path, options.emission.outputPath) {
-    if (!writeObjectFile(path, result.get<NativeObject>().bytes.asPtr())) {
-      if (emitLlvmIr) { return zc::str("Failed to write the LLVM IR to ", path, "."); }
-      return zc::str("Failed to write the object file to ", path, ".");
+    if (native.modules.size() == 1) {
+      if (!writeObjectFile(path, native.modules[0].bytes.asPtr())) {
+        if (emitLlvmIr) { return zc::str("Failed to write the LLVM IR to ", path, "."); }
+        return zc::str("Failed to write the object file to ", path, ".");
+      }
+      return true;
+    }
+    bool directoryTarget = path.size() != 0 && path[path.size() - 1] == '/';
+    if (!directoryTarget) {
+      auto filesystem = zc::newDiskFilesystem();
+      auto exception = zc::runCatchingExceptions([&]() {
+        const bool absolute = path.size() != 0 && path[0] == '/';
+        const zc::Directory& base = absolute ? filesystem->getRoot() : filesystem->getCurrent();
+        const zc::StringPtr pathText = absolute ? path.slice(1) : path;
+        directoryTarget = base.tryOpenSubdir(zc::Path::parse(pathText)) != zc::none;
+      });
+      if (exception != zc::none) directoryTarget = false;
+    }
+    if (!directoryTarget) {
+      return zc::str("Multi-module emission requires an output directory (-o <dir>).");
+    }
+    const bool slashTerminated = path.size() != 0 && path[path.size() - 1] == '/';
+    zc::String directoryPrefix = slashTerminated ? zc::str(path) : zc::str(path, "/");
+    for (const auto& module : native.modules) {
+      const auto outputPath =
+          zc::str(directoryPrefix, module.name, emitLlvmIr ? ".ll"_zc : ".o"_zc);
+      if (!writeObjectFile(outputPath.asPtr(), module.bytes.asPtr())) {
+        if (emitLlvmIr) { return zc::str("Failed to write the LLVM IR to ", outputPath, "."); }
+        return zc::str("Failed to write the object file to ", outputPath, ".");
+      }
     }
   }
   return true;
@@ -689,9 +864,15 @@ zc::MainBuilder::Validity CompilerMain::linkAndRunNative(const zc::Filesystem& f
 
   auto runDirectory =
       filesystem.getRoot().openSubdir(zc::Path::parse(runRoot.slice(1)), zc::WriteMode::MODIFY);
+  zc::Vector<artifact::HostedModuleObject> moduleObjects;
+  for (const auto& module : native.modules) {
+    moduleObjects.add(
+        artifact::HostedModuleObject{zc::heapString(module.name.asPtr()), module.bytes.asPtr()});
+  }
   auto request = artifact::makeHostedExecutableLinkRequest(
-      zc::mv(ZC_ASSERT_NONNULL(closure)), target, runRoot, entryBytes.asPtr(), native.bytes.asPtr(),
-      archiveBytes.asPtr(), native.requiredRuntimeSymbols.asPtr(), *runDirectory);
+      zc::mv(ZC_ASSERT_NONNULL(closure)), target, runRoot, entryBytes.asPtr(),
+      moduleObjects.asPtr(), archiveBytes.asPtr(), native.requiredRuntimeSymbols.asPtr(),
+      *runDirectory);
   if (request == zc::none) return "Native link inputs could not be staged.";
   auto artifactProfile = artifact::artifactExecutionProfileFromInspection(
       target.triple(), ZC_ASSERT_NONNULL(request).inspectionProfile);
