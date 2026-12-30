@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Zode.Z. All rights reserved
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+#pragma once
+
+#include <cstdint>
+
+#include "compiler/identity/key/crate-key.h"
+#include "compiler/identity/key/source-key.h"
+#include "zc/core/array.h"
+#include "zc/core/common.h"
+
+namespace zomlang::compiler::workspace {
+
+/// \brief Per-module module-system summary of dynamic initialization actions.
+struct ModuleInitializationActionSummary final {
+  identity::ModuleKey module;
+  bool hasDynamicInitializationActions = false;
+};
+
+/// \brief Verified cross-crate dynamic initialization capability fact.
+///
+/// Module-system validation computed whether any non-root crate requires a
+/// package-DAG initialization coordinator. Milestone 3a admits single-crate
+/// dynamic initialization only, so an offending dependency crate fails closed.
+struct CrossCrateInitializationCapability final {
+  bool unsupported = false;
+  zc::Maybe<identity::ModuleKey> offendingModule;
+  zc::Maybe<identity::CrateKey> offendingCrate;
+};
+
+/// \brief Classify non-root dynamic initialization actions from module summaries.
+ZC_NODISCARD CrossCrateInitializationCapability
+classifyCrossCrateInitialization(zc::ArrayPtr<const identity::CrateKey> requestedRootCrates,
+                                 zc::ArrayPtr<const ModuleInitializationActionSummary> modules);
+
+}  // namespace zomlang::compiler::workspace

@@ -47,6 +47,7 @@ set(CHECKER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/nominal-substitution.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/scalar-literal-facts.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/facts/module-initialization-analysis.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/constant-evaluation-scalar.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-fact-records.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/facts/signature-facts.cc

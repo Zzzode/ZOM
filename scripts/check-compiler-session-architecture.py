@@ -27,6 +27,12 @@ CRATE_GRAPH_HEADER = Path("compiler/package/crate-graph.h")
 CRATE_GRAPH_SOURCE = Path("compiler/package/crate-graph.cc")
 MODULE_DISCOVERY_HEADER = Path("compiler/workspace/graph/module-discovery.h")
 MODULE_DISCOVERY_SOURCE = Path("compiler/workspace/graph/module-discovery.cc")
+MODULE_INITIALIZATION_CAPABILITY_HEADER = Path(
+    "compiler/workspace/graph/module-initialization-capability.h"
+)
+MODULE_INITIALIZATION_CAPABILITY_SOURCE = Path(
+    "compiler/workspace/graph/module-initialization-capability.cc"
+)
 MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE = Path(
     "compiler/driver/session/module-graph-staging-diagnostics.cc"
 )
@@ -192,6 +198,8 @@ EXPECTED_SESSION_FILES = {
     *MATERIALIZATION_FILES,
     SESSION_HEADER,
     *SESSION_IMPLEMENTATION,
+    MODULE_INITIALIZATION_CAPABILITY_HEADER,
+    MODULE_INITIALIZATION_CAPABILITY_SOURCE,
     MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
     CRATE_GRAPH_HEADER,
     CRATE_GRAPH_SOURCE,
@@ -255,7 +263,10 @@ SESSION_TARGET_SOURCES = {
         path for path in EXPECTED_SESSION_FILES
         if path.suffix == ".cc" and INTERFACE_ROOT in path.parents
     },
-    (WORKSPACE_CMAKE, "driver_module_graph"): {MODULE_DISCOVERY_SOURCE} | {
+    (WORKSPACE_CMAKE, "driver_module_graph"): {
+        MODULE_DISCOVERY_SOURCE,
+        MODULE_INITIALIZATION_CAPABILITY_SOURCE,
+    } | {
         path for path in EXPECTED_SESSION_FILES
         if path.suffix == ".cc" and (WORKSPACE_ROOT / "query") in path.parents
     },

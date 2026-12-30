@@ -1,5 +1,6 @@
 add_library(driver_module_graph STATIC
   graph/module-discovery.cc
+  graph/module-initialization-capability.cc
   query/binding/active-definition-authority-query.cc
   query/binding/active-definition-authority-session.cc
   query/binding/active-identity-membership-query.cc

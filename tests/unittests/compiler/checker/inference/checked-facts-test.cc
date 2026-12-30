@@ -1607,6 +1607,42 @@ ZC_TEST("CheckedFactsSourceRejectionVerifier.ValidatesBodyArgumentsAndRecoveryLe
         CheckerRecoveryClass::FailedObligation, makeDynArguments);
 }
 
+ZC_TEST("CheckedFactsSourceRejectionVerifier.AcceptsInitializationDiagnostics") {
+  CheckedFactsCodecFixture fixture;
+  constexpr auto stage = CheckerDiagnosticStage::ConstantEvaluation;
+  const auto verify = [&](CheckerErrorId diagnostic) {
+    auto ledger = fixture.recoveryLedger();
+    auto recovery = ledger.idAt(0);
+    ZC_REQUIRE(recovery != zc::none);
+    const auto makeFailure = [&] {
+      return CheckerFailureRef{diagnostic,
+                               stage,
+                               ast::NodeId(1),
+                               fixture.checkedNode(0).sourceSpan,
+                               zc::Vector<CheckerDisplayArgument>(),
+                               {},
+                               CheckerDiagnosticProducer::Constant,
+                               CheckerRecoveryPolicy(CreateRootRecoveryPolicy{
+                                   CheckerRecoveryClass::InvalidOperation, false}),
+                               {static_cast<uint8_t>(stage), 0, 0, 0},
+                               ZC_ASSERT_NONNULL(recovery)};
+    };
+    zc::Vector<CheckerFailureRef> registered;
+    registered.add(makeFailure());
+    const auto input = fixture.input({}, {}, registered.asPtr());
+    zc::Vector<CheckerFailureRef> failures;
+    failures.add(makeFailure());
+    zc::Vector<FrozenRecoveryLedger> ledgers;
+    ledgers.add(zc::mv(ledger));
+    return CheckedFactsSourceRejectionVerifier::verify(
+        CheckedFactsSourceRejected{zc::mv(failures), {}, zc::mv(ledgers)}, input);
+  };
+  ZC_EXPECT(
+      verify(CheckerErrorId::InitializationDependencyCycle()).is<CheckedFactsSourceRejected>());
+  ZC_EXPECT(verify(CheckerErrorId::CrossCrateInitializationUnsupported())
+                .is<CheckedFactsSourceRejected>());
+}
+
 ZC_TEST("CheckedFactsCanonicalCodec.ExpandsStoreValuesIndependentlyOfIssuerSlots") {
   CheckedFactsCodecFixture fixture;
   zc::Vector<NodeFactRequirement> requirements;

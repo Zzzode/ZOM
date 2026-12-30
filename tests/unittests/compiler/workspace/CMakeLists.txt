@@ -2,6 +2,9 @@ add_ztest_unit_test(
   graph-module-discovery-test graph/module-discovery-test.cc
   LIBRARIES driver_module_graph driver_package)
 add_ztest_unit_test(
+  graph-module-initialization-capability-test graph/module-initialization-capability-test.cc
+  LIBRARIES driver_module_graph)
+add_ztest_unit_test(
   query-binding-active-definition-authority-query-test query/binding/active-definition-authority-query-test.cc
   LIBRARIES driver_module_graph)
 add_ztest_unit_test(

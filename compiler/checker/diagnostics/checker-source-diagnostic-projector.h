@@ -8,10 +8,12 @@
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
 #include "compiler/checker/facts/coherence-facts.h"
+#include "compiler/checker/facts/module-initialization-analysis.h"
 #include "compiler/checker/facts/signature-facts-fwd.h"
 #include "compiler/checker/inference/checked-facts-fwd.h"
 #include "compiler/diagnostics/fact/semantic-diagnostic-fact.h"
 #include "compiler/type/semantic-type-store.h"
+#include "compiler/workspace/graph/module-initialization-capability.h"
 #include "zc/core/array.h"
 #include "zc/core/string.h"
 
@@ -33,6 +35,19 @@ ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectChecked
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     const type::SemanticTypeStore& semanticTypes,
     zc::ArrayPtr<const checked::CheckerFailureRef> failures);
+
+/// \brief Project checker-owned module initialization cycles into immutable facts.
+ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
+projectInitializationDependencyCycleFailures(const CheckerBoundModuleView& boundModule,
+                                             const CheckerIdentityAuthority& identities,
+                                             const ModuleInitializationAnalysis& analysis);
+
+/// \brief Project one module-system cross-crate initialization capability rejection.
+ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
+projectCrossCrateInitializationFailure(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const ModuleInitializationAnalysis& analysis,
+    const workspace::CrossCrateInitializationCapability& capability);
 
 /// \brief Project one verifier-admitted global coherence source failure.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(
