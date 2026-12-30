@@ -340,6 +340,15 @@ zc::MainBuilder::Validity CompilerMain::emitMir() {
           stream->write("\n"_zcb);
         }
       }
+      const auto initializationPlan = built.initializationPlanRecord();
+      if (initializationPlan.size() == 0) {
+        return "MIR initialization plan manifest is unavailable.";
+      }
+      stream->write(zc::str("=== module ", moduleIndex, " initialization plan bytes ",
+                            initializationPlan.size(), " ===\n")
+                        .asBytes());
+      stream->write(zc::encodeHex(initializationPlan).asBytes());
+      stream->write("\n"_zcb);
     }
     // RFC 0056: the monomorphized instances are post-MIR artifacts, so they
     // render in their own deterministic section in byte-sorted identity

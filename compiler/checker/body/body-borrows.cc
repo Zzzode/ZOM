@@ -172,7 +172,8 @@ zc::Maybe<BorrowPlace> moduleBorrowShape(
       isStatic = true;
     }
     if (!isStatic) return zc::none;
-    ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+    ZC_IF_SOME(signatureValue,
+               valueSignatureOf(input.signatureFacts, &input.importedSignatures, definition)) {
       const bool writable = signatureValue.mutability == type::semantic::Mutability::Mutable;
       return BorrowPlace{signatureValue.type, writable};
     }

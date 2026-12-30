@@ -24,6 +24,9 @@
 namespace zomlang::compiler::ownership {
 class AdmittedBoundModule;
 }
+namespace zomlang::compiler::checker::cross_module {
+class ImportedSignatureView;
+}
 
 namespace zomlang::compiler::hir {
 
@@ -78,6 +81,9 @@ public:
   ZC_NODISCARD const checker::checked::UnsafeOperationFactMap& unsafeOperations() const noexcept;
   ZC_NODISCARD const checker::checked::CheckedEvidenceLease& checkedEvidenceLease() const noexcept;
   ZC_NODISCARD const interface::borrow_evidence::VerifiedBorrowEvidenceLease& borrowEvidenceLease()
+      const noexcept;
+  /// \brief Returns the requester-filtered imported signature capability this handoff retained.
+  ZC_NODISCARD const checker::cross_module::ImportedSignatureView& importedSignatures()
       const noexcept;
 
 private:

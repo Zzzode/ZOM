@@ -173,7 +173,22 @@ bool FunctionBuilder::globalAddress(HirNodeId node, identity::DefId& global,
       pointeeType = reference.type;
       return true;
     }
-    return false;
+    const auto& imported = module.admittedCheckedModule().importedSignatures();
+    auto signature = imported.lookupDefinition(reference.definition);
+    if (signature == zc::none) { signature = imported.supportDefinition(reference.definition); }
+    if (signature == zc::none) return false;
+    if (ZC_ASSERT_NONNULL(signature).definitionKind != identity::DefinitionKind::Static) {
+      return false;
+    }
+    const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+    if (!payload.is<checker::signature::ValueSignature>()) return false;
+    const auto& value = payload.get<checker::signature::ValueSignature>();
+    if (value.mutability != type::semantic::Mutability::Const || value.type != reference.type) {
+      return false;
+    }
+    global = reference.definition;
+    pointeeType = reference.type;
+    return true;
   }
   ZC_IF_SOME(field, module.fieldProjections(node)) {
     if (!globalAddress(field.object, global, projections, pointeeType)) return false;

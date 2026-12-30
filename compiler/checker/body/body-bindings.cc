@@ -497,6 +497,26 @@ zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
   return zc::none;
 }
 
+zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
+    const signature::VerifiedSignatureFacts& facts,
+    const cross_module::ImportedSignatureView* importedSignatures, identity::DefId definition) {
+  ZC_IF_SOME(local, valueSignatureOf(facts, definition)) { return local; }
+  if (importedSignatures == nullptr) return zc::none;
+  const auto lookup = [&](const signature::SemanticSignature& semanticSignature)
+      -> zc::Maybe<const signature::ValueSignature&> {
+    const auto& payload = semanticSignature.payload.variant();
+    if (!payload.is<signature::ValueSignature>()) return zc::none;
+    return payload.get<signature::ValueSignature>();
+  };
+  ZC_IF_SOME(imported, importedSignatures->lookupDefinition(definition)) {
+    ZC_IF_SOME(value, lookup(imported)) { return value; }
+  }
+  ZC_IF_SOME(imported, importedSignatures->supportDefinition(definition)) {
+    ZC_IF_SOME(value, lookup(imported)) { return value; }
+  }
+  return zc::none;
+}
+
 zc::Maybe<identity::DefId> resolvedDefinition(const binder::ImmutableBindingMetadata& bindings,
                                               ast::NodeId node) {
   zc::Maybe<identity::DefId> result;

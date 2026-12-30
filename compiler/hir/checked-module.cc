@@ -6,6 +6,7 @@
 #include "compiler/hir/checked-module.h"
 
 #include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/identity/key/definition-key.h"
 #include "compiler/identity/key/source-key.h"
@@ -273,6 +274,7 @@ struct VerifiedCheckedModule::Impl final {
        const interface::borrow_evidence::BorrowEvidenceRepository& borrowEvidenceRepository,
        checker::CheckerIdentityAuthority&& identities, const type::SemanticTypeStore& semanticTypes,
        const checker::signature::VerifiedSignatureFacts& localSignatureFacts,
+       const checker::cross_module::ImportedSignatureView& importedSignatures,
        ModuleInterfaceLineage&& ownInterface,
        zc::Vector<ModuleInterfaceLineage>&& visibleImportedInterfaces) noexcept
       : boundModuleValue(zc::mv(boundModule)),
@@ -287,6 +289,7 @@ struct VerifiedCheckedModule::Impl final {
         identitiesValue(zc::mv(identities)),
         semanticTypesValue(semanticTypes),
         localSignatureFactsValue(localSignatureFacts),
+        importedSignaturesValue(importedSignatures),
         ownInterfaceValue(zc::mv(ownInterface)),
         visibleImportedInterfaceValues(zc::mv(visibleImportedInterfaces)) {}
 
@@ -302,6 +305,7 @@ struct VerifiedCheckedModule::Impl final {
   checker::CheckerIdentityAuthority identitiesValue;
   const type::SemanticTypeStore& semanticTypesValue;
   const checker::signature::VerifiedSignatureFacts& localSignatureFactsValue;
+  const checker::cross_module::ImportedSignatureView& importedSignaturesValue;
   ModuleInterfaceLineage ownInterfaceValue;
   zc::Vector<ModuleInterfaceLineage> visibleImportedInterfaceValues;
 };
@@ -413,6 +417,11 @@ const interface::VerifiedModuleInterface& VerifiedCheckedModule::ownModuleInterf
 const checker::signature::VerifiedSignatureFacts& VerifiedCheckedModule::localSignatureFacts()
     const noexcept {
   return impl->localSignatureFactsValue;
+}
+
+const checker::cross_module::ImportedSignatureView& VerifiedCheckedModule::importedSignatures()
+    const noexcept {
+  return impl->importedSignaturesValue;
 }
 
 const type::SemanticTypeStore& VerifiedCheckedModule::semanticTypes() const noexcept {
@@ -534,7 +543,7 @@ ir::IrOperationResult<VerifiedCheckedModule> CheckedModuleBuilder::build(
           input.boundModule.retain(), input.moduleInterface, input.checkedRepository, facts,
           zc::mv(lease), input.dispatchFacts, evidenceRevision, zc::mv(borrowLease),
           input.borrowEvidenceRepository, input.identities.clone(), input.semanticTypes,
-          input.localSignatureFacts,
+          input.localSignatureFacts, input.importedSignatures,
           ModuleInterfaceLineage{module,
                                  checker::module_interface::ImportedInterfaceRevision(
                                      checker::module_interface::UserImportedInterfaceRevision{

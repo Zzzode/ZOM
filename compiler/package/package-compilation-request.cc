@@ -534,6 +534,11 @@ zc::Maybe<FinalizedCompilationRoot> FinalizedCompilationRoot::from(
   return FinalizedCompilationRoot(zc::mv(package), zc::mv(crate), zc::mv(sourcePath));
 }
 
+FinalizedCompilationRoot FinalizedCompilationRoot::clone() const {
+  return FinalizedCompilationRoot(packageValue.clone(), crateValue.clone(),
+                                  sourcePathValue.clone());
+}
+
 const identity::PackageKey& FinalizedCompilationRoot::packageKey() const noexcept {
   return packageValue;
 }

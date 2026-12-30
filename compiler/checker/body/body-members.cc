@@ -68,31 +68,60 @@ zc::Maybe<NominalFieldShape> nominalFieldShape(const BodyCheckingInput& input,
     }
     if (nominalSignature != nullptr) return zc::none;
     nominalSignature = &signature.payload.variant().get<signature::NominalSignature>();
-    for (const auto candidate : nominalSignature->fields) {
-      for (const auto& definition : input.boundModule.definitions().definitions()) {
-        if (definition.definition != candidate || definition.record.name() != propertyName) {
-          continue;
-        }
-        if (field != zc::none) return zc::none;
-        field = candidate;
-      }
+  }
+  if (nominalSignature == nullptr) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, instantiated.definition)) {
+      if (!imported.payload.variant().is<signature::NominalSignature>()) return zc::none;
+      nominalSignature = &imported.payload.variant().get<signature::NominalSignature>();
     }
   }
-  if (field == zc::none || nominalSignature == nullptr) return zc::none;
+  if (nominalSignature == nullptr) return zc::none;
+  for (const auto candidate : nominalSignature->fields) {
+    bool nameMatches = false;
+    for (const auto& definition : input.boundModule.definitions().definitions()) {
+      if (definition.definition == candidate && definition.record.name() == propertyName) {
+        nameMatches = true;
+        break;
+      }
+    }
+    if (!nameMatches) {
+      ZC_IF_SOME(entry, input.identities.definition(candidate)) {
+        nameMatches = entry.record().name() == propertyName;
+      }
+    }
+    if (!nameMatches) continue;
+    if (field != zc::none) return zc::none;
+    field = candidate;
+  }
+  if (field == zc::none) return zc::none;
 
-  zc::Maybe<identity::SemanticTypeId> fieldType;
-  bool fieldMutable = false;
-  for (const auto& signature : input.signatureFacts.signatures()) {
+  auto collectFieldSignature = [&](const signature::SemanticSignature& signature) {
     if (signature.definition != ZC_ASSERT_NONNULL(field) ||
         !signature.payload.variant().is<signature::ValueSignature>() ||
         !signature.scope.variant().is<signature::MemberSignatureScope>()) {
-      continue;
+      return false;
     }
     const auto& scope = signature.scope.variant().get<signature::MemberSignatureScope>();
-    if (scope.owner != instantiated.definition || fieldType != zc::none) return zc::none;
+    if (scope.owner != instantiated.definition) return false;
+    return true;
+  };
+  zc::Maybe<identity::SemanticTypeId> fieldType;
+  bool fieldMutable = false;
+  for (const auto& signature : input.signatureFacts.signatures()) {
+    if (!collectFieldSignature(signature)) continue;
+    if (fieldType != zc::none) return zc::none;
     const auto& value = signature.payload.variant().get<signature::ValueSignature>();
     fieldType = value.type;
     fieldMutable = value.mutability == signature::Mutability::Mutable;
+  }
+  if (fieldType == zc::none) {
+    ZC_IF_SOME(imported, importedDefinitionSignature(input, ZC_ASSERT_NONNULL(field))) {
+      if (collectFieldSignature(imported)) {
+        const auto& value = imported.payload.variant().get<signature::ValueSignature>();
+        fieldType = value.type;
+        fieldMutable = value.mutability == signature::Mutability::Mutable;
+      }
+    }
   }
   ZC_IF_SOME(definition, field) {
     ZC_IF_SOME(declaredType, fieldType) {

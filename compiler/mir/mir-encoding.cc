@@ -547,4 +547,87 @@ zc::Maybe<zc::Array<uint8_t>> encodeFunction(
   return encoder.finish();
 }
 
+zc::Maybe<zc::Array<uint8_t>> encodeInitializationPlan(
+    const identity::InitializationPlan& plan, const checker::CheckerIdentityAuthority& identities) {
+  identity::CanonicalEncoder encoder;
+  const char domain[] = "zom.mir-initialization-plan";
+  for (size_t index = 0; index + 1 < sizeof(domain); ++index) {
+    encoder.encodeUint8(static_cast<uint8_t>(domain[index]));
+  }
+  encoder.encodeUint8(0x00);
+  const auto crateBytes = plan.crate().encode();
+  encoder.encodeByteString(crateBytes.asPtr());
+  const auto modules = plan.moduleOrder();
+  if (modules.size() == 0) return zc::none;
+  encoder.encodeSequenceSize(modules.size());
+  for (const auto& module : modules) {
+    const auto bytes = module.encode();
+    if (bytes.size() == 0) return zc::none;
+    encoder.encodeByteString(bytes.asPtr());
+  }
+  const auto edges = plan.edges();
+  encoder.encodeSequenceSize(edges.size());
+  for (const auto& edge : edges) {
+    const auto kind = static_cast<uint8_t>(edge.kind);
+    if (kind < 0x01 || kind > 0x04) return zc::none;
+    encoder.encodeUint8(kind);
+    const auto requester = edge.requester.encode();
+    const auto dependency = edge.dependency.encode();
+    if (requester.size() == 0 || dependency.size() == 0) return zc::none;
+    encoder.encodeByteString(requester.asPtr());
+    encoder.encodeByteString(dependency.asPtr());
+  }
+  const auto bindings = plan.bindings();
+  encoder.encodeSequenceSize(bindings.size());
+  for (const auto& binding : bindings) {
+    const auto module = binding.module.encode();
+    if (module.size() == 0) return zc::none;
+    encoder.encodeByteString(module.asPtr());
+    if (!encodeDefinition(encoder, binding.definition, identities)) return zc::none;
+    encoder.encodeUint32(binding.sourceOrdinal);
+    encoder.encodeSequenceSize(binding.dependencies.size());
+    for (const auto dependency : binding.dependencies) {
+      if (!encodeDefinition(encoder, dependency, identities)) return zc::none;
+    }
+  }
+  return encoder.finish();
+}
+
+zc::Maybe<zc::Array<uint8_t>> encodeBuiltInitializationPlan(
+    const hir::VerifiedHirModule& hirModule, const identity::ModuleKey& moduleKey,
+    const identity::InitializationPlan* suppliedPlan,
+    const checker::CheckerIdentityAuthority& identities) {
+  if (suppliedPlan != nullptr) {
+    if (suppliedPlan->crate().encode().asPtr() != moduleKey.crate().encode().asPtr()) {
+      return zc::none;
+    }
+    bool hasModule = false;
+    for (const auto& module : suppliedPlan->moduleOrder()) {
+      if (module.encode().asPtr() == moduleKey.encode().asPtr()) {
+        hasModule = true;
+        break;
+      }
+    }
+    if (!hasModule) return zc::none;
+    return encodeInitializationPlan(*suppliedPlan, identities);
+  }
+  zc::Vector<identity::ModuleKey> modules;
+  modules.add(moduleKey.clone());
+  zc::Vector<identity::InitializationPlanBinding> bindings;
+  for (const auto& declaration : hirModule.declarations()) {
+    zc::Vector<identity::DefId> dependencies;
+    for (const auto& dependency : declaration.dependencies) {
+      dependencies.add(dependency.definition);
+    }
+    bindings.add(identity::InitializationPlanBinding(moduleKey.clone(), declaration.definition,
+                                                     declaration.sourceOrdinal,
+                                                     zc::mv(dependencies)));
+  }
+  auto plan = identity::InitializationPlan::from(moduleKey.crate().clone(), zc::mv(modules),
+                                                 zc::Vector<identity::InitializationPlanEdge>(),
+                                                 zc::mv(bindings));
+  if (plan == zc::none) return zc::none;
+  return encodeInitializationPlan(ZC_ASSERT_NONNULL(plan), identities);
+}
+
 }  // namespace zomlang::compiler::mir::detail

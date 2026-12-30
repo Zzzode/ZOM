@@ -73,6 +73,7 @@ public:
                   const checker::checked::VerifiedCheckedFacts& facts,
                   const checker::module_interface::AuthorizedSignatureBundle& signatures,
                   const checker::signature::VerifiedSignatureFacts& signatureFacts,
+                  const checker::cross_module::ImportedSignatureView& importedSignatures,
                   zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> dispatchRows,
                   const type::SemanticTypeStore& checkedTypes,
                   type::SemanticTypeStore& semanticTypes, ir::SourceFileTable& sourceFiles,
@@ -156,6 +157,7 @@ private:
   const checker::checked::VerifiedCheckedFacts& facts;
   const checker::module_interface::AuthorizedSignatureBundle& signatures;
   const checker::signature::VerifiedSignatureFacts& signatureFacts;
+  const checker::cross_module::ImportedSignatureView& importedSignatures;
   zc::ArrayPtr<const checker::signature::SemanticSignature> localSignatures;
   zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> dispatchRows;
   const type::SemanticTypeStore& checkedTypes;

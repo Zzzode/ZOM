@@ -276,16 +276,19 @@ def decode_global_record(record: Record, index: int) -> dict:
     type_key, _type_display, _type_meta = record.type_raw()
     strict_constant(record)
     dependency_count = record.count()
+    dependencies = []
+    seen_dependencies = set()
     for _ in range(dependency_count):
         dependency_key = record.frame()
         if len(dependency_key) != 32:
             raise ValueError("module global dependency key is not 32 bytes")
-        record.take(32)
-    if dependency_count != 0:
-        raise ValueError(
-            "module global dependencies are not supported by the "
-            "differential reference decoder"
-        )
+        if dependency_key == definition_key:
+            raise ValueError("module global dependency references itself")
+        if dependency_key in seen_dependencies:
+            raise ValueError("duplicate module global dependency key")
+        seen_dependencies.add(dependency_key)
+        dependency_digest = record.take(32)
+        dependencies.append((dependency_key, dependency_digest))
     source_ordinal = record.number(4)
     if source_ordinal != index:
         raise ValueError("module global source ordinal is not dense")
@@ -302,9 +305,110 @@ def decode_global_record(record: Record, index: int) -> dict:
         "kind": kind_code,
         "mutability": mutability,
         "type_key": type_key,
+        "dependencies": dependencies,
         "source_ordinal": source_ordinal,
         "linkage": linkage,
         "visibility": visibility,
+    }
+
+
+PLAN_MANIFEST_DOMAIN = b"zom.mir-initialization-plan\x00"
+
+
+def decode_initialization_plan_record(data: bytes) -> dict:
+    if not data.startswith(PLAN_MANIFEST_DOMAIN):
+        raise ValueError("invalid MIR initialization plan manifest domain")
+    record = Record(data[len(PLAN_MANIFEST_DOMAIN):])
+    crate_key = record.frame()
+    if len(crate_key) == 0:
+        raise ValueError("MIR initialization plan crate key is empty")
+    module_count = record.count()
+    if module_count == 0 or module_count > MAX_SEQUENCE:
+        raise ValueError("MIR initialization plan module count is invalid")
+    modules = []
+    module_ordinal = {}
+    for _ in range(module_count):
+        module_key = record.frame()
+        if len(module_key) == 0 or module_key in module_ordinal:
+            raise ValueError("MIR initialization plan module key is invalid")
+        module_ordinal[module_key] = len(modules)
+        modules.append(module_key)
+    edge_count = record.count()
+    if edge_count > MAX_SEQUENCE:
+        raise ValueError("MIR initialization plan edge count is invalid")
+    edges = []
+    previous_edge = None
+    for _ in range(edge_count):
+        kind = record.number()
+        if kind not in (1, 2, 3, 4):
+            raise ValueError(f"invalid MIR initialization plan edge kind {kind}")
+        requester = record.frame()
+        dependency = record.frame()
+        if requester not in module_ordinal or dependency not in module_ordinal:
+            raise ValueError("MIR initialization plan edge endpoint is undeclared")
+        if module_ordinal[dependency] >= module_ordinal[requester]:
+            raise ValueError("MIR initialization plan edge violates topological order")
+        order_key = (requester, dependency, kind)
+        if previous_edge is not None and order_key <= previous_edge:
+            raise ValueError("MIR initialization plan edges are not canonically sorted")
+        previous_edge = order_key
+        edges.append({"kind": kind, "requester": requester, "dependency": dependency})
+    binding_count = record.count()
+    if binding_count > MAX_SEQUENCE:
+        raise ValueError("MIR initialization plan binding count is invalid")
+    bindings = []
+    ordinals = {}
+    definitions = {}
+    previous_binding = None
+    for _ in range(binding_count):
+        module_key = record.frame()
+        if module_key not in module_ordinal:
+            raise ValueError("MIR initialization plan binding module is undeclared")
+        definition_key = record.frame()
+        if len(definition_key) != 32:
+            raise ValueError("MIR initialization plan definition key is not 32 bytes")
+        source_ordinal = record.number(4)
+        expected = ordinals.get(module_key, 0)
+        if source_ordinal != expected:
+            raise ValueError("MIR initialization plan source ordinal is not dense")
+        ordinals[module_key] = expected + 1
+        module_definitions = definitions.setdefault(module_key, set())
+        if definition_key in module_definitions:
+            raise ValueError("duplicate MIR initialization plan definition key")
+        module_definitions.add(definition_key)
+        dependency_count = record.count()
+        if dependency_count > MAX_SEQUENCE:
+            raise ValueError("MIR initialization plan dependency count is invalid")
+        dependencies = []
+        seen_dependencies = set()
+        for _ in range(dependency_count):
+            dependency_key = record.frame()
+            if len(dependency_key) != 32:
+                raise ValueError("MIR initialization plan dependency key is not 32 bytes")
+            if dependency_key == definition_key:
+                raise ValueError("MIR initialization plan dependency references itself")
+            if dependency_key in seen_dependencies:
+                raise ValueError("duplicate MIR initialization plan dependency key")
+            seen_dependencies.add(dependency_key)
+            dependencies.append(dependency_key)
+        order_key = (module_key, source_ordinal)
+        if previous_binding is not None and order_key <= previous_binding:
+            raise ValueError("MIR initialization plan bindings are not canonically sorted")
+        previous_binding = order_key
+        bindings.append(
+            {
+                "module": module_key,
+                "definition_key": definition_key,
+                "source_ordinal": source_ordinal,
+                "dependencies": dependencies,
+            }
+        )
+    record.done()
+    return {
+        "crate_key": crate_key,
+        "modules": modules,
+        "edges": edges,
+        "bindings": bindings,
     }
 
 
@@ -643,6 +747,15 @@ def read_dump(
                     raise ValueError("duplicate module global definition key")
                 globals_by_key[declaration["definition_key"]] = declaration
             tail = next(lines, None)
+    if tail is None:
+        raise ValueError("missing Built MIR initialization plan section")
+    plan_header = re.fullmatch(
+        r"=== module 0 initialization plan bytes ([1-9][0-9]*) ===", tail
+    )
+    if not plan_header:
+        raise ValueError("expected the Built MIR initialization plan section")
+    decode_initialization_plan_record(payload(plan_header[1]))
+    tail = next(lines, None)
     if tail is not None:
         match = re.fullmatch(r"=== module 0 instances ([1-9][0-9]*) ===", tail)
         if not match:

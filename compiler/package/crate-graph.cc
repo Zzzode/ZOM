@@ -367,15 +367,18 @@ bool hasCycle(zc::ArrayPtr<const identity::CrateKey> crates,
 
 struct VerifiedCrateGraph::Impl final {
   Impl(zc::Vector<package::FinalizedCompilationRoot>&& roots,
+       zc::Vector<package::FinalizedCompilationRoot>&& requestedRoots,
        zc::Vector<identity::PackageDependencyEdgeKey>&& packageEdges,
        zc::Vector<identity::CrateKey>&& crates,
        zc::Vector<identity::CrateDependencyEdgeKey>&& edges) noexcept
       : roots(zc::mv(roots)),
+        requestedRoots(zc::mv(requestedRoots)),
         packageEdges(zc::mv(packageEdges)),
         crates(zc::mv(crates)),
         edges(zc::mv(edges)) {}
 
   zc::Vector<package::FinalizedCompilationRoot> roots;
+  zc::Vector<package::FinalizedCompilationRoot> requestedRoots;
   zc::Vector<identity::PackageDependencyEdgeKey> packageEdges;
   zc::Vector<identity::CrateKey> crates;
   zc::Vector<identity::CrateDependencyEdgeKey> edges;
@@ -427,6 +430,10 @@ CrateGraphBuildResult VerifiedCrateGraph::buildFinal(
       }
     }
   }
+
+  zc::Vector<package::FinalizedCompilationRoot> requestedRoots;
+  for (const auto& root : roots) { requestedRoots.add(root.clone()); }
+  canonicalSortRoots(requestedRoots);
 
   const auto ranges = packageEdgeRanges(resolution);
   zc::Vector<identity::CrateDependencyEdgeKey> edges;
@@ -500,12 +507,18 @@ CrateGraphBuildResult VerifiedCrateGraph::buildFinal(
       uniquePackageEdges.add(zc::mv(edge));
     }
   }
-  return VerifiedCrateGraph(
-      zc::heap<Impl>(zc::mv(roots), zc::mv(uniquePackageEdges), zc::mv(crates), zc::mv(edges)));
+  return VerifiedCrateGraph(zc::heap<Impl>(zc::mv(roots), zc::mv(requestedRoots),
+                                           zc::mv(uniquePackageEdges), zc::mv(crates),
+                                           zc::mv(edges)));
 }
 
 zc::ArrayPtr<const package::FinalizedCompilationRoot> VerifiedCrateGraph::roots() const noexcept {
   return impl->roots;
+}
+
+zc::ArrayPtr<const package::FinalizedCompilationRoot> VerifiedCrateGraph::requestedRoots()
+    const noexcept {
+  return impl->requestedRoots;
 }
 
 zc::ArrayPtr<const identity::PackageDependencyEdgeKey> VerifiedCrateGraph::packageEdges()

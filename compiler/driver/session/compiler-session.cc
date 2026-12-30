@@ -432,6 +432,7 @@ void CompilerSession::Impl::releaseSessionLeases() noexcept(false) {
   backend.products.hirModules.clear();
   backend.products.ownershipAdmittedModules.clear();
   frontend.dispatchFacts.clear();
+  frontend.initializationPlans.clear();
   frontend.checkedEvidence.clear();
   frontend.coherenceView = zc::none;
   frontend.checkerIdentityAuthority = zc::none;

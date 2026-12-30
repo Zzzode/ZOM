@@ -21,8 +21,10 @@
 #include "compiler/binder/graph/parsed-module-graph-input.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/facts/module-initialization-analysis.h"
 #include "compiler/diagnostics/incident/diagnostic-incident-projector.h"
 #include "compiler/driver/session/compiler-session.h"
+#include "compiler/identity/initialization-plan.h"
 #include "compiler/interface/imported-signature-view-projector.h"
 #include "compiler/query/query-database.h"
 #include "compiler/source/manager.h"
@@ -150,6 +152,8 @@ struct CompilerSession::Impl final {
     zc::Maybe<checker::coherence::FrozenCoherenceView> coherenceView;
     zc::Vector<checker::checked::CheckedEvidenceLease> checkedEvidence;
     zc::Vector<checker::dispatch::VerifiedDispatchFacts> dispatchFacts;
+    /// Immutable crate-wide initialization plans published for HIR/MIR/LIR.
+    zc::Vector<identity::InitializationPlan> initializationPlans;
     bool verifiedCheckedSources = false;
     /// Closed Checker invariant rejection retained when no complete publication exists.
     zc::Vector<checker::signature::CheckerVerificationFailure> checkerFailures;
@@ -172,6 +176,7 @@ struct CompilerSession::Impl final {
       const checker::core::VerifiedCoreStandardMarkerAuthority& standardMarkers;
       const checker::signature::VerifiedMarkerPolicyRegistry& markerPolicies;
       const checker::coherence::FrozenCoherenceView& coherence;
+      zc::ArrayPtr<const identity::InitializationPlan> initializationPlans;
     };
 
     struct Products final {
@@ -263,6 +268,16 @@ struct CompilerSession::Impl final {
       const query::TypedQueryResult<workspace::module_graph_query::ModuleGraphSccRecord>& scc,
       zc::ArrayPtr<const binder::ModuleDependencyRequest> requests,
       zc::ArrayPtr<const ParsedModuleRecord> parsedModules);
+  bool stageModuleInitializationAnalysis(const ownership::AdmittedBoundModule& boundView,
+                                         const checker::CheckerIdentityAuthority& identities,
+                                         zc::Maybe<checker::ModuleInitializationAnalysis>& output);
+  bool prepareInitializationPlans(
+      const zc::Vector<ownership::AdmittedBoundModule>& checkerModules,
+      zc::ArrayPtr<const size_t> ordinaryBoundModuleIndices,
+      const workspace::module_graph_query::MaterializedModuleGraph& materializedGraph,
+      zc::ArrayPtr<const zc::Maybe<checker::ModuleInitializationAnalysis>> analyses,
+      const checker::CheckerIdentityAuthority& identities,
+      zc::Vector<identity::InitializationPlan>& plans);
 };
 
 }  // namespace zomlang::compiler::driver

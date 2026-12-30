@@ -29,6 +29,19 @@ ZC_TEST("InherentMethodCall.SharedReceiverCallProducesCheckedFacts") {
   ZC_IF_SOME(mode, call.receiverMode) { ZC_EXPECT(mode == checked::ReceiverMode::Shared); }
 }
 
+// A `.length` projection on an immutable local whose initializer is not an
+// array or string literal is not the static length shape; it falls through to
+// ordinary member diagnostics.
+ZC_TEST("InherentMethodCall.StaticLengthOnNonLiteralLocalIsRejected") {
+  PrimitiveBinaryFixture fixture(
+      "fn entry() -> i32 {\n"
+      "    let value = 1;\n"
+      "    return value.length;\n"
+      "}\n"_zc);
+  auto result = fixture.runBodyChecker();
+  ZC_EXPECT(result.is<checked::CheckedFactsSourceRejected>());
+}
+
 // Reading a field through the implicit `this` receiver inside a shared-receiver
 // inherent method body now produces a receiver-parameter place fact with one
 // field projection, with no source rejection or internal invariant.
@@ -613,6 +626,20 @@ ZC_TEST("DirectCall.MapsReorderedValueParametersByGenericKey") {
     ZC_EXPECT(invocation.arguments[1].parameterType == i64);
     ZC_EXPECT(invocation.resultType == i64);
   }
+}
+
+ZC_TEST("BodyConstantDiagnostics.ProjectConstantEvaluationFailures") {
+  PrimitiveBinaryFixture fixture(
+      "const broken: i32 = 1 + 2;\nfn entry() -> i32 { return 0; }\n"_zc);
+  auto limits = constant_evaluation::EvaluationLimits::defaults();
+  limits.maxSteps = 0;
+  limits.maxEncodedValueBytes = 0;
+  fixture.setConstantEvaluationLimits(limits);
+  auto result = fixture.runBodyChecker();
+  ZC_REQUIRE(result.is<checked::CheckedFactsSourceRejected>());
+  const auto& failures = result.get<checked::CheckedFactsSourceRejected>().failures;
+  ZC_REQUIRE(failures.size() == 1);
+  ZC_EXPECT(failures[0].diagnostic == Error::ConstantEvaluationLimitExceeded());
 }
 
 ZC_TEST("BodyCallDiagnostics.PreserveResolvedGenericCarrierRejection") {

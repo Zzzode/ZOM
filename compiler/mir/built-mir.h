@@ -10,6 +10,7 @@
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/inference/checked-facts.h"
 #include "compiler/hir/hir-module.h"
+#include "compiler/identity/initialization-plan.h"
 #include "compiler/identity/semantic/context-fingerprint.h"
 #include "compiler/ir/diagnostics/ir-failure-fwd.h"
 #include "compiler/ir/ir-identity.h"
@@ -60,6 +61,9 @@ struct BuiltMirInput final {
   /// the module contains no checked evidence lease (tests, pre-RFC-0056 callers);
   /// Source-only modules encode no Instance edges in that case.
   zc::Maybe<checker::checked::CheckedFactsRecordView> records;
+  /// Immutable crate-wide initialization plan; null synthesizes the module-local
+  /// fixture plan for unit callers that do not publish a session plan.
+  const identity::InitializationPlan* initializationPlan = nullptr;
 };
 
 /// \brief Deterministic one-based identity of a local in one MIR body.
@@ -1036,7 +1040,8 @@ public:
       const identity::Sha256Digest& dispatchFactsRevision,
       const identity::Sha256Digest& borrowEvidenceRevision,
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals,
+      zc::ArrayPtr<const uint8_t> initializationPlan = {});
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeBuilt(
       const identity::ContextFingerprint& contextFingerprint,
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
@@ -1044,7 +1049,8 @@ public:
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals,
+      zc::ArrayPtr<const uint8_t> initializationPlan = {});
   ZC_NODISCARD static zc::Maybe<MirRevisionId> computeBuilt(
       const identity::ContextFingerprint& contextFingerprint,
       zc::ArrayPtr<const uint8_t> expandedModuleKey,
@@ -1052,7 +1058,8 @@ public:
       const checker::dispatch::DispatchFactsRevision& dispatchFactsRevision,
       const interface::borrow_evidence::BorrowEvidenceRevision& borrowEvidenceRevision,
       zc::ArrayPtr<const zc::Array<uint8_t>> canonicalFunctions,
-      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals);
+      zc::ArrayPtr<const zc::Array<uint8_t>> canonicalGlobals,
+      zc::ArrayPtr<const uint8_t> initializationPlan = {});
 };
 
 /// \brief Builder-owned MIR and lineage awaiting structural verification.
@@ -1068,14 +1075,19 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const MirGlobalDeclaration> globals() const noexcept {
     return builtGlobals.asPtr();
   }
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> initializationPlanRecord() const noexcept {
+    return initializationPlanBytes.asPtr();
+  }
 
 private:
   BuiltMirCandidate(const hir::VerifiedHirModule& sourceHir, zc::Vector<MirFunction>&& functions,
-                    zc::Vector<MirGlobalDeclaration>&& globals, MirRevisionId revision) noexcept;
+                    zc::Vector<MirGlobalDeclaration>&& globals,
+                    zc::Array<uint8_t>&& initializationPlanBytes, MirRevisionId revision) noexcept;
 
   const hir::VerifiedHirModule& sourceHir;
   zc::Vector<MirFunction> builtFunctions;
   zc::Vector<MirGlobalDeclaration> builtGlobals;
+  zc::Array<uint8_t> initializationPlanBytes;
   MirRevisionId revision;
 
   friend class BuiltMirBuilder;
@@ -1109,6 +1121,8 @@ public:
   ZC_NODISCARD const MirRevisionId& revision() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MirFunction> functions() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const MirGlobalDeclaration> globals() const noexcept;
+  /// \brief Canonical initialization-plan manifest bytes for this module's crate.
+  ZC_NODISCARD zc::ArrayPtr<const uint8_t> initializationPlanRecord() const noexcept;
   /// \brief Encodes a body for an explicit MIR dump.
   ZC_NODISCARD zc::Maybe<zc::Array<uint8_t>> encodeFunctionRecord(
       const MirFunction& function, const type::SemanticTypeStore& semanticTypes,

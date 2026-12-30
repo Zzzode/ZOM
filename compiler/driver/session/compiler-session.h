@@ -30,6 +30,7 @@
 #include "compiler/driver/core/diagnostic-projector.h"
 #include "compiler/hir/hir-module.h"
 #include "compiler/identity/brand.h"
+#include "compiler/identity/initialization-plan.h"
 #include "compiler/interface/borrow-evidence.h"
 #include "compiler/interface/module-interface.h"
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
@@ -205,6 +206,9 @@ public:
   /// \brief Returns the session-owned append-only RFC 0013 borrow-evidence authority.
   ZC_NODISCARD zc::Maybe<const interface::borrow_evidence::BorrowEvidenceRepository&>
   getBorrowEvidenceRepository() const noexcept;
+  /// \brief Returns immutable crate-wide initialization plans in dependency order.
+  ZC_NODISCARD zc::ArrayPtr<const identity::InitializationPlan> getInitializationPlans()
+      const noexcept;
   /// \brief Returns immutable verified HIR modules in dependency order.
   ZC_NODISCARD zc::ArrayPtr<const hir::VerifiedHirModule> getVerifiedHirModules() const noexcept;
   /// \brief Returns immutable RFC 0007 ownership-checked MIR wrappers in dependency order.
@@ -283,6 +287,9 @@ public:
 
   /// \brief Returns post-build roots whose complete CrateKey values may enter identity freeze.
   ZC_NODISCARD zc::ArrayPtr<const package::FinalizedCompilationRoot> getFinalizedCompilationRoots()
+      const noexcept;
+  /// \brief Returns only user-requested primary compilation roots, excluding provider libraries.
+  ZC_NODISCARD zc::ArrayPtr<const package::FinalizedCompilationRoot> getRequestedCompilationRoots()
       const noexcept;
   ZC_NODISCARD zc::Maybe<const package::VerifiedCrateGraph&> getVerifiedCrateGraph() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const package::VerifiedPreparatoryCrateGraph>

@@ -285,7 +285,8 @@ CheckOutcome BodyCheckingContext::checkWrite(const BodyProductionSite& site,
           if (entry.record().kind() == identity::DefinitionKind::Constant) {
             immutableTarget = true;
           } else if (entry.record().kind() == identity::DefinitionKind::Static) {
-            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts,
+                                                        &input.importedSignatures, definition)) {
               immutableTarget = signatureValue.mutability == signature::Mutability::Const;
             }
           }
@@ -378,7 +379,8 @@ CheckOutcome BodyCheckingContext::checkLocalWrite(const BodyProductionSite& site
   if (producedType == zc::none && syntaxTree.contains(target) &&
       syntaxTree.node(target).kind == ast::SyntaxKind::IdentExpr) {
     ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), target)) {
-      ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+      ZC_IF_SOME(signatureValue,
+                 valueSignatureOf(input.signatureFacts, &input.importedSignatures, definition)) {
         producedType = signatureValue.type;
         return {};
       }

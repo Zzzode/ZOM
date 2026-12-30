@@ -20,6 +20,14 @@ zc::Maybe<zc::Array<uint8_t>> encodeGlobal(const MirGlobalDeclaration& global,
                                            const checker::CheckerIdentityAuthority& identities,
                                            const type::SemanticTypeStore& semanticTypes);
 
+zc::Maybe<zc::Array<uint8_t>> encodeInitializationPlan(
+    const identity::InitializationPlan& plan, const checker::CheckerIdentityAuthority& identities);
+
+zc::Maybe<zc::Array<uint8_t>> encodeBuiltInitializationPlan(
+    const hir::VerifiedHirModule& hirModule, const identity::ModuleKey& moduleKey,
+    const identity::InitializationPlan* suppliedPlan,
+    const checker::CheckerIdentityAuthority& identities);
+
 bool verifyClosureBoundaries(const MirFunction& function, const hir::VerifiedHirModule& hir);
 
 }  // namespace zomlang::compiler::mir::detail

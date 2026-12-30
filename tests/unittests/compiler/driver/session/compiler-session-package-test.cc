@@ -20,6 +20,8 @@
 #include "compiler/interface/coherence-builder.h"
 #include "compiler/interface/imported-signature-view-projector.h"
 #include "compiler/ir/diagnostics/ir-capability-failure-projector.h"
+#include "compiler/lir/mir-to-lir.h"
+#include "compiler/lir/verify/lir-verifier.h"
 #include "compiler/ownership/facts/region-membership.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
@@ -283,6 +285,28 @@ package::DigestVerifiedSourceSnapshot moduleMultiCycleSnapshot() {
   return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
 }
 
+package::DigestVerifiedSourceSnapshot crossModuleFieldSnapshot() {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(
+          "import app::child::{Item, Kind};\n"
+          "fn read(item: Item) -> i32 { return item.value; }\n"
+          "fn kind() -> Kind { return Kind::Small; }\n"
+          "fn main() -> i32 { return 0; }\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll(
+          "module child;\n"
+          "export struct Item { value: i32 }\n"
+          "export enum Kind { Small, Large }\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
 package::DigestVerifiedSourceSnapshot moduleSnapshot() {
   auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
   sourceDirectory
@@ -306,6 +330,41 @@ package::DigestVerifiedSourceSnapshot twoModuleScalarSnapshot() {
       ->writeAll("import app::child;\nfn answer() -> i32 { return 42; }"_zc);
   sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
       ->writeAll("module child;\nfn childAnswer() -> i32 { return 7; }"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
+package::DigestVerifiedSourceSnapshot twoModuleBindingSnapshot() {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(
+          "import app::child::{child_value};\n"
+          "let first: i32 = child_value;\n"
+          "let second: i32 = first;\n"
+          "let third: i32 = child_value;\n"
+          "fn main() -> i32 { return second + third; }\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("module child;\nlet child_value: i32 = 7;\nexport { child_value };\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
+package::DigestVerifiedSourceSnapshot mutableLibrarySnapshot() {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll("let main = 0;"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "lib.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("mut counter: i32 = 1;\nexport { counter };\n"_zc);
   MemoryFreshDirectoryFactory factory;
   package::SourceDirectoryMaterializer materializer;
   auto result = materializer.materialize(*sourceDirectory, factory);
@@ -560,8 +619,10 @@ package::ResolverRelease dependencyRelease(identity::PackageBaseKey&& base,
   ZC_UNREACHABLE
 }
 
-package::ResolutionOutput dependencyResolution(zc::MemoryResource& resource) {
-  constexpr zc::StringPtr appManifest = R"toml([package]
+package::ResolutionOutput namedDependencyResolution(zc::MemoryResource& resource,
+                                                    zc::StringPtr dependencyName) {
+  auto appManifest =
+      zc::str(R"toml([package]
 name = "app"
 version = "1.0.0"
 edition = "2026"
@@ -570,24 +631,24 @@ edition = "2026"
 path = "src/lib.zom"
 
 [dependencies]
-math = { path = "../math", version = "^1.0.0" }
-)toml"_zc;
-  constexpr zc::StringPtr mathManifest = R"toml([package]
-name = "math"
-version = "1.0.0"
-edition = "2026"
-
-[lib]
-path = "src/lib.zom"
-)toml"_zc;
+)toml",
+              dependencyName, " = { path = \"../", dependencyName, "\", version = \"^1.0.0\" }\n");
+  auto dependencyManifestText =
+      zc::str("[package]\nname = \"", dependencyName,
+              "\"\nversion = \"1.0.0\"\nedition = \"2026\"\n\n[lib]\npath = \"src/lib.zom\"\n");
   zc::Vector<package::ResolverRelease> releases;
-  releases.add(dependencyRelease(packageBase("app"_zc), appManifest));
-  releases.add(dependencyRelease(dependencyBase("math"_zc, 1, "math"_zc), mathManifest));
+  releases.add(dependencyRelease(packageBase("app"_zc), appManifest.asPtr()));
+  releases.add(dependencyRelease(dependencyBase(dependencyName, 1, dependencyName),
+                                 dependencyManifestText.asPtr()));
   zc::Vector<package::ResolverRoot> roots;
   roots.add(package::ResolverRoot::from(packageBase("app"_zc), emptyFeatures(), false, false));
   auto result = package::PackageResolver::resolve(resource, roots, releases);
   ZC_REQUIRE(result.is<package::ResolutionOutput>());
   return zc::mv(result.get<package::ResolutionOutput>());
+}
+
+package::ResolutionOutput dependencyResolution(zc::MemoryResource& resource) {
+  return namedDependencyResolution(resource, "math"_zc);
 }
 
 package::ResolutionOutput developmentDependencyResolution(zc::MemoryResource& resource) {
@@ -764,10 +825,82 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> moduleMultiCycleSnapshots() {
   return snapshots;
 }
 
+zc::Vector<package::ResolvedPackageSourceSnapshot> crossModuleFieldSnapshots() {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             crossModuleFieldSnapshot()));
+  return snapshots;
+}
+
 zc::Vector<package::ResolvedPackageSourceSnapshot> twoModuleScalarSnapshots() {
   zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
   snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
                                                              twoModuleScalarSnapshot()));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> twoModuleBindingSnapshots() {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             twoModuleBindingSnapshot()));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> dynamicDependencySnapshots(
+    zc::StringPtr dependencyName) {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc),
+                                                             mutableLibrarySnapshot()));
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(
+      dependencyBase(dependencyName, 1, dependencyName), mutableLibrarySnapshot()));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> dynamicDependencySnapshots() {
+  return dynamicDependencySnapshots("math"_zc);
+}
+
+package::DigestVerifiedSourceSnapshot readOnlyDependencyAppSnapshot(zc::StringPtr dependencyName) {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  auto applicationSource = zc::str("import ", dependencyName,
+                                   "::{answer};\n"
+                                   "fn read() -> i32 { return answer; }\n"
+                                   "fn main() -> i32 { let r = &answer; return *r; }\n");
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(applicationSource.asPtr());
+  sourceDirectory->openFile(zc::Path({"src"_zc, "lib.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("let library: i32 = 0;\nexport { library };\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
+package::DigestVerifiedSourceSnapshot readOnlyDependencyProviderSnapshot() {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll("let main: i32 = 0;\nexport { main };\n"_zc);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "lib.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll("let answer: i32 = 7;\nexport { answer };\n"_zc);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> readOnlyDependencySnapshots(
+    zc::StringPtr dependencyName) {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(
+      packageBase("app"_zc), readOnlyDependencyAppSnapshot(dependencyName)));
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(
+      dependencyBase(dependencyName, 1, dependencyName), readOnlyDependencyProviderSnapshot()));
   return snapshots;
 }
 
@@ -1578,6 +1711,30 @@ ZC_TEST("CompilerSession selects the canonical closing edge across multiple modu
   ZC_EXPECT(!session.parseSources());
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CircularReexport) == 1);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CircularImport) == 0);
+}
+
+ZC_TEST("CompilerSession checks field access on an imported nominal type") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      crossModuleFieldSnapshots());
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_REQUIRE(session.checkSources());
+  ZC_EXPECT(!session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
 }
 
 ZC_TEST("CompilerSession materializes imported behavior implementations before checking") {
@@ -3223,6 +3380,185 @@ ZC_TEST("CompilerSession lowers a two-module package through HIR and Built MIR")
   ZC_EXPECT(session.getIrIdentityInvariantFailures().size() == 0);
 }
 
+ZC_TEST("CompilerSession publishes initialization plans with imported immutable bindings") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      twoModuleBindingSnapshots());
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_REQUIRE(session.checkSources());
+  ZC_REQUIRE(!session.hasDiagnosticErrors());
+
+  const auto plans = session.getInitializationPlans();
+  ZC_REQUIRE(plans.size() == 1);
+  ZC_EXPECT(plans[0].moduleOrder().size() == 2);
+  bool hasImportEdge = false;
+  size_t bindingDependencyEdges = 0;
+  for (const auto& edge : plans[0].edges()) {
+    if (edge.kind == identity::InitializationPlanEdgeKind::Import) { hasImportEdge = true; }
+    if (edge.kind == identity::InitializationPlanEdgeKind::BindingDependency) {
+      ++bindingDependencyEdges;
+    }
+  }
+  ZC_EXPECT(hasImportEdge);
+  ZC_EXPECT(bindingDependencyEdges == 1);
+  ZC_EXPECT(plans[0].bindings().size() == 4);
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+}
+
+ZC_TEST("CompilerSession rejects cross-crate dynamic initialization before publishing plans") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      dependencyResolution(session.getPackageResolutionMemoryResource()),
+      dynamicDependencySnapshots());
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+  installCore(session);
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 2);
+  for (const auto& root : roots) { ZC_REQUIRE(session.addVerifiedPackageRoot(root) != zc::none); }
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_EXPECT(!session.checkSources());
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CrossCrateInitializationUnsupported) ==
+            1);
+  ZC_EXPECT(session.getInitializationPlans().size() == 0);
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+}
+
+ZC_TEST("CompilerSession rejects cross-crate dynamic initialization for ordered providers") {
+  for (const auto& dependencyName : {"aaa"_zc, "zzz"_zc}) {
+    basic::LangOptions languageOptions;
+    basic::CompilerOptions compilerOptions;
+    identity::SemanticContextFactory contextFactory;
+    CompilerSession session(contextFactory, languageOptions, compilerOptions);
+    auto registry = targetRegistry();
+    auto input = VerifiedPackageSessionInput::from(
+        request(registry), verifiedSelection(registry), verifiedSelection(registry),
+        namedDependencyResolution(session.getPackageResolutionMemoryResource(), dependencyName),
+        dynamicDependencySnapshots(dependencyName));
+    ZC_REQUIRE(input != zc::none);
+    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+    installCore(session);
+
+    ZC_REQUIRE(session.getVerifiedCrateGraph() != zc::none);
+    ZC_IF_SOME(graph, session.getVerifiedCrateGraph()) {
+      ZC_REQUIRE(graph.roots().size() == 2);
+      ZC_REQUIRE(graph.requestedRoots().size() == 1);
+      ZC_EXPECT(graph.requestedRoots()[0].crateKey().targetKind() ==
+                identity::CrateTargetKind::Binary);
+    }
+    const auto roots = session.getFinalizedCompilationRoots();
+    ZC_REQUIRE(roots.size() == 2);
+    const auto requestedRoots = session.getRequestedCompilationRoots();
+    ZC_REQUIRE(requestedRoots.size() == 1);
+    ZC_EXPECT(requestedRoots[0].crateKey().targetKind() == identity::CrateTargetKind::Binary);
+    for (const auto& root : roots) { ZC_REQUIRE(session.addVerifiedPackageRoot(root) != zc::none); }
+    ZC_REQUIRE(session.parseSources());
+    ZC_REQUIRE(session.bindSources());
+    ZC_EXPECT(!session.checkSources());
+    ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CrossCrateInitializationUnsupported) ==
+              1);
+    ZC_EXPECT(session.getInitializationPlans().size() == 0);
+    ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  }
+}
+
+ZC_TEST("CompilerSession publishes initialization plans for read-only cross-crate providers") {
+  for (const auto& dependencyName : {"aaa"_zc, "zzz"_zc}) {
+    basic::LangOptions languageOptions;
+    basic::CompilerOptions compilerOptions;
+    identity::SemanticContextFactory contextFactory;
+    CompilerSession session(contextFactory, languageOptions, compilerOptions);
+    auto registry = targetRegistry();
+    auto input = VerifiedPackageSessionInput::from(
+        request(registry), verifiedSelection(registry), verifiedSelection(registry),
+        namedDependencyResolution(session.getPackageResolutionMemoryResource(), dependencyName),
+        readOnlyDependencySnapshots(dependencyName));
+    ZC_REQUIRE(input != zc::none);
+    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+    installCore(session);
+
+    ZC_REQUIRE(session.getVerifiedCrateGraph() != zc::none);
+    ZC_IF_SOME(graph, session.getVerifiedCrateGraph()) {
+      ZC_REQUIRE(graph.roots().size() == 2);
+      ZC_REQUIRE(graph.requestedRoots().size() == 1);
+    }
+    const auto roots = session.getFinalizedCompilationRoots();
+    ZC_REQUIRE(roots.size() == 2);
+    for (const auto& root : roots) { ZC_REQUIRE(session.addVerifiedPackageRoot(root) != zc::none); }
+    ZC_REQUIRE(session.parseSources());
+    ZC_REQUIRE(session.bindSources());
+    ZC_REQUIRE(session.checkSources());
+    ZC_EXPECT(!session.hasDiagnosticErrors());
+    const auto plans = session.getInitializationPlans();
+    ZC_REQUIRE(plans.size() >= 1);
+    for (const auto& plan : plans) { ZC_EXPECT(plan.moduleOrder().size() >= 1); }
+    ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+
+    auto identities = session.materializeCheckerIdentityAuthority();
+    ZC_REQUIRE(identities != zc::none);
+    const auto types = session.getSemanticTypeStore();
+    ZC_REQUIRE(types != zc::none);
+    const auto verifiedTarget = session.getVerifiedTarget();
+    ZC_REQUIRE(verifiedTarget != zc::none);
+    const auto requestedRoots = session.getRequestedCompilationRoots();
+    ZC_REQUIRE(requestedRoots.size() == 1);
+    const auto requestedCrate = requestedRoots[0].crateKey().encode();
+    const ownership::CheckedMir* applicationMir = nullptr;
+    for (const auto& mirModule : session.getOwnershipCheckedMirModules()) {
+      auto entry = ZC_REQUIRE_NONNULL(identities).module(mirModule.module());
+      ZC_REQUIRE(entry != zc::none);
+      if (ZC_ASSERT_NONNULL(entry).key().crate().encode().asPtr() == requestedCrate.asPtr()) {
+        applicationMir = &mirModule;
+      }
+    }
+    ZC_REQUIRE(applicationMir != nullptr);
+    lir::LoweringMetadata metadata{session.getVerifiedSignatureFacts(),
+                                   ZC_REQUIRE_NONNULL(identities),
+                                   session.getFrozenCoherenceView(),
+                                   session.getImportedSignatureViews(),
+                                   {},
+                                   {}};
+    auto loweringTarget = target::CanonicalTargetSpec::from(
+        "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
+        target::BackendPanicStrategy::Abort, target::ObjectFormat::Elf);
+    ZC_REQUIRE(loweringTarget != zc::none);
+    auto lowered = lir::MirToLirLowering::lowerModule(
+        applicationMir->builtMir().functions(), ZC_ASSERT_NONNULL(types),
+        ZC_REQUIRE_NONNULL(loweringTarget), {}, metadata, applicationMir->builtMir().globals());
+    if (lowered.is<lir::UnsupportedFeature>()) {
+      ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
+    }
+    if (lowered.is<lir::InvalidMir>()) {
+      ZC_FAIL_REQUIRE(lowered.get<lir::InvalidMir>().reason.cStr());
+    }
+    const auto& lirModule = lowered.get<lir::Module>();
+    ZC_EXPECT(lir::LirStructuralVerifier::verify(lirModule) == zc::none);
+    ZC_REQUIRE(lirModule.externalGlobals().size() == 1);
+    ZC_EXPECT(lirModule.externalGlobals()[0].symbol().startsWith("zom.global."_zc));
+  }
+}
+
 ZC_TEST("CompilerSession lowers a conditional return through HIR") {
   basic::LangOptions languageOptions;
   basic::CompilerOptions compilerOptions;
@@ -3881,6 +4217,9 @@ ZC_TEST("CompilerSession expands final dependency crates and publishes semantic 
   ZC_REQUIRE(session.getVerifiedCrateGraph() != zc::none);
   ZC_IF_SOME(graph, session.getVerifiedCrateGraph()) {
     ZC_REQUIRE(graph.roots().size() == 2);
+    ZC_REQUIRE(graph.requestedRoots().size() == 1);
+    ZC_EXPECT(graph.requestedRoots()[0].crateKey().targetKind() ==
+              identity::CrateTargetKind::Binary);
     ZC_REQUIRE(graph.crates().size() == 2);
     ZC_REQUIRE(graph.edges().size() == 1);
     bool foundProviderRoot = false;
