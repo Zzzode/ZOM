@@ -57,7 +57,23 @@ immutable `let` declarations also lower to read-only storage in LIR.
 `GlobalLoad` reads a global declaration's value with value semantics;
 `GlobalAddr` derives a shared reference and carries any field or fixed-array
 index projections to the shared-reference result. `MirPlace` remains rooted at
-a body local and never names a global.
+a body local and never names a global. Each global record also carries its
+canonical constant dependency list as pairs of a 32-byte `DefinitionKey` and a
+32-byte value digest; duplicate or self dependencies are rejected. Mutable
+module globals and dynamic initialization actions remain OPEN for Milestone
+3b and fail closed in MIR construction.
+
+Every module's canonical MIR record includes an initialization plan manifest
+with domain `zom.mir-initialization-plan` followed by one zero byte. It encodes
+the crate key, the topologically ordered module keys, canonically sorted
+module dependency edges (each dependency preceding its requester), and
+per-module bindings with dense source ordinals and definition-key dependency
+lists. The workspace crate skeleton supplies the module nodes and import or
+re-export edges; the checker adds binding-level dependency edges and validates
+initialization dependency cycles. HIR and MIR consume the immutable plan
+read-only, the verifier requires byte-identical re-encoding, and the MIR
+revision digest binds the initialization plan record together with function
+and global records.
 
 The canonical function record encodes each unreachable reason. For
 `ForcedUnwrapPanic` it also encodes the validated source key and byte range
@@ -91,14 +107,20 @@ Malformed input reports an invariant failure.
 
 Functions are sorted by canonical owner key. The builder retains typed
 operations and computes the module lineage revision once. The independent
-structural verifier examines the emitted graph.
+structural verifier examines the emitted graph. The layered initialization
+plan is assembled by the workspace from all crate modules in canonical encoded
+`ModuleKey` byte order with Kahn topological ordering, then enriched by the
+checker with per-binding declaration dependencies and source ordinals.
 
 ## Revision And Canonical Records
 
 The `zom.mir-revision` domain binds the semantic context, module, checked,
-dispatch, and borrow-evidence revisions, and ordered function records. The
+dispatch, and borrow-evidence revisions, ordered function records, canonical
+global declaration records, and the initialization plan manifest record. The
 builder computes this lineage digest once. Its encoded buffers are temporary.
-The CLI encodes bodies on demand for `--dump-mir`.
+The CLI encodes bodies on demand for `--emit=mir`; the canonical dump includes
+function records, global records with dependency pairs, and the initialization
+plan manifest.
 
 ## Verified Guarantees
 
@@ -142,11 +164,14 @@ channel; there is still no human-readable `dump()` API or pass-dump framework.
 
 Native tests cover the canonical empty and non-empty codec oracles, the
 emitted scalar/call/conditional/loop/aggregate shapes, read-only module global
-declarations and global load/address rvalues, removed module-initializer
-metadata, selected corruption rejection, evidence lineage, and atomic session
-publication. The IR architecture gate checks direct HIR-to-Built-MIR wiring,
-the single canonical domain, target independence, and selected forbidden
-alternate rails.
+declarations with non-empty constant dependencies and global load/address
+rvalues, initialization plan manifests and corruption rejection, removed
+module-initializer metadata, evidence lineage, and atomic session publication.
+The independent Python decoders (`tests/tools/decode-built-mir.py` and the Layer
+3b reference decoder) validate global dependency pairs and the initialization
+plan manifest, and the IR architecture gate checks direct HIR-to-Built-MIR
+wiring, the single canonical domain, target independence, and selected
+forbidden alternate rails.
 
 ## Known Gaps
 
@@ -160,3 +185,7 @@ alternate rails.
   backend slice is documented separately.
 - MIR-specific unit coverage remains concentrated on codec oracles and the
   admitted shapes; most corruption coverage is in session integration tests.
+- Milestone 3b mutable module globals, dynamic initialization, and the
+  initialization panic boundary remain OPEN and fail closed; the Milestone 3a
+  plan carries module and binding dependencies and read-only global records
+  only.

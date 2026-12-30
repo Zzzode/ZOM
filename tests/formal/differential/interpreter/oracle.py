@@ -31,9 +31,9 @@ from interpreter.memory import (  # noqa: E402
 
 EXPECTED_TARGET = "x86_64-unknown-linux-gnu"
 MIN_HARNESSES = 16
-MAX_HARNESSES = 20
+MAX_HARNESSES = 21
 MIN_TIER0_HARNESSES = 12
-MAX_TIER0_HARNESSES = 14
+MAX_TIER0_HARNESSES = 15
 MIN_MUTATIONS = 10
 MIN_MIR_MUTATIONS = 5
 MIN_INTERPRETER_MUTATIONS = 2
@@ -79,9 +79,9 @@ TCB_SUMMARY = [
     "Trusted: Python reference decoder and machine, zomc binary with its locked LLVM 22.1.8 build, cc linker, and runtime assets entry.o and libruntime.a.",
     "Reference model decodes Built MIR independently from compiler/mir binary framing and validates every MIR mutation with tests/tools/decode-built-mir.py.",
     "Borrow tag permissions are a Tree-Borrows-inspired heuristic with Disabled, Read, and Write states over abstract AllocationId slots, not host byte addresses.",
-    "Shadow initialization tracks StorageLive, Assign, StorageDead, Deinitialize, fixed-array bounds, and value ownership of references.",
+    "Shadow initialization tracks StorageLive, Assign, StorageDead, Deinitialize, fixed-array bounds, and value ownership of references; local module constant dependencies are validated for declared targets and acyclicity.",
     "Execution bounds: per-harness max_steps, max_stack_depth, max_allocations, max_output_bytes for interpreter and native stdout/stderr, compile timeout, and native run timeout.",
-    "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 dynamic initialization, writable module globals, multi-module input, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
+    "Fail-closed unknown: nontrivial user deinit and destructors, RFC 0070 dynamic initialization, writable module globals, multi-module input, cross-module constant dependencies, generic instances, indirect and code-pointer calls, task spawn and join, closures, raw pointer casts, extern Cdecl, SetDiscriminant, float, char, str, slice, and unsupported types.",
     "OPEN policies: language-level signed integer overflow semantics remain OPEN; the reference machine fails closed on overflow and does not freeze backend wrap behavior.",
     "Stage 2b boundary: deterministic curated corpus and mutation suite only; Stage 2c type and ownership directed fuzzing, coverage contracts, mutation self-tests, and automatic minimization are active in the differential fuzzing bundle.",
 ]
@@ -1044,6 +1044,7 @@ class Runner:
         curated_cases = (
             ("differential-readonly-globals.zom", "differential-readonly-globals.json"),
             ("differential-global-projections.zom", "differential-global-projections.json"),
+            ("differential-global-dependencies.zom", "differential-global-dependencies.json"),
         )
         curated_modules: dict[str, tuple[Module, bytes, TraceEvents, dict]] = {}
         for corpus_name, expected_name in curated_cases:
@@ -1119,6 +1120,7 @@ class Runner:
             "min_global_loads",
             "min_global_address_takes",
             "min_zero_sized_global_address_takes",
+            "min_global_dependencies",
             "required_global_kinds",
             "global_load",
             "global_addr",
@@ -1247,29 +1249,11 @@ class Runner:
                 file=sys.stderr,
             )
             return 1
-        dependency_lines = list(module.dump_lines)
-        dependency_record = bytearray(dependency_declaration.record_bytes)
-        dependency_offset = dependency_declaration.dependencies_offset
-        original_count = int.from_bytes(
-            dependency_record[dependency_offset : dependency_offset + 8], "big"
-        )
-        if original_count != 0:
-            print(
-                "formal-differential self-test: fixture global already has dependencies",
-                file=sys.stderr,
-            )
-            return 1
-        forged_entry = (
-            (32).to_bytes(8, "big") + b"\x11" * 32 + b"\x22" * 32
-        )
-        dependency_record[dependency_offset : dependency_offset + 8] = (1).to_bytes(8, "big")
-        dependency_record[dependency_offset + 8 : dependency_offset + 8] = forged_entry
         dependency_hex_index = dependency_declaration.hex_line_index or 0
-        dependency_lines[dependency_hex_index] = bytes(dependency_record).hex()
         dependency_header_index = dependency_hex_index - 1
         dependency_header = re.fullmatch(
             r"--- global ([0-9]+) bytes ([1-9][0-9]*) ---",
-            dependency_lines[dependency_header_index],
+            module.dump_lines[dependency_header_index],
         )
         if dependency_header is None:
             print(
@@ -1277,40 +1261,126 @@ class Runner:
                 file=sys.stderr,
             )
             return 1
-        dependency_lines[dependency_header_index] = (
-            f"--- global {dependency_header.group(1)} bytes {len(dependency_record)} ---"
+
+        def decode_corrupted_dependency_dump(
+            label: str, record_bytes: bytes
+        ) -> tuple[bool, bool]:
+            lines = list(module.dump_lines)
+            lines[dependency_hex_index] = record_bytes.hex()
+            lines[dependency_header_index] = (
+                f"--- global {dependency_header.group(1)} bytes {len(record_bytes)} ---"
+            )
+            corrupted_dump = built_mir.render_dump_from_lines(lines)
+            independent_rejected = False
+            try:
+                built_mir.decode_dump(corrupted_dump)
+            except DecodeError:
+                independent_rejected = True
+            if not independent_rejected:
+                print(
+                    f"formal-differential self-test: decoder accepted {label} dependency",
+                    file=sys.stderr,
+                )
+                return False, False
+            corrupted_path = root / f"{label}-dependency.mir"
+            corrupted_path.write_text(corrupted_dump, encoding="ascii")
+            official_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(self.official_decoder),
+                    str(corrupted_path),
+                    str(root / "src" / "main.zom"),
+                ],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if official_proc.returncode == 0:
+                print(
+                    f"formal-differential self-test: official decoder accepted {label} dependency",
+                    file=sys.stderr,
+                )
+                return False, False
+            print(f"negative self-test: {label}-global-dependency: rejected")
+            return True, True
+
+        dependency_offset = dependency_declaration.dependencies_offset
+        original_count = int.from_bytes(
+            dependency_declaration.record_bytes[dependency_offset : dependency_offset + 8],
+            "big",
         )
-        dependency_dump = built_mir.render_dump_from_lines(dependency_lines)
+        if original_count != 0:
+            print(
+                "formal-differential self-test: fixture global already has dependencies",
+                file=sys.stderr,
+            )
+            return 1
+        base_record = bytearray(dependency_declaration.record_bytes)
+        base_record[dependency_offset : dependency_offset + 8] = (1).to_bytes(8, "big")
+
+        # Self-reference dependency.
+        self_dependency_frame = (
+            (32).to_bytes(8, "big")
+            + dependency_declaration.definition_key
+            + b"\x22" * 32
+        )
+        self_record = bytearray(base_record[: dependency_offset + 8])
+        self_record.extend(self_dependency_frame)
+        self_record.extend(dependency_declaration.record_bytes[dependency_offset + 8 :])
+        ok, _ = decode_corrupted_dependency_dump("self-reference", bytes(self_record))
+        if not ok:
+            return 1
+        self_machine_module = copy.deepcopy(module)
+        self_machine_module.globals[0].dependencies.append(
+            built_mir.GlobalDependency(
+                dependency_declaration.definition_key, b"\x22" * 32
+            )
+        )
         try:
-            built_mir.decode_dump(dependency_dump)
-        except DecodeError:
-            print("negative self-test: forged-global-dependency: rejected")
+            machine.Machine(self_machine_module, source_bytes, bounds)
+        except DecodeError as error:
+            if "self" not in str(error):
+                print(
+                    f"formal-differential self-test: self dependency wrong error: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: machine-self-dependency: rejected")
         else:
             print(
-                "formal-differential self-test: decoder accepted a forged dependency",
+                "formal-differential self-test: machine accepted self dependency",
                 file=sys.stderr,
             )
             return 1
-        dependency_dump_path = root / "forged-dependency.mir"
-        dependency_dump_path.write_text(dependency_dump, encoding="ascii")
-        dependency_decoder_proc = subprocess.run(
-            [
-                sys.executable,
-                str(self.official_decoder),
-                str(dependency_dump_path),
-                str(root / "src" / "main.zom"),
-            ],
-            capture_output=True,
-            timeout=60,
-            check=False,
+
+        # Truncated dependency frame (count claims one dependency without bytes).
+        truncated_record = bytearray(dependency_declaration.record_bytes)
+        truncated_record[dependency_offset : dependency_offset + 8] = (1).to_bytes(8, "big")
+        ok, _ = decode_corrupted_dependency_dump("truncated-out-of-bounds", bytes(truncated_record))
+        if not ok:
+            return 1
+
+        # Dependency key frame must be exactly 32 bytes.
+        short_key_record = bytearray(base_record[: dependency_offset + 8])
+        short_key_record.extend((31).to_bytes(8, "big") + b"\x11" * 31 + b"\x22" * 32)
+        short_key_record.extend(dependency_declaration.record_bytes[dependency_offset + 8 :])
+        ok, _ = decode_corrupted_dependency_dump("short-key", bytes(short_key_record))
+        if not ok:
+            return 1
+
+        # Duplicate dependency keys.
+        duplicate_record = bytearray(base_record[: dependency_offset + 8])
+        duplicate_record[dependency_offset : dependency_offset + 8] = (2).to_bytes(8, "big")
+        duplicate_frame = (
+            (32).to_bytes(8, "big") + b"\x33" * 32 + b"\x44" * 32
         )
-        if dependency_decoder_proc.returncode == 0:
-            print(
-                "formal-differential self-test: official decoder accepted forged dependency",
-                file=sys.stderr,
-            )
+        duplicate_record.extend(duplicate_frame)
+        duplicate_record.extend(duplicate_frame)
+        duplicate_record.extend(dependency_declaration.record_bytes[dependency_offset + 8 :])
+        ok, _ = decode_corrupted_dependency_dump("duplicate", bytes(duplicate_record))
+        if not ok:
             return 1
-        print("negative self-test: official-decoder-forged-dependency: rejected")
+
         dependency_machine_module = copy.deepcopy(module)
         dependency_machine_module.globals[0].dependencies.append(
             built_mir.GlobalDependency(b"\x11" * 32, b"\x22" * 32)
@@ -1324,18 +1394,131 @@ class Runner:
                     file=sys.stderr,
                 )
                 return 1
-            print("negative self-test: machine-forged-dependency: rejected")
+            print("negative self-test: machine-unknown-dependency: rejected")
         else:
             print(
-                "formal-differential self-test: machine accepted a forged dependency",
+                "formal-differential self-test: machine accepted an unknown dependency",
                 file=sys.stderr,
             )
             return 1
 
+        dependency_module, dependency_source, dependency_events, dependency_contract = (
+            curated_modules["differential-global-dependencies.zom"]
+        )
+        dependency_usage = coverage.derive_global_usage(dependency_module)
+        if dependency_usage.global_dependency_count <= 0:
+            print(
+                "formal-differential self-test: dependency corpus has no MIR dependencies",
+                file=sys.stderr,
+            )
+            return 1
+        if dependency_events.global_dependency_count != dependency_usage.global_dependency_count:
+            print(
+                "formal-differential self-test: dependency event count disagrees with MIR",
+                file=sys.stderr,
+            )
+            return 1
+        vacuous_dependency_contract = copy.deepcopy(dependency_contract)
+        vacuous_dependency_contract["min_global_dependencies"] = 0
+        vacuous_dependency_result = coverage.check_coverage(
+            dependency_events,
+            vacuous_dependency_contract,
+            requires_module_globals=True,
+            global_usage=dependency_usage,
+            manifest_declares_globals=True,
+        )
+        if vacuous_dependency_result.ok:
+            print(
+                "formal-differential self-test: vacuous zero global dependency minimum "
+                "was accepted",
+                file=sys.stderr,
+            )
+            return 1
+        print("negative self-test: vacuous zero global dependency minimum: rejected")
+        print(
+            f"positive self-test: global dependency coverage observed "
+            f"{dependency_usage.global_dependency_count} dependency edge(s)"
+        )
+
+        plan_header_index = None
+        for line_index, line in enumerate(module.dump_lines):
+            if built_mir._PLAN_HEADER.fullmatch(line) is not None:
+                plan_header_index = line_index
+                break
+        if plan_header_index is None or plan_header_index + 1 >= len(module.dump_lines):
+            print(
+                "formal-differential self-test: fixture lacks initialization plan section",
+                file=sys.stderr,
+            )
+            return 1
+        original_plan = bytes.fromhex(module.dump_lines[plan_header_index + 1])
+        if not original_plan.startswith(b"zom.mir-initialization-plan\x00"):
+            print(
+                "formal-differential self-test: fixture plan domain is invalid",
+                file=sys.stderr,
+            )
+            return 1
+
+        def decode_corrupted_plan_dump(label: str, payload: bytes) -> bool:
+            lines = list(module.dump_lines)
+            lines[plan_header_index + 1] = payload.hex()
+            corrupted_dump = built_mir.render_dump_from_lines(lines)
+            try:
+                built_mir.decode_dump(corrupted_dump)
+            except DecodeError:
+                pass
+            else:
+                print(
+                    f"formal-differential self-test: decoder accepted {label} initialization plan",
+                    file=sys.stderr,
+                )
+                return False
+            corrupted_path = root / f"{label}-plan.mir"
+            corrupted_path.write_text(corrupted_dump, encoding="ascii")
+            official_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(self.official_decoder),
+                    str(corrupted_path),
+                    str(root / "src" / "main.zom"),
+                ],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if official_proc.returncode == 0:
+                print(
+                    f"formal-differential self-test: official decoder accepted {label} initialization plan",
+                    file=sys.stderr,
+                )
+                return False
+            print(f"negative self-test: {label}-initialization-plan: rejected")
+            return True
+
+        bad_domain = bytearray(original_plan)
+        bad_domain[len(b"zom.mir-initialization-plan\x00") - 1] = 0x01
+        if not decode_corrupted_plan_dump("invalid-domain", bytes(bad_domain)):
+            return 1
+        domain_length = len(b"zom.mir-initialization-plan\x00")
+        crate_length = int.from_bytes(
+            original_plan[domain_length : domain_length + 8], "big"
+        )
+        module_count_offset = domain_length + 8 + crate_length
+        if module_count_offset + 8 > len(original_plan):
+            print(
+                "formal-differential self-test: plan crate key frame is truncated",
+                file=sys.stderr,
+            )
+            return 1
+        empty_modules = bytearray(original_plan)
+        empty_modules[module_count_offset : module_count_offset + 8] = (0).to_bytes(8, "big")
+        if not decode_corrupted_plan_dump("empty-modules", bytes(empty_modules)):
+            return 1
+
         print(
             "negative self-test OK: writable, dynamic-initializer, multi-module, "
-            "global coverage anchors, dense ordinals, dependencies, and missing "
-            "global coverage contracts fail closed"
+            "global coverage anchors, dense ordinals, malformed dependencies, malformed "
+            "initialization plans, and missing global coverage contracts fail closed"
         )
         return 0
 

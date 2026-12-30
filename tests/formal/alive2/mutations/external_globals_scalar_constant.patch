@@ -1,0 +1,11 @@
+--- a/target.ll
++++ b/target.ll
+@@ -23,7 +23,7 @@
+ entry:
+   %field13 = load i32, ptr @zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa, align 4
+   %field17 = load i32, ptr %0, align 4
+-  %arith = add i32 %1, 5
++  %arith = add i32 %1, 6
+   %arith21 = add i32 %arith, %field13
+   %arith23 = add i32 %arith21, %field17
+   ret i32 %arith23

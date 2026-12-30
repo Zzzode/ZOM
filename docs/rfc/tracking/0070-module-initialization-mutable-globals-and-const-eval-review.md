@@ -364,6 +364,49 @@ Milestone 3 requirement are unchanged.
 
 ## Implementation Tracker
 
+- Current implementation status (2026-12-30): Milestones 1, 2a, and 2b have
+  landed on develop through baseline
+  `ca499cf31cae93fe560eeca633cf777897fbf5d4`. Milestone 3a lands in this local
+  frozen slice: the pre-SCC import and re-export cycle gate (`ZOM3011` and
+  `ZOM3014`), checker initialization diagnostics (`ZOM4185` and `ZOM4190`),
+  the layered canonical `InitializationPlan` carried through HIR and MIR with
+  its initialization plan manifest, `ExternalGlobal` declarations for imported
+  immutable `let` bindings, and multi-module native object emission and hosted
+  linking with a canonical root `zom.module_init`. Layer 3a Alive2 external
+  global translation validation and Layer 3b differential global dependency
+  coverage are extended in the same slice. Milestone 3b (mutable module
+  globals, dynamic initialization, and the initialization panic boundary)
+  remains OPEN and fail-closed; Stage B live-implementation trace replay
+  remains OPEN as a mandatory Milestone 3 blocker through
+  `live_implementation_trace: "not-emitted-before-acceptance"`. This status
+  update is local to the unfrozen branch and does not push, merge, or open a
+  pull request.
+- Milestone 3a review closure evidence: user-requested primary crate roots are
+  separated from provider library roots through
+  `VerifiedCrateGraph::requestedRoots` and
+  `CompilerSession::getRequestedCompilationRoots`; initialization capability
+  classification and native binary root selection use those requested roots and
+  fail closed on genuine multi-root ambiguity. Both Python Built MIR decoders
+  reject corrupted initialization plan records, and the Alive2 source and
+  mutated-target guards parse and allowlist every module-level global
+  definition and reference. Measured non-LLVM line coverage with native C++
+  tests is: `compiler/checker/body/body-checker.cc` 859/1121 (76.63%),
+  `compiler/lir/lir-module-globals.cc` 375/435 (86.21%) whole and 93/121
+  (76.86%) patch, `compiler/lir/verify/lir-provenance.cc` 947/1259 (75.22%),
+  `compiler/driver/session/backend-pipeline.cc` 303/351 (86.32%) whole and
+  10/10 (100.00%) patch, `compiler/lir/lir-module-lowerer.cc` 1237/1362
+  (90.82%) whole and 19/23 (82.61%) patch, `compiler/mir/built-mir.cc`
+  1073/1271 (84.42%) whole and 66/83 (79.52%) patch,
+  `compiler/mir/build/recursive-mir-places.cc` 439/502 (87.45%) whole and
+  12/16 (75.00%) patch, `compiler/checker/inference/checked-facts-validation.cc`
+  1085/1261 (86.04%) whole and 4/4 (100.00%) patch,
+  `compiler/package/crate-graph.cc` 683/765 (89.28%) whole and 10/10 (100.00%)
+  patch, and `tools/zomc/zomc-native.cc` non-LLVM stub 6/8 (75.00%). All other
+  changed non-LLVM production `.cc` files meet the 75% whole-file and
+  patch-line floors. In the backend-LLVM lane,
+  `compiler/backend/llvm/llvm-translator.cc` is 954/1121 (85.10%) whole and
+  40/52 (76.92%) patch, and `tools/zomc/zomc-native.cc` is 482/732 (65.85%)
+  whole and 245/300 (81.67%) patch.
 - Baseline `5a557de21b813a1a6e0035c4553da6f0d90bd66b` on develop includes the
   baseline module-initializer alignment change (`79c41de1`), the landed RFC
   0046 abort panic renderer and exit code `101` from PR #112 (`8488200d`), and
@@ -424,12 +467,15 @@ Milestone 3 requirement are unchanged.
   `projectCheckedFactsSourceFailures` (`:878-913`). The combined
   diagnostic-boundary regression test is planned in the RFC Test Plan and has
   not been added because this revision is docs-only.
-- RFC 0070 implementation is not started. Milestones 1-4 are planned in the
-  RFC; Stage A of the Layer 4 gate is satisfied by the landed PR #117 evidence
-  (`59bcf422`) and strengthened in `f9d72a52`, with ten-owner approval and RFC
-  0070 accepted on 2026-12-27, and Stage B live-implementation trace replay
-  remains a mandatory Milestone 3 implementation blocker; `implementation`
-  remains `TBD`.
+- RFC 0070 implementation history: Milestones 1, 2a, and 2b have landed on
+  develop through `ca499cf31cae93fe560eeca633cf777897fbf5d4`; Milestone 3a is
+  implemented in this local frozen slice, while Milestone 3b (mutable module
+  globals, dynamic initialization, and panic boundary) and Milestone 4 remain
+  OPEN. Stage A of the Layer 4 gate is satisfied by the landed PR #117
+  evidence (`59bcf422`) and strengthened in `f9d72a52`, with ten-owner
+  approval and RFC 0070 accepted on 2026-12-27. Stage B live-implementation
+  trace replay remains OPEN and a mandatory Milestone 3 implementation blocker
+  through the preserved assurance manifest gate.
 - The review-readiness revision (PR #115) was docs-only: it changed only
   `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`,
   `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md`,

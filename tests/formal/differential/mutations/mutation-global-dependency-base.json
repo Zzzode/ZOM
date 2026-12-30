@@ -1,0 +1,15 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-global-dependency-constant",
+  "harness": "differential-global-dependencies",
+  "id": "mutation-global-dependency-base",
+  "kind": "mir",
+  "replacement": {
+    "integer": 6
+  },
+  "selector": {
+    "field": "global.constant.magnitude",
+    "global": 0
+  },
+  "summary": "Patch the base global constant used by dependent globals from 5 to 6."
+}

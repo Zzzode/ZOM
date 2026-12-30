@@ -1,0 +1,26 @@
+let base: i32 = 5;
+let derived: i32 = base + 4;
+let scale: i32 = 3;
+let total: i32 = derived * scale;
+
+let array_value: [i32; 3] = [base, derived, total];
+
+fn compute() -> i32 {
+  return base + derived + total;
+}
+
+fn read_total() -> i32 {
+  let pointer = &total;
+  return *pointer;
+}
+
+fn read_array(index: u64) -> i32 {
+  return array_value[index];
+}
+
+fn entry() -> i32 {
+  let a = compute();
+  let b = read_total();
+  let c = read_array(2);
+  return a + b + c;
+}

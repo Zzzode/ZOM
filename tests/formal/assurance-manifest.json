@@ -328,7 +328,7 @@
         "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
         "Direct calls between zom.function symbols are modeled by Alive2; calls to __zom_panic and libLLVM intrinsics are declared TCB symbols and never execute.",
         "Error payload construction and panic ABI layout are trusted through the pinned zomc lowering and declared x86-64 data layout; runtime panic behavior, linking, and execution are outside the model.",
-        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted."
+        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted, except explicitly defined private or internal read-only constant compiler string globals named @.str or @.str.N are admitted without manifest globals; external, mutable, or undefined globals remain rejected."
       ],
       "tcb_allowlist": {
         "intrinsic_prefixes": [
@@ -394,7 +394,7 @@
         "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
         "Drop glue trigger and deinit call ordering are validated on the emitted x86-64 IR; destructor runtime semantics, linking, and execution are outside the model.",
         "Calls to __zom_panic and libLLVM intrinsics are declared TCB symbols; any other external symbol fails closed before Alive2 runs.",
-        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted."
+        "zomc source and target modules are parsed independently before Alive2 runs; no symbol outside the manifest-declared allowlist is permitted, except explicitly defined private or internal read-only constant compiler string globals named @.str or @.str.N are admitted without manifest globals; external, mutable, or undefined globals remain rejected."
       ],
       "tcb_allowlist": {
         "intrinsic_prefixes": [
@@ -480,6 +480,175 @@
           "bounds": {
             "alive2_process_timeout_seconds": 240,
             "expected_functions": 2,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
+    },
+    {
+      "component": "backend-external-globals",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "read_pair"
+        },
+        {
+          "function": "zom.function.1",
+          "source": "read_scalar"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "combine_shift"
+        }
+      ],
+      "extra_modules": [
+        {
+          "entries": [],
+          "file": "base.zom",
+          "globals": {
+            "-O0": [
+              {
+                "alignment": 4,
+                "linkage": "external",
+                "storage_class": "constant",
+                "symbol": "zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa",
+                "visibility": "default"
+              },
+              {
+                "alignment": 4,
+                "linkage": "external",
+                "storage_class": "constant",
+                "symbol": "zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e",
+                "visibility": "default"
+              }
+            ],
+            "-O2": [
+              {
+                "alignment": 4,
+                "linkage": "external",
+                "storage_class": "constant",
+                "symbol": "zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa",
+                "visibility": "default"
+              },
+              {
+                "alignment": 4,
+                "linkage": "external",
+                "storage_class": "constant",
+                "symbol": "zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e",
+                "visibility": "default"
+              }
+            ]
+          },
+          "module": "alive2.base",
+          "source": "external_globals_base.zom"
+        }
+      ],
+      "globals": {
+        "-O0": [
+          {
+            "alignment": 4,
+            "linkage": "external",
+            "storage_class": "constant",
+            "symbol": "zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa",
+            "visibility": "default"
+          },
+          {
+            "alignment": 4,
+            "linkage": "external",
+            "storage_class": "constant",
+            "symbol": "zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e",
+            "visibility": "default"
+          }
+        ],
+        "-O2": [
+          {
+            "alignment": 4,
+            "linkage": "external",
+            "storage_class": "constant",
+            "symbol": "zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa",
+            "visibility": "default"
+          },
+          {
+            "alignment": 4,
+            "linkage": "external",
+            "storage_class": "constant",
+            "symbol": "zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e",
+            "visibility": "default"
+          }
+        ]
+      },
+      "harness": "external_globals.zom",
+      "id": "alive2-external-globals",
+      "layer": "Layer 3a",
+      "module": "alive2",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-external-global-folded-constant",
+          "opt_level": "-O2",
+          "patch": "external_globals_scalar_constant.patch",
+          "side": "target",
+          "summary": "Change the folded constant contribution in read_scalar from 5 to 6."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-external-global-field-offset",
+          "opt_level": "-O2",
+          "patch": "external_globals_pair_offset.patch",
+          "side": "target",
+          "summary": "Change the external Pair field offset from four bytes to zero."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "missing-external-global-load",
+          "opt_level": "-O2",
+          "patch": "external_globals_scalar_load.patch",
+          "side": "target",
+          "summary": "Replace the external read-only global load in read_scalar with zero."
+        }
+      ],
+      "properties": [
+        "per-module --emit=llvm-ir output validates the provider module external global definitions and the root module external constant declarations",
+        "external read-only global loads, address-taking, and struct field offsets lower to equivalent LLVM IR at -O0 and -O2",
+        "manifest-declared function sets and global metadata match independently parsed per-module defines and declarations at -O0 and -O2"
+      ],
+      "stage": "Stage 2b",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "zomc multi-module external read-only global declaration, address-taking, and link-free IR lowering to the tested x86-64 target are the translation subject; per-module IR files are parsed independently before Alive2 runs.",
+        "The harness bounds SMT queries by the declared timeout and validates only the admitted root-module x86-64 function slice against symbolic external read-only global declarations; the provider module is checked by the source IR metadata guard with no functions.",
+        "Cross-object linking, object symbol resolution, and runtime provider global initializers are outside the model; no external function symbols are permitted and the manifest allowlist retains only libLLVM llvm. intrinsics.",
+        "No runtime external symbols are permitted; the manifest-declared allowlist permits only libLLVM intrinsics with the llvm. prefix."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 3,
+            "opt_levels": [
+              "-O0",
+              "-O2"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 3,
             "opt_levels": [
               "-O0",
               "-O2"
@@ -665,7 +834,7 @@
     {
       "component": "Stage 3 Alive2 AArch64 and RFC 0067 Level 4 binding",
       "files": [],
-      "reason": "x86-64 Stage 2a and Stage 2b Layer 3a Alive2 translation validation is active in the Alive2 formal bundle, including read-only module global lowering. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
+      "reason": "x86-64 Stage 2a and Stage 2b Layer 3a Alive2 translation validation is active in the Alive2 formal bundle, including read-only module global lowering and per-module external read-only global declarations; cross-object linking remains outside the model. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
       "stage": "Stage 3",
       "status": "deferred"
     },
@@ -692,7 +861,7 @@
     {
       "component": "Layer 3b Tier 0 unsupported boundaries and OPEN policies",
       "files": [],
-      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 dynamic module initialization, writable module globals, multi-module symbols, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; single-module read-only module globals are modeled, and Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
+      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 dynamic module initialization, writable module globals, multi-module symbols, cross-module constant dependencies, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; single-module read-only module globals with local constant dependencies are modeled, and Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
       "stage": "Stage 2b",
       "status": "OPEN"
     }
@@ -1024,6 +1193,43 @@
       "stage": "Stage 2b",
       "tcb": [
         "Independent Built MIR decoder and reference machine are trusted to execute the single-module entry() shape.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-global-dependencies",
+      "entry": "entry",
+      "expected": "differential-global-dependencies.json",
+      "harness": "differential-global-dependencies.zom",
+      "id": "differential-global-dependencies",
+      "layer": "Layer 3b",
+      "module_globals": true,
+      "mutations": [
+        "mutation-global-dependency-base",
+        "mutation-global-dependency-derived",
+        "mutation-global-dependency-total"
+      ],
+      "properties": [
+        "entry exits with code 95 and empty standard streams",
+        "read-only module globals with non-empty local constant dependencies model dependent constants, address-taking, and fixed-array aggregate values",
+        "global dependency, load, address, and kind anti-vacuity coverage matches the decoded Built MIR"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder, GlobalModel read-only abstract allocations with local constant dependency validation, and reference machine are trusted to execute the single-module entry() shape.",
         "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
         "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
       ],
@@ -1433,6 +1639,33 @@
       "kind": "mir",
       "spec": "mutation-error-union-guard.json",
       "summary": "Patch the error-return guard comparison from lt to gt to force a panic path."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-global-dependency-constant",
+      "harness": "differential-global-dependencies",
+      "id": "mutation-global-dependency-base",
+      "kind": "mir",
+      "spec": "mutation-global-dependency-base.json",
+      "summary": "Patch the base global constant used by dependent globals from 5 to 6."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-global-dependency-derived-constant",
+      "harness": "differential-global-dependencies",
+      "id": "mutation-global-dependency-derived",
+      "kind": "mir",
+      "spec": "mutation-global-dependency-derived.json",
+      "summary": "Patch the dependent derived global constant from 9 to 10."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-global-dependency-chain-constant",
+      "harness": "differential-global-dependencies",
+      "id": "mutation-global-dependency-total",
+      "kind": "mir",
+      "spec": "mutation-global-dependency-total.json",
+      "summary": "Patch the chained dependent total global constant from 27 to 28."
     },
     {
       "expect_kill": true,
@@ -3674,7 +3907,7 @@
     },
     {
       "class": "alive2-tcb-allowlist",
-      "identity": "External declarations and calls are limited to the manifest-declared llvm. intrinsic prefix and explicit runtime symbols such as __zom_panic; any other external symbol fails closed before Alive2 runs."
+      "identity": "External declarations, calls, and module-level global definitions or references are limited to manifest-declared globals, the manifest-declared llvm. intrinsic prefix, explicit runtime symbols such as __zom_panic, and explicitly defined private or internal read-only constant compiler string globals named @.str or @.str.N without manifest globals; external, mutable, undefined, or any other global symbol fails closed before Alive2 runs."
     },
     {
       "class": "alive2-rfc0067-binding",
@@ -3690,7 +3923,7 @@
     },
     {
       "class": "differential-unsupported-boundary",
-      "identity": "Non-trivial user deinit, RFC 0070 dynamic initialization, writable module globals, multi-module storage, and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown; single-module read-only module globals are modeled."
+      "identity": "Non-trivial user deinit, RFC 0070 dynamic initialization, writable module globals, multi-module storage, cross-module constant dependencies, and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown; single-module read-only module globals with local constant dependencies are modeled."
     },
     {
       "class": "differential-rfc0067-binding",
@@ -3715,6 +3948,10 @@
     {
       "class": "differential-fuzz-unsupported-boundary",
       "identity": "Generated programs avoid OPEN boundaries: signed integer overflow policy, nontrivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, generic instances, closures, FFI, float, char, str, and slice types; unexpected unsupported-model or bound exhaustion reports unknown and fails the run."
+    },
+    {
+      "class": "alive2-external-globals",
+      "identity": "Per-module --emit=llvm-ir corpus validates external read-only global declarations and accesses through Alive2 module refinement; cross-object linking and provider object symbol resolution remain outside the model."
     }
   ],
   "tools": {

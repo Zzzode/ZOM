@@ -175,6 +175,7 @@ class GlobalModel:
     def __init__(self, module: Any, convert_const: Callable[[Any, TypeInfo], Any]):
         self.entries: dict[bytes, GlobalEntry] = {}
         self.order: list[GlobalEntry] = []
+        self.dependency_count = 0
         for index, declaration in enumerate(module.globals):
             if declaration.source_ordinal != index:
                 raise DecodeError("module global source ordinals are not dense")
@@ -191,8 +192,6 @@ class GlobalModel:
                     "module global definition kind is not modeled: "
                     f"{declaration.definition_kind}"
                 )
-            if declaration.dependencies:
-                raise UnsupportedModel("module global constant dependencies are not modeled")
             if (declaration.linkage == "internal" and declaration.visibility != "module") or (
                 declaration.linkage == "external" and declaration.visibility != "external"
             ):
@@ -228,6 +227,36 @@ class GlobalModel:
             )
             self.entries[declaration.definition_key] = entry
             self.order.append(entry)
+        dependencies: dict[bytes, tuple[bytes, ...]] = {}
+        for declaration in module.globals:
+            dependency_keys: list[bytes] = []
+            for dependency in declaration.dependencies:
+                if len(dependency.digest) != 32:
+                    raise DecodeError("module global dependency digest is not 32 bytes")
+                if dependency.definition == declaration.definition_key:
+                    raise DecodeError("module global dependency references itself")
+                if dependency.definition not in self.entries:
+                    raise UnsupportedModel(
+                        "module global constant dependencies outside the module are not modeled"
+                    )
+                dependency_keys.append(dependency.definition)
+                self.dependency_count += 1
+            dependencies[declaration.definition_key] = tuple(dependency_keys)
+        visit_state: dict[bytes, int] = {}
+
+        def validate_acyclic(definition_key: bytes) -> None:
+            state = visit_state.get(definition_key, 0)
+            if state == 2:
+                return
+            if state == 1:
+                raise DecodeError("module global constant dependency cycle")
+            visit_state[definition_key] = 1
+            for dependency_key in dependencies.get(definition_key, ()):
+                validate_acyclic(dependency_key)
+            visit_state[definition_key] = 2
+
+        for definition_key in sorted(dependencies):
+            validate_acyclic(definition_key)
 
     def entry(self, definition_key: bytes) -> GlobalEntry:
         entry = self.entries.get(definition_key)
