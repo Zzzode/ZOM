@@ -51,6 +51,9 @@ public:
       const package::VerifiedBuildScriptPlan& buildPlan);
 
   ZC_NODISCARD zc::ArrayPtr<const package::FinalizedCompilationRoot> roots() const noexcept;
+  /// \brief Returns only the user-requested primary roots, excluding provider libraries.
+  ZC_NODISCARD zc::ArrayPtr<const package::FinalizedCompilationRoot> requestedRoots()
+      const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const identity::PackageDependencyEdgeKey> packageEdges() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const identity::CrateKey> crates() const noexcept;
   ZC_NODISCARD zc::ArrayPtr<const identity::CrateDependencyEdgeKey> edges() const noexcept;

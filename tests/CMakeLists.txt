@@ -1522,6 +1522,19 @@ if(ZOM_ENABLE_LLVM_BACKEND AND TARGET zom-runtime-assets)
   endif()
 endif()
 add_test(
+  NAME milestone3a-diagnostics-cli
+  COMMAND
+    ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-milestone3a-diagnostics.py"
+    --zomc
+    "$<TARGET_FILE:zomc>")
+set_tests_properties(milestone3a-diagnostics-cli
+                     PROPERTIES LABELS "unittest;cli" TIMEOUT 180)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(milestone3a-diagnostics-cli)
+endif()
+
+add_test(
   NAME package-workspace-build
   COMMAND
     ${Python3_EXECUTABLE}

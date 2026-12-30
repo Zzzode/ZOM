@@ -491,6 +491,9 @@ zc::Maybe<identity::SemanticTypeId> probeSourceType(
 
 zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
     const signature::VerifiedSignatureFacts& facts, identity::DefId definition);
+zc::Maybe<const signature::ValueSignature&> valueSignatureOf(
+    const signature::VerifiedSignatureFacts& facts,
+    const cross_module::ImportedSignatureView* importedSignatures, identity::DefId definition);
 
 checked::CheckedNodeKey cloneNodeKey(const checked::CheckedNodeKey& key);
 

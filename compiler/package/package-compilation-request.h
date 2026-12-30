@@ -251,6 +251,7 @@ public:
   FinalizedCompilationRoot& operator=(FinalizedCompilationRoot&&) noexcept = default;
   ZC_DISALLOW_COPY(FinalizedCompilationRoot);
 
+  ZC_NODISCARD FinalizedCompilationRoot clone() const;
   ZC_NODISCARD const identity::PackageKey& packageKey() const noexcept;
   ZC_NODISCARD const identity::CrateKey& crateKey() const noexcept;
   ZC_NODISCARD const identity::CanonicalRelativePath& sourcePath() const noexcept;

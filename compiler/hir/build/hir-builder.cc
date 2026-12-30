@@ -14,6 +14,7 @@
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/facts/closed-interface-hierarchy.h"
+#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/checker/facts/signature-facts.h"
 #include "compiler/hir/build/hir-build-context.h"
 #include "compiler/hir/build/hir-pending.h"
@@ -398,6 +399,7 @@ HirBuildContext::HirBuildContext(
     const checker::checked::VerifiedCheckedFacts& facts,
     const checker::module_interface::AuthorizedSignatureBundle& signatures,
     const checker::signature::VerifiedSignatureFacts& signatureFacts,
+    const checker::cross_module::ImportedSignatureView& importedSignatures,
     zc::ArrayPtr<const checker::dispatch::VerifiedDispatchFact> dispatchRows,
     const type::SemanticTypeStore& checkedTypes, type::SemanticTypeStore& semanticTypes,
     ir::SourceFileTable& sourceFiles, identity::ModuleId module,
@@ -407,6 +409,7 @@ HirBuildContext::HirBuildContext(
       facts(facts),
       signatures(signatures),
       signatureFacts(signatureFacts),
+      importedSignatures(importedSignatures),
       localSignatures(signatureFacts.signatures()),
       dispatchRows(dispatchRows),
       checkedTypes(checkedTypes),
@@ -486,6 +489,8 @@ zc::Maybe<const checker::signature::SemanticSignature&> HirBuildContext::lookupS
   ZC_IF_SOME(position, interfaceSupportSignatures.find(defId)) {
     return signatures.supportDefinitions[position.first];
   }
+  ZC_IF_SOME(found, importedSignatures.lookupDefinition(defId)) { return found; }
+  ZC_IF_SOME(found, importedSignatures.supportDefinition(defId)) { return found; }
   return zc::none;
 }
 
@@ -1197,8 +1202,9 @@ ir::IrOperationResult<HirModuleCandidate> HirBuilder::build(
   }
   detail::HirBuildContext context(
       bound, registries, facts, checkedModule.ownModuleInterface().signatures(),
-      checkedModule.localSignatureFacts(), checkedModule.dispatchFacts().facts(),
-      checkedModule.semanticTypes(), semanticTypes, sourceFiles, module, intrinsicRoleRegistry);
+      checkedModule.localSignatureFacts(), checkedModule.importedSignatures(),
+      checkedModule.dispatchFacts().facts(), checkedModule.semanticTypes(), semanticTypes,
+      sourceFiles, module, intrinsicRoleRegistry);
   auto collect = context.collect();
   if (collect.is<detail::HirBuildResult>()) return zc::mv(collect).get<detail::HirBuildResult>();
   auto closures = context.collectClosureBodies();

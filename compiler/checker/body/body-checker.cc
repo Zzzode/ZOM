@@ -389,7 +389,8 @@ BodyCheckingResult BodyCheckingContext::publish() {
       auto bindingProduction = siteFor(pattern);
       auto declaredType = valueType(input.signatureFacts, definition.definition);
       auto ownerPreorder = definitionPreorder(input.boundModule, definition.definition);
-      const auto valueSignature = valueSignatureOf(input.signatureFacts, definition.definition);
+      const auto valueSignature =
+          valueSignatureOf(input.signatureFacts, &input.importedSignatures, definition.definition);
       const bool immutableConstant =
           definition.record.kind() == identity::DefinitionKind::Constant ||
           (definition.record.kind() == identity::DefinitionKind::Static &&

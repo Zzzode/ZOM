@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "compiler/checker/admission/surface-admission.h"
+#include "compiler/checker/facts/cross-module-facts.h"
 #include "compiler/hir/hir-candidate-impl.h"
 #include "compiler/hir/hir-dump.h"
 #include "compiler/hir/hir-internal.h"
@@ -255,11 +256,11 @@ zc::Maybe<zc::String> VerifiedHirModule::dump() const {
   return dumpHirNodes(*this, impl->identities, impl->semanticTypes, zc::mv(output));
 }
 
-zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
-                                               const ir::SourceFileTable& sources,
-                                               const ast::Tree& tree, identity::ModuleId module,
-                                               const checker::CheckerIdentityAuthority& identities,
-                                               const type::SemanticTypeStore& types) {
+zc::Maybe<uint32_t> detail::verifyHirStructure(
+    const HirNodeBuilder& builder, const ir::SourceFileTable& sources, const ast::Tree& tree,
+    identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& types,
+    const checker::cross_module::ImportedSignatureView* importedSignatures) {
   const auto& table = builder.table;
   const auto anchors = builder.sourceNodes.asPtr();
   if (anchors.size() != table.size()) return uint32_t{0};
@@ -352,183 +353,190 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
 
   // A pool visit registers its IDs and direct edges together. The subsequent
   // graph walk resolves forward references and checks their enclosing scope.
-  ZC_IF_SOME(invalid, registerPool(table.declarations(), Value, [&](const auto& node) {
-               structure.edge(node.pattern, Pattern);
-               structure.edge(node.initializer);
-               return structure.typeExists(node.declaredType) &&
-                      structure.declaration(node.definition, module, node.visibility);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.functions(), Function, [&](const auto& node) {
-               auto& entry = structure.nodes[node.node.ordinal()];
-               entry.function = node.definition;
-               structure.edge(node.body, Block);
-               structure.optionalEdge(node.unsafeBlock, UnsafeBlock);
-               for (const auto& parameter : node.parameters) {
-                 // A structural union is never an ordinary parameter type.
-                 if (isUnionSemanticType(types, parameter.type) ||
-                     !sources.contains(parameter.sourceSpan) ||
-                     !structure.addParameter(node.node, parameter)) {
-                   return false;
-                 }
-               }
-               ZC_IF_SOME(receiver, node.receiver) {
-                 if (isUnionSemanticType(types, receiver.type) ||
-                     !sources.contains(receiver.sourceSpan) ||
-                     !structure.addParameter(node.node, receiver)) {
-                   return false;
-                 }
-                 entry.receiverType = receiver.type;
-               }
-               // A union result is admitted only as a raising callable's
-               // canonical carrier; the success component itself is never a
-               // structural union.
-               if (isUnionSemanticType(types, node.resultType) && node.successType == zc::none) {
-                 return false;
-               }
-               ZC_IF_SOME(erasure, node.returnErasure) {
-                 if (!structure.nativeErasure(erasure, node.resultType)) return false;
-               }
-               // A raising callable carries the canonical error union
-               // `success | raises`; both components must be present together
-               // and the result type must decompose into exactly that shape.
-               if ((node.successType != zc::none) != (node.raisesType != zc::none)) return false;
-               ZC_IF_SOME(success, node.successType) {
-                 const auto raises = ZC_ASSERT_NONNULL(node.raisesType);
-                 if (!structure.typeExists(success) || !structure.typeExists(raises) ||
-                     success == raises || isUnionSemanticType(types, success)) {
-                   return false;
-                 }
-                 const auto shape =
-                     type::semantic::errorUnionShapeOfType(types, node.resultType, success);
-                 const auto declared =
-                     type::semantic::flattenErrorUnionShape(types, success, raises);
-                 if (shape == zc::none || declared == zc::none ||
-                     !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
-                                              ZC_ASSERT_NONNULL(declared))) {
-                   return false;
-                 }
-               }
-               return structure.declaration(node.definition, module, node.visibility);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.blocks(), Block, [&](const auto& node) {
-               verifyStatements(node.statements);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.scopeStatements(), ScopeStatement, [&](const auto& node) {
-               verifyStatements(node.statements);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.discards(), Discard, [&](const auto& node) {
-               structure.edge(node.value, kExpression);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.unsafeStatements(), UnsafeStatement, [&](const auto& node) {
-               verifyStatements(node.statements);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.scopeExpressions(), ScopeExpression, [&](const auto& node) {
-               verifyStatements(node.statements);
-               structure.edge(node.value);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.returns(), Return, [&](const auto& node) {
-               return !node.value.isValid() ||
-                      expressionEdge(node.node, node.value, node.resultType);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.errorOperators(), ErrorOperator, [&](const auto& node) {
-               if (node.kind != checker::checked::ErrorOperatorKind::Propagate &&
-                   node.kind != checker::checked::ErrorOperatorKind::ForcedUnwrap) {
-                 return false;
-               }
-               if (!structure.typeExists(node.operandType) ||
-                   !structure.typeExists(node.residualType) ||
-                   !isI32SemanticType(types, node.tagType) ||
-                   !isBoolSemanticType(types, node.predicateType) ||
-                   node.operand.ordinal() <= node.node.ordinal()) {
-                 return false;
-               }
-               // The operand union must decompose into the produced success
-               // type plus the declared residual component.
-               const auto shape =
-                   type::semantic::errorUnionShapeOfType(types, node.operandType, node.type);
-               const auto declared =
-                   type::semantic::flattenErrorUnionShape(types, node.type, node.residualType);
-               if (shape == zc::none || declared == zc::none ||
-                   !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
-                                            ZC_ASSERT_NONNULL(declared))) {
-                 return false;
-               }
-               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.operandType);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(
-                 table.errorUnionConstructions(), ErrorUnionConstruction, [&](const auto& node) {
-                   if (!structure.typeExists(node.type) || !structure.typeExists(node.valueType) ||
-                       !structure.typeExists(node.successType) ||
-                       !structure.typeExists(node.residualType) ||
-                       !isI32SemanticType(types, node.tagType) ||
-                       !isBoolSemanticType(types, node.predicateType) ||
-                       node.value.ordinal() <= node.node.ordinal()) {
-                     return false;
-                   }
-                   const auto shape =
-                       type::semantic::errorUnionShapeOfType(types, node.type, node.successType);
-                   const auto declared = type::semantic::flattenErrorUnionShape(
-                       types, node.successType, node.residualType);
-                   if (shape == zc::none || declared == zc::none ||
-                       !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
-                                                ZC_ASSERT_NONNULL(declared))) {
-                     return false;
-                   }
-                   bool acceptable =
-                       node.valueType == node.type || node.valueType == node.successType;
-                   if (!acceptable) {
-                     acceptable = ZC_ASSERT_NONNULL(shape).tagFor(node.valueType) != zc::none;
-                   }
-                   if (!acceptable) {
-                     const auto lookup = types.get(node.valueType);
-                     if (!lookup.template is<type::SemanticTypeLookup>()) return false;
-                     const auto& data = lookup.template get<type::SemanticTypeLookup>().data();
-                     acceptable = data.template is<type::semantic::UnionTypeData>() &&
-                                  type::semantic::errorUnionShapeOfType(
-                                      types, node.valueType, node.successType) != zc::none &&
-                                  type::semantic::errorUnionAlternativesContained(
-                                      types, node.valueType, node.type);
-                   }
-                   if (!acceptable) return false;
-                   structure.edge(node.value, kExpression, HirEdgeType::Any, node.valueType);
-                   return true;
-                 })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.patterns(), Pattern, [&](const auto& node) {
-               return structure.typeExists(node.scrutineeType) &&
-                      structure.defines(node.binding, module);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.expressions(), Literal, leaf)) { return invalid; }
+  if (auto invalid = registerPool(table.declarations(), Value,
+                                  [&](const auto& node) {
+                                    structure.edge(node.pattern, Pattern);
+                                    structure.edge(node.initializer);
+                                    return structure.typeExists(node.declaredType) &&
+                                           structure.declaration(node.definition, module,
+                                                                 node.visibility);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.functions(), Function,
+          [&](const auto& node) {
+            auto& entry = structure.nodes[node.node.ordinal()];
+            entry.function = node.definition;
+            structure.edge(node.body, Block);
+            structure.optionalEdge(node.unsafeBlock, UnsafeBlock);
+            for (const auto& parameter : node.parameters) {
+              // A structural union is never an ordinary parameter type.
+              if (isUnionSemanticType(types, parameter.type) ||
+                  !sources.contains(parameter.sourceSpan) ||
+                  !structure.addParameter(node.node, parameter)) {
+                return false;
+              }
+            }
+            ZC_IF_SOME(receiver, node.receiver) {
+              if (isUnionSemanticType(types, receiver.type) ||
+                  !sources.contains(receiver.sourceSpan) ||
+                  !structure.addParameter(node.node, receiver)) {
+                return false;
+              }
+              entry.receiverType = receiver.type;
+            }
+            // A union result is admitted only as a raising callable's
+            // canonical carrier; the success component itself is never a
+            // structural union.
+            if (isUnionSemanticType(types, node.resultType) && node.successType == zc::none) {
+              return false;
+            }
+            ZC_IF_SOME(erasure, node.returnErasure) {
+              if (!structure.nativeErasure(erasure, node.resultType)) return false;
+            }
+            // A raising callable carries the canonical error union
+            // `success | raises`; both components must be present together
+            // and the result type must decompose into exactly that shape.
+            if ((node.successType != zc::none) != (node.raisesType != zc::none)) return false;
+            ZC_IF_SOME(success, node.successType) {
+              const auto raises = ZC_ASSERT_NONNULL(node.raisesType);
+              if (!structure.typeExists(success) || !structure.typeExists(raises) ||
+                  success == raises || isUnionSemanticType(types, success)) {
+                return false;
+              }
+              const auto shape =
+                  type::semantic::errorUnionShapeOfType(types, node.resultType, success);
+              const auto declared = type::semantic::flattenErrorUnionShape(types, success, raises);
+              if (shape == zc::none || declared == zc::none ||
+                  !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape), ZC_ASSERT_NONNULL(declared))) {
+                return false;
+              }
+            }
+            return structure.declaration(node.definition, module, node.visibility);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.blocks(), Block,
+                                  [&](const auto& node) {
+                                    verifyStatements(node.statements);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.scopeStatements(), ScopeStatement,
+                                  [&](const auto& node) {
+                                    verifyStatements(node.statements);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.discards(), Discard,
+                                  [&](const auto& node) {
+                                    structure.edge(node.value, kExpression);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.unsafeStatements(), UnsafeStatement,
+                                  [&](const auto& node) {
+                                    verifyStatements(node.statements);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.scopeExpressions(), ScopeExpression,
+                                  [&](const auto& node) {
+                                    verifyStatements(node.statements);
+                                    structure.edge(node.value);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.returns(), Return,
+                                  [&](const auto& node) {
+                                    return !node.value.isValid() ||
+                                           expressionEdge(node.node, node.value, node.resultType);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.errorOperators(), ErrorOperator,
+          [&](const auto& node) {
+            if (node.kind != checker::checked::ErrorOperatorKind::Propagate &&
+                node.kind != checker::checked::ErrorOperatorKind::ForcedUnwrap) {
+              return false;
+            }
+            if (!structure.typeExists(node.operandType) ||
+                !structure.typeExists(node.residualType) ||
+                !isI32SemanticType(types, node.tagType) ||
+                !isBoolSemanticType(types, node.predicateType) ||
+                node.operand.ordinal() <= node.node.ordinal()) {
+              return false;
+            }
+            // The operand union must decompose into the produced success
+            // type plus the declared residual component.
+            const auto shape =
+                type::semantic::errorUnionShapeOfType(types, node.operandType, node.type);
+            const auto declared =
+                type::semantic::flattenErrorUnionShape(types, node.type, node.residualType);
+            if (shape == zc::none || declared == zc::none ||
+                !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape), ZC_ASSERT_NONNULL(declared))) {
+              return false;
+            }
+            structure.edge(node.operand, kExpression, HirEdgeType::Any, node.operandType);
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.errorUnionConstructions(), ErrorUnionConstruction,
+          [&](const auto& node) {
+            if (!structure.typeExists(node.type) || !structure.typeExists(node.valueType) ||
+                !structure.typeExists(node.successType) ||
+                !structure.typeExists(node.residualType) ||
+                !isI32SemanticType(types, node.tagType) ||
+                !isBoolSemanticType(types, node.predicateType) ||
+                node.value.ordinal() <= node.node.ordinal()) {
+              return false;
+            }
+            const auto shape =
+                type::semantic::errorUnionShapeOfType(types, node.type, node.successType);
+            const auto declared =
+                type::semantic::flattenErrorUnionShape(types, node.successType, node.residualType);
+            if (shape == zc::none || declared == zc::none ||
+                !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape), ZC_ASSERT_NONNULL(declared))) {
+              return false;
+            }
+            bool acceptable = node.valueType == node.type || node.valueType == node.successType;
+            if (!acceptable) {
+              acceptable = ZC_ASSERT_NONNULL(shape).tagFor(node.valueType) != zc::none;
+            }
+            if (!acceptable) {
+              const auto lookup = types.get(node.valueType);
+              if (!lookup.template is<type::SemanticTypeLookup>()) return false;
+              const auto& data = lookup.template get<type::SemanticTypeLookup>().data();
+              acceptable =
+                  data.template is<type::semantic::UnionTypeData>() &&
+                  type::semantic::errorUnionShapeOfType(types, node.valueType, node.successType) !=
+                      zc::none &&
+                  type::semantic::errorUnionAlternativesContained(types, node.valueType, node.type);
+            }
+            if (!acceptable) return false;
+            structure.edge(node.value, kExpression, HirEdgeType::Any, node.valueType);
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.patterns(), Pattern,
+                                  [&](const auto& node) {
+                                    return structure.typeExists(node.scrutineeType) &&
+                                           structure.defines(node.binding, module);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.expressions(), Literal, leaf); invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
   const auto closedDyn = [&](identity::SemanticTypeId id) {
     auto type = types.get(id);
     if (!type.is<type::SemanticTypeLookup>()) return false;
@@ -537,502 +545,548 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
            data.get<type::semantic::ExistentialTypeData>().additionalInterfaces.empty() &&
            !type::semantic::containsOpenType(types, id);
   };
-  ZC_IF_SOME(invalid, registerPool(table.dynUpcasts(), DynUpcast, [&](const auto& node) {
-               structure.edge(node.operand, LocalReference | ParameterReference | Call | DynUpcast,
-                              HirEdgeType::Any, node.sourceType);
-               return node.operand.ordinal() > node.node.ordinal() && closedDyn(node.sourceType) &&
-                      closedDyn(node.type);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.aggregates(), Aggregate, [&](const auto& node) {
-               if (!structure.definition(node.definition) ||
-                   (!node.elements.empty() && !node.evaluatedElements.empty()))
-                 return false;
-               for (const auto& element : node.elements) {
-                 if (!sources.contains(element.sourceSpan) ||
-                     !structure.definition(element.field) || !structure.typeExists(element.type))
-                   return false;
-                 ZC_IF_SOME(erasure, element.erasure) {
-                   if (!structure.erasure(erasure)) return false;
-                 }
-                 for (const auto& concrete : element.concreteElements) {
-                   if (!structure.definition(concrete.field) ||
-                       !structure.typeExists(concrete.type))
-                     return false;
-                 }
-               }
-               zc::HashSet<identity::DefId> fields;
-               for (const auto& element : node.evaluatedElements) {
-                 if (!sources.contains(element.sourceSpan) ||
-                     !structure.definition(element.field) || !structure.typeExists(element.type) ||
-                     fields.contains(element.field))
-                   return false;
-                 fields.insert(element.field);
-                 structure.edge(element.expression, kExpression, HirEdgeType::Any, element.type);
-               }
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.locals(), Local, [&](const auto& node) {
-               ZC_IF_SOME(initializer, node.initializer) {
-                 if (!expressionEdge(node.node, initializer, node.type)) return false;
-               }
-               ZC_IF_SOME(erasure, node.erasure) {
-                 if (node.initializer == zc::none || !structure.erasure(erasure)) return false;
-               }
-               return node.local.isValid();
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.localWrites(), LocalWrite, [&](const auto& node) {
-               ZC_IF_SOME(erasure, node.erasure) {
-                 if (node.field != zc::none || node.index.isValid() ||
-                     node.value.ordinal() <= node.node.ordinal() ||
-                     !structure.nativeErasure(erasure, node.type))
-                   return false;
-                 structure.edge(node.value, kExpression, HirEdgeType::Any, erasure.sourceType);
-               } else {
-                 structure.edge(node.value);
-               }
-               ZC_IF_SOME(field, node.field) {
-                 if (!structure.definition(field)) return false;
-               }
-               if (node.index.isValid()) {
-                 if (node.field != zc::none || node.kind != HirLocalWriteKind::Overwrite) {
-                   return false;
-                 }
-                 structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
-               }
-               return node.kind == HirLocalWriteKind::Initialize ||
-                      node.kind == HirLocalWriteKind::Overwrite;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.localReferences(), LocalReference, leaf)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.globalReferences(), GlobalReference, [&](const auto& node) {
-               if (node.category != HirValueCategory::Place ||
-                   !structure.definition(node.definition) ||
-                   !structure.defines(node.definition, module)) {
-                 return false;
-               }
-               auto target = declarationIndex.find(node.definition);
-               if (target == zc::none) return false;
-               const auto& declaration = table.declarations()[ZC_ASSERT_NONNULL(target)];
-               return declaration.definitionKind == identity::DefinitionKind::Static &&
-                      declaration.mutability == type::semantic::Mutability::Const &&
-                      declaration.declaredType == node.type &&
-                      declaration.inferredType == node.type;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.localIndexProjections(), LocalIndex, [&](const auto& node) {
-               structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
-               return true;
-             })) {
-    return invalid;
-  }
+  if (auto invalid = registerPool(
+          table.dynUpcasts(), DynUpcast,
+          [&](const auto& node) {
+            structure.edge(node.operand, LocalReference | ParameterReference | Call | DynUpcast,
+                           HirEdgeType::Any, node.sourceType);
+            return node.operand.ordinal() > node.node.ordinal() && closedDyn(node.sourceType) &&
+                   closedDyn(node.type);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.aggregates(), Aggregate,
+          [&](const auto& node) {
+            if (!structure.definition(node.definition) ||
+                (!node.elements.empty() && !node.evaluatedElements.empty()))
+              return false;
+            for (const auto& element : node.elements) {
+              if (!sources.contains(element.sourceSpan) || !structure.definition(element.field) ||
+                  !structure.typeExists(element.type))
+                return false;
+              ZC_IF_SOME(erasure, element.erasure) {
+                if (!structure.erasure(erasure)) return false;
+              }
+              for (const auto& concrete : element.concreteElements) {
+                if (!structure.definition(concrete.field) || !structure.typeExists(concrete.type))
+                  return false;
+              }
+            }
+            zc::HashSet<identity::DefId> fields;
+            for (const auto& element : node.evaluatedElements) {
+              if (!sources.contains(element.sourceSpan) || !structure.definition(element.field) ||
+                  !structure.typeExists(element.type) || fields.contains(element.field))
+                return false;
+              fields.insert(element.field);
+              structure.edge(element.expression, kExpression, HirEdgeType::Any, element.type);
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid =
+          registerPool(table.locals(), Local,
+                       [&](const auto& node) {
+                         ZC_IF_SOME(initializer, node.initializer) {
+                           if (!expressionEdge(node.node, initializer, node.type)) return false;
+                         }
+                         ZC_IF_SOME(erasure, node.erasure) {
+                           if (node.initializer == zc::none || !structure.erasure(erasure))
+                             return false;
+                         }
+                         return node.local.isValid();
+                       });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.localWrites(), LocalWrite,
+          [&](const auto& node) {
+            ZC_IF_SOME(erasure, node.erasure) {
+              if (node.field != zc::none || node.index.isValid() ||
+                  node.value.ordinal() <= node.node.ordinal() ||
+                  !structure.nativeErasure(erasure, node.type))
+                return false;
+              structure.edge(node.value, kExpression, HirEdgeType::Any, erasure.sourceType);
+            } else {
+              structure.edge(node.value);
+            }
+            ZC_IF_SOME(field, node.field) {
+              if (!structure.definition(field)) return false;
+            }
+            if (node.index.isValid()) {
+              if (node.field != zc::none || node.kind != HirLocalWriteKind::Overwrite) {
+                return false;
+              }
+              structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
+            }
+            return node.kind == HirLocalWriteKind::Initialize ||
+                   node.kind == HirLocalWriteKind::Overwrite;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.localReferences(), LocalReference, leaf);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.globalReferences(), GlobalReference,
+          [&](const auto& node) {
+            if (node.category != HirValueCategory::Place ||
+                !structure.definition(node.definition)) {
+              return false;
+            }
+            auto target = declarationIndex.find(node.definition);
+            if (target != zc::none) {
+              if (!structure.defines(node.definition, module)) return false;
+              const auto& declaration = table.declarations()[ZC_ASSERT_NONNULL(target)];
+              return declaration.definitionKind == identity::DefinitionKind::Static &&
+                     declaration.mutability == type::semantic::Mutability::Const &&
+                     declaration.declaredType == node.type && declaration.inferredType == node.type;
+            }
+            if (structure.defines(node.definition, module)) return false;
+            if (importedSignatures == nullptr) return false;
+            auto signature = importedSignatures->lookupDefinition(node.definition);
+            if (signature == zc::none) {
+              signature = importedSignatures->supportDefinition(node.definition);
+            }
+            if (signature == zc::none) return false;
+            if (ZC_ASSERT_NONNULL(signature).definitionKind != identity::DefinitionKind::Static) {
+              return false;
+            }
+            const auto& payload = ZC_ASSERT_NONNULL(signature).payload.variant();
+            if (!payload.template is<checker::signature::ValueSignature>()) return false;
+            const auto& value = payload.template get<checker::signature::ValueSignature>();
+            return value.mutability == type::semantic::Mutability::Const && value.type == node.type;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.localIndexProjections(), LocalIndex,
+                                  [&](const auto& node) {
+                                    structure.edge(node.index, kExpression,
+                                                   HirEdgeType::IntegerIndex);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
   auto projection = [&](const auto& node) {
     return structure.definition(node.field) && structure.typeExists(node.receiverType);
   };
-  ZC_IF_SOME(invalid, registerPool(table.localFieldProjections(), LocalField, projection)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.parameterFieldProjections(), ParameterField, projection)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.parameterFieldWrites(), ParameterWrite, [&](const auto& node) {
-               structure.edge(node.value);
-               return projection(node);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.parameterReferences(), ParameterReference, leaf)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.borrows(), Borrow, [&](const auto& node) {
-               const auto result = hirIndirection(types, node.type);
-               structure.edge(node.place, kPlace, HirEdgeType::Any, node.sourceType);
-               ZC_IF_SOME(reference, result) {
-                 return !reference.isRawPointer && reference.pointee == node.sourceType &&
-                        reference.mutability == node.mutability;
-               }
-               return false;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.pointerCasts(), PointerCast, [&](const auto& node) {
-               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
-               if (node.kind == checker::checked::CastKind::RawPointerReinterpret) {
-                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
-               }
-               return node.sourceType != node.type &&
-                      checker::checked::pointerCastKind(types, node.sourceType, node.type) ==
-                          node.kind;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.dereferences(), Dereference, [&](const auto& node) {
-               structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
-               if (node.isRawPointer) {
-                 if (structure.isReference(node.type)) return false;
-                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
-               }
-               ZC_IF_SOME(source, hirIndirection(types, node.sourceType)) {
-                 return source.isRawPointer == node.isRawPointer && source.pointee == node.type;
-               }
-               return false;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.dereferenceWrites(), DereferenceWrite, [&](const auto& node) {
-               structure.edge(node.target, kExpression, HirEdgeType::Any, node.targetType);
-               structure.edge(node.value, kExpression, HirEdgeType::Any, node.type);
-               if (node.isRawPointer) {
-                 if (!sources.contains(node.targetSpan)) return false;
-                 if (structure.isReference(node.type)) return false;
-                 structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
-               }
-               ZC_IF_SOME(target, hirIndirection(types, node.targetType)) {
-                 if (target.isRawPointer != node.isRawPointer ||
-                     target.mutability != type::semantic::Mutability::Mutable)
-                   return false;
-                 ZC_IF_SOME(field, node.field) {
-                   return fieldOf(identities, types, target.pointee, field) &&
-                          mutableField(identities, field);
-                 }
-                 return target.pointee == node.type;
-               }
-               return false;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.fieldProjections(), FieldProjection, [&](const auto& node) {
-               structure.edge(node.object, kPlace, HirEdgeType::Any, node.receiverType);
-               return fieldOf(identities, types, node.receiverType, node.field);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.indexProjections(), IndexProjection,
-                          [&](const HirIndexProjectionExpression& node) {
-                            structure.edge(node.object, kPlace, HirEdgeType::Any, node.arrayType);
-                            structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
-                            const auto array = types.get(node.arrayType);
-                            if (!array.is<type::SemanticTypeLookup>()) return false;
-                            const auto& data = array.get<type::SemanticTypeLookup>().data();
-                            return data.is<type::semantic::FixedArrayTypeData>() &&
-                                   data.get<type::semantic::FixedArrayTypeData>().element ==
-                                       node.type;
-                          })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.calls(), Call, [&](const auto& node) {
-               ZC_IF_SOME(substitution, node.substitution) {
-                 if (!substitution.belongsTo(types.context())) return false;
-               }
-               ZC_IF_SOME(witnesses, node.witnesses) {
-                 if (!witnesses.belongsTo(types.context())) return false;
-               }
-               return structure.definition(node.callee) && structure.typeExists(node.calleeType) &&
-                      (node.substitution == zc::none) == (node.witnesses == zc::none) &&
-                      verifyArgs(node);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.tupleAggregates(), TupleAggregate, [&](const auto& node) {
-               const auto type = hirType<type::semantic::TupleTypeData>(types, node.type);
-               if (type == zc::none) return false;
-               const auto& elements = ZC_ASSERT_NONNULL(type).elements;
-               if (elements.size() != node.elements.size()) return false;
-               auto previous = node.node.ordinal();
-               for (size_t index = 0; index < elements.size(); ++index) {
-                 if (!orderedOperand(node.elements[index], previous, elements[index])) return false;
-               }
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.arrayAggregates(), ArrayAggregate, [&](const auto& node) {
-               const auto array = hirType<type::semantic::FixedArrayTypeData>(types, node.type);
-               if (array == zc::none || ZC_ASSERT_NONNULL(array).length != node.elements.size()) {
-                 return false;
-               }
-               auto previous = node.node.ordinal();
-               for (const auto element : node.elements) {
-                 if (!orderedOperand(element, previous, ZC_ASSERT_NONNULL(array).element)) {
-                   return false;
-                 }
-               }
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.tupleProjections(), TupleProjection, [&](const auto& node) {
-               const auto tuple = hirType<type::semantic::TupleTypeData>(types, node.tupleType);
-               if (tuple == zc::none) return false;
-               const auto& elements = ZC_ASSERT_NONNULL(tuple).elements;
-               auto previous = node.node.ordinal();
-               return node.index < elements.size() && elements[node.index] == node.type &&
-                      orderedOperand(node.object, previous, node.tupleType);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.enumConstructions(), EnumConstruction, [&](const auto& node) {
-               const auto nominal = hirType<type::semantic::NominalTypeData>(types, node.type);
-               if (nominal == zc::none ||
-                   ZC_ASSERT_NONNULL(nominal).definition != node.definition ||
-                   type::semantic::containsOpenType(types, node.type) ||
-                   !isI32SemanticType(types, node.tagType) || node.tag.integerValue() == zc::none ||
-                   !structure.definition(node.variant)) {
-                 return false;
-               }
-               auto previous = node.node.ordinal();
-               for (const auto& element : node.elements) {
-                 if (!sources.contains(element.sourceSpan) || element.field != node.definition ||
-                     !structure.typeExists(element.type) ||
-                     !orderedOperand(element.expression, previous, element.type)) {
-                   return false;
-                 }
-               }
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.functionAddresses(), FunctionAddress, [&](const auto& node) {
-               const auto type =
-                   hirType<type::semantic::FunctionTypeData>(types, node.functionType);
-               return type != zc::none && structure.definition(node.function);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.functionValueCalls(), FunctionValueCall, [&](const auto& node) {
-               const auto type =
-                   hirType<type::semantic::FunctionTypeData>(types, node.functionType);
-               if (type == zc::none) return false;
-               const auto& callable = ZC_ASSERT_NONNULL(type);
-               if (callable.raises == zc::none) {
-                 if (callable.success != node.resultType) return false;
-               } else {
-                 // The success component itself is never a structural union;
-                 // only the synthesized carrier may be one.
-                 if (isUnionSemanticType(types, callable.success)) return false;
-                 const auto shape = type::semantic::errorUnionShapeOfType(types, node.resultType,
-                                                                          callable.success);
-                 const auto declared = type::semantic::flattenErrorUnionShape(
-                     types, callable.success, ZC_ASSERT_NONNULL(callable.raises));
-                 if (shape == zc::none || declared == zc::none ||
-                     !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape),
-                                              ZC_ASSERT_NONNULL(declared))) {
-                   return false;
-                 }
-               }
-               auto previous = node.node.ordinal();
-               if (callable.parameters.size() != node.arguments.size() ||
-                   !supportsFunctionValueResult(types, node.resultType) ||
-                   !orderedOperand(node.function, previous, node.functionType)) {
-                 return false;
-               }
-               for (size_t index = 0; index < node.arguments.size(); ++index) {
-                 const auto& argument = node.arguments[index];
-                 if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
-                     argument.type != callable.parameters[index] ||
-                     argument.expression == zc::none ||
-                     !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
-                                     argument.type)) {
-                   return false;
-                 }
-               }
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.closureEnvironments(), ClosureEnvironment,
-                          [&](const HirClosureEnvironmentExpression& node) {
-                            if (!structure.defines(node.closure, module) || node.captures.empty())
-                              return false;
-                            auto previous = node.node.ordinal();
-                            for (const auto& capture : node.captures) {
-                              if (capture.place.ordinal() <= previous ||
-                                  !structure.typeExists(capture.fieldType))
-                                return false;
-                              previous = capture.place.ordinal();
-                              structure.edge(capture.place, kPlace, HirEdgeType::Any, capture.type);
-                            }
-                            return true;
-                          })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(
-                 table.closureCalls(), ClosureCall, [&](const HirClosureCallExpression& node) {
-                   const auto pointer = hirIndirection(types, node.environmentPointerType);
-                   if (!structure.defines(node.closure, module) || pointer == zc::none ||
-                       ZC_ASSERT_NONNULL(pointer).isRawPointer ||
-                       ZC_ASSERT_NONNULL(pointer).pointee != node.environmentType ||
-                       ZC_ASSERT_NONNULL(pointer).mutability !=
-                           type::semantic::Mutability::Mutable ||
-                       node.environment.ordinal() <= node.node.ordinal()) {
-                     return false;
-                   }
-                   structure.edge(node.environment, ClosureEnvironment | LocalReference,
-                                  HirEdgeType::Any, node.environmentType);
-                   auto previous = node.environment.ordinal();
-                   for (const auto& argument : node.arguments) {
-                     if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
-                         argument.expression == zc::none ||
-                         !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
-                                         argument.type)) {
-                       return false;
-                     }
-                   }
-                   return true;
-                 })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.placeWrites(), PlaceWrite, [&](const HirPlaceWriteStatement& node) {
-               structure.edge(node.place, kPlace, HirEdgeType::Any, node.type);
-               auto previous = node.place.ordinal();
-               return previous > node.node.ordinal() &&
-                      orderedOperand(node.value, previous, node.type);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.receiverCalls(), ReceiverCall, [&](const auto& node) {
-               if (node.receiver.isValid() &&
-                   !expressionEdge(node.node, node.receiver, node.receiverSourceType)) {
-                 return false;
-               }
-               ZC_IF_SOME(interface, node.interface) {
-                 if (!structure.definition(interface)) return false;
-               }
-               ZC_IF_SOME(substitution, node.substitution) {
-                 if (!substitution.belongsTo(types.context())) return false;
-               }
-               ZC_IF_SOME(witnesses, node.witnesses) {
-                 if (!witnesses.belongsTo(types.context())) return false;
-               }
-               // Generic evidence is emitted only for static direct/impl
-               // calls; a dyn dispatch keeps both handles absent.
-               const bool evidencePaired =
-                   (node.substitution == zc::none) == (node.witnesses == zc::none);
-               const bool dynHasNoEvidence =
-                   node.interface == zc::none || node.substitution == zc::none;
-               return evidencePaired && dynHasNoEvidence && structure.definition(node.callee) &&
-                      structure.typeExists(node.calleeType) &&
-                      structure.typeExists(node.receiverSourceType) &&
-                      structure.typeExists(node.receiverType) && verifyArgs(node);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.taskSpawns(), TaskSpawn, [&](const auto& node) {
-               structure.edge(node.argument, Literal | LocalReference | ParameterReference,
-                              HirEdgeType::I64);
-               return structure.definition(node.callee) &&
-                      structure.defines(node.entryCallee, module);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.taskJoins(), TaskJoin, [&](const auto& node) {
-               structure.edge(node.handle, LocalReference | ParameterReference,
-                              HirEdgeType::TaskHandle);
-               return structure.definition(node.callee) &&
-                      isI64SemanticType(types, node.resultType);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.unsafeBlocks(), UnsafeBlock, [&](const auto& node) {
-               verifyStatements(node.statements);
-               if (!node.body.isValid()) {
-                 return primitiveKindOf(types, node.type) == type::semantic::PrimitiveKind::Unit;
-               }
-               if (node.statements.empty()) {
-                 ZC_IF_SOME(parameter, table.parameterReferences(node.body)) {
-                   ZC_IF_SOME(pointer, hirIndirection(types, parameter.type)) {
-                     if (pointer.isRawPointer && pointer.pointee == node.type) {
-                       if (structure.isReference(node.type)) return false;
-                       structure.edge(node.body, ParameterReference);
-                       return true;
-                     }
-                   }
-                 }
-               }
-               structure.edge(node.body, kExpression, HirEdgeType::Any, node.type);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.primitiveBinaryOperations(), Binary, [&](const auto& node) {
-               structure.edge(node.left);
-               structure.edge(node.right);
-               return structure.typeExists(node.operandType);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.conditionals(), Conditional, [&](const auto& node) {
-               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               structure.edge(node.thenReturnValue);
-               structure.edge(node.elseReturnValue);
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.loops(), Loop, [&](const auto& node) {
-               if (node.condition.isValid()) {
-                 structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               }
-               for (auto statement : node.body) {
-                 structure.edges.add(HirEdge{statement, kStatement, HirEdgeType::Any, {}, true});
-               }
-               if (node.update.isValid()) {
-                 for (const auto statement : node.body) {
-                   if (statement == node.update) return false;
-                 }
-                 structure.edge(node.update, LocalWrite | ParameterWrite | ScopeStatement | Call |
-                                                 ReceiverCall | DereferenceWrite | PlaceWrite |
-                                                 Discard | FunctionValueCall | ClosureCall |
-                                                 UnsafeStatement);
-               }
-               if (node.breakCondition.isValid())
-                 structure.edge(node.breakCondition, kExpression, HirEdgeType::Bool);
-               return (node.breakSpan == zc::none || node.continueSpan == zc::none) &&
-                      (!node.breakTargetsEnclosing || node.breakSpan != zc::none) &&
-                      (!node.continueTargetsEnclosing || node.continueSpan != zc::none);
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid,
-             registerPool(table.conditionalLocalWrites(), ConditionalWrite, [&](const auto& node) {
-               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               structure.edge(node.thenWrite, LocalWrite);
-               if (node.elseWrite.isValid()) structure.edge(node.elseWrite, LocalWrite);
-               return node.thenWrite != node.elseWrite;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.ifStatements(), If, [&](const auto& node) {
-               structure.edge(node.condition, kExpression, HirEdgeType::Bool);
-               structure.edge(node.thenBlock, Block);
-               if (node.elseBlock.isValid()) structure.edge(node.elseBlock, Block);
-               return node.thenBlock != node.elseBlock;
-             })) {
-    return invalid;
-  }
+  if (auto invalid = registerPool(table.localFieldProjections(), LocalField, projection);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.parameterFieldProjections(), ParameterField, projection);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.parameterFieldWrites(), ParameterWrite,
+                                  [&](const auto& node) {
+                                    structure.edge(node.value);
+                                    return projection(node);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.parameterReferences(), ParameterReference, leaf);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid =
+          registerPool(table.borrows(), Borrow,
+                       [&](const auto& node) {
+                         const auto result = hirIndirection(types, node.type);
+                         structure.edge(node.place, kPlace, HirEdgeType::Any, node.sourceType);
+                         ZC_IF_SOME(reference, result) {
+                           return !reference.isRawPointer && reference.pointee == node.sourceType &&
+                                  reference.mutability == node.mutability;
+                         }
+                         return false;
+                       });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.pointerCasts(), PointerCast,
+          [&](const auto& node) {
+            structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
+            if (node.kind == checker::checked::CastKind::RawPointerReinterpret) {
+              structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+            }
+            return node.sourceType != node.type &&
+                   checker::checked::pointerCastKind(types, node.sourceType, node.type) ==
+                       node.kind;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.dereferences(), Dereference,
+          [&](const auto& node) {
+            structure.edge(node.operand, kExpression, HirEdgeType::Any, node.sourceType);
+            if (node.isRawPointer) {
+              if (structure.isReference(node.type)) return false;
+              structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+            }
+            ZC_IF_SOME(source, hirIndirection(types, node.sourceType)) {
+              return source.isRawPointer == node.isRawPointer && source.pointee == node.type;
+            }
+            return false;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.dereferenceWrites(), DereferenceWrite,
+          [&](const auto& node) {
+            structure.edge(node.target, kExpression, HirEdgeType::Any, node.targetType);
+            structure.edge(node.value, kExpression, HirEdgeType::Any, node.type);
+            if (node.isRawPointer) {
+              if (!sources.contains(node.targetSpan)) return false;
+              if (structure.isReference(node.type)) return false;
+              structure.nodes[node.node.ordinal()].unacknowledgedUnsafe = node.node;
+            }
+            ZC_IF_SOME(target, hirIndirection(types, node.targetType)) {
+              if (target.isRawPointer != node.isRawPointer ||
+                  target.mutability != type::semantic::Mutability::Mutable)
+                return false;
+              ZC_IF_SOME(field, node.field) {
+                return fieldOf(identities, types, target.pointee, field) &&
+                       mutableField(identities, field);
+              }
+              return target.pointee == node.type;
+            }
+            return false;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid =
+          registerPool(table.fieldProjections(), FieldProjection,
+                       [&](const auto& node) {
+                         structure.edge(node.object, kPlace, HirEdgeType::Any, node.receiverType);
+                         return fieldOf(identities, types, node.receiverType, node.field);
+                       });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid =
+          registerPool(table.indexProjections(), IndexProjection,
+                       [&](const HirIndexProjectionExpression& node) {
+                         structure.edge(node.object, kPlace, HirEdgeType::Any, node.arrayType);
+                         structure.edge(node.index, kExpression, HirEdgeType::IntegerIndex);
+                         const auto array = types.get(node.arrayType);
+                         if (!array.is<type::SemanticTypeLookup>()) return false;
+                         const auto& data = array.get<type::SemanticTypeLookup>().data();
+                         return data.is<type::semantic::FixedArrayTypeData>() &&
+                                data.get<type::semantic::FixedArrayTypeData>().element == node.type;
+                       });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.calls(), Call,
+                                  [&](const auto& node) {
+                                    ZC_IF_SOME(substitution, node.substitution) {
+                                      if (!substitution.belongsTo(types.context())) return false;
+                                    }
+                                    ZC_IF_SOME(witnesses, node.witnesses) {
+                                      if (!witnesses.belongsTo(types.context())) return false;
+                                    }
+                                    return structure.definition(node.callee) &&
+                                           structure.typeExists(node.calleeType) &&
+                                           (node.substitution == zc::none) ==
+                                               (node.witnesses == zc::none) &&
+                                           verifyArgs(node);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid =
+          registerPool(table.tupleAggregates(), TupleAggregate,
+                       [&](const auto& node) {
+                         const auto type = hirType<type::semantic::TupleTypeData>(types, node.type);
+                         if (type == zc::none) return false;
+                         const auto& elements = ZC_ASSERT_NONNULL(type).elements;
+                         if (elements.size() != node.elements.size()) return false;
+                         auto previous = node.node.ordinal();
+                         for (size_t index = 0; index < elements.size(); ++index) {
+                           if (!orderedOperand(node.elements[index], previous, elements[index]))
+                             return false;
+                         }
+                         return true;
+                       });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.arrayAggregates(), ArrayAggregate,
+          [&](const auto& node) {
+            const auto array = hirType<type::semantic::FixedArrayTypeData>(types, node.type);
+            if (array == zc::none || ZC_ASSERT_NONNULL(array).length != node.elements.size()) {
+              return false;
+            }
+            auto previous = node.node.ordinal();
+            for (const auto element : node.elements) {
+              if (!orderedOperand(element, previous, ZC_ASSERT_NONNULL(array).element)) {
+                return false;
+              }
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.tupleProjections(), TupleProjection,
+          [&](const auto& node) {
+            const auto tuple = hirType<type::semantic::TupleTypeData>(types, node.tupleType);
+            if (tuple == zc::none) return false;
+            const auto& elements = ZC_ASSERT_NONNULL(tuple).elements;
+            auto previous = node.node.ordinal();
+            return node.index < elements.size() && elements[node.index] == node.type &&
+                   orderedOperand(node.object, previous, node.tupleType);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.enumConstructions(), EnumConstruction,
+          [&](const auto& node) {
+            const auto nominal = hirType<type::semantic::NominalTypeData>(types, node.type);
+            if (nominal == zc::none || ZC_ASSERT_NONNULL(nominal).definition != node.definition ||
+                type::semantic::containsOpenType(types, node.type) ||
+                !isI32SemanticType(types, node.tagType) || node.tag.integerValue() == zc::none ||
+                !structure.definition(node.variant)) {
+              return false;
+            }
+            auto previous = node.node.ordinal();
+            for (const auto& element : node.elements) {
+              if (!sources.contains(element.sourceSpan) || element.field != node.definition ||
+                  !structure.typeExists(element.type) ||
+                  !orderedOperand(element.expression, previous, element.type)) {
+                return false;
+              }
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.functionAddresses(), FunctionAddress,
+                                  [&](const auto& node) {
+                                    const auto type = hirType<type::semantic::FunctionTypeData>(
+                                        types, node.functionType);
+                                    return type != zc::none && structure.definition(node.function);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.functionValueCalls(), FunctionValueCall,
+          [&](const auto& node) {
+            const auto type = hirType<type::semantic::FunctionTypeData>(types, node.functionType);
+            if (type == zc::none) return false;
+            const auto& callable = ZC_ASSERT_NONNULL(type);
+            if (callable.raises == zc::none) {
+              if (callable.success != node.resultType) return false;
+            } else {
+              // The success component itself is never a structural union;
+              // only the synthesized carrier may be one.
+              if (isUnionSemanticType(types, callable.success)) return false;
+              const auto shape =
+                  type::semantic::errorUnionShapeOfType(types, node.resultType, callable.success);
+              const auto declared = type::semantic::flattenErrorUnionShape(
+                  types, callable.success, ZC_ASSERT_NONNULL(callable.raises));
+              if (shape == zc::none || declared == zc::none ||
+                  !sameErrorUnionResiduals(ZC_ASSERT_NONNULL(shape), ZC_ASSERT_NONNULL(declared))) {
+                return false;
+              }
+            }
+            auto previous = node.node.ordinal();
+            if (callable.parameters.size() != node.arguments.size() ||
+                !supportsFunctionValueResult(types, node.resultType) ||
+                !orderedOperand(node.function, previous, node.functionType)) {
+              return false;
+            }
+            for (size_t index = 0; index < node.arguments.size(); ++index) {
+              const auto& argument = node.arguments[index];
+              if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
+                  argument.type != callable.parameters[index] || argument.expression == zc::none ||
+                  !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
+                                  argument.type)) {
+                return false;
+              }
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.closureEnvironments(), ClosureEnvironment,
+          [&](const HirClosureEnvironmentExpression& node) {
+            if (!structure.defines(node.closure, module) || node.captures.empty()) return false;
+            auto previous = node.node.ordinal();
+            for (const auto& capture : node.captures) {
+              if (capture.place.ordinal() <= previous || !structure.typeExists(capture.fieldType))
+                return false;
+              previous = capture.place.ordinal();
+              structure.edge(capture.place, kPlace, HirEdgeType::Any, capture.type);
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.closureCalls(), ClosureCall,
+          [&](const HirClosureCallExpression& node) {
+            const auto pointer = hirIndirection(types, node.environmentPointerType);
+            if (!structure.defines(node.closure, module) || pointer == zc::none ||
+                ZC_ASSERT_NONNULL(pointer).isRawPointer ||
+                ZC_ASSERT_NONNULL(pointer).pointee != node.environmentType ||
+                ZC_ASSERT_NONNULL(pointer).mutability != type::semantic::Mutability::Mutable ||
+                node.environment.ordinal() <= node.node.ordinal()) {
+              return false;
+            }
+            structure.edge(node.environment, ClosureEnvironment | LocalReference, HirEdgeType::Any,
+                           node.environmentType);
+            auto previous = node.environment.ordinal();
+            for (const auto& argument : node.arguments) {
+              if (!sources.contains(argument.sourceSpan) || !structure.argument(argument) ||
+                  argument.expression == zc::none ||
+                  !orderedOperand(ZC_ASSERT_NONNULL(argument.expression), previous,
+                                  argument.type)) {
+                return false;
+              }
+            }
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.placeWrites(), PlaceWrite,
+                                  [&](const HirPlaceWriteStatement& node) {
+                                    structure.edge(node.place, kPlace, HirEdgeType::Any, node.type);
+                                    auto previous = node.place.ordinal();
+                                    return previous > node.node.ordinal() &&
+                                           orderedOperand(node.value, previous, node.type);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.receiverCalls(), ReceiverCall,
+          [&](const auto& node) {
+            if (node.receiver.isValid() &&
+                !expressionEdge(node.node, node.receiver, node.receiverSourceType)) {
+              return false;
+            }
+            ZC_IF_SOME(interface, node.interface) {
+              if (!structure.definition(interface)) return false;
+            }
+            ZC_IF_SOME(substitution, node.substitution) {
+              if (!substitution.belongsTo(types.context())) return false;
+            }
+            ZC_IF_SOME(witnesses, node.witnesses) {
+              if (!witnesses.belongsTo(types.context())) return false;
+            }
+            // Generic evidence is emitted only for static direct/impl
+            // calls; a dyn dispatch keeps both handles absent.
+            const bool evidencePaired =
+                (node.substitution == zc::none) == (node.witnesses == zc::none);
+            const bool dynHasNoEvidence =
+                node.interface == zc::none || node.substitution == zc::none;
+            return evidencePaired && dynHasNoEvidence && structure.definition(node.callee) &&
+                   structure.typeExists(node.calleeType) &&
+                   structure.typeExists(node.receiverSourceType) &&
+                   structure.typeExists(node.receiverType) && verifyArgs(node);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.taskSpawns(), TaskSpawn,
+          [&](const auto& node) {
+            structure.edge(node.argument, Literal | LocalReference | ParameterReference,
+                           HirEdgeType::I64);
+            return structure.definition(node.callee) && structure.defines(node.entryCallee, module);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.taskJoins(), TaskJoin,
+                                  [&](const auto& node) {
+                                    structure.edge(node.handle, LocalReference | ParameterReference,
+                                                   HirEdgeType::TaskHandle);
+                                    return structure.definition(node.callee) &&
+                                           isI64SemanticType(types, node.resultType);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.unsafeBlocks(), UnsafeBlock,
+          [&](const auto& node) {
+            verifyStatements(node.statements);
+            if (!node.body.isValid()) {
+              return primitiveKindOf(types, node.type) == type::semantic::PrimitiveKind::Unit;
+            }
+            if (node.statements.empty()) {
+              ZC_IF_SOME(parameter, table.parameterReferences(node.body)) {
+                ZC_IF_SOME(pointer, hirIndirection(types, parameter.type)) {
+                  if (pointer.isRawPointer && pointer.pointee == node.type) {
+                    if (structure.isReference(node.type)) return false;
+                    structure.edge(node.body, ParameterReference);
+                    return true;
+                  }
+                }
+              }
+            }
+            structure.edge(node.body, kExpression, HirEdgeType::Any, node.type);
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.primitiveBinaryOperations(), Binary,
+                                  [&](const auto& node) {
+                                    structure.edge(node.left);
+                                    structure.edge(node.right);
+                                    return structure.typeExists(node.operandType);
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.conditionals(), Conditional,
+                                  [&](const auto& node) {
+                                    structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+                                    structure.edge(node.thenReturnValue);
+                                    structure.edge(node.elseReturnValue);
+                                    return true;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.loops(), Loop,
+          [&](const auto& node) {
+            if (node.condition.isValid()) {
+              structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+            }
+            for (auto statement : node.body) {
+              structure.edges.add(HirEdge{statement, kStatement, HirEdgeType::Any, {}, true});
+            }
+            if (node.update.isValid()) {
+              for (const auto statement : node.body) {
+                if (statement == node.update) return false;
+              }
+              structure.edge(node.update, LocalWrite | ParameterWrite | ScopeStatement | Call |
+                                              ReceiverCall | DereferenceWrite | PlaceWrite |
+                                              Discard | FunctionValueCall | ClosureCall |
+                                              UnsafeStatement);
+            }
+            if (node.breakCondition.isValid())
+              structure.edge(node.breakCondition, kExpression, HirEdgeType::Bool);
+            return (node.breakSpan == zc::none || node.continueSpan == zc::none) &&
+                   (!node.breakTargetsEnclosing || node.breakSpan != zc::none) &&
+                   (!node.continueTargetsEnclosing || node.continueSpan != zc::none);
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.conditionalLocalWrites(), ConditionalWrite,
+                                  [&](const auto& node) {
+                                    structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+                                    structure.edge(node.thenWrite, LocalWrite);
+                                    if (node.elseWrite.isValid())
+                                      structure.edge(node.elseWrite, LocalWrite);
+                                    return node.thenWrite != node.elseWrite;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.ifStatements(), If,
+                                  [&](const auto& node) {
+                                    structure.edge(node.condition, kExpression, HirEdgeType::Bool);
+                                    structure.edge(node.thenBlock, Block);
+                                    if (node.elseBlock.isValid())
+                                      structure.edge(node.elseBlock, Block);
+                                    return node.thenBlock != node.elseBlock;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
   const auto verifyMatch = [&](const auto& node) {
     constexpr bool expression = requires { node.type; };
     uint64_t bodyPool = Block;
@@ -1064,46 +1118,48 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(const HirNodeBuilder& builder,
     structure.edges.back().entersMatch = !expression;
     return node.defaultArm.ordinal() > previous;
   };
-  ZC_IF_SOME(invalid, registerPool(table.matchStatements(), MatchStatement, verifyMatch)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.matchExpressions(), MatchExpression, verifyMatch)) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.forInStatements(), ForInStatement, [&](const auto& node) {
-               const auto array =
-                   hirType<type::semantic::FixedArrayTypeData>(types, node.arrayType);
-               const auto index = primitiveKindOf(types, node.indexType);
-               auto previous = node.node.ordinal();
-               if (array == zc::none || index != type::semantic::PrimitiveKind::Usize ||
-                   !isBoolSemanticType(types, node.boolType) ||
-                   !orderedOperand(node.collection, previous, node.arrayType) ||
-                   node.body.ordinal() <= previous ||
-                   !verifyHirPatternShape(node.pattern, ZC_ASSERT_NONNULL(array).element, sources,
-                                          types, true)) {
-                 return false;
-               }
-               structure.edges.add(
-                   HirEdge{node.body, ScopeStatement, HirEdgeType::Any, {}, true, node.body});
-               return true;
-             })) {
-    return invalid;
-  }
-  ZC_IF_SOME(invalid, registerPool(table.loopJumps(), LoopJump, [&](const auto& node) {
-               auto& entry = structure.nodes[node.node.ordinal()];
-               const HirPendingJump pending{node.node, node.targetDepth};
-               switch (node.kind) {
-                 case HirLoopJumpKind::Break:
-                   entry.unboundBreak = pending;
-                   return true;
-                 case HirLoopJumpKind::Continue:
-                   entry.unboundContinue = pending;
-                   return true;
-               }
-               return false;
-             })) {
-    return invalid;
-  }
+  if (auto invalid = registerPool(table.matchStatements(), MatchStatement, verifyMatch);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.matchExpressions(), MatchExpression, verifyMatch);
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(
+          table.forInStatements(), ForInStatement,
+          [&](const auto& node) {
+            const auto array = hirType<type::semantic::FixedArrayTypeData>(types, node.arrayType);
+            const auto index = primitiveKindOf(types, node.indexType);
+            auto previous = node.node.ordinal();
+            if (array == zc::none || index != type::semantic::PrimitiveKind::Usize ||
+                !isBoolSemanticType(types, node.boolType) ||
+                !orderedOperand(node.collection, previous, node.arrayType) ||
+                node.body.ordinal() <= previous ||
+                !verifyHirPatternShape(node.pattern, ZC_ASSERT_NONNULL(array).element, sources,
+                                       types, true)) {
+              return false;
+            }
+            structure.edges.add(
+                HirEdge{node.body, ScopeStatement, HirEdgeType::Any, {}, true, node.body});
+            return true;
+          });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.loopJumps(), LoopJump,
+                                  [&](const auto& node) {
+                                    auto& entry = structure.nodes[node.node.ordinal()];
+                                    const HirPendingJump pending{node.node, node.targetDepth};
+                                    switch (node.kind) {
+                                      case HirLoopJumpKind::Break:
+                                        entry.unboundBreak = pending;
+                                        return true;
+                                      case HirLoopJumpKind::Continue:
+                                        entry.unboundContinue = pending;
+                                        return true;
+                                    }
+                                    return false;
+                                  });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
 
   zc::Vector<HirStructure::Visit> stack;
   for (const auto& declaration : table.declarations()) {
@@ -1361,7 +1417,7 @@ ir::IrOperationResult<VerifiedHirModule> HirVerifier::verify(HirModuleCandidate&
   }
   ZC_IF_SOME(invalid, verifyHirStructure(candidate.impl->nodes, candidate.impl->sourceFiles,
                                          retainedBoundModule.tree(), module, retainedIdentities,
-                                         semanticTypeStore)) {
+                                         semanticTypeStore, &checked.importedSignatures())) {
     return rejectHir<VerifiedHirModule>(ir::IrFailurePhase::HirVerification,
                                         ir::IrFailureKind::InvalidFact, module, retainedIdentities,
                                         invalid);

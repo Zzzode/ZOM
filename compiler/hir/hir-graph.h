@@ -12,6 +12,10 @@
 #include "compiler/type/semantic-type-data.h"
 #include "zc/core/map.h"
 
+namespace zomlang::compiler::checker::cross_module {
+class ImportedSignatureView;
+}
+
 namespace zomlang::compiler::hir::detail {
 
 struct HirNodeBuilder;
@@ -157,11 +161,11 @@ struct HirNodeStructure final {
 bool edgeTypeMatches(HirEdgeType expected, identity::SemanticTypeId actual,
                      const type::SemanticTypeStore& types);
 
-zc::Maybe<uint32_t> verifyHirStructure(const HirNodeBuilder& builder,
-                                       const ir::SourceFileTable& sources, const ast::Tree& tree,
-                                       identity::ModuleId module,
-                                       const checker::CheckerIdentityAuthority& identities,
-                                       const type::SemanticTypeStore& types);
+zc::Maybe<uint32_t> verifyHirStructure(
+    const HirNodeBuilder& builder, const ir::SourceFileTable& sources, const ast::Tree& tree,
+    identity::ModuleId module, const checker::CheckerIdentityAuthority& identities,
+    const type::SemanticTypeStore& types,
+    const checker::cross_module::ImportedSignatureView* importedSignatures = nullptr);
 
 zc::Maybe<uint32_t> verifyHirCompositeSignatures(
     const HirNodeTable& table, zc::ArrayPtr<const checker::signature::SemanticSignature> local,

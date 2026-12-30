@@ -1068,7 +1068,8 @@ BodyFactRequirementInventoryBuildResult BodyFactRequirementInventoryBuilder::bui
         } else if (definition.kind == identity::DefinitionKind::Static &&
                    buildInput.signatureFacts != nullptr) {
           ZC_IF_SOME(signatureValue,
-                     valueSignatureOf(*buildInput.signatureFacts, definition.identity)) {
+                     valueSignatureOf(*buildInput.signatureFacts, buildInput.importedSignatures,
+                                      definition.identity)) {
             if (signatureValue.mutability == signature::Mutability::Const) {
               definitionRequirements.add(checked::DefinitionFactRequirement{
                   CheckedFactGroup::Constant, definition.identity});

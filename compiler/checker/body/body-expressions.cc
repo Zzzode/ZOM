@@ -335,7 +335,8 @@ CheckOutcome BodyCheckingContext::checkIdentifierReference(const BodyProductionS
   if (producedType == zc::none) { producedType = callableParameterReferenceType(input, site.node); }
   if (producedType == zc::none) {
     ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), site.node)) {
-      ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+      ZC_IF_SOME(signatureValue,
+                 valueSignatureOf(input.signatureFacts, &input.importedSignatures, definition)) {
         producedType = signatureValue.type;
       }
     }

@@ -232,7 +232,6 @@ zc::ArrayPtr<const checker::signature::CheckerVerificationFailure>
 CompilerSession::getCheckerInvariantFailures() const noexcept {
   return impl->frontend.checkerFailures;
 }
-
 zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts>
 CompilerSession::getVerifiedSignatureFacts() const noexcept {
   return impl->frontend.signatureFacts;
@@ -681,6 +680,8 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
   zc::Maybe<checker::signature::VerifiedMarkerPolicyRegistry> stagedMarkerPolicies;
   zc::Maybe<checker::core::VerifiedCoreStandardMarkerAuthority> stagedStandardMarkerAuthority;
   zc::Vector<checker::signature::VerifiedSignatureFacts> stagedSignatureFacts;
+  zc::Vector<zc::Maybe<checker::ModuleInitializationAnalysis>> stagedInitializationAnalyses;
+  stagedInitializationAnalyses.resize(checkerModules.size());
   zc::Vector<checker::cross_module::ImportedSignatureView> stagedImportedSignatureViews;
   zc::Vector<interface::VerifiedModuleInterface> stagedModuleInterfaces;
   zc::Maybe<checker::coherence::FrozenCoherenceView> stagedCoherenceView;
@@ -1027,6 +1028,9 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
     auto& intrinsicRoleRegistry = impl->frontend.intrinsicRoleRegistry;
     for (const auto moduleIndex : checkerFactModuleIndices) {
       const auto& boundView = checkerModules[moduleIndex];
+      if (!impl->stageModuleInitializationAnalysis(boundView, checkerAuthority,
+                                                   stagedInitializationAnalyses[moduleIndex]))
+        return false;
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
         ZC_IF_SOME(policies, stagedMarkerPolicies) {
           // Build this module's imported view before its signature facts. The
@@ -1408,6 +1412,11 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                            checker::signature::CheckerInvariantKind::InferenceLifecycle,
                            checker::signature::CheckerInvariantStage::Verification, 0);
   }
+  zc::Vector<identity::InitializationPlan> stagedInitializationPlans;
+  if (!impl->prepareInitializationPlans(checkerModules, ordinaryBoundModuleIndices.asPtr(),
+                                        materializedGraph, stagedInitializationAnalyses.asPtr(),
+                                        retainedCheckerAuthority, stagedInitializationPlans))
+    return false;
   zc::Vector<checker::signature::VerifiedSignatureFacts> ordinarySignatureFacts(
       ordinaryBoundModuleIndices.size());
   zc::Vector<checker::cross_module::ImportedSignatureView> ordinaryImportedSignatureViews(
@@ -1466,8 +1475,10 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                                             retainedCheckerAuthority,
                                             ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority),
                                             ZC_ASSERT_NONNULL(stagedMarkerPolicies),
-                                            ZC_ASSERT_NONNULL(stagedCoherenceView)};
+                                            ZC_ASSERT_NONNULL(stagedCoherenceView),
+                                            stagedInitializationPlans.asPtr()};
   if (!impl->backend.lower(*impl, backendInput, stagedBackend)) { return false; }
+  impl->frontend.initializationPlans = zc::mv(stagedInitializationPlans);
   impl->frontend.markerShapes = zc::mv(stagedMarkerShapes);
   impl->frontend.markerPolicies = zc::mv(stagedMarkerPolicies);
   impl->frontend.standardMarkerAuthority = zc::mv(ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority));

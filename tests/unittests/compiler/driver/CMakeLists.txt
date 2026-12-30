@@ -1,6 +1,6 @@
 add_ztest_unit_test(
   session-compiler-session-package-test session/compiler-session-package-test.cc
-  LIBRARIES driver
+  LIBRARIES driver lir
   SHARDS 4)
 add_ztest_unit_test(
   session-interface-alias-test session/interface-alias-test.cc

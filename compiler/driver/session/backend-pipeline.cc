@@ -120,7 +120,16 @@ bool CompilerSession::Impl::BackendPipeline::lower(Impl& session, const Input& i
                                                ZC_ASSERT_NONNULL(crate).key().semanticOptions()};
     zc::Maybe<checker::checked::CheckedFactsRecordView> mirRecords;
     mirRecords.emplace(input.checkedRepository, input.checkedEvidence[ordinaryIndex]);
-    const mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};
+    const identity::InitializationPlan* initializationPlan = nullptr;
+    const auto crateKeyBytes = ZC_ASSERT_NONNULL(crate).key().encode();
+    for (const auto& plan : input.initializationPlans) {
+      if (plan.crate().encode().asPtr() == crateKeyBytes.asPtr()) {
+        initializationPlan = &plan;
+        break;
+      }
+    }
+    mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};
+    mirInput.initializationPlan = &ZC_ASSERT_NONNULL(initializationPlan);
     auto mirCandidate = mir::BuiltMirBuilder::build(mirInput);
     if (!mirCandidate.isVerified()) { return rejectIrOperation(mirCandidate); }
 

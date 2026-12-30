@@ -75,7 +75,8 @@ zc::Maybe<checked::CheckedPlaceFact> indexBasePlace(
           if (kind == identity::DefinitionKind::Constant ||
               kind == identity::DefinitionKind::Static) {
             bool writable = false;
-            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts,
+                                                        &input.importedSignatures, definition)) {
               writable = kind == identity::DefinitionKind::Static &&
                          signatureValue.mutability == type::semantic::Mutability::Mutable;
             }
@@ -341,7 +342,8 @@ CheckOutcome BodyCheckingContext::checkProjectedField(const BodyProductionSite& 
           moduleValue = kind == identity::DefinitionKind::Constant ||
                         kind == identity::DefinitionKind::Static;
           if (moduleValue && kind == identity::DefinitionKind::Static) {
-            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts, definition)) {
+            ZC_IF_SOME(signatureValue, valueSignatureOf(input.signatureFacts,
+                                                        &input.importedSignatures, definition)) {
               mutableBinding = signatureValue.mutability == type::semantic::Mutability::Mutable;
             }
           }

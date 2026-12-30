@@ -27,11 +27,16 @@ CRATE_GRAPH_HEADER = Path("compiler/package/crate-graph.h")
 CRATE_GRAPH_SOURCE = Path("compiler/package/crate-graph.cc")
 MODULE_DISCOVERY_HEADER = Path("compiler/workspace/graph/module-discovery.h")
 MODULE_DISCOVERY_SOURCE = Path("compiler/workspace/graph/module-discovery.cc")
+INITIALIZATION_PLAN_SKELETON_HEADER = Path("compiler/workspace/graph/initialization-plan-skeleton.h")
+INITIALIZATION_PLAN_SKELETON_SOURCE = Path("compiler/workspace/graph/initialization-plan-skeleton.cc")
 MODULE_INITIALIZATION_CAPABILITY_HEADER = Path(
     "compiler/workspace/graph/module-initialization-capability.h"
 )
 MODULE_INITIALIZATION_CAPABILITY_SOURCE = Path(
     "compiler/workspace/graph/module-initialization-capability.cc"
+)
+INITIALIZATION_PLAN_ASSEMBLY_SOURCE = Path(
+    "compiler/driver/session/initialization-plan-assembly.cc"
 )
 MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE = Path(
     "compiler/driver/session/module-graph-staging-diagnostics.cc"
@@ -198,9 +203,12 @@ EXPECTED_SESSION_FILES = {
     *MATERIALIZATION_FILES,
     SESSION_HEADER,
     *SESSION_IMPLEMENTATION,
+    INITIALIZATION_PLAN_ASSEMBLY_SOURCE,
+    MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
+    INITIALIZATION_PLAN_SKELETON_HEADER,
+    INITIALIZATION_PLAN_SKELETON_SOURCE,
     MODULE_INITIALIZATION_CAPABILITY_HEADER,
     MODULE_INITIALIZATION_CAPABILITY_SOURCE,
-    MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
     CRATE_GRAPH_HEADER,
     CRATE_GRAPH_SOURCE,
     MODULE_DISCOVERY_HEADER,
@@ -255,6 +263,7 @@ EXPECTED_SESSION_FILES = {
 SESSION_TARGET_SOURCES = {
     (DRIVER_CMAKE, "driver"): {
         *(path for path in SESSION_IMPLEMENTATION if path.suffix == ".cc"),
+        INITIALIZATION_PLAN_ASSEMBLY_SOURCE,
         MODULE_GRAPH_STAGING_DIAGNOSTICS_SOURCE,
         PACKAGE_GRAPH_PROJECTION_SOURCE,
         CORE_ROOT / "diagnostic-projector.cc",
@@ -265,6 +274,7 @@ SESSION_TARGET_SOURCES = {
     },
     (WORKSPACE_CMAKE, "driver_module_graph"): {
         MODULE_DISCOVERY_SOURCE,
+        INITIALIZATION_PLAN_SKELETON_SOURCE,
         MODULE_INITIALIZATION_CAPABILITY_SOURCE,
     } | {
         path for path in EXPECTED_SESSION_FILES
@@ -382,7 +392,8 @@ ORDINARY_MODULE_PARTITION_MARKERS = (
     "input.interfaces[ordinaryIndex], input.importedSignatures[ordinaryIndex],",
     "input.interfaceSources, input.checkedEvidence[ordinaryIndex],",
     "input.checkedRepository, input.dispatchFacts[ordinaryIndex],",
-    "const mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};",
+    "mir::BuiltMirInput mirInput{staged.hirModules[ordinaryIndex], bodyInput, mirRecords};",
+    "mirInput.initializationPlan = &ZC_ASSERT_NONNULL(initializationPlan);",
     "mir::BuiltMirBuilder::build(mirInput)",
     "mir::BuiltMirVerifier::verify(",
     "ownership::facts::InputVerifier::verify(",

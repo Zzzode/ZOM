@@ -1558,6 +1558,12 @@ CompilerSession::getFinalizedCompilationRoots() const noexcept {
   return zc::ArrayPtr<const package::FinalizedCompilationRoot>();
 }
 
+zc::ArrayPtr<const package::FinalizedCompilationRoot>
+CompilerSession::getRequestedCompilationRoots() const noexcept {
+  ZC_IF_SOME(graph, impl->workspace.crateGraph) { return graph.requestedRoots(); }
+  return zc::ArrayPtr<const package::FinalizedCompilationRoot>();
+}
+
 zc::Maybe<const package::VerifiedCrateGraph&> CompilerSession::getVerifiedCrateGraph()
     const noexcept {
   ZC_IF_SOME(graph, impl->workspace.crateGraph) { return graph; }

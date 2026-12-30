@@ -897,8 +897,8 @@ ZC_TEST("HIR expression callable rejects mismatched scope, ownership, and parame
     const auto& parsed = admitted.parsedModule();
     ir::SourceFileTable sourceFiles(parsed.source(), parsed.byteLength());
     detail::HirBuildContext context(admitted, authority, checked, signatures, localSignatures,
-                                    dispatch, checkedTypes, scratch.store, sourceFiles,
-                                    module.module(), nullptr);
+                                    session.getImportedSignatureViews()[0], dispatch, checkedTypes,
+                                    scratch.store, sourceFiles, module.module(), nullptr);
     const auto collected = context.collect();
     ZC_REQUIRE(collected.is<detail::HirBuildResult>());
     const auto& failure = collected.get<detail::HirBuildResult>();
@@ -970,6 +970,60 @@ ZC_TEST("CheckedModuleBuilder rejects a foreign checker identity authority") {
               ZC_EXPECT(result.isIdentityInvariantRejected());
               return;
             }
+          }
+        }
+      }
+    }
+  }
+  ZC_UNREACHABLE;
+}
+
+ZC_TEST("CheckedModuleBuilder rejects a missing imported interface source") {
+  HirPipelineFixture fixture(""_zc);
+  const auto& session = fixture.compilerSession();
+  auto authority = session.materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  ZC_IF_SOME(identities, authority) {
+    const auto& bound = checkerBoundModule(identities, fixture.hirModule().module());
+    const auto interfaces = session.getVerifiedModuleInterfaces();
+    const auto signatures = session.getVerifiedSignatureFacts();
+    const auto importedViews = session.getImportedSignatureViews();
+    const auto dispatchFacts = session.getVerifiedDispatchFacts();
+    const auto leases = session.getCheckedEvidenceLeases();
+    auto checkedRepository = session.getCheckedFactsRepository();
+    auto borrowRepository = session.getBorrowEvidenceRepository();
+    auto semanticTypes = session.getSemanticTypeStore();
+    ZC_REQUIRE(interfaces.size() == 1);
+    ZC_REQUIRE(signatures.size() == 1);
+    ZC_REQUIRE(importedViews.size() == 1);
+    ZC_REQUIRE(dispatchFacts.size() == 1);
+    ZC_REQUIRE(leases.size() == 1);
+    ZC_REQUIRE(checkedRepository != zc::none);
+    ZC_REQUIRE(borrowRepository != zc::none);
+    ZC_REQUIRE(semanticTypes != zc::none);
+    ZC_IF_SOME(repository, checkedRepository) {
+      auto lease = repository.lease(bound.module(), leases[0].revision());
+      ZC_REQUIRE(lease != zc::none);
+      ZC_IF_SOME(evidenceLease, lease) {
+        ZC_IF_SOME(borrow, borrowRepository) {
+          ZC_IF_SOME(types, semanticTypes) {
+            auto admission = ownership::SurfaceAdmissionBuilder::admit(bound.retain());
+            ZC_REQUIRE(admission.is<ownership::AdmittedBoundModule>());
+            auto admitted = zc::mv(admission).get<ownership::AdmittedBoundModule>();
+            auto result = CheckedModuleBuilder::build(CheckedModuleBuildInput{
+                admitted,
+                signatures[0],
+                interfaces[0],
+                importedViews[0],
+                {},
+                zc::mv(evidenceLease),
+                repository,
+                dispatchFacts[0],
+                const_cast<interface::borrow_evidence::BorrowEvidenceRepository&>(borrow),
+                identities,
+                types});
+            ZC_EXPECT(result.isIrInvariantRejected());
+            return;
           }
         }
       }

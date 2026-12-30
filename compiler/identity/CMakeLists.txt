@@ -1,6 +1,7 @@
 set(IDENTITY_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/brand.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/encode-statistics.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/initialization-plan.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/identity-invariant.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/identity-diagnostic-projector.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/canonical/sorted-feature-set.cc
