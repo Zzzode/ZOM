@@ -1296,7 +1296,7 @@ Partition ownership notes:
 Adjacent claims and conflict-free allocation:
 
 - Lexer/parser block: DRAFT RFC 0067 claims `ZOM2114`
-  (`InvalidVerifyAttribute`, `docs/rfc/0067-native-contracts-and-formal-verification.md:1258,5136-5153`),
+  (`InvalidVerifyAttribute`, `docs/rfc/0067-native-contracts-and-formal-verification.md` section `Diagnostics Partition And Failure Rails` at `:5674-5737`; `ZOM2114` at `:1461` and `:5694`),
   so this RFC does not reuse `ZOM2114`. The first conflict-free contiguous
   block is `ZOM2115`-`ZOM2116`.
 - Checker block: existing and claimed ranges through `ZOM4183` are occupied as

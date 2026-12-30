@@ -8,7 +8,7 @@ review-manager: rfc
 required-owners: [task-router, rfc, lexer-parser, binder-checker, module-system, error-system, ir-backend, runtime-memory, tooling-lsp, spec-audit, verification]
 approvers: []
 created: 2026-12-22
-updated: 2026-12-26
+updated: 2026-12-30
 area: language
 requires: [2, 4, 5, 6, 7, 10, 13, 17, 18, 21, 22, 23, 25, 28, 47, 48, 52, 53, 61, 62]
 supersedes: []
@@ -112,8 +112,8 @@ optional layer over the existing pipeline, not a fork of it.
     loop invariants, and termination measures are lowered to verification
     conditions (VCs).
   - Level 3: structured proofs using `spec fn`, `proof fn`, `ghost`, `reveal`,
-    `admit`, and `assert (...) by { ... }`, with opacity control and local
-    proof isolation.
+    `admit`, `prove(...) by { ... }`, and inline `#[trigger]` annotations, with
+    opacity control and local proof isolation.
   - Level 4: on-demand Lean 4 proof-kernel export/checking or backend
     equivalence verification.
 - Define five orthogonal semantic layers (Ownership, Effect, Refinement,
@@ -148,8 +148,11 @@ optional layer over the existing pipeline, not a fork of it.
 
 ## Non-Goals
 
-- This RFC does not add dependent types, value-parameterized type aliases,
-  GADTs, or a user-extensible proof kernel inside ZOM.
+- This RFC does not add dependent types, GADTs, general value-parameterized
+  type aliases, or a user-extensible proof kernel inside ZOM. The grammar
+  reserves the const-generic range alias
+  `Bounded<const LO: i32, const HI: i32>` only as a fail-closed placeholder
+  gated on the ZOM const-generic prerequisite slice (`ZOM5506`).
 - It does not define or verify LLVM IR, machine code, the linker, the runtime,
   or the operating system. Those remain explicit trust-boundary assumptions
   unless a later Level 4 backend-equivalence check proves a specific hop.
@@ -228,7 +231,7 @@ opacity/reveal, and a compiler that erases ghost code from executable targets.
 
 Verus verifies Rust code using explicit `spec`, `proof`, and exec modes,
 `requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`,
-`reveal`, `assert (...) by { ... }`, and a deterministic solver resource limit
+`reveal`, proof assertion blocks, and a deterministic solver resource limit
 (`--rlimit`).
 
 - Borrow: strict exec/spec/proof mode separation and non-interference;
@@ -238,7 +241,7 @@ Verus verifies Rust code using explicit `spec`, `proof`, and exec modes,
 - Avoid: macro/attribute layering that leaks solver-specific encodings into
   user syntax; admitting `admit`/`assume` without a ledger or deny flag;
   reporting an unknown result as success.
-- Relevance: informs the three-mode model, `assert ... by`, `--rlimit`,
+- Relevance: informs the three-mode model, proof assertion blocks, `--rlimit`,
   structured repair output, and the assumption ledger.
 - References: <https://github.com/verus-lang/verus>.
 
@@ -398,7 +401,7 @@ An explicit runtime assertion checks a condition when execution reaches it:
 
 ```zom
 fn checked_index(xs: [i32; 4], i: i32) -> i32 {
-    assert (0 <= i && i < xs.length);
+    assert(0 <= i && i < xs.length);
     return xs[i];
 }
 ```
@@ -412,9 +415,12 @@ oracle tests use scalar `i32`/`bool` carriers and `assert` checks on arithmetic
 and division. Dynamic-array indexing and length checks are a separately gated
 prerequisite and never silently assumed by a verification example.
 
-`assert (cond);` without a `by` block is an executable runtime check. If the
-condition is false, execution takes the existing panic boundary; it does not
-create a static proof obligation. The `#[verify(property)]` and
+`assert(cond);` and `assert(cond, "message");` are executable runtime checks
+with an optional message. If the condition is false, execution takes the
+existing panic boundary; they never invoke the SMT solver, remain in the
+binary, and do not create a static proof obligation. Static proof assertions
+use the separate `prove(P);` / `prove(P) by { ... }` statement, which is erased
+in every context. The `#[verify(property)]` and
 `#[verify(fuzz)]` attributes mark executable oracle functions that
 `zomc verify` drives deterministically. Both forms return `bool` over
 generated scalar inputs; `zomc verify --seed=<n> --fuzz-iterations=<n>`
@@ -432,8 +438,8 @@ termination measure:
 
 ```zom
 fn clamp(value: i32, low: i32, high: i32) -> i32
-    requires low <= high
-    ensures (res) { low <= res && res <= high }
+    requires { low <= high }
+    ensures (res) { low <= res, res <= high }
     ensures (res) { res == low || res == high || res == value }
 {
     if (value < low) {
@@ -458,10 +464,12 @@ A lightweight refinement alias names a carrier type plus a predicate over the
 distinguished binder `it`:
 
 ```zom
-alias NonZeroUsize = usize where (it != 0);
+alias NonZeroUsize = usize where { it != 0 };
+alias Percent = i32 where { 0 <= it && it <= 100 };
+alias NonEmptyVec<T> = T[] where { it.len() > 0 };
 
 fn make_nonzero(x: usize) -> NonZeroUsize
-    requires x != 0
+    requires { x != 0 }
 {
     return x;
 }
@@ -469,35 +477,46 @@ fn make_nonzero(x: usize) -> NonZeroUsize
 fn widen(x: NonZeroUsize) -> usize {
     return x;
 }
+
+fn bounded_ratio(high: i32, value: i32 where { 0 <= value && value <= high })
+    -> i32
+{
+    return value;
+}
 ```
 
 `NonZeroUsize` erases to `usize` at runtime. Constructing it from `usize`
-requires a proof of `x != 0`; coercing it to `usize` is always safe. Once the
-RFC 0022 implementation slice lands, flow-sensitive narrowing is planned to
-establish refinement facts on a branch such as `if (x != 0) { ... }`; the
-current checker publishes only `PatternRefinementFact`, not the planned
-`CheckedFlowRefinementFact`. A parameter refinement `value: i32 where (it > 0)`
-may refer to `it` and to earlier parameters for a cross-parameter relation;
-relations spanning the whole call also use `requires`. ZOM deliberately does
-not add value-parameterized alias syntax. Phase 0 also aligns the existing
-type spellings `bigint`, `isize`, and `usize` with `predefinedType` in
-`ZomParser.g4` and Chapters 02/03/17 so all three parse as predefined types
-in every grammar artifact.
+requires a proof of `x != 0`; coercing it to `usize` is always safe. Alias
+refinement predicates bind the refined value through `it`; parameter
+refinements `p: T where { P }` bind the parameter name `p` directly and may
+refer to earlier parameters (for example `bounded_ratio`'s `value` refers to
+`high`), and they do not require or admit `it` (`ZOM5507
+ParameterRefinementBinderInvalid`). Once the RFC 0022 implementation slice
+lands, flow-sensitive narrowing is planned to establish refinement facts on a
+branch such as `if (x != 0) { ... }`; the current checker publishes only
+`PatternRefinementFact`, not the planned `CheckedFlowRefinementFact`. The
+grammar reserves the const-generic range alias
+`alias Bounded<const LO: i32, const HI: i32> = i32 where { LO <= it && it <= HI };`;
+it is gated on the ZOM const-generic prerequisite slice and fails closed with
+`ZOM5506 ConstGenericRefinementUnsupported` until that slice is open. Phase 0
+also aligns the existing type spellings `bigint`, `isize`, and `usize` with
+`predefinedType` in `ZomParser.g4` and Chapters 02/03/17 so all three parse as
+predefined types in every grammar artifact.
 
 ### Level 2 Loops And Termination
 
 ```zom
 total fn sum_to(n: i32) -> i32
-    requires 0 <= n && n <= 1000
+    requires { 0 <= n && n <= 1000 }
     ensures (res) { res == n * (n + 1) / 2 }
-    decreases (n)
+    decreases { n }
 {
     mut i: i32 = 0;
     mut total: i32 = 0;
     while (i <= n)
-        invariant (0 <= i && i <= n + 1)
-        invariant (total == i * (i - 1) / 2)
-        decreases (n - i + 1)
+        invariant { 0 <= i && i <= n + 1 }
+        invariant { total == i * (i - 1) / 2 }
+        decreases { n - i + 1 }
     {
         total = total + i;
         i = i + 1;
@@ -511,7 +530,40 @@ on natural exit and at every `break`; a `break` does not imply the negated loop
 condition. `decreases` is a well-founded non-negative measure that strictly
 decreases on each backedge. A `total fn` requires termination evidence for
 every loop and recursive call. The loop condition and clause expressions are
-pure (no exec mutation or effectful call) in a verified loop.
+pure (no exec mutation or effectful call) in a verified loop; they may call
+`spec fn` and spec-promotable `pure total fn` definitions.
+
+A `pure total fn` whose body lies in the pure spec-expressible subset is
+automatically callable from `requires`, `ensures`, `invariant`, `decreases`,
+`where`, `spec fn`, and `prove` expressions without writing a duplicate
+`spec fn`; the body is lifted to the exact `Int` domain with explicit safety
+boundaries and is transparent in its defining module (cross-module callers
+need `reveal(...)`, or the declaration may carry `#[verify(opaque)]` to force
+opacity even at home). Ordinary `fn`, non-`total` `pure fn`, and functions
+whose bodies use non-spec constructs remain non-callable from spec/proof
+contexts:
+
+```zom
+pure total fn clamp_exact(value: i32, low: i32, high: i32) -> i32
+    requires { low <= high }
+    ensures (res) { low <= res && res <= high }
+{
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+fn clamp_twice(value: i32, low: i32, high: i32) -> i32
+    requires { low <= high }
+    ensures (res) { res == clamp_exact(value, low, high) }
+{
+    return clamp_exact(clamp_exact(value, low, high), low, high);
+}
+```
 
 ### Level 3: Structured Proofs, Ghost Code, And Opacity
 
@@ -536,7 +588,7 @@ import demo::other as other;
 proof fn lemma_abs_nonnegative(x: bigint)
     ensures { other::abs(x) >= 0 }
 {
-    assert (other::abs(x) >= 0) by {
+    prove(other::abs(x) >= 0) by {
         reveal(other::abs);
     }
 }
@@ -549,48 +601,59 @@ Across modules it is opaque by default: a caller may use its declared
 contracts, but must write `reveal(other::abs)` in a proof block to unfold its
 body; revealing a same-module transparent function emits `ZOM5404
 RevealTargetNotOpaque`. `proof fn` and `ghost` declarations are erased at
-runtime. `assert (cond) by { ... }` is a locally isolated proof block; it
-discharges a static obligation and has zero runtime cost. `admit;` is an
-explicit proof escape that is recorded in the verification manifest and
+runtime. `prove(P) by { ... }` is a locally isolated proof block; `prove(P);`
+and `prove(P) by { ... }` discharge a static obligation, are erased in every
+context, and have zero runtime cost. `assert(cond);` is always a runtime
+assertion and is rejected inside proof contexts with `ZOM5013
+RuntimeAssertInProofContext`. `admit;` is an explicit proof escape that is
+legal only inside a `ProofBlock` (including the closed proof-block scope of a
+`.proof.zom` `proof for` body), recorded in the verification manifest, and
 rejected by `--deny-admit`.
 
 ### Level 3 Interface Contracts
 
 ```zom
 interface BoundedStack {
-    spec fn view(this) -> i32;
+    spec fn view(this) -> core::spec::Seq<i32>;
 
     mutating fn push(this, value: i32)
-        requires this.view() < 1024
-        ensures { this.view() == old(this.view()) + 1 };
+        requires { this.view().len() < 1024 }
+        ensures { this.view() == old(this.view()).push(value) };
 }
 
 struct FixedStack {
     length: i32,
     last: i32,
-    invariant (0 <= this.length && this.length <= 1024);
+    ghost let items: core::spec::Seq<i32>;
+    invariant {
+        0 <= this.length && this.length <= 1024,
+        this.items.len() == this.length
+    }
 }
 
 impl BoundedStack for FixedStack {
-    spec fn view(this) -> i32 {
-        return this.length;
+    spec fn view(this) -> core::spec::Seq<i32> {
+        return this.items;
     }
 
     mutating fn push(this, value: i32)
-        requires this.view() < 1024
-        ensures { this.view() == old(this.view()) + 1 }
+        requires { this.view().len() < 1024 }
+        ensures { this.view() == old(this.view()).push(value) }
     {
         this.length = this.length + 1;
         this.last = value;
+        ghost {
+            this.items = this.items.push(value);
+        }
     }
 }
 ```
 
-The abstract model `view` returns an admitted `i32` scalar, and the complete
-`FixedStack` implementation supplies a verifiable `view` body plus a
-`push` body that preserves the struct invariant; aggregate construction
-`FixedStack { length: 0, last: 0 }` establishes the invariant at the
-construction point. An implementation may weaken `requires` (contravariance:
+The abstract model `view` returns the ghost `core::spec::Seq<i32>` model, and
+the complete `FixedStack` implementation supplies a verifiable `view` body
+plus a `push` body that preserves the struct invariant; aggregate construction
+establishes the invariant at the construction point, and the ghost field
+`items` is updated only in proof/ghost context. An implementation may weaken `requires` (contravariance:
 accept every caller the interface accepts) and must strengthen `ensures`
 (covariance: promise at least what the interface promises). Generic and `dyn`
 callers verify against the interface contract; each concrete implementation is
@@ -692,7 +755,7 @@ mappings:
 | Effect | RFC 0006/Chapter 11 `ErrorUnionShapeFact`, `raises` effects, unsafe/extern/mode facts | Checker/IR effect verifiers; `ContractVerifier` maps success and residual exits |
 | Refinement | Current `PatternRefinementFact`; RFC 0022's planned `CheckedFlowRefinementFact` (not yet implemented) plus refinement alias/parameter facts | Flow verifier and `ContractVerifier` refinement obligations; HIR/MIR lineage, gated on the RFC 0022 flow-fact slice landing |
 | Contract | `VerifiedContractFacts`: `requires`, `ensures`, `ensures raises`, invariants, `decreases`, `total`, interface contracts | `ContractVerifier` VC generator and independent contract verifier; lock/diff tools |
-| Proof | Proof facts for `spec fn` opacity, `proof fn`, ghost, `assert ... by`, `reveal`, `admit` | Proof checker and `GhostEraser`; manifest and `--deny-admit` |
+| Proof | Proof facts for `spec fn`/spec-promoted `pure total fn` opacity, `proof fn`, ghost, `prove ... by`, inline `#[trigger]` annotations, `reveal`, `admit` | Proof checker and `GhostEraser`; manifest and `--deny-admit` |
 
 RFC 0022 is ACCEPTED with `implementation: TBD`. Its planned
 `CheckedFlowRefinementFact` map is not present in the compiler; only
@@ -711,16 +774,22 @@ tokens in `docs/spec/ZomLexer.g4`; no hard keyword is reserved:
 ```text
 requires  ensures  invariant  decreases  spec  proof  ghost
 pure      total    admit      reveal     old   forall exists
+prove     final
 ```
 
-`by` is a context-only connector recognized solely between `assert (...)` and
-its proof block. `require` is the existing hard keyword `REQUIRE` for module
-declarations and remains a reserved keyword; it is not a soft keyword.
-`requires` lexes as `IDENTIFIER` because keyword matching is exact-token and
-`require` does not match the longer spelling. `mut`, `this`, `mutating`, and
-`assert` are already hard keywords (`MUT`, `THIS`, `MUTATING`, `ASSERT`).
-The parser recognizes each soft keyword only in its grammatical position through
-predicate-first checks of the form
+`trigger` is not a keyword: `#[trigger]` and `#[trigger(...)]` are reserved
+verification attribute names recognized by the attribute grammar inside a
+quantifier body. `by` is a context-only connector recognized solely between
+`prove(...)` and its proof block. `require` is the existing reserved lexical
+keyword `REQUIRE` (`ZomParser.g4:1298`, admitted as a `pathSegment`); it is
+not used by `moduleDeclaration` (`ZomParser.g4:725-732`), is never a soft
+keyword, and `requires` is a distinct identifier. `requires` lexes as
+`IDENTIFIER` because keyword matching is exact-token and `require` does not
+match the longer spelling. `mut`, `this`,
+`mutating`, `assert`, and `raises` are already hard keywords (`MUT`, `THIS`,
+`MUTATING`, `ASSERT`, `RAISES`). `final` is a soft keyword and never conflicts
+with the hard bitwise XOR token `^`. The parser recognizes each soft keyword
+only in its grammatical position through predicate-first checks of the form
 `{ la1IsContractSoftKeyword(this, "requires") }?` or a checked identifier
 terminal. The hand-written parser uses the same predicate-first discipline as
 the existing `where`, `unsafe`, `impl`, `dyn`, and `use` soft keywords: the
@@ -730,139 +799,176 @@ without poisoning the decision. Every new predicate is a mutually exclusive
 predicate: when it returns false, the ordinary expression/statement/declaration
 alternative is selected and the token is never reclassified. No predicate
 performs semantic resolution; resolution-dependent checks happen in the binder
-or checker.
+or checker. In particular, an assignment or field-write statement inside a
+`ProofBlock` is parsed uniformly as `ExpressionStatement` (an ordinary
+assignment expression); the binder/checker resolves the target from the symbol
+table, classifying a ghost-local write as `GhostAssignment`, a declared ghost
+field write on a proof-visible receiver as `GhostFieldWrite`, and any
+executable target as an illegal executable write (`ZOM5403`). There is no
+separate ghost-assignment grammar alternative and no LL(2) conflict with
+`ExpressionStatement`.
+
+Every contract clause and loop clause uses a braced `ContractBlock`
+(`'{' ContractExpression (',' ContractExpression)* ','? '}'`). Because the
+opening `{` is required immediately after the clause keyword, clause
+disambiguation is LL(2) and never scans balanced braces or parentheses:
+`IDENTIFIER` `requires`/`decreases`/`invariant` followed by `{`, or `ensures`
+followed by `{`, `(`, or the hard keyword `RAISES`, selects the clause; any
+other following token leaves the spelling an ordinary identifier. No balanced-brace lookahead predicate
+exists anywhere in the grammar.
 
 Lookahead rules:
 
-- **Callable qualifier chains.** After `ModifierList`, a callable qualifier run
-  is recognized only when a bounded run of one to four `IDENTIFIER` tokens, each
-  spelled `pure`, `total`, `spec`, or `proof`, is immediately followed by the
-  hard keyword `FN` (LL(5) maximum). Any other token terminates the run and
-  restores ordinary identifier/statement parsing; a user identifier named
-  `spec`, `pure`, `total`, or `proof` followed by `(`, an operator, or any token
-  other than `FN` is never treated as a qualifier. The run is validated for
-  duplicates and conflicts: `spec` and `proof` are mutually exclusive and
-  cannot combine with `pure`/`total`; `pure`/`total` require an exec `fn`;
-  repeated qualifiers are rejected. `ghost` declarations are recognized by LL(2)
-  when followed by `let`/`mut`/`const` in module-item, impl-member, or proof
-  statement position, and a ghost block by `ghost` followed by `{` in statement
-  or proof position. A bare ghost declaration is not an ordinary block
-  `Declaration`; in exec code it is admitted only inside `ghost { ... }`
-  (`GhostBlock`) or `proof { ... }`. At companion-file start, `proof` followed
-  by the hard keyword `for` (LL(2)) selects the `proof for` header. `mutating`
-  is a hard modifier in `ModifierList`, not a soft qualifier, and is required
-  on a method that writes storage through `this` (`ZOM4126`); qualifiers
-  therefore follow the modifier list as `ModifierList CallableQualifier* 'fn'`.
-  After the signature, a `proof` qualifier requires the body to be a
-  `ProofBlock`; a `spec` qualifier requires the body to be a `BlockStatement`
-  parsed in spec mode and restricted to pure spec constructs; an exec `fn` uses
-  `BlockStatement` or `;`. `admit`, `reveal`, and ghost assignments are
-  derivable only from `ProofStatement`, never from a `BlockStatement`.
+- **Callable qualifier chains.** After `ModifierList`, callable qualifiers are
+  recognized one at a time with LL(2): an `IDENTIFIER` spelled `pure`, `total`,
+  `spec`, or `proof` is a qualifier only when the next token is the hard keyword
+  `FN` or another qualifier spelling; otherwise it is an ordinary identifier
+  and parsing restores the ordinary statement/declaration alternative. The loop
+  repeats at most four times and then requires the hard keyword `FN`. A user
+  identifier named `spec`, `pure`, `total`, or `proof` followed by `(`, an
+  operator, or any token other than `FN` or a qualifier spelling is never
+  treated as a qualifier. The run is validated for duplicates and conflicts:
+  `spec` and `proof` are mutually exclusive and cannot combine with
+  `pure`/`total`; `pure`/`total` require an exec `fn`; repeated qualifiers are
+  rejected. `ghost` declarations are recognized by LL(2)
+  when followed by `let`/`mut`/`const` in module-item, class/struct/error member,
+  impl-member, or proof statement position, and a ghost block by `ghost`
+  followed by `{` in statement or proof position. A bare ghost declaration is
+  not an ordinary block `Declaration`; in exec code it is admitted only inside
+  `ghost { ... }` (`GhostBlock`), and a bare `proof { ... }` outside proof mode
+  is rejected with `ZOM5406`. At companion-file start, `proof` followed
+  by the hard keyword `for` (LL(2)) selects the `proof for` header, whose next
+  token starts a structured `CompanionTarget` (never a string literal).
+  `mutating` is a hard modifier in `ModifierList`, not a soft qualifier, and is
+  required on a method that writes storage through `this` (`ZOM4126`);
+  qualifiers therefore follow the modifier list as
+  `ModifierList CallableQualifier* 'fn'`. After the signature, a `proof`
+  qualifier requires the body to be a `ProofBlock`; a `spec` qualifier requires
+  the body to be a `BlockStatement` parsed in spec mode and restricted to pure
+  spec constructs; an exec `fn` uses `BlockStatement` or `;`. `admit`,
+  `reveal`, and ghost assignments are derivable only from `ProofStatement`,
+  never from a `BlockStatement`. A `pure total fn` whose body lies in the pure
+  spec-expressible subset is spec-promotable and callable from spec/proof
+  contexts as defined in the function-contract section; its body is unfolded
+  like a `spec fn` (same module transparent, cross-module opaque unless
+  `reveal`ed, or `#[verify(opaque)]`).
 - **Function contract clause loop.** After a function/method signature and
   optional generic `where` clause, the clause loop recognizes `requires`,
   `ensures`, and `decreases` only when the token is an `IDENTIFIER` with that
-  exact spelling and the parser is in the clause-loop position. Anywhere else
-  in an expression or statement the same spelling is an ordinary identifier or
-  call target. `ensures raises (err) { ... }` is disambiguated by the hard
-  keyword `RAISES` immediately after the soft `ensures` token (LL(2)).
-  A `requires`/`ensures` expression ending in a brace-delimited literal is
-  disambiguated from the following function body by the mutually exclusive
-  `isContractBraceLiteral` predicate, following the real `primaryExpr` and
-  `callExpr`/`postfixExpr` parsing boundaries. The predicate recognizes every
-  brace-leading expression form admitted by `primaryExpr` and `structLiteral`:
-  (a) a named struct literal `Identifier [ '<' TypeArgList '>' ] '{'
-  StructFieldInit (',' StructFieldInit)* ','? '}'` (including generic struct
-  literals such as `P<T> { x: 1 }`); (b) an unnamed prefix object literal
-  `'{' ObjectProperty (',' ObjectProperty)* ','? '}'` where
-  `ObjectProperty ::= PropertyName (':' Expression)?`; and (c) a parenthesized
-  literal. A brace group is treated as a clause literal when it is a valid
-  `primaryExpr` literal prefix and the matching `}` is followed by any token
-  that continues the ordinary `callExpr`/`postfixExpr` or binary/ternary
-  expression, including postfix member/qualified-member/optional-member
-  access (`.`, `::`, `?.`), index/optional-index (`[`, `?[`), call/generic-call
-  (`(`, `<...>(`), optional call (`?(`), tuple projection, `?!`, `!!`, `++`,
-  `--`, comparisons, logical/arithmetic operators, `==>`, `<==>`, `??`, `?:`,
-  or `? :`, or is followed by another clause starter, `;`, or the function body
-  `{`. The matching `}` must not be required to be immediately adjacent to a
-  clause boundary. The predicate scans the balanced brace without consuming
-  tokens; the parser then consumes the complete clause expression with the
-  ordinary grammar, including its postfix chain, and only a `{` that is not a
-  valid expression continuation starts the body. Thus
-  `fn f() -> bool requires P { x: 1 }.x == 1 { return true; }` has the struct
-  literal `P { x: 1 }` followed by `.x == 1` as its clause and
-  `{ return true; }` as its body, and
-  `fn f() -> bool requires { x: 1 }.x == 1 { return true; }` has the unnamed
-  prefix object literal `{ x: 1 }` followed by `.x == 1` as its clause. A tail
-  struct/object literal immediately before the body may also be parenthesized
-  to make the intent explicit. Thus `fn f() -> bool requires P { return true; }`
-  has body `{ return true; }`, `fn f() -> bool requires P { x: 1 } { return true; }`
-  has the struct literal `P { x: 1 }` as its clause and `{ return true; }` as
-  its body, `fn f() -> bool requires P<T> { x: 1 } { return true; }` has the
-  generic struct literal `P<T> { x: 1 }` as its clause, and
-  `fn f() -> bool requires { x: 1 } { return true; }` has the unnamed prefix
-  object literal `{ x: 1 }` as its clause. A `requires` immediately followed by
-  `{ return true; }` has no valid clause expression and is rejected with
-  `ZOM5001 ContractExpressionInvalid`; it is never silently parsed as a body.
-- **Loop clauses.** Loop clauses `invariant (...)` and `decreases (...)` are
-  recognized only after a `while`, C-style `for`, or `for-in` header. The
-  predicate requires `IDENTIFIER` (`invariant` or `decreases`) followed by `(`
-  and scans the balanced parentheses without consuming tokens. It returns true
-  only when the token after the matching `)` is `{` (the required block body)
-  or the start of another loop clause (`invariant`/`decreases` followed by
-  `(`); it returns false when the token after `)` is `;` or any
-  expression-continuation token (`+`, `-`, `*`, `/`, `%`, `.`, `[`, `(`, `?`,
-  `:`, `,`, `&&`, `||`, a comparison or assignment operator, and the like). The
-  clause form in the grammar is `LoopClauses BlockStatement`; therefore a loop
-  with a clause must have a `{ ... }` body and the predicate's `{` requirement
-  matches the EBNF exactly. The false branch selects an ordinary `Statement`
-  body, so `while (p) invariant(q) + 1;` is a body statement and never a clause,
-  while `while (p) invariant(q) { ... }` and
-  `while (p) invariant(q) decreases (r) { ... }` are clauses. A body that calls
-  a function spelled `invariant` or `decreases` is unambiguous when braced
-  (`{ invariant(x); }`). At class/struct/error member position,
-  `invariant` followed by `(` (LL(2)) is the invariant member production; a
-  field named `invariant` has `:`, and a method named `invariant` starts with
-  `fn` (or a modifier then `fn`), so no conflict exists.
-- **`old`, `forall`, and `exists`.** In contract/spec expressions these are
-  recognized as special forms only when followed by `(` (LL(2)). In exec
+  exact spelling and the next token is `{` (LL(2)); `ensures` additionally
+  accepts `(` for `ensures (res) { ... }` and the hard keyword `RAISES` for
+  `ensures raises (err) { ... }` (LL(2)). Anywhere else in an expression or
+  statement the same spelling is an ordinary identifier or call target. The
+  clause block is consumed through its matching `}` by the ordinary
+  `ContractBlock` production; after the last clause block, the next token is
+  either another clause keyword (LL(2)) or the function body `{` (or `;` for a
+  bodyless declaration). A struct/object literal inside a clause lives inside
+  the `ContractBlock` and is parsed by the ordinary expression grammar, so
+  `fn f() -> bool requires { P { x: 1 }.x == 1 } { return true; }` has the
+  struct literal `P { x: 1 }` inside the clause block and `{ return true; }` as
+  its body, `fn f() -> bool requires { { x: 1 }.x == 1 } { return true; }` has
+  the unnamed prefix object literal inside the clause block, and
+  `fn f() -> bool requires { P } { return true; }` has `P` as its clause and
+  `{ return true; }` as its body. A `requires` block containing a statement
+  such as `return true;` is not a valid `ContractExpression` and is rejected
+  with `ZOM5001 ContractExpressionInvalid`; it is never silently parsed as a
+  body.
+- **Loop clauses.** Loop clauses `invariant { ... }` and `decreases { ... }` are
+  recognized only after a `while`, C-style `for`, or `for-in` header when the
+  `IDENTIFIER` (`invariant` or `decreases`) is immediately followed by `{`
+  (LL(2)). If the token after the identifier is `(` or any expression-continuation
+  token (`+`, `-`, `*`, `/`, `%`, `.`, `[`, `?`, `:`, `,`, `&&`, `||`, a
+  comparison or assignment operator, and the like), the clause loop selects the
+  ordinary statement body, so a loop body beginning with an ordinary call
+  statement whose callee is the identifier `invariant` followed by `(` (and
+  then `+ 1`) is a body statement and never a clause, while
+  `while (p) invariant { P } { ... }` and
+  `while (p) invariant { P } decreases { r } { ... }` are clauses. The clause
+  form in the grammar is `LoopClauses BlockStatement`; a loop with a clause has
+  a `{ ... }` body, and the loop-clause block is distinct from the body block.
+  At class/struct/error member position, `invariant` followed by `{` (LL(2)) is
+  the invariant member production (no trailing semicolon); a field named
+  `invariant` has `:`, and a method named `invariant` starts with `fn` (or a
+  modifier then `fn`), so no conflict exists.
+- **`old`, `final`, `forall`, and `exists`.** In contract/spec expressions these
+  are recognized as special forms only when followed by `(` (LL(2)). In exec
   expressions they remain ordinary identifiers, so existing functions named
-  `old`, `forall`, or `exists` remain callable. Inside contract/spec
+  `old`, `final`, `forall`, or `exists` remain callable. Inside contract/spec
   expressions a user function with one of those spellings must be called by a
-  qualified path such as `self::old(...)` or `module::exists(...)`.
+  qualified path such as `self::old(...)` or `module::exists(...)`. `final` is
+  accepted by the grammar anywhere in a contract expression and rejected
+  outside `ensures` and `ensures raises` with `ZOM5005
+  FinalOutsidePostcondition`; `final(final(...))`, `old(final(...))`, and
+  `final(old(...))` are rejected with `ZOM5012 FinalNestingInvalid`. `old` and
+  `final` do not nest.
 - **`reveal` and `admit`.** Inside proof mode, `reveal` starts a
   `RevealStatement` only when followed by `(` and a `QualifiedPath`, `)`, and
   `;`; `reveal(` in proof mode is always a proof statement, so calling a user
   function named `reveal` from proof mode requires a qualified path or an exec
-  call. `admit` starts an `AdmitStatement` only when followed by `;` or `(`;
-  `admit` at statement start in proof mode is always a proof statement, so a
-  user function named `admit` must be called by a qualified path or in exec
-  mode. `reveal` targets a `QualifiedPath` (for example `reveal(other::List::view)`),
-  not a receiver method expression; an invalid or non-spec target is rejected
-  with `ZOM5414 RevealTargetInvalid`. Outside proof mode, `reveal` and `admit`
+  call. `reveal` targets a `QualifiedPath` naming a `spec fn` or a
+  spec-promotable `pure total fn` (for example `reveal(other::List::view)` or
+  `reveal(other::abs)`), not a receiver method expression; an invalid or
+  non-spec target is rejected with `ZOM5414 RevealTargetInvalid`, and revealing
+  a same-module transparent target is `ZOM5404 RevealTargetNotOpaque`.
+  `admit` starts an `AdmitStatement` only when followed by `;` or `(`; `admit`
+  is legal only inside a `ProofBlock` (`proof fn` body, `prove ... by` block,
+  nested `proof { ... }`, or `ghost { ... }` block); the proof-only body of a
+  `.proof.zom` `proof for` block is a closed proof-block scope for this rule.
+  `admit` is rejected by `--deny-admit` with `ZOM5309`. `admit` at statement start in proof mode is
+  always a proof statement, so a user function named `admit` must be called by
+  a qualified path or in exec mode. Outside proof mode, `reveal` and `admit`
   are ordinary identifiers and statements such as `reveal(x);` resolve as
   calls.
-- **`proof` and `assert`.** Inside proof mode, `proof` starts a proof block only
-  when followed by `{`; `proof(x)` in proof mode is an expression statement and
+- **`prove` and `assert`.** `assert` is already the hard keyword `ASSERT`; this
+  RFC gives it the runtime-only grammar `AssertStatement ::= 'assert' '('
+  ConditionalExpression ( ',' StringLiteral )? ')' ';'`. The condition uses
+  `ConditionalExpression` (not `Expression`), excluding the top-level comma
+  operator, so the optional `, StringLiteral` message is unambiguous. `assert(cond);` and
+  `assert(cond, "msg");` execute at runtime, never invoke the SMT solver, remain
+  in the binary, and take the RFC 0006 panic boundary on failure; they are
+  rejected inside a `proof fn` body, a `ProofBlock`, a `prove ... by` block, or
+  a `.proof.zom` companion with `ZOM5013 RuntimeAssertInProofContext`, which
+  directs the author to `prove`. `prove` is a contextual soft keyword recognized
+  at statement start when followed by `(` (LL(2)):
+  `ProveStatement ::= 'prove' '(' ContractExpression ')' ( ';' | 'by'
+  ProofBlock ';'? )`. `prove(P);` and `prove(P) by { ... }` are purely static
+  in every context (exec, spec, or proof), discharge a proof obligation, and are
+  erased with zero runtime effect and zero runtime storage; in exec code the
+  condition and `by` body are checked in proof mode, and in proof mode
+  `prove(P);` is a static proof obligation. A user function named `prove` must
+  be called by a qualified path or in an expression position. The word `by` is
+  recognized only by that production as an `IDENTIFIER` with text `by` followed
+  by `{`; everywhere else `by` is an ordinary identifier. A `proof fn` body is a `ProofBlock`, so
+  `admit`, `reveal`, and `prove` are derivable only through `ProofStatement`,
+  and assignment statements classified as `GhostAssignment`/`GhostFieldWrite`
+  occur only as `ProofStatement` `ExpressionStatement` items; an exec `fn` and
+  a `spec fn` body are `BlockStatement` (parsed in spec mode for `spec fn`) and
+  never derive `admit`, `reveal`, or ghost assignment statements. `assert` is never
+  derivable from `ProofStatement`; a `ProofBlock` contains proof statements
+  (`prove`, `admit`, `reveal`, ghost declarations/assignments, nested proof
+  blocks, and pure spec/proof expression statements), never runtime
+  assertions.
+- **`proof` blocks.** Inside proof mode, `proof` starts a proof block only when
+  followed by `{`; `proof(x)` in proof mode is an expression statement and
   remains a call. Outside proof mode, `proof(x)` is an ordinary call and a bare
   `proof { ... }` is rejected with `ZOM5406 ProofBlockOutsideProofContext`.
-  `assert` is already the hard keyword `ASSERT`; this RFC gives it grammar.
-  The word `by` in `assert (cond) by { ... }` is recognized only by that
-  production as an `IDENTIFIER` with text `by` followed by `{`; everywhere else
-  `by` is an ordinary identifier. `assert (cond) by { ... }` is permitted in
-  exec code as an erased proof assertion whose `{ ... }` body is checked in
-  proof mode; it has no runtime effect. `assert (cond);` in exec code is the
-  runtime assertion and is not erased; inside proof mode `assert (cond);` is a
-  static proof obligation. A `proof fn` body is a `ProofBlock`, so `admit`,
-  `reveal`, and explicit `GhostAssignment`/`GhostFieldWrite` are derivable only
-  through `ProofStatement`; an exec `fn` and a `spec fn` body are
-  `BlockStatement` (parsed in spec mode for `spec fn`) and never derive
-  `admit`, `reveal`, or ghost assignment statements.
-- **Attributes.** `#[verify(assume)]` uses the existing builtin
+- **Attributes.** `#[verify(assume)]`, `#[verify(property)]`, `#[verify(fuzz)]`,
+  `#[verify(repro)]`, and `#[verify(opaque)]` use the existing builtin
   single-segment attribute grammar. `verify` joins the closed builtin
   single-segment set with a closed argument validator; other unknown
-  single-segment attributes remain rejected. `#[proof::anchor("name")]` is a
-  qualified attribute path already accepted by the grammar and is consumed only
-  by the verification stage.
+  single-segment attributes remain rejected. `#[verify(opaque)]` is accepted
+  only on a spec-promotable `pure total fn` or `spec fn` and makes its body
+  opaque even inside the defining module (reveal required); on any other
+  declaration it is rejected with `ZOM5405 VerifyOpaqueTargetInvalid`.
+  `#[proof::anchor(loop_1)]` is a qualified attribute path already accepted by
+  the grammar and is consumed only by the verification stage; its argument is
+  an unquoted `Identifier` (never a string literal), and a malformed anchor
+  attribute is rejected with `ZOM5419 CompanionTargetInvalid`. `#[trigger]` and
+  `#[trigger(e1, e2)]` are reserved inline attributes admitted only inside a
+  `QuantifiedExpr` body: `#[trigger]` attaches to a following `CallExpression`
+  item, while `#[trigger(e1, e2)]` is accepted standalone or before a
+  `CallExpression` item; a `#[trigger...]` attribute
+  anywhere else is rejected with `ZOM5106 QuantifierTriggerInvalid`.
 
 ### Logical Operators And Precedence
 
@@ -926,12 +1032,18 @@ In the hand-written parser, `errorDefaultExpr` calls `implicationExpr`;
 is the existing ternary entry point and therefore sits above
 `ErrorDefaultExpression`; `ContractExpression` starts at that same
 `ConditionalExpression` entry point with the contract-only atom alternatives
-enabled. Both operators require `bool` operands and produce `bool`;
+enabled. Inside a `ContractBlock`, the top-level comma is the block-level
+conjunction (or, for `decreases`, the tuple separator); the expression-level
+comma operator is not a clause separator, and nested commas inside
+parentheses, calls, tuples, and brackets remain part of the nested expression.
+Both operators require `bool` operands and produce `bool`;
 `a ==> b` is logically equivalent to `!a || b`, and `a <==> b` to `a == b`,
 including in exec code. The existing `whereClause` grammar keeps its trailing
 comma: `WhereClause ::= 'where' WherePredicate (',' WherePredicate)* ','?`.
-`require` remains the reserved hard keyword `REQUIRE` and is never treated as
-a contract clause starter; only `requires` is a soft keyword.
+`require` remains the reserved lexical keyword `REQUIRE` (accepted as a
+`pathSegment` at `ZomParser.g4:1298`, not used in `moduleDeclaration` at
+`ZomParser.g4:725-732`) and is never treated as a contract clause starter;
+only `requires` is a soft keyword.
 
 ### Contract Grammar
 
@@ -953,7 +1065,7 @@ CallableQualifier ::= 'pure' | 'total' | 'spec' | 'proof'
    Statement. *)
 Declaration ::= ...          (* ordinary declarations; no GhostDeclaration arm *)
 ModuleItem ::= ... | GhostDeclaration
-Statement ::= ... | AssertStatement | GhostBlock
+Statement ::= ... | AssertStatement | ProveStatement | GhostBlock
 StatementListItem ::= ...   (* existing Declaration and Statement arms
                               carry the new forms above *)
 
@@ -964,25 +1076,56 @@ CallableBody ::= ProofBlock | BlockStatement | ';'
 WhereClause ::= 'where' WherePredicate ( ',' WherePredicate )* ','?
 ContractClause ::= RequiresClause | EnsuresClause | EnsuresRaisesClause
                  | DecreasesClause
-RequiresClause ::= 'requires' ContractExpression
+RequiresClause ::= 'requires' ContractBlock
 EnsuresClause ::= 'ensures' ( '(' Identifier ')' )? ContractBlock
 EnsuresRaisesClause ::= 'ensures' 'raises' '(' Identifier ')' ContractBlock
-DecreasesClause ::= 'decreases' '(' ContractExpression
-                    ( ',' ContractExpression )* ')'
-ContractBlock ::= '{' ContractExpression '}'
+DecreasesClause ::= 'decreases' ContractBlock
+ContractBlock ::= '{' ContractExpression ( ',' ContractExpression )* ','? '}'
 
 ContractExpression ::= ConditionalExpression
 QuantifiedExpr ::= ( 'forall' | 'exists' ) '(' QuantifierBinder
                    ( ',' QuantifierBinder )* ')' ContractBlock
 QuantifierBinder ::= Identifier ':' TypeExpression
+DeclaredDefinitionName ::= MemberIdentifier | 'this'
+CallExpression ::= PrimaryExpression CallChainSuffix*
+CallChainSuffix ::= '(' ExpressionList? ')' ( 'raises' TypeExpression )?
+                  | TypeArguments '(' ExpressionList? ')' ( 'raises' TypeExpression )?
+                  | '?.' '(' ExpressionList? ')' ( 'raises' TypeExpression )?
+                  | '.' DECIMAL_LITERAL
+                  | '.' DeclaredDefinitionName
+                  | '::' DeclaredDefinitionName
+                  | '?.' DeclaredDefinitionName
+                  | '?[' Expression ']' | '[' Expression ']'
+TriggerAnnotation ::= '#[' 'trigger' ']'
+ExplicitTriggerAnnotation ::= '#[' 'trigger' '(' ContractExpression
+                              ( ',' ContractExpression )* ')' ']'
+TriggeredExpression ::= TriggerAnnotation CallExpression
+                     | ExplicitTriggerAnnotation CallExpression?
 OldExpr ::= 'old' '(' ContractExpression ')'
+FinalExpr ::= 'final' '(' ContractExpression ')'
 
 (* ContractExpression is the ordinary ConditionalExpression grammar, which
    already includes the implication/equivalence levels above. In contract/spec
-   mode only, the shared PrimaryExpression gains QuantifiedExpr and OldExpr as
-   alternatives. Reveal is a proof statement, not a value expression.
-   NullCoalesceExpression already includes matchExpression; contract/spec
-   match expressions obey the pattern restriction below.
+   mode only, the shared PrimaryExpression gains QuantifiedExpr, OldExpr, and
+   FinalExpr as alternatives; inside a QuantifiedExpr ContractBlock only, the
+   shared PrimaryExpression additionally gains TriggeredExpression as an
+   alternative (TriggerAnnotation CallExpression, or ExplicitTriggerAnnotation
+   with an optional following CallExpression), so a trigger may appear nested
+   inside implication/comparison expressions and wraps the full CallExpression
+   chain. Elsewhere a trigger attribute is rejected with
+   ZOM5106 QuantifierTriggerInvalid. CallExpression is the complete
+   postfix/call/index/member chain matching ZomParser.g4's callExpr
+   (ZomParser.g4:1693-1708) with its suffixes in CallChainSuffix (avoiding the
+   Chapter 17 PostfixSuffix name), including call/generic-call/optional-call
+   raises suffixes, tuple projection, member, qualified member, and optional
+   member (using DeclaredDefinitionName, matching declaredDefinitionName at
+   ZomParser.g4:1046-1053: MemberIdentifier or 'this'), index, and optional
+   index suffixes. Reveal is a proof statement, not a
+   value expression. NullCoalesceExpression already includes matchExpression;
+   contract/spec match expressions obey the pattern restriction below.
+   ExpressionList and TypeArguments are the existing ZomParser.g4
+   expressionList and typeArguments productions (TypeArguments already
+   includes its angle brackets); DECIMAL_LITERAL is the existing token.
    A CallableBody for a `proof`-qualified callable is a ProofBlock; for a
    `spec`-qualified callable it is a BlockStatement checked in spec mode; for
    an exec callable it is a BlockStatement or ';'. *)
@@ -1000,7 +1143,7 @@ ClassElement ::= ModifierList CallableQualifier* 'fn' MemberIdentifier
                | ModifierList MemberIdentifier ':' TypeExpression
                    Initializer? FieldTerminator
                | AccessorDeclaration
-               | ModifierList 'invariant' '(' ContractExpression ')' ';'
+               | ModifierList 'invariant' ContractBlock
                | GhostField
 StructElement ::= ModifierList ('mut' | 'readonly')? MemberIdentifier ':'
                     TypeExpression Initializer? FieldTerminator
@@ -1011,7 +1154,7 @@ StructElement ::= ModifierList ('mut' | 'readonly')? MemberIdentifier ':'
                     ContractClause* BlockStatement
                 | ModifierList 'deinit' parameterList ( 'raises' TypeExpression )?
                     ContractClause* BlockStatement
-                | ModifierList 'invariant' '(' ContractExpression ')' ';'
+                | ModifierList 'invariant' ContractBlock
                 | GhostField
 ErrorBody ::= '{' StructElement* '}'
 MethodDeclaration ::= MemberIdentifier TypeParameters? MemberFunctionSignature
@@ -1050,7 +1193,7 @@ ExternVariableDeclaration ::= 'variable' Identifier ':' TypeExpression ';'
 
 LoopClause ::= LoopInvariantClause | DecreasesClause
 LoopClauses ::= LoopClause+
-LoopInvariantClause ::= 'invariant' '(' ContractExpression ')'
+LoopInvariantClause ::= 'invariant' ContractBlock
 WhileStatement ::= 'while' '(' Expression ')'
                    ( LoopClauses BlockStatement | Statement )
 ForStatement ::= 'for' '(' ForInit? ';' Expression? ';' ForUpdate? ')'
@@ -1064,50 +1207,78 @@ GhostField ::= 'ghost' ( ( 'let' | 'mut' ) VariableDeclarationList
                        | 'const' ConstDeclarationList ) ';'
 GhostBlock ::= 'ghost' ProofBlock
 
-AssertStatement ::= 'assert' '(' ContractExpression ')'
-                    ( ';' | 'by' ProofBlock ';'? )
+AssertStatement ::= 'assert' '(' ConditionalExpression ( ',' StringLiteral )? ')' ';'
+ProveStatement ::= 'prove' '(' ContractExpression ')'
+                   ( ';' | 'by' ProofBlock ';'? )
 ProofBlock ::= '{' ProofStatement* '}'
-ProofStatement ::= AssertStatement
+ProofStatement ::= ProveStatement
                  | AdmitStatement
                  | RevealStatement
                  | GhostDeclaration
                  | GhostBlock
-                 | GhostAssignment
-                 | GhostFieldWrite
                  | 'proof' ProofBlock
                  | ExpressionStatement
+(* GhostAssignment and GhostFieldWrite are semantic classifications of an
+   assignment ExpressionStatement inside a ProofBlock: the binder/checker
+   resolves the target from the symbol table and classifies a ghost local
+   write as GhostAssignment, a declared ghost field write on a proof-visible
+   receiver as GhostFieldWrite, and any executable target as an illegal
+   executable write (ZOM5403). They are not separate grammar alternatives, so
+   no LL(2) conflict with ExpressionStatement exists. *)
 AdmitStatement ::= 'admit' ( '(' ContractExpression ')' )? ';'
 RevealStatement ::= 'reveal' '(' QualifiedPath ')' ';'
-GhostAssignment ::= Identifier '=' ContractExpression ';'
-GhostFieldWrite ::= ( 'this' | Identifier ) ( '.' Identifier )+
-                    '=' ContractExpression ';'
 
 VerifyAttribute ::= '#[' 'verify' '(' VerifyArgument
                     ( ',' 'reason' '=' StringLiteral )? ')' ']'
-VerifyArgument ::= 'assume' | 'property' | 'fuzz' | 'repro'
+VerifyArgument ::= 'assume' | 'property' | 'fuzz' | 'repro' | 'opaque'
+ProofAnchorAttribute ::= '#[' 'proof' '::' 'anchor' '(' Identifier ')' ']'
 
-RefinementClause ::= 'where' '(' ContractExpression ')'
+RefinementClause ::= 'where' ContractBlock
 AliasDeclaration ::= ModifierList 'alias' MemberIdentifier TypeParameters?
                      '=' TypeExpression RefinementClause? ';'
+ReservedConstGenericAlias ::= ModifierList 'alias' MemberIdentifier
+                     '<' ConstGenericParameter
+                     ( ',' ConstGenericParameter )* '>'
+                     '=' TypeExpression RefinementClause? ';'
+ConstGenericParameter ::= 'const' Identifier ':' TypeExpression
 OrdinaryParameter ::= OuterAttributeList? Identifier ':' TypeExpression
                       RefinementClause? Initializer?
 
 ProofCompanionFile ::= ProofForBlock+
-ProofForBlock ::= 'proof' 'for' StringLiteral '{' ProofCompanionItem* '}'
+ProofForBlock ::= 'proof' 'for' CompanionTarget '{' ProofCompanionItem* '}'
+CompanionTarget ::= CompanionPath ( '(' TypeList? ')' )?
+                    ( '::' '#' Identifier )?
+CompanionPath ::= PathPrefix? CompanionPathSegment
+                  ( '::' CompanionPathSegment )*
+CompanionPathSegment ::= DeclaredDefinitionName TypeArguments?
+PathPrefix ::= '::' | 'crate' '::' | 'self' '::' | 'super' '::'
+TypeList ::= CompanionParameterType
+             ( ',' CompanionParameterType )* ','?
+CompanionParameterType ::= 'this' | TypeExpression
 ProofCompanionItem ::= FunctionDeclaration
                      | CompanionInvariantClause
                      | DecreasesClause
                      | ProofStatement
-CompanionInvariantClause ::= 'invariant' '(' ContractExpression ')'
+CompanionInvariantClause ::= 'invariant' ContractBlock
 ```
 
-`ContractClause` lists are conjunctions and may appear in any order; canonical
-fingerprints sort and flatten them. At most one `decreases` clause and at most
-one `ensures raises` clause may appear on a callable. `DecreasesClause` accepts
-a comma-separated tuple compared lexicographically. `ContractBlock` is used
-only for `ensures` and quantifier payloads; an exec function or method body
-uses `BlockStatement` (or `;` for a bodyless interface-like declaration), a
-`proof`-qualified body uses `ProofBlock`, and a `spec`-qualified body uses a
+`ContractBlock` is the single clause payload for `requires`, `ensures`,
+`ensures raises`, `decreases`, `invariant`, `where`, and quantifier bodies.
+Top-level commas inside a `ContractBlock` separate entries: for `requires`,
+`ensures`, `ensures raises`, `invariant`, `where`, and quantifier bodies, the
+entries are conjoined (a comma is conjunction), a trailing comma is permitted,
+and canonical fingerprints flatten and sort the conjuncts; for `decreases`, the
+entries are the lexicographic tuple components in source order (order is
+significant) and a trailing comma is permitted. Nested commas inside
+parentheses, calls, tuples, and brackets remain part of the nested expression
+and never split block entries. `ContractClause` lists are conjunctions and may
+appear in any order; canonical fingerprints sort and flatten them. At most one
+`decreases` clause and at most one `ensures raises` clause may appear on a
+callable. A `decreases` block accepts one or more `ContractExpression` entries
+compared lexicographically. `ContractBlock` is used only for clauses,
+invariants, refinements, and quantifier payloads; an exec function or method
+body uses `BlockStatement` (or `;` for a bodyless interface-like declaration),
+a `proof`-qualified body uses `ProofBlock`, and a `spec`-qualified body uses a
 `BlockStatement` parsed in spec mode. `MemberIdentifier ::= Identifier | 'init'
 | 'deinit' | 'get' | 'set'` matches the parser's `memberIdentifier`; `PropertyName
 ::= Identifier | 'in'` remains the field/property-name production. `spec fn`
@@ -1117,19 +1288,27 @@ accept `ContractClause*` after `memberFunctionSignature` and before the body or
 `;` for class, struct, impl, and interface methods, accessors, and
 constructors. Interface `CallableQualifier*` admits `spec` for bodyless
 `spec fn` members and `pure`/`total` for exec signatures; `proof` on an
-interface member is rejected.
+interface member is rejected. Type invariants (`invariant ContractBlock` on
+class, struct, and error members, and `CompanionInvariantClause` in companion
+files) have no trailing semicolon; the closing `}` of the contract block ends
+the member. Loop clauses and refinement clauses also use `ContractBlock` with
+no trailing semicolon.
 
 **Ordinary and annotated bodies.** An exec `fn`/method has an ordinary
 `BlockStatement` body (or `;` only for an interface/abstract/extern/assumed
 bodyless declaration). A `proof`-qualified callable has an annotated
 `ProofBlock` body and derives only `ProofStatement` items; an exec declaration
 such as `mut x: i32 = 0;` is not derivable there (syntax error), while
-`proof fn f() { admit; }` and `proof fn f() { assert (P); }` are legal proof
-bodies. A `spec`-qualified callable has a `BlockStatement` body checked in spec
-mode; exec mutation and proof statements (`admit`/`reveal`) are rejected by the
-checker (`ZOM5402`/`ZOM5403`). An ordinary exec body may contain an annotated
-proof block `assert (P) by { reveal(g); }`, whose `{ ... }` is a `ProofBlock`
-and has no runtime effect. A bare `proof { ... }` outside proof mode is
+`proof fn f() { admit; }` and `proof fn f() { prove(P); }` are legal proof
+bodies. `assert(...)` is never derivable from `ProofStatement`; an `assert`
+in a proof body, proof block, `prove ... by` block, or companion file is
+rejected with `ZOM5013 RuntimeAssertInProofContext`. A `spec`-qualified
+callable has a `BlockStatement` body checked in spec mode; exec mutation and
+proof statements (`admit`/`reveal`) are rejected by the checker
+(`ZOM5402`/`ZOM5403`). An ordinary exec body may contain a static proof block
+`prove(P) by { reveal(g); }`, whose `{ ... }` is a `ProofBlock` and has no
+runtime effect, and a standalone `prove(P);` whose condition is checked in
+proof mode and erased. A bare `proof { ... }` outside proof mode is
 `ZOM5406`.
 
 The existing member grammar is extended in place, not replaced by a parallel
@@ -1138,16 +1317,17 @@ member grammar:
 - `ClassElement` adds `CallableQualifier*` before `fn` on its methods and
   `ContractClause*` on `MethodDeclaration`, `InitDeclaration`,
   `DeinitDeclaration`, and `AccessorDeclaration`; it also admits `invariant`
-  members and `GhostField`. Constructors and accessors are exec-only and do not
-  take `CallableQualifier*`; their bodies are `BlockStatement`.
-  `AccessorDeclaration` is the Chapter 17 name for the parser's `classProperty`
-  alternative: a `get` accessor and an optional `set` accessor each carry
-  their own `MemberFunctionSignature` and `ContractClause*`. A setter that
-  writes `this` must carry the hard `mutating` modifier (`ZOM4126`).
+  members (without a trailing semicolon) and `GhostField`. Constructors and
+  accessors are exec-only and do not take `CallableQualifier*`; their bodies
+  are `BlockStatement`. `AccessorDeclaration` is the Chapter 17 name for the
+  parser's `classProperty` alternative: a `get` accessor and an optional `set`
+  accessor each carry their own `MemberFunctionSignature` and
+  `ContractClause*`. A setter that writes `this` must carry the hard `mutating`
+  modifier (`ZOM4126`).
 - `StructElement` adds `CallableQualifier*` before `fn` and `ContractClause*`
-  on its methods and constructors, plus `invariant` members and `GhostField`.
-  Struct and class fields retain their existing `mut`/`readonly`/`let`/`const`
-  forms.
+  on its methods and constructors, plus `invariant` members (without a
+  trailing semicolon) and `GhostField`. Struct and class fields retain their
+  existing `mut`/`readonly`/`let`/`const` forms.
 - `ErrorBody` is `{ StructElement* }`; error declarations therefore inherit
   the same fields, constructors, methods, `invariant` members, `GhostField`
   members, and contract clauses. An error type has no separate contract
@@ -1182,11 +1362,12 @@ module-level or block-level function declarations, which are existing
 outer-attribute targets in Chapter 16; type-member attribute placement is not
 extended by this RFC, so a method cannot carry `#[verify(assume)]`. It expresses
 an admitted contract through a proof-block `admit` or an `extern` declaration
-where legal, not a plain bodyless method. `#[proof::anchor("name")]` is a
+where legal, not a plain bodyless method. `#[proof::anchor(loop_1)]` is a
 qualified attribute path (already syntactically accepted) registered as a
-verification consumer; it attaches a stable anchor to a declaration or
-non-expression statement for `.proof.zom` binding. Attributes are not accepted
-on type members or enum variants, matching Chapter 16.
+verification consumer; its argument is an unquoted `Identifier`, and it
+attaches a stable anchor to a declaration or non-expression statement for
+`.proof.zom` binding. Attributes are not accepted on type members or enum
+variants, matching Chapter 16.
 
 `match` expressions inside contract/spec expressions are the ordinary ZOM
 `match` expression, with a stricter pattern rule: a bare identifier pattern is
@@ -1208,22 +1389,39 @@ quantified body is a `ContractBlock` whose braces delimit it. Each predicate-
 first soft-keyword predicate follows the repository ANTLR pattern: tail
 actions appear only after the last terminal of an alternative and gated
 alternatives partition their lookahead. `QuantifiedExpr` has precedence at the
-primary-expression level, nested under the logical connectives.
-`OldExpr` is accepted by the grammar anywhere in a contract expression and
+primary-expression level, nested under the logical connectives. Trigger
+annotations `#[trigger]` and `#[trigger(e1, e2)]` are admitted only inside a
+`QuantifiedExpr` body (`#[trigger]` before a `CallExpression`; `#[trigger(e1,
+e2)]` standalone or before a `CallExpression`) and are defined in the
+specification-collections-and-triggers section below. `OldExpr` and
+`FinalExpr` are accepted by the grammar anywhere in a contract expression and
 rejected outside `ensures` and `ensures raises` with `ZOM5006
-OldOutsidePostcondition`; `old` does not nest.
+OldOutsidePostcondition` and `ZOM5005 FinalOutsidePostcondition`
+respectively; neither nests, and `final(final(...))`, `old(final(...))`, and
+`final(old(...))` are rejected with `ZOM5012 FinalNestingInvalid`.
 `Reveal` is a proof statement, not a value expression, and is legal only in a
-`ProofBlock` (including `assert ... by` and `proof fn` bodies); outside a
+`ProofBlock` (including `prove ... by` and `proof fn` bodies); outside a
 proof block the spelling is an ordinary function call and emits the normal
-name/effect diagnostics, not a proof statement.
+name/effect diagnostics, not a proof statement. `admit` is legal only in a
+`ProofBlock` (or the closed proof-block scope of a `.proof.zom` `proof for`
+body) and is rejected by `--deny-admit` with `ZOM5309`. A parser-level
+contextual check recognizes `assert` at statement start inside a `proof fn`
+body, a `ProofBlock`, a `prove ... by` block, or a `.proof.zom` companion and
+emits `ZOM5013 RuntimeAssertInProofContext` with a repair suggestion to use
+`prove`; `assert` is never admitted as a `ProofStatement`.
 
-The refinement clause `where (ContractExpression)` appears only after an alias
-target type or an ordinary parameter type. The generic `WhereClause` remains
+The refinement clause `where ContractBlock` appears only after an alias target
+type or an ordinary parameter type. The generic `WhereClause` remains
 `where WherePredicate (',' WherePredicate)* ','?` with each predicate
 `TypeExpression ':' TypeExpression` and its existing trailing comma. The
-parser distinguishes them by the token after `where`: `(` selects
-`RefinementClause`, while a type-expression start selects generic
-`WhereClause`. No production admits both clauses in the same position.
+parser applies the `{`-after-`where` rule only in alias and parameter
+positions: there, `{` selects `RefinementClause` (LL(2)), while a
+type-expression start selects generic `WhereClause`. In a generic `where`
+clause position (function/class/struct/impl headers), `{` is never
+reinterpreted as a refinement clause; an object type at predicate start uses
+the existing type grammar (for example a parenthesized type or a leading type
+expression) so generic `where { ... }` object-type syntax cannot select
+`RefinementClause`. No production admits both clauses in the same position.
 
 Phase 0 also corrects an existing five-way grammar drift. `ZomLexer.g4`
 already declares `BIGINT : 'bigint'` and Chapter 02 lists `bigint` as a type
@@ -1246,7 +1444,12 @@ and checked against each implementation's body, not axioms in the manifest.
 `pure` and `total` qualify exec `fn` declarations and interface `fn`
 signatures only; `spec fn` and `proof fn` are logically pure and total by
 mode, and recursive `spec fn`/`proof fn` definitions require a provable
-`decreases` clause. Duplicate or conflicting qualifiers are rejected by a
+`decreases` clause. A `pure total fn` whose body lies in the pure
+spec-expressible subset is spec-promotable (defined in the function-contract
+section): it remains an exec function, is callable from contract/spec/proof
+contexts, is transparent in its defining module and opaque across modules
+unless `reveal`ed, and may carry `#[verify(opaque)]` to force opacity even in
+its defining module. Duplicate or conflicting qualifiers are rejected by a
 parser predicate with a registered `ZOM5xxx`/`ZOM21xx` diagnostic. `ghost`
 fields and declarations are erased; their storage does not participate in
 layout.
@@ -1254,13 +1457,188 @@ layout.
 `#[verify(...)]` extends the closed builtin single-segment attribute set in
 `docs/spec/chapters/16-attributes-and-annotations.md` and the parser predicate
 `isBuiltinSingleSegAttr`. The validator accepts exactly `assume`, `property`,
-`fuzz`, or `repro`, with an optional `reason = "..."` key-value; any other
-shape is rejected with a parser diagnostic (`ZOM2114 InvalidVerifyAttribute`).
+`fuzz`, `repro`, or `opaque`, with an optional `reason = "..."` key-value; any
+other shape is rejected with a parser diagnostic (`ZOM2114 InvalidVerifyAttribute`).
 These attributes attach to module-level or block-level function declarations,
 which are existing outer-attribute targets in Chapter 16; type-member
 attribute placement is not extended by this RFC, so a method cannot carry
 `#[verify(assume)]`; it expresses an admitted contract through a proof-block
 `admit` or an `extern` declaration where legal, not a plain bodyless method.
+`#[verify(opaque)]` is accepted only on a spec-promotable `pure total fn` or
+`spec fn` and is rejected on any other declaration with `ZOM5405
+VerifyOpaqueTargetInvalid`.
+
+The `ProofForBlock` target is a structured `CompanionTarget`, never a string
+literal. A `CompanionPath` names the canonical package/module path and type or
+member path using segment-level `TypeArguments?` (for example
+`demo::collections::List<T>::push`, `demo::collections::List<T>`, or
+`demo::collections::drain_count`); `RevealStatement` continues to use the
+non-generic `QualifiedPath`. A callable
+overload disambiguator appends a parenthesized `TypeList` where a
+leading `this` denotes the receiver and each remaining entry is a parameter
+type (for example `demo::collections::List<T>::push(this, T)`); an anchor
+appends `::#Identifier` to the declaration path (for example
+`demo::collections::drain_count::#loop_1`). The main file marks the anchor
+with `#[proof::anchor(loop_1)]` (unquoted identifier). A malformed target,
+selector, or anchor syntax is rejected with `ZOM5419 CompanionTargetInvalid`;
+a missing target is `ZOM5408 CompanionProofBindingMissing`; a duplicate
+`proof for` block for the same canonical target is `ZOM5409
+CompanionProofDuplicate`; and an ambiguous overload or anchor is `ZOM5416
+CompanionSymbolAmbiguous` or `ZOM5410 CompanionProofAnchorAmbiguous`.
+
+### Specification Collections And Quantifier Triggers
+
+The `core::spec` module defines the zero-runtime ghost collections
+`core::spec::Seq<T>`, `core::spec::Set<T>`, and `core::spec::Map<K, V>` used
+only in contract, spec, proof, and ghost contexts:
+
+```zom
+// file: core/src/core/spec.zom (package core, module spec)
+// Ghost-only specification collections. Zero runtime representation, layout,
+// or executable storage; values are erased with the proof context.
+module spec;
+
+struct Seq<T> { ... }
+struct Set<T> { ... }
+struct Map<K, V> { ... }
+```
+
+`Seq<T>`, `Set<T>`, and `Map<K, V>` are specification-only types with no
+runtime layout; they cannot be constructed, stored, passed, or returned by
+exec code, and a ghost value never escapes to exec (`ZOM5407
+GhostValueEscapesToExec`). They are encoded natively in the canonical VC
+(sequence, finite-set, and finite-map theories) with no user-visible axioms.
+The admitted operations are pure `spec fn` signatures with exact mathematical
+semantics; method-call syntax (`s.len()`, `s.push(v)`, `m.contains(k)`) is the
+receiver form of the same signatures:
+
+- `Seq<T>`: `len(s) -> bigint`; indexing `s[i]` requires `0 <= i && i <
+  s.len()`; `push(s, v) -> Seq<T>` appends `v` (`s.push(v).len() == s.len() +
+  1`, prefix equal, last element `v`); `pop(s) -> Seq<T>` requires `s.len() >
+  0` and removes the last element; `subrange(s, lo, hi) -> Seq<T>` requires
+  `0 <= lo && lo <= hi && hi <= s.len()` and yields length `hi - lo` with
+  `s.subrange(lo, hi)[i] == s[lo + i]`; `update(s, i, v) -> Seq<T>` requires
+  `0 <= i && i < s.len()` and replaces element `i`; `contains(s, v) -> bool`
+  holds iff some `0 <= i < s.len()` has `s[i] == v`; `concat(s, t) -> Seq<T>`
+  concatenates two sequences.
+- `Set<T>`: `len(s) -> bigint`; `contains(s, v) -> bool`; `insert(s, v) ->
+  Set<T>` adds `v`; `remove(s, v) -> Set<T>` removes `v`; `union(s, t) ->
+  Set<T>` and `intersect(s, t) -> Set<T>` are the usual set operations;
+  equality is extensional (`s == t <==> forall(x: T) { s.contains(x) <==>
+  t.contains(x) }`).
+- `Map<K, V>`: `len(m) -> bigint`; `contains(m, k) -> bool`; indexing `m[k]`
+  requires `m.contains(k)`; `insert(m, k, v) -> Map<K, V>` binds `k` to `v`
+  (adding or replacing); `update(m, k, v) -> Map<K, V>` requires
+  `m.contains(k)` and replaces the existing binding; `remove(m, k) -> Map<K,
+  V>` requires `m.contains(k)` and removes the binding. Equality is
+  extensional over keys.
+
+These collections let interface contracts, container contracts, and search
+examples state element-level semantics. For example:
+
+```zom
+interface IndexedList<T> {
+    spec fn view(this) -> core::spec::Seq<T>;
+
+    fn len(this) -> i32
+        ensures (res) { res == this.view().len() };
+
+    fn get(this, idx: i32) -> T
+        requires { 0 <= idx && idx < this.view().len() }
+        ensures (res) {
+            0 <= idx && idx < this.view().len() && res == this.view()[idx]
+        };
+
+    mutating fn push(this, value: T)
+        requires { this.view().len() < 1024 }
+        ensures { this.view() == old(this.view()).push(value) };
+
+    mutating fn pop(this) -> T
+        requires { this.view().len() > 0 }
+        ensures (res) {
+            old(this.view()).len() > 0 &&
+                res == old(this.view())[old(this.view()).len() - 1],
+            old(this.view()).len() > 0 &&
+                this.view() == old(this.view()).pop()
+        };
+}
+
+spec fn sorted(xs: core::spec::Seq<i32>) -> bool {
+    return forall(i: bigint) {
+        0 <= i && i + 1 < xs.len() ==> #[trigger] xs[i] <= xs[i + 1]
+    };
+}
+
+spec fn lower_bound(xs: core::spec::Seq<i32>, lo: bigint, hi: bigint,
+                    key: i32) -> bigint
+    requires { sorted(xs) && 0 <= lo && lo <= hi && hi <= xs.len() }
+    ensures (res) {
+        lo <= res && res <= hi,
+        forall(i: bigint) {
+            lo <= i && i < res && 0 <= i && i < xs.len() ==> #[trigger] xs[i] < key
+        },
+        forall(i: bigint) {
+            res <= i && i < hi && 0 <= i && i < xs.len() ==> #[trigger] xs[i] >= key
+        }
+    }
+    decreases { hi - lo }
+{
+    if (lo == hi) {
+        return lo;
+    }
+    let mid = lo + (hi - lo) / 2;
+    if (xs[mid] < key) {
+        return lower_bound(xs, mid + 1, hi, key);
+    }
+    return lower_bound(xs, lo, mid, key);
+}
+
+spec fn binary_search(xs: core::spec::Seq<i32>, key: i32) -> bigint
+    requires { sorted(xs) }
+    ensures (res) {
+        -1 <= res && res < xs.len(),
+        res == -1 ==> forall(i: bigint) {
+            0 <= i && i < xs.len() ==> #[trigger] xs[i] != key
+        },
+        res >= 0 && res < xs.len() ==> xs[res] == key
+    }
+{
+    let idx = lower_bound(xs, 0, xs.len(), key);
+    if (idx < xs.len() && xs[idx] == key) {
+        return idx;
+    }
+    return -1;
+}
+```
+
+**Quantifier triggers.** Inside a `QuantifiedExpr` body, an inline
+`#[trigger]` annotation attaches to the immediately following `CallExpression`
+(the complete postfix/call/index/member chain matching `ZomParser.g4`'s
+`callExpr`, including call, generic-call, optional-call, member, qualified
+member, optional-member, index, and optional-index suffixes), so
+`#[trigger] xs[i]` wraps the whole index expression `xs[i]`, not just the atom
+`xs`. `#[trigger(e1, e2)]` supplies an explicit list of trigger terms. Neither introduces a keyword; `trigger` is a reserved
+verification attribute name admitted only in this position, and any
+`#[trigger...]` outside a quantifier body is rejected with `ZOM5106
+QuantifierTriggerInvalid`. Triggers are proof hints: they do not change the
+logical formula, are excluded from `spec_fingerprint` and canonical
+propositions, and are included in the VC encoding-options digest and cache
+key. When a quantifier carries no explicit trigger, the verifier runs
+deterministic trigger inference over the body's function applications and
+array/sequence/map accesses that mention the bound variables. If inference
+finds no usable trigger, the obligation is fail-closed: the verifier emits
+`ZOM5104 QuantifierTriggerMissing` and reports the obligation
+`unknown_incomplete`, never `proved`. If the explicit or inferred triggers can
+self-match or form a matching cycle (a trigger term is matched by another
+trigger term of the same quantifier, or two quantifiers' triggers match each
+other without a strictly smaller term), the verifier rejects the set with
+`ZOM5105 QuantifierTriggerCycle` and reports `unknown_incomplete`; it never
+loops or silently drops the quantifier. An explicit `#[trigger(...)]` term
+must be a function application, index, or field access over at least one bound
+variable and must be well-typed and defined; otherwise `ZOM5106` is emitted.
+Both forms are accepted: `#[trigger] xs[i]` attaches to the following
+`CallExpression`, and `#[trigger(xs[i], xs[i + 1])]` is accepted as a
+standalone annotation or before a `CallExpression` inside a quantifier body.
 
 ### Level 1 Runtime Oracles
 
@@ -1309,8 +1687,9 @@ seed and iteration count produce the same inputs and verdicts. A failing
 property or fuzz input is reported with its ZOM literal witness and a
 `#[verify(repro)]` reproduction test. `#[verify(repro)]` functions are
 zero-argument executable tests that bind the witness as ZOM literals and assert
-the violated clause with `assert (cond);`; they run under the same runtime
-assertion boundary. Level 1 invokes no SMT solver: its report uses
+the violated clause with `assert(cond);`; they run under the same runtime
+assertion boundary. `assert` is runtime-only and is rejected in proof contexts
+(`ZOM5013`); static proof assertions use `prove`. Level 1 invokes no SMT solver: its report uses
 `oracle_property`, `oracle_fuzz`, and `oracle_repro` obligation kinds, and the
 manifest records `solver: null`. Level 1 never changes a function's static
 contract obligations.
@@ -1424,6 +1803,20 @@ signedness, shift count, or overflow obligation; bitwise and shift operators in
 a contract/spec expression require operands converted to a `BitVec(w, signed)`
 domain, as described next.
 
+**Spec-promoted `pure total fn` arithmetic.** A spec-promotable `pure total fn`
+body is lifted to the exact `Int` domain at its call sites in contracts: every
+machine integer parameter is read through `to_int(x, T)`, every arithmetic
+operation in the lifted body is exact `Int` arithmetic, and the result crosses
+back through `of_int(v, T)` with an explicit range obligation. Promotion is
+admitted only when the verifier proves, for every path under the function's
+`requires` and parameter refinements, that each executable operation is
+overflow-free/exact and every conversion is in range (the explicit safety
+boundary); otherwise the function is not spec-promotable and a spec/proof call
+is rejected with `ZOM5402`/`ZOM5403` rather than silently using wrapped
+semantics. The lifted body carries the same definedness obligations as a
+`spec fn`; a division, shift, or index inside a promoted body keeps its
+dominating-guard or definedness obligation.
+
 **Conversion boundary.** The canonical VC has four explicit conversions and no
 implicit `Int`/`BitVec` arithmetic:
 
@@ -1444,8 +1837,8 @@ implicit `Int`/`BitVec` arithmetic:
   `from_bits(T, bv)` is the two's-complement signed or unsigned interpretation
   of `bv` according to `T`.
 - The only permitted crossing sites are: `to_int` at an exec-to-spec operand
-  boundary (including a contract reading a parameter, `res`, `old(...)`, or a
-  ghost snapshot); `of_int` at a spec-to-exec assignment, return, argument, or
+  boundary (including a contract reading a parameter, `res`, `old(...)`,
+  `final(...)`, or a ghost snapshot); `of_int` at a spec-to-exec assignment, return, argument, or
   refinement coercion when such a boundary is admitted; `to_bits`/`from_bits`
   at a bitwise or shift operator; and the explicit cast branches below. No
   arithmetic operator in a contract silently enters `BitVec(w)`, and no
@@ -1480,7 +1873,7 @@ by itself establish the mathematical predicate. For example, for an `i32`
 parameter `x`, a guard lowering `x + 1 <= 0` as modular machine addition
 evaluates true at `x = 2147483647` (the `i32` maximum) while the mathematical
 predicate `to_int(x) + 1 <= 0` is false, so that guard is rejected. An
-over-strict public guard is also rejected: for `requires x >= 0`, a guard
+over-strict public guard is also rejected: for `requires { x >= 0 }`, a guard
 `x > 0` accepts no invalid input but rejects the legal boundary value
 `x == 0`, so `guard_success <==> P_math` fails. The compiler admits a guarded
 edge only when one of the following holds:
@@ -1525,9 +1918,10 @@ syntax-directed, with short-circuit conditions matching evaluation order:
   `A` is false the implication is true without requiring `B` to be defined.
   `A <==> B` is defined iff `def(A) && def(B)` because both truth values are
   needed; it is not made vacuously true by an undefined operand.
-- `forall x: T. P(x)` and `exists x: T. P(x)` are defined iff the binder type
-  and refinement domain `T` are well-formed (with an empty refinement domain
-  rejected by `ZOM5103`) and for every `x` in the domain `def(P(x))`; neither
+- `forall(x: T) { P(x) }` and `exists(x: T) { P(x) }` are defined iff the
+  binder type and refinement domain `T` are well-formed (with an empty
+  refinement domain rejected by `ZOM5103`) and for every `x` in the domain
+  `def(P(x))`; neither
   quantifier may instantiate an undefined term, and `exists` cannot be
   satisfied by an undefined witness.
 - A ternary `A ? B : C` is defined iff `def(A)` and (`A` is true implies
@@ -1629,40 +2023,71 @@ alone promises only the absence of observable side effects.
 
 Refinement types are lightweight, nominal aliases over a carrier type plus a
 single-value predicate. They are declared with the existing `alias` form plus a
-parenthesized `where` refinement clause:
+braced `where` refinement clause:
 
 ```ebnf
 AliasDeclaration ::= ModifierList 'alias' MemberIdentifier TypeParameters?
                      '=' TypeExpression RefinementClause? ';'
-RefinementClause ::= 'where' '(' ContractExpression ')'
+ReservedConstGenericAlias ::= ModifierList 'alias' MemberIdentifier
+                     '<' ConstGenericParameter
+                     ( ',' ConstGenericParameter )* '>'
+                     '=' TypeExpression RefinementClause? ';'
+ConstGenericParameter ::= 'const' Identifier ':' TypeExpression
+RefinementClause ::= 'where' ContractBlock
 OrdinaryParameter ::= OuterAttributeList? Identifier ':' TypeExpression
                       RefinementClause? Initializer?
 ```
 
-The distinguished identifier `it` denotes the refined value inside the
-predicate; it is an ordinary binder name, not a keyword. The predicate must be
-a pure spec expression (no exec calls, no mutation, no I/O). In a parameter
-refinement `p: T where (P)`, `it` binds `p` and any earlier parameter in the
-same parameter list is in scope as a read-only binding; a later parameter is
-not in scope, so a cross-parameter relation on a later parameter is written on
-that later parameter's refinement clause (or as a `requires` clause). The
-refinement alias grammar is disjoint from the generic `whereClause` grammar:
+Alias refinement predicates bind the refined value through the distinguished
+identifier `it` (`alias NonZeroUsize = usize where { it != 0 };`,
+`alias Percent = i32 where { 0 <= it && it <= 100 };`, and
+`alias NonEmptyVec<T> = T[] where { it.len() > 0 };`). `it` is an ordinary
+binder name for aliases, not a keyword. A parameter refinement
+`p: T where { P }` binds the parameter name `p` directly
+(`high: i32, value: i32 where { 0 <= value && value <= high }`); the predicate
+may refer to the parameter itself and to earlier parameters in the same
+parameter list, a later parameter is not in scope, and `it` is rejected in a
+parameter refinement with `ZOM5507 ParameterRefinementBinderInvalid` (the
+author writes the parameter name, not `it`). A cross-parameter relation on a
+later parameter is written on that later parameter's refinement clause or as a
+`requires` clause. The predicate must be a pure spec expression (no exec calls,
+no mutation, no I/O).
+
+Container refinements (`NonEmptyVec<T>` and similar aliases or parameters over
+fixed arrays, sequences, sets, maps, or container carriers) state their
+predicate over the carrier's specification observables such as `it.len()` or
+`it.contains(v)`. Such a predicate is runtime-guardable only when the carrier
+has an admitted executable length/observation operation in the current phase
+(for fixed arrays, after the Phase 0 fixed-array bounds-check prerequisite
+lands; dynamic arrays remain gated); otherwise the refinement is static-only
+and follows the static-only rules below. The grammar reserves the const-generic
+range alias form
+`alias Bounded<const LO: i32, const HI: i32> = i32 where { LO <= it && it <= HI };`.
+This syntax is gated on the ZOM const-generic prerequisite slice: until that
+slice is implemented, the parser/checker rejects every `const` generic
+parameter on an alias with `ZOM5506 ConstGenericRefinementUnsupported`
+(fail-closed), never silently accepts it or ignores the bounds. Alias type
+parameters otherwise remain type-only, and cross-parameter relations are
+expressed with parameter refinement on a later parameter or with `requires`.
+
+The refinement clause grammar is disjoint from the generic `whereClause`
+grammar:
 
 - Generic `WhereClause` is
   `where WherePredicate (',' WherePredicate)* ','?`, where each predicate is
   `TypeExpression ':' TypeExpression`; the trailing comma is preserved. It
   appears only after function/class/struct/impl headers.
-- `RefinementClause` is `where '(' ContractExpression ')'` and appears only
-  after an alias target type or a parameter type. No production admits both
-  clauses, so there is no LL conflict; the parser predicate checks `where`
-  followed by `(` only in alias/parameter positions.
+- `RefinementClause` is `where ContractBlock` and appears only after an alias
+  target type or a parameter type. The parser applies the `{`-after-`where`
+  rule only in those alias and parameter positions: there, `{` selects
+  `RefinementClause` (LL(2)), while a type-expression start selects generic
+  `WhereClause`. In generic `WhereClause` positions (function/class/struct/impl
+  headers), `{` is never reinterpreted as a refinement clause; an object type
+  at predicate start uses the existing type grammar so generic `where { ... }`
+  object-type syntax cannot select `RefinementClause`. No production admits
+  both clauses, so there is no LL conflict.
 
-Type parameters on `alias` remain ordinary type parameters. This RFC does
-not introduce value-parameterized alias syntax (for example
-`alias NonZero<N: usize> = ...`); alias type parameters remain type-only,
-and cross-parameter relations are expressed with parameter refinement on a
-later parameter (using earlier parameters and `it`) or with `requires`. A
-refinement alias creates a refinement type that is a subtype of its carrier:
+A refinement alias creates a refinement type that is a subtype of its carrier:
 `NonZeroUsize` coerces to `usize` without obligation, while `usize` to
 `NonZeroUsize` emits a proof obligation `it != 0`. Refinement types erase to
 their carrier in HIR/MIR/LIR and have no runtime representation.
@@ -1675,23 +2100,27 @@ establishes the predicate, or an explicit checked conversion. `as`, `as?`, and
 `as!` never construct a refinement type without the corresponding predicate
 obligation; `as?` returns `null` on a failed predicate check and `as!` panics on
 failure. No unchecked constructor or `from_unchecked` surface is introduced.
-An `it` predicate over a carrier is evaluated with `to_int`/`to_bits` at the
-carrier boundary as specified by the integer-domain rules; the constructed
-value itself remains the carrier's machine representation.
+A predicate over a carrier is evaluated with `to_int`/`to_bits` at the carrier
+boundary as specified by the integer-domain rules; the constructed value itself
+remains the carrier's machine representation.
 
 **Runnable and static-only predicates.** A refinement predicate is
 **runtime-guardable** only when it is a pure expression over the refined value
-and earlier read-only parameters that the existing executable expression
-subset can evaluate without `forall`, `exists`, `old`, ghost reads, `spec fn`
-calls, `unsafe`/`extern` calls, or unverified calls, and whose evaluation
-itself has all its definedness obligations discharged or guarded. A predicate
-outside that subset is **static-only**: a value of that refinement type can be
-produced only by a static proof-carrying construction point, and no executable
-guard can be synthesized for it. Static-only refinement types may not be
-exported across an unverified boundary and cannot be converted to an
-unannotated function-value parameter without a proof; an entry edge that
-cannot statically prove a static-only predicate is rejected with `ZOM5008
-EntryPreconditionNotGuardable` rather than assuming the predicate.
+(and, for a parameter refinement, earlier read-only parameters) that the
+existing executable expression subset can evaluate without `forall`, `exists`,
+`old`, `final`, ghost reads, `spec fn` calls, `unsafe`/`extern` calls, or
+unverified calls, and whose evaluation itself has all its definedness
+obligations discharged or guarded. A runtime-guardable predicate may call a
+spec-promotable `pure total fn` as executable pure code only when that
+function's own body is runtime-guardable and total; otherwise the call makes
+the predicate static-only. A predicate outside that
+subset is **static-only**: a value of that refinement type can be produced only
+by a static proof-carrying construction point, and no executable guard can be
+synthesized for it. Static-only refinement types may not be exported across an
+unverified boundary and cannot be converted to an unannotated function-value
+parameter without a proof; an entry edge that cannot statically prove a
+static-only predicate is rejected with `ZOM5008 EntryPreconditionNotGuardable`
+rather than assuming the predicate.
 
 **Trust and unverified boundaries.** Refinement predicates are erased, so a
 refinement value passed to unverified code (Level 0, an unverified helper, an
@@ -1725,11 +2154,13 @@ refinement is also rejected by the vacuity check of its enclosing callable.
 
 ### Function And Method Contracts
 
-Contract clauses are conjunctions. `requires` clauses are assumed at function
-entry and must be proved at every call site. `ensures (res) { P }` binds `res`
-to the return value on normal return; `ensures { P }` is admitted for `unit`
-returning callables. `ensures raises (err) { P }` binds `err` to the residual
-error value on a `raises` exit. A function with a `raises` clause and both
+Contract clauses are conjunctions. Every clause carries a braced
+`ContractBlock`; top-level commas inside a block are conjunctions and a trailing
+comma is permitted. `requires { P }` clauses are assumed at function entry and
+must be proved at every call site. `ensures (res) { P }` binds `res` to the
+return value on normal return; `ensures { P }` is admitted for `unit` returning
+callables. `ensures raises (err) { P }` binds `err` to the residual error value
+on a `raises` exit. A function with a `raises` clause and both
 `ensures (res)` and `ensures raises (err)` has a two-exit postcondition:
 
 - normal return: `ensures (res)` holds, and cleanup obligations of RFC 0006/
@@ -1775,15 +2206,36 @@ facts. No `requires` clause is used to smuggle in the division guard: the
 guards are executable control-flow edges, and the production lowering must emit
 them before this example is claimed proved.
 
-`old(e)` is valid only in `ensures` and `ensures raises` clauses and evaluates
-`e` in the call's entry state. In a method, `this` in postconditions denotes
-the final receiver state and `old(this)` the entry receiver state. For an
-admitted `&mut T` parameter (returning a non-borrow value), `*x` in a
-postcondition denotes the value at the callee's return timepoint and `old(*x)`
-the entry value; ownership prophecy facts supply the frame relation without
-extra heap-frame annotations. Returned mutable borrows are excluded from
-prophecy reasoning (see the prophecy section), so no callee postcondition
-claims a future caller-side borrow-expiry value. In an `init` or constructor,
+`old(e)` and `final(e)` are valid only in `ensures` and `ensures raises`
+clauses and evaluate `e` in the call's entry state and at the end of the
+observed borrow/region respectively; `final` outside postconditions is
+`ZOM5005 FinalOutsidePostcondition`, and illegal nesting (`final(final(...))`,
+`old(final(...))`, `final(old(...))`) is `ZOM5012 FinalNestingInvalid`. In a
+method, `this` in postconditions denotes the final receiver state and
+`old(this)` the entry receiver state. For an admitted `&mut T` parameter of a
+function that does not return a borrow, the borrow region ends at the callee's
+normal return, so the postcondition states `*x == final(*x)`; `old(*x)` is the
+entry value and ownership prophecy facts supply the frame relation without
+extra heap-frame annotations. Returned mutable borrows are first-class in the
+grammar; the reserved shape is written as
+
+```zom
+mutating fn get_mut(this, idx: i32) -> &mut T
+    requires { 0 <= idx && idx < this.view().len() }
+    ensures (ret) {
+        0 <= idx && idx < old(this.view()).len() &&
+            *ret == old(this.view())[idx],
+        0 <= idx && idx < old(this.view()).len() &&
+            final(this.view()) == old(this.view()).update(idx, final(*ret))
+    }
+{
+    ...
+}
+```
+
+Phase 2 keeps returned mutable borrows excluded from prophecy reasoning with
+`ZOM5706 ProphecyShapeUnsupported` fail-closed; Phase 3 unlocks the
+returned-borrow encoding (see the prophecy section). In an `init` or constructor,
 the postcondition may refer to `this` fields; the constructor must establish
 the type invariant at every normal exit. A bodyless non-interface declaration
 (`;`) is legal only when it is `extern`, `abstract`, or carries
@@ -1999,20 +2451,33 @@ Effect layer:
   from a `total` function is `ZOM5608 TotalCallsUnverified`; calling a `pure`
   callee without termination evidence from a `total` context is `ZOM5606
   PureCallNotTotal`.
-- `spec fn` and `proof fn` are pure and logically total by mode and are
-  callable only from spec/proof contexts; recursive `spec`/`proof` definitions
-  require a proved `decreases` clause. Exec `pure`/`total` functions are not
-  callable from spec/proof contexts or contract expressions (see the mode
-  rules).
+- `spec fn` and `proof fn` are pure and logically total by mode; recursive
+  `spec`/`proof` definitions require a proved `decreases` clause. A
+  `pure total fn` whose body lies in the pure spec-expressible subset is
+  spec-promotable: it remains an exec function and is callable from `requires`,
+  `ensures`, `invariant`, `decreases`, `where`, `spec fn`, and `prove`
+  expressions (and from other spec-promotable bodies) without duplicating a
+  `spec fn`. Its parameters and result cross the `to_int`/`of_int` boundary
+  with explicit range/safety obligations (see the integer-domain section); its
+  body is transparent in its defining module and opaque across modules unless
+  `reveal`ed, and `#[verify(opaque)]` forces opacity even in its defining
+  module. An ordinary `fn`, a non-`total` `pure fn`, and a `pure total fn`
+  whose body uses non-spec constructs (unsafe/extern, raw pointers, I/O,
+  closures/function values, dynamic dispatch, concurrency, mutable globals,
+  mutation of borrowed/non-local state, or unproved panics) are not
+  spec-promotable; a spec/proof call to them is rejected with `ZOM5402` or
+  `ZOM5403`. `proof fn` is proof-callable, not spec-callable.
 - Removing `pure` or `total`, or relaxing an interface effect guarantee, is a
   contract weakening; adding a guarantee is a strengthening.
 
 ### Class And Struct Invariants
 
-A class, struct, or error type may declare one or more `invariant (P)` clauses
-in its body; they are conjoined. `this` denotes the receiver instance, and
+A class, struct, or error type may declare one or more `invariant { ... }`
+clauses in its body (no trailing semicolon); entries in a block are conjoined,
+and multiple clauses are conjoined. `this` denotes the receiver instance, and
 `P` is a pure spec expression over the type's fields and `view`/pure
-observables. The encapsulation law is complete across every member category:
+observables; it may call `spec fn` and spec-promotable `pure total fn`
+definitions. The encapsulation law is complete across every member category:
 
 - **Construction.** Every `init`/constructor establishes the invariant on
   every normal exit. A residual `raises` exit from a constructor is exempt
@@ -2056,11 +2521,13 @@ observables. The encapsulation law is complete across every member category:
   (returned, moved into a call, captured by a closure, converted to a raw
   pointer, or borrowed beyond the method), the invariant cannot be assumed by
   external code while the escape is live. A boundary method must restore the
-  invariant before the escape completes. A returned `&mut` to a field is not
-  admitted by this RFC's prophecy shapes and is rejected with `ZOM5706
-  ProphecyShapeUnsupported`; only a mutable borrow whose region ends before
-  the callee returns is admitted, with its invariant restored before the
-  borrow region ends. `unsafe`/raw-pointer escape is outside the invariant
+  invariant before the escape completes. A returned `&mut` to a field is
+  reserved in the grammar (`fn get_mut(...) -> &mut T`) but is not admitted by
+  Phase 2 prophecy shapes and is rejected with `ZOM5706
+  ProphecyShapeUnsupported` fail-closed; Phase 3 unlocks returned-borrow
+  encoding. A mutable borrow whose region ends at the callee's normal return
+  is admitted, with its invariant restored before the borrow region ends and
+  `*x == final(*x)` at return. `unsafe`/raw-pointer escape is outside the invariant
   proof: any type invariant affected by unverified unsafe mutation is treated
   as assumed or unsupported, never as proved.
 - **Mutable borrows.** A shared `&T` parameter assumes `T`'s invariant at entry
@@ -2110,13 +2577,16 @@ a conclusion of the body being checked.
 
 ### Loop Contracts, Termination, And Bounds-Check Elimination
 
-Loops accept `invariant (P)` and `decreases (M)` clauses. `P` is a contract
-expression over the loop's live bindings; `M` is a well-founded measure over
-`Int` or a lexicographic tuple of `Int` measures. A loop carrying a clause has
-a block body (`LoopClauses BlockStatement`); the loop condition, invariant, and
-decreases expressions are pure expressions with no exec mutation and no
-effectful or unverified calls, and a violation is rejected with `ZOM5609
-LoopClauseExpressionMustBePure`. The verifier derives the loop's **writable set** from verified ownership write
+Loops accept `invariant { P }` and `decreases { M }` clauses (braced
+`ContractBlock` payloads; top-level commas in `decreases` separate
+lexicographic tuple components in order, and top-level commas in `invariant`
+are conjunctions). `P` is a contract expression over the loop's live bindings;
+`M` is a well-founded measure over `Int` or a lexicographic tuple of `Int`
+measures. A loop carrying a clause has a block body (`LoopClauses
+BlockStatement`); the loop condition, invariant, and decreases expressions are
+pure expressions with no exec mutation and no effectful or unverified calls
+(they may call `spec fn` and spec-promotable `pure total fn`), and a violation
+is rejected with `ZOM5609 LoopClauseExpressionMustBePure`. The verifier derives the loop's **writable set** from verified ownership write
 events, loans, regions, move paths, receiver state, and call/iterator
 summaries. It includes direct bindings, fields, places reached through `&mut`
 parameters and reborrows, `this`/receiver state, admitted mutable globals, and
@@ -2298,8 +2768,14 @@ this elimination contract.
 ### Interface Contracts And Liskov Substitution
 
 An interface declares `spec fn view(this) -> M;` as its abstract behavioral
-model and may attach contracts to its method, accessor, property signatures,
-and interface `spec fn` declarations. Every interface that declares any
+model (for example `M = core::spec::Seq<T>` for an indexed container or
+`core::spec::Seq<i32>` for a bounded stack) and may attach contracts to its
+method, accessor, property signatures, and interface `spec fn` declarations.
+Container interfaces such as `IndexedList<T>` and `BoundedStack` state
+element-level contracts over `core::spec::Seq<T>` (`view().len()`,
+`view()[i]`, `view().push(v)`, `view().pop()`), and the `lower_bound` /
+`binary_search` examples use the same sequence model with inline
+`#[trigger]` annotations on quantified element formulas. Every interface that declares any
 method, accessor, or property contract must declare this bodyless `spec fn
 view`; every implementation of the interface must provide a matching
 `spec fn view` body. There is no interface default body. Interface `spec fn`
@@ -2505,80 +2981,93 @@ inside proof/ghost blocks, and usable from `spec`/`proof` contexts and ghost
 statements; they are not ordinary block `Declaration`s.
 
 - **exec**: runtime code. It may read exec values and call exec functions
-  (including `pure fn`). It may not read ghost or spec/proof-only values, call
+  (including `pure fn` and `total fn`). It may not read ghost or spec/proof-only
+  values (outside the proof-mode condition/body of a `prove` statement), call
   `spec fn` or `proof fn`, execute `admit`/`reveal` statements, or execute a
-  bare `proof { ... }` block. `assert (cond) by { ... }` is permitted in exec
-  code as an erased proof assertion whose condition and `{ ... }` body are
-  checked in proof mode; it has no runtime effect. `assert (cond);` in exec
-  code is the runtime assertion and is not erased; its condition is checked as
-  an ordinary exec `bool` expression, so contract-only atoms (`forall`,
-  `exists`, `old`) are rejected there, and it has no ghost/spec reads, no side
-  effects, and no calls to `spec`/`proof` functions. Violations emit
-  `ZOM5401 ExecReadsGhost`,
-  `ZOM5411 ExecCallsSpec`, or `ZOM5412 ExecCallsProof`; a bare proof block
-  emits `ZOM5406 ProofBlockOutsideProofContext`.
-- **spec**: contract expressions, `spec fn` bodies, and refinement predicates.
-  It may read exec parameters/places symbolically (through the explicit
-  `to_int`/`to_bits` boundary), ghost values, and other `spec fn` calls. It is
-  pure, total, and cannot mutate state, call exec functions (including `pure
-  fn`), or call `proof fn`; an exec-effect call emits `ZOM5402
-  SpecCallsExecEffect` and a proof call emits `ZOM5413 SpecCallsProof`. It may
-  use `forall`, `exists`, `old` (only in postconditions), and the logical
-  connectives. `reveal` is a proof statement, not a spec expression. Exec
-  `pure fn` and `total fn` are exec functions and are not callable from
-  `spec`; only `spec fn` is spec-callable. `proof fn` is proof-callable, not
-  spec-callable.
-- **proof**: `proof fn` bodies, `assert (...) by { ... }` bodies, and nested
-  `proof { ... }` blocks. It may call `proof fn`/`spec fn`, read ghost/spec
-  values, assert goals, admit goals, and reveal opaque spec functions. It
-  cannot call exec functions (including `pure fn`) or mutate exec state;
+  bare `proof { ... }` block. `prove(P);` and `prove(P) by { ... }`
+  are permitted in exec code as static proof assertions whose condition and
+  `{ ... }` body are checked in proof mode; they are erased in every context
+  and have no runtime effect. `assert(cond);` and `assert(cond, "msg");` in
+  exec code are runtime assertions and are not erased; the condition is checked
+  as an ordinary exec `bool` expression, so contract-only atoms (`forall`,
+  `exists`, `old`, `final`) are rejected there, and it has no ghost/spec reads,
+  no side effects, and no calls to `spec`/`proof` functions. Violations emit `ZOM5401 ExecReadsGhost`, `ZOM5411
+  ExecCallsSpec`, or `ZOM5412 ExecCallsProof`; a bare proof block emits
+  `ZOM5406 ProofBlockOutsideProofContext`; `assert` inside any proof context
+  emits `ZOM5013 RuntimeAssertInProofContext`.
+- **spec**: contract expressions, `spec fn` bodies, refinement predicates,
+  `where` clauses, loop clauses, and type invariants. It may read exec
+  parameters/places symbolically (through the explicit `to_int`/`to_bits`
+  boundary), ghost values, other `spec fn` calls, and spec-promotable
+  `pure total fn` calls (lifted to exact `Int` with explicit safety
+  boundaries). It is pure, total, and cannot mutate state, call ordinary exec
+  functions or non-total `pure fn` (`ZOM5402 SpecCallsExecEffect`), or call
+  `proof fn` (`ZOM5413 SpecCallsProof`). It may use `forall`, `exists`, `old`
+  and `final` (only in postconditions), inline `#[trigger]` annotations inside
+  quantifier bodies, and the logical connectives. `reveal` is a proof
+  statement, not a spec expression. `prove(P);` inside a spec-mode body is a
+  static proof assertion checked in proof mode and erased; `admit` is rejected
+  outside a `ProofBlock`. A runtime `assert` statement in a `spec fn` body is
+  an exec effect and is rejected with `ZOM5402 SpecCallsExecEffect`; static
+  assertions use `prove`. `proof fn` is proof-callable, not spec-callable.
+- **proof**: `proof fn` bodies, `prove ... by { ... }` bodies, nested
+  `proof { ... }` blocks, and `ghost { ... }` blocks. It may call
+  `proof fn`/`spec fn` and spec-promotable
+  `pure total fn` definitions, read ghost/spec values, assert goals with
+  `prove`, admit goals, and reveal opaque spec definitions. It cannot call
+  ordinary exec functions or non-total `pure fn` or mutate exec state;
   violations emit `ZOM5403 ProofCallsExec`. A `ProofBlock` is locally isolated
-  and its grammar is closed to `ProofStatement`: `AssertStatement`,
+  and its grammar is closed to `ProofStatement`: `ProveStatement`,
   `AdmitStatement`, `RevealStatement`, `GhostDeclaration`, `GhostBlock`,
-  `GhostAssignment`, `GhostFieldWrite`, nested `proof ProofBlock`, and pure
-  spec/proof `ExpressionStatement`; any other statement is rejected. Its ghost declarations, admits, and reveals are
-  scoped to that block and do not escape to the enclosing context. An
-  expression statement in a proof block is restricted to a pure spec/proof
-  call; any mutation of an exec place is rejected with `ZOM5403`. Inside proof
-  mode, `assert (cond);` is a static proof obligation over a `bool` contract
-  expression and is erased; in exec mode only `assert (cond) by { ... }` is
-  erased, while `assert (cond);` executes at runtime.
+  nested `proof ProofBlock`, and pure spec/proof `ExpressionStatement`
+  (including assignment statements the checker classifies as `GhostAssignment`
+  or `GhostFieldWrite`); `assert` is not derivable and is rejected
+  with `ZOM5013`; any other statement is rejected. Its ghost declarations,
+  admits, and reveals are scoped to that block and do not escape to the
+  enclosing context. An expression statement in a proof block is restricted to
+  a pure spec/proof call; any mutation of an exec place is rejected with
+  `ZOM5403`. Inside proof mode, `prove(P);` is a static proof obligation over
+  a `bool` contract expression and is erased; in exec mode both `prove(P);`
+  and `prove(P) by { ... }` are erased, while `assert(cond);` executes at
+  runtime. `admit` is legal only inside a `ProofBlock` (or the closed
+  proof-block scope of a `.proof.zom` `proof for` body) and is governed by
+  `--deny-admit` (`ZOM5309`).
 
 **Closed proof and ghost state.** A `proof fn` body is a `ProofBlock`; it
-cannot derive an exec `BlockStatement`, so `admit`/`reveal`/ghost declarations
-and ghost assignments are only derivable from `ProofStatement`. `GhostDeclaration`
-is not an ordinary `Declaration`: it is admitted as a top-level `ModuleItem`, an
-`ImplMember`, or a `ProofStatement` (inside a proof or ghost block), never as a
-bare declaration in an exec/spec `BlockStatement`. A `GhostBlock` is
-`ghost ProofBlock` and is checked in proof mode; it is erased and has no runtime
-effect. A ghost declaration is lexically scoped to its enclosing module, impl
-member, or proof/ghost block; module-level ghost declarations are compile-time
-constants/values, local ghost declarations live until their lexical proof/ghost
-block ends, and ghost fields are per-instance logical state with no runtime
-layout. `ghost let` and `ghost const` are immutable; `ghost mut` may be
-assigned only by an explicit `GhostAssignment` (`Identifier = ContractExpression;`)
-inside the same proof/ghost block or a nested proof/ghost block where the ghost
-local is visible, never in spec mode and never from exec code. A ghost field
-write is an explicit `GhostFieldWrite` (`this.field = ContractExpression;` or
-`receiver.field = ContractExpression;`) inside a proof/ghost block of a
-method/constructor/companion targeting the owning type; the receiver must be
-the owning type's `this` or a proof-visible receiver of that type, the target
-must be a declared ghost field, and the right-hand side is a pure spec/proof
-expression checked in proof mode. A ghost field write updates only the logical
-per-instance ghost state for the enclosing verification unit; it is never an
-exec mutation, cannot escape, and is erased. Ghost field initial values are
-established by the constructor's proof/ghost context or contract, and updates
-occur only through `GhostFieldWrite` in proof/ghost blocks; exec contexts
-cannot read or write ghost state, and spec contexts may read ghost values and
-ghost fields but cannot write or mutate them. A proof block's local ghost state is
-discarded on exit; facts established inside it (including admitted facts) do
-not escape except through a discharged assertion whose assumption closure
-records every admission used. A proof block cannot alter exec state, roll back
-an exec mutation, or inject an assumption into a later VC. Every VC is built
-from an immutable fact snapshot and an explicit premise set; there is no
-mutable solver/proof context carried between VCs, and a failed, abandoned, or
-speculative proof attempt cannot leak facts or assumptions into a sibling or
-subsequent obligation.
+cannot derive an exec `BlockStatement`, so `admit`/`reveal`/`prove`/ghost
+declarations and ghost assignments are only derivable from `ProofStatement`.
+`GhostDeclaration` is not an ordinary `Declaration`: it is admitted as a
+top-level `ModuleItem`, an `ImplMember`, or a `ProofStatement` (inside a proof
+or ghost block), never as a bare declaration in an exec/spec `BlockStatement`.
+A `GhostBlock` is `ghost ProofBlock` and is checked in proof mode; it is erased
+and has no runtime effect. A ghost declaration is lexically scoped to its
+enclosing module, impl member, or proof/ghost block; module-level ghost
+declarations are compile-time constants/values, local ghost declarations live
+until their lexical proof/ghost block ends, and ghost fields are per-instance
+logical state with no runtime layout. `ghost let` and `ghost const` are
+immutable; `ghost mut` may be assigned only by a proof-block assignment classified as a
+`GhostAssignment` (`Identifier = ContractExpression;`) inside the same
+proof/ghost block or a nested proof/ghost block where the ghost local is
+visible, never in spec mode and never from exec code. A ghost field write is a
+proof-block assignment classified as a `GhostFieldWrite` (`this.field =
+ContractExpression;` or `receiver.field = ContractExpression;`) inside a
+proof/ghost block of a method/constructor/companion targeting the owning type; the receiver must be the owning type's `this` or a proof-visible
+receiver of that type, the target must be a declared ghost field, and the
+right-hand side is a pure spec/proof expression checked in proof mode. A ghost
+field write updates only the logical per-instance ghost state for the enclosing
+verification unit; it is never an exec mutation, cannot escape, and is erased.
+Ghost field initial values are established by the constructor's proof/ghost
+context or contract, and updates occur only through proof-block assignments
+classified as `GhostFieldWrite`; exec contexts cannot read or write ghost state, and spec
+contexts may read ghost values and ghost fields but cannot write or mutate
+them. A proof block's local ghost state is discarded on exit; facts established
+inside it (including admitted facts) do not escape except through a discharged
+`prove` assertion whose assumption closure records every admission used. A proof block
+cannot alter exec state, roll back an exec mutation, or inject an assumption
+into a later VC. Every VC is built from an immutable fact snapshot and an
+explicit premise set; there is no mutable solver/proof context carried between
+VCs, and a failed, abandoned, or speculative proof attempt cannot leak facts
+or assumptions into a sibling or subsequent obligation.
 
 **Premises and definedness.** An obligation is `proved` only when every
 premise it uses is either a trusted entry fact or itself proved. A function's
@@ -2589,17 +3078,22 @@ after its entry edge proves or guards it, a type invariant only at a boundary
 entry after establishment, and an interface/`spec fn` contract only through an
 admitted published summary. A `spec fn` body is available only when it is
 transparent (same module or revealed); a cross-module opaque `spec fn`
-contributes only its verified declared contract. Every partial operation in a
-premise, conclusion, or proof expression carries its own definedness obligation
+contributes only its verified declared contract. A spec-promotable
+`pure total fn` body follows the same transparency rule: transparent in its
+defining module, opaque across modules unless `reveal`ed, and opaque even at
+home when marked `#[verify(opaque)]`. Every partial operation in a premise,
+conclusion, or proof expression carries its own definedness obligation
 (division/remainder, shift, `of_int`, indexing, refinement coercion); an
 unproved or undefined subexpression makes the enclosing obligation `unknown`
-or `refuted`, never vacuously true, and an `assert (cond) by { ... }` body
-cannot discharge `cond` by assuming `cond` or by using an ill-defined term.
+or `refuted`, never vacuously true, and a `prove(P) by { ... }` body cannot
+discharge `P` by assuming `P` or by using an ill-defined term. A quantified
+formula with no inferable trigger or with a trigger matching cycle is
+fail-closed (`ZOM5104`/`ZOM5105`), never silently proved.
 
-**Static assert condition and ghost isolation.** A static `assert (cond);` in
-proof mode has no runtime evaluation: `cond` is checked in proof mode and must
-type-check as `bool`, may read ghost/spec values, and may not mutate exec state
-or perform I/O. Its `by { ... }` body is checked in proof mode and must
+**Static prove condition and ghost isolation.** A static `prove(P);` in exec,
+spec, or proof mode has no runtime evaluation: `P` is checked in proof mode and
+must type-check as `bool`, may read ghost/spec values, and may not mutate exec
+state or perform I/O. Its `by { ... }` body is checked in proof mode and must
 discharge the same condition; the body's local ghost declarations, `admit`
 facts, and `reveal` statements are invisible after the block. A ghost
 declaration is lexically scoped to its enclosing module/block/proof block and
@@ -2612,38 +3106,41 @@ participate in layout or runtime initialization.
 pending proof goal in the current proof block. `admit(P);` admits the formula
 `P`, which must be a `bool` contract expression in proof mode, as a local
 trusted fact in the current proof block; it cannot be used outside that block
-and cannot mutate exec state. Each admission has a stable `assumption_id`, a
-canonical `proposition` (the goal formula for `admit;` or `P` for `admit(P)`),
-and a transitive dependency set. Any proof obligation, contract, or proof
-function that uses an admitted fact inherits that assumption transitively; a
-contract whose proof closure contains an admission is `proved` only under that
-assumption and is recorded in `verify-manifest.json`. An assumption never
-authorizes bounds-check elimination, and `--deny-admit` rejects any `admit` or
-`#[verify(assume)]` with `ZOM5309`. `admit` is legal only in proof mode; in
-exec/spec mode the token is an ordinary identifier unless qualified as a call.
-The exact target, scope, and transitive closure are part of the manifest and
-lock assumption records.
+and cannot mutate exec state. `admit` is legal only inside a `ProofBlock` (or the closed proof-block scope
+of a `.proof.zom` `proof for` body); outside those contexts the token is an
+ordinary identifier unless qualified as a call. Each admission has a stable `assumption_id`, a canonical `proposition`
+(the goal formula for `admit;` or `P` for `admit(P)`), and a transitive
+dependency set. Any proof obligation, contract, or proof function that uses an
+admitted fact inherits that assumption transitively; a contract whose proof
+closure contains an admission is `proved` only under that assumption and is
+recorded in `verify-manifest.json`. An assumption never authorizes
+bounds-check elimination, and `--deny-admit` rejects any `admit` or
+`#[verify(assume)]` with `ZOM5309`. The exact target, scope, and transitive
+closure are part of the manifest and lock assumption records.
 
 A `spec fn` is transparent inside its defining module: its body is unfolded
 for SMT by default. Across a module boundary it is opaque by default: callers
 may use its declared contracts, but unfolding requires a proof statement
-`reveal(path)` in the current proof block/function. `reveal` is scoped to the
-enclosing proof block or proof function and has no runtime effect. `opaque` is
-a semantic property of cross-module `spec fn` use, not a separate keyword.
-Revealing a same-module transparent `spec fn` emits `ZOM5404
-RevealTargetNotOpaque`; a reveal target that is not a spec function path emits
-`ZOM5414 RevealTargetInvalid`.
+`reveal(path)` in the current proof block/function. A spec-promotable
+`pure total fn` follows the same rule, except that `#[verify(opaque)]` makes
+it opaque even in its defining module. `reveal` is scoped to the enclosing
+proof block or proof function and has no runtime effect. `opaque` is a semantic
+property of `spec fn` and spec-promotable `pure total fn` use, not a separate
+keyword. Revealing a same-module transparent target emits `ZOM5404
+RevealTargetNotOpaque`; a reveal target that is not a spec function path or
+spec-promotable `pure total fn` path emits `ZOM5414 RevealTargetInvalid`.
 
-Ghost fields, ghost declarations, `spec fn`, `proof fn`, proof blocks, and
-proof-only `assert ... by` statements are erased before `VerifiedExecutableMir`
-publication (the exact payload, revision, and coverage contract is specified in
-the staged-verifier section). The erasure pass runs after ownership/borrow
-verification and before `VerifiedExecutableMir`, leaving zero runtime storage
-or executable instructions for these constructs; any surviving ghost node or
-proof reference is a fail-closed incident (`GhostResidue`). A plain `assert
-(cond);` in exec mode is not erased by this pass: it lowers to a runtime check
-and takes the existing RFC 0006 panic boundary on failure, and it is not a
-residual error exit for `ensures raises`.
+Ghost fields, ghost declarations, `spec fn`, `proof fn`, proof blocks,
+`prove` statements (both standalone and `prove ... by`), and inline
+`#[trigger]` annotations are erased before `VerifiedExecutableMir` publication
+(the exact payload, revision, and coverage contract is specified in the staged
+verifier section). The erasure pass runs after ownership/borrow verification
+and before `VerifiedExecutableMir`, leaving zero runtime storage or executable
+instructions for these constructs; any surviving ghost node or proof reference
+is a fail-closed incident (`GhostResidue`). A plain `assert(cond);` or
+`assert(cond, "msg");` in exec mode is not erased by this pass: it lowers to a
+runtime check, remains in the binary, and takes the existing RFC 0006 panic
+boundary on failure; it is not a residual error exit for `ensures raises`.
 
 ### AI-Native Contract Integrity
 
@@ -2657,9 +3154,13 @@ contracts are not locked, so implementation bodies and helper proofs may be
 refactored freely. The encoding is built from canonical AST/HIR records with
 source spans, comments, formatting, and non-semantic ordering erased; names
 are resolved to stable definition keys; binders are alpha-normalized;
-conjunction clauses are flattened and sorted canonically; integer literals use
-one canonical decimal form and `bigint` keeps its explicit `n` suffix; and the
-digest includes:
+`ContractBlock` entries are flattened and sorted canonically (top-level commas
+are conjunctions; `decreases` tuple components keep their order); integer
+literals use one canonical decimal form and `bigint` keeps its explicit `n`
+suffix; inline `#[trigger]` annotations and runtime `assert` statements are
+excluded from the specification surface (triggers are proof hints recorded in
+the VC encoding-options digest, not in `spec_fingerprint`); and the digest
+includes:
 
 - the exported declaration's stable identity, kind, visibility, receiver
   mutability (`mutating`/`this`), and complete signature: canonical parameter
@@ -2678,13 +3179,19 @@ digest includes:
   including whether mutation is permitted on each observable place;
 - exported type definitions (fields, variants, bounds, visibility, refinement
   predicates, invariants, and companion-attached type invariants);
-- `spec fn` signatures and canonical bodies (exec implementation body text is
+- `spec fn` signatures and canonical bodies, and the canonical body of every
+  spec-promotable `pure total fn` (ordinary exec implementation body text is
   excluded so refactoring is allowed; the declaration's verified observable
-  write-set and failure-atomicity commitments remain included as above);
-- all contract clauses (`requires`, `ensures`, `ensures raises`, `decreases`,
-  qualifiers including `total` and `pure`, interface contracts, abstract frame
-  and `view` contract, and companion loop invariants attached to a locked
-  declaration);
+  write-set and failure-atomicity commitments remain included as above). A
+  spec-promotable `pure total fn` is identified by its qualifiers, pure
+  spec-expressible body, and `#[verify(opaque)]` status; `#[verify(opaque)]`
+  is recorded in `spec_record` because it changes the specification
+  transparency of the declaration;
+- all contract clauses (`requires`, `ensures`, `ensures raises`, `decreases`
+  including `decreases` tuple component order, qualifiers including `total` and
+  `pure`, interface contracts, abstract frame and `view` contract, and
+  companion loop invariants attached to a locked declaration through their
+  canonical structured `CompanionTarget` path);
 - the sorted set of specification fingerprints of transitively referenced
   exported types/spec functions; and
 - the sorted set of assumption records (`assumption_id`, kind, canonical
@@ -2710,9 +3217,12 @@ of the same SCC as symbolic references to their stable definition keys rather
 than recursively expanding their bodies. The SCC fingerprint is the SHA-256 of
 the sorted normalized member records, and every member inherits that SCC
 fingerprint. This makes recursive spec functions, types, and private helpers
-finite and deterministic to normalize. A private `spec fn` or companion
-invariant referenced by a locked declaration is included in the locked
-declaration's dependency closure; an unreferenced private helper lemma is not.
+finite and deterministic to normalize. A private `spec fn`, spec-promotable `pure total fn`, or companion invariant
+referenced by a locked declaration is included in the locked declaration's
+dependency closure; an unreferenced private helper lemma is not. Companion
+invariant/decreases attachments are keyed in the lock record by the canonical
+structured `CompanionTarget` path (canonical package/module/type/member path
+plus overload selector and `::#Identifier` anchor when present).
 A proof helper that introduces `admit`, `#[verify(assume)]`, `unsafe`, or
 `extern` is included through its assumption records, never through its proof
 script.
@@ -2899,7 +3409,7 @@ the lock, while `--lock-contracts` read-only verifies the committed lock,
 trusted approval record, and semantic relation.
 
 Implementation refactoring, added proof lemmas, added `.proof.zom` helper
-content, and added `assert ... by` blocks do not change `spec_fingerprint`
+content, and added `prove ... by` blocks do not change `spec_fingerprint`
 unless they change a locked specification clause, a companion invariant
 attached to a locked symbol, the verified caller-observable success/residual
 write set or effective failure-atomicity relation, the complete signature, or
@@ -2926,10 +3436,12 @@ abstract model and `view` interpretation. Side-specific parameter refinements
 and `requires` clauses are not preloaded into `D`. For each side `i` in
 `{old, new}`, define the effective precondition `P_eff_i = P_i` conjoined with
 that side's parameter refinement predicates (evaluated on the common carrier
-value, with the side's refinement binder). Precondition comparison is then
-performed on `D` between `P_eff_old` and `P_eff_new`, so a change from
-`it > 0` to `it > 1` compares at `it == 1` and correctly identifies tightening
-rather than hiding `1` behind both refinements in `D`. Postconditions are
+value, with the side's refinement binder: `it` for an alias refinement and the
+parameter name `p` for a parameter refinement `p: T where { P }`).
+Precondition comparison is then performed on `D` between `P_eff_old` and
+`P_eff_new`, so a change from `p > 0` to `p > 1` on a parameter (or `it > 0`
+to `it > 1` on an alias) compares at the boundary value `1` and correctly
+identifies tightening rather than hiding `1` behind both refinements in `D`. Postconditions are
 compared separately on the success branch and the residual branch in the
 caller-allowed domain shared by both contracts: entry states in `D` satisfying
 both effective preconditions `P_eff_old` and `P_eff_new`, with the same `res`
@@ -3088,7 +3600,8 @@ A main source file `path/name.zom` may have one companion
 `path/name.proof.zom` in the same module/package. The main file keeps the short
 contract signatures; heavy invariants, helper lemmas, and ghost definitions
 may live in the companion. The companion is parsed by the same ZOM parser in
-companion-file mode and contains one or more `proof for` blocks:
+companion-file mode and contains one or more `proof for` blocks whose target is
+a structured `CompanionTarget`:
 
 ```zom
 // file: src/collections.zom (main file that the companion binds to; package demo)
@@ -3097,10 +3610,10 @@ module collections;
 export struct List<T> {
     length: i32,
     capacity: i32,
-    invariant (0 <= this.length && this.length <= this.capacity);
+    invariant { 0 <= this.length && this.length <= this.capacity }
 
     mutating fn push(this, value: T)
-        requires this.length < this.capacity
+        requires { this.length < this.capacity }
         ensures { this.length == old(this.length) + 1 }
     {
         this.length = this.length + 1;
@@ -3108,10 +3621,10 @@ export struct List<T> {
 }
 
 export fn drain_count(n: i32) -> i32
-    requires 0 <= n
+    requires { 0 <= n }
 {
     mut i: i32 = 0;
-    #[proof::anchor("loop_1")]
+    #[proof::anchor(loop_1)]
     while (i < n) {
         i = i + 1;
     }
@@ -3121,55 +3634,73 @@ export fn drain_count(n: i32) -> i32
 
 ```zom
 // file: src/collections.proof.zom (companion in the same module)
-proof for "demo::collections::List<i32>::push(this: &mut List<i32>, value: i32)" {
-    proof fn lemma_length_bounded(list: List<i32>)
-        requires list.length <= list.capacity
+proof for demo::collections::List<T>::push(this, T) {
+    proof fn lemma_length_bounded(list: List<T>)
+        requires { list.length <= list.capacity }
         ensures { list.length <= list.capacity }
     {
-        assert (list.length <= list.capacity);
+        prove(list.length <= list.capacity);
     }
 }
 
-proof for "anchor:loop_1" {
-    invariant (0 <= i && i <= n)
-    decreases (n - i)
+proof for demo::collections::drain_count::#loop_1 {
+    invariant { 0 <= i && i <= n }
+    decreases { n - i }
 }
 ```
 
 In the main file, `List<T>::push` is the unique `push` definition in the
-enclosing type (no overload ambiguity), and the canonical selector names the
-`T = i32` instance with its complete receiver and parameter types. The
-`#[proof::anchor("loop_1")]` attribute is on the real `while` statement inside
-`drain_count`; `anchor:loop_1` resolves within module `collections` of package
-`demo` (canonical package/module path `demo::collections`) to that loop and has
-access to its live header bindings `i` and `n`. The helper
-lemma's explicit `requires list.length <= list.capacity` supplies the premise
-needed to prove its `length <= capacity` assertion; without that precondition
-the lemma would be unprovable for an arbitrary list.
+enclosing type (no overload ambiguity), and the structured target names the
+generic declaration path with its receiver/parameter selector `(this, T)`. The
+`#[proof::anchor(loop_1)]` attribute is on the real `while` statement inside
+`drain_count`; `demo::collections::drain_count::#loop_1` resolves within module
+`collections` of package `demo` (canonical package/module path
+`demo::collections`) to that loop and has access to its live header bindings
+`i` and `n`. The helper lemma's explicit `requires { list.length <=
+list.capacity }` supplies the premise needed to prove its `length <= capacity`
+assertion; without that precondition the lemma would be unprovable for an
+arbitrary list.
 
-The binding string is either a complete canonical symbol selector or
-`anchor:<name>`. A canonical symbol selector is the full definition path
-including the enclosing type/impl/interface and canonical type arguments, plus
-a parenthesized parameter-type list when the callable name is overloaded (for
-example `...::push(this: &mut List<i32>, value: i32)`); it resolves to exactly
-one canonical definition identity including its generic-parameter identity,
-never by unqualified textual guessing or by argument-count alone. An
-overloaded binding without a complete selector, or a selector matching more
-than one definition, fails with `ZOM5416 CompanionSymbolAmbiguous`. A function
-declaration may carry `#[proof::anchor("<name>")]`; `anchor:<name>` on a
-function binds the same companion items as a function symbol selector (helper
+**Structured target syntax and resolution.** A `CompanionTarget` is
+`CompanionPath ( '(' TypeList? ')' )? ( '::' '#' Identifier )?`, where
+`CompanionPath ::= PathPrefix? CompanionPathSegment ( '::' CompanionPathSegment )*`
+and `CompanionPathSegment ::= DeclaredDefinitionName TypeArguments?`
+(segment-level generic arguments, so `List<T>` is one segment; segment names
+include `init`/`deinit`/`get`/`set`/`this` via `DeclaredDefinitionName`,
+matching `declaredDefinitionName` at `ZomParser.g4:1046-1053`;
+`RevealStatement` keeps the non-generic `QualifiedPath`):
+
+- `CompanionPath` is the canonical package/module path followed by the type
+  and/or member path (`demo::collections::List<T>`,
+  `demo::collections::List<T>::push`, `demo::collections::drain_count`).
+  Generic type arguments are written in the path (`List<T>`), and the target
+  names the generic declaration identity including its generic-parameter
+  identity, never by unqualified textual guessing or by argument-count alone.
+- The optional parenthesized `TypeList` disambiguates an overloaded
+  callable by its receiver and parameter types: a leading `this` denotes the
+  receiver, and each remaining entry is a parameter type in order (for example
+  `demo::collections::List<T>::push(this, T)`). A non-overloaded callable may
+  omit the selector; an overloaded callable without a complete selector, or a
+  selector matching more than one definition, fails with `ZOM5416
+  CompanionSymbolAmbiguous`.
+- The optional `::#Identifier` suffix names an anchor registered by
+  `#[proof::anchor(Identifier)]` on a declaration or non-expression statement
+  (for example `demo::collections::drain_count::#loop_1`). Anchors are scoped
+  to the enclosing module; a duplicate anchor name in that module is `ZOM5410
+  CompanionProofAnchorAmbiguous`, and a missing target is `ZOM5408
+  CompanionProofBindingMissing`. A duplicate `proof for` block for the same
+  canonical target emits `ZOM5409 CompanionProofDuplicate`, and a malformed
+  target, selector, or anchor is `ZOM5419 CompanionTargetInvalid`.
+
+A function declaration may carry `#[proof::anchor(Identifier)]`; an anchor on a
+function binds the same companion items as a function symbol target (helper
 lemmas and proof statements, no contract clauses/invariant/decreases), while a
 loop statement anchor binds `invariant`/`decreases`, and an anchor on another
-non-expression statement binds proof statements/ghost declarations. Anchors are
-scoped to the enclosing module, so `anchor:<name>` resolves only within the
-companion's module and duplicate names in that module are `ZOM5410
-CompanionProofAnchorAmbiguous`. The package layout follows `ZomParser.g4`:
-a module declaration names one identifier (`module collections;`), and the
-canonical package/module path `demo::collections` is formed from the package
-name and that module name, never from a multi-segment `module demo::collections;`
-declaration. A missing target emits `ZOM5408
-CompanionProofBindingMissing`; a duplicate `proof for` block for the same
-target emits `ZOM5409 CompanionProofDuplicate`.
+non-expression statement binds proof statements/ghost declarations. The
+package layout follows `ZomParser.g4`: a module declaration names one
+identifier (`module collections;`), and the canonical package/module path
+`demo::collections` is formed from the package name and that module name, never
+from a multi-segment `module demo::collections;` declaration.
 
 Companion items are checked against the target kind and have a closed
 scope/local rule:
@@ -3177,8 +3708,8 @@ scope/local rule:
 | Target | Allowed companion items | Values in scope |
 |---|---|---|
 | function, method, constructor, or accessor symbol or function anchor | helper `proof fn`, private helper `spec fn`, `GhostDeclaration` (through `ProofStatement`), `ProofStatement`; no new public contract clauses and no `invariant`/`decreases` | target's parameters, receiver `this`, and type parameters as read-only spec values; `res`/`err` are not in scope outside their postcondition clauses |
-| class, struct, error, or interface type symbol | `invariant (P)` (conjoined with the type's invariants), `GhostDeclaration` (through `ProofStatement`), helper `proof fn`/`spec fn`, `ProofStatement` | `this` and the type's fields/`view` observables; interface targets may refer only to interface-declared `view`/members |
-| loop statement anchor (`while`, C-style `for`, or `for-in`) | `invariant (P)`, `decreases (M)` (not for `for-in`), `GhostDeclaration` (through `ProofStatement`), `ProofStatement` | the loop's live bindings at its header; no names from inside the loop body |
+| class, struct, error, or interface type symbol | `invariant { P }` (conjoined with the type's invariants), `GhostDeclaration` (through `ProofStatement`), helper `proof fn`/`spec fn`, `ProofStatement` | `this` and the type's fields/`view` observables; interface targets may refer only to interface-declared `view`/members |
+| loop statement anchor (`while`, C-style `for`, or `for-in`) | `invariant { P }`, `decreases { M }` (not for `for-in`), `GhostDeclaration` (through `ProofStatement`), `ProofStatement` | the loop's live bindings at its header; no names from inside the loop body |
 | other non-expression statement anchor | `ProofStatement` (including `GhostDeclaration`) | lexical bindings visible at that statement; no `invariant`/`decreases` |
 
 `ProofCompanionItem` is the closed set `FunctionDeclaration |
@@ -3187,12 +3718,15 @@ is not repeated as a separate alternative because `ProofStatement` already
 derives it, and a helper `FunctionDeclaration` must be `spec`/`proof` or a
 private proof helper, never an executable item. An `invariant` attached to a
 function symbol has no semantic attachment point and is rejected; the example
-above therefore attaches loop invariants to `anchor:loop_1` and helper lemmas
-to the function symbol. `decreases` on a `for-in` anchor emits `ZOM5605`.
-Companion files are never compiled as module roots; they are loaded only by
-the verification stage and may contain only spec/proof/ghost/invariant items.
-An executable declaration in companion-file mode emits `ZOM5415
-CompanionExecutableItemForbidden`.
+above therefore attaches loop invariants to
+`demo::collections::drain_count::#loop_1` and helper lemmas to the function
+symbol. `decreases` on a `for-in` anchor emits `ZOM5605`. Companion files are
+never compiled as module roots; they are loaded only by the verification stage
+and may contain only spec/proof/ghost/invariant items. An executable
+declaration in companion-file mode emits `ZOM5415
+CompanionExecutableItemForbidden`. `assert` is not a `ProofStatement`; an
+`assert(...)` in a companion file is rejected with `ZOM5013
+RuntimeAssertInProofContext` and must be written as `prove(...)`.
 
 **Injection timing and visibility.** The main file is parsed, bound, and
 checked first; its canonical definition identities and anchors are frozen in
@@ -3225,15 +3759,16 @@ Discovery and invalidation are deterministic:
   spec dependency invalidates and rechecks the binding; a stale or removed
   target is `ZOM5408`, never silently retained;
 - companion invariants attached to a locked symbol are part of that symbol's
-  specification surface and lock fingerprint; helper lemmas and proof scripts
-  are excluded unless they introduce an assumption (`admit`, `unsafe`,
-  `extern`), in which case their assumption records are included. Phase 0
-  parses and scans companion files for specification fingerprints and
-  assumption records even though full companion proof checking lands in
-  Phase 2; a Phase 0 lock never silently ignores a companion invariant or
-  assumption.
+  specification surface and lock fingerprint, keyed by the canonical structured
+  `CompanionTarget` path; helper lemmas and proof scripts are excluded unless
+  they introduce an assumption (`admit`, `unsafe`, `extern`), in which case
+  their assumption records are included. Phase 0 parses and scans companion
+  files for specification fingerprints and assumption records even though full
+  companion proof checking lands in Phase 2; a Phase 0 lock never silently
+  ignores a companion invariant or assumption.
 `admit` inside a companion is recorded in the manifest with its stable
-`assumption_id` and rejected by `--deny-admit`.
+`assumption_id`, is legal only in the companion proof-block scope, and is
+rejected by `--deny-admit`.
 
 #### Anti-Cheat Safety Net
 
@@ -4269,8 +4804,9 @@ discriminated union; not every refutation has an executable input witness:
   postconditions, function-body assertions, loop, definedness, and other
   body/execution obligations, the witness must satisfy the function's entry
   `requires` `P_math(args)`, parameter refinements, and receiver invariants
-  (for methods), so a `requires x >= 0; ensures res >= 0` postcondition cannot
-  be falsely "reproduced" on an unguarded replay path with `x = -1`; for
+  (for methods), so a `requires { x >= 0 }` / `ensures (res) { res >= 0 }`
+  postcondition cannot be falsely "reproduced" on an unguarded replay path with
+  `x = -1`; for
   `entry_guard_equivalence` the witness is checked against the guard
   obligation's own input domain (carrier types and external facts, without
   pre-assuming `P_math`). A witness that violates these applicability
@@ -4303,8 +4839,8 @@ discriminated union; not every refutation has an executable input witness:
   of its two directions: either the guard passes (`guard_success` true) while
   the mathematical predicate `P_math` is false (an unsound guard admitting an
   invalid input), or `P_math` is true while the public entry guard rejects
-  the valid input (an over-strict guard, for example `requires x >= 0` with a
-  guard `x > 0` rejecting `x == 0`). A static
+  the valid input (an over-strict guard, for example `requires { x >= 0 }`
+  with a guard `x > 0` rejecting `x == 0`). A static
   check/definedness witness is replayable only when that exact runtime
   check/guard exists in executable MIR; if lowering has no such check, the
   obligation uses a non-replayable logical countermodel instead. A
@@ -4462,9 +4998,9 @@ method set and advertise it in the LSP capabilities, and a server that has not
 advertised the capability rejects the request with the existing RFC 0023
 `MethodNotFound` error.
 
-The obligation lifecycle is a closed state machine. Every retry—higher
+The obligation lifecycle is a closed state machine. Every retry (higher
 `--rlimit`, a proof hint, a reveal, an implementation or contract repair, or a
-solver change—first enters `Pending` and then obtains a new terminal verdict;
+solver change) first enters `Pending` and then obtains a new terminal verdict;
 there is no direct terminal-to-terminal transition:
 
 ```mermaid
@@ -4574,7 +5110,7 @@ introduced. The descriptors are:
   fields. It must not be computed from the existing
   `VerifiedBuiltMir::encodeFunctionRecord`: that codec encodes function,
   scope, local, and terminator source locations
-  (`compiler/mir/mir-encoding.cc:446`) and is retained only for lineage and
+  (`compiler/mir/built-mir.cc:1012`) and is retained only for lineage and
   codec validation. A separate `ObligationSiteKey` identifies each obligation
   by `(DefId, block ordinal, statement/terminator site ordinal, obligation
   kind, operand ordinals, canonical expression digest)` and never enters the
@@ -4585,7 +5121,8 @@ introduced. The descriptors are:
   function (loans, regions, outlives, move paths, initialization, resources,
   escapes, captures), drop-discharge records affecting the function,
   `PatternRefinementFact` and (when present) `CheckedFlowRefinementFact` facts
-  for the function, companion proof inventory and anchor bindings, the reveal
+  for the function, companion proof inventory and structured target/anchor
+  bindings, the reveal
   set, and the bodies of revealed `spec fn` definitions. Its canonical value
   is the per-obligation VC bytes and SHA-256 digest; it contains no source
   spans or user-facing strings.
@@ -4649,7 +5186,8 @@ supplies `overlayRevision()` and `borrowEvidenceRevision()`, and
 constructs live in a non-executable `VerificationSurface` side table attached
 to the HIR/MIR lineage, not in executable MIR instructions; in Phase 1 this
 surface contains contract/refinement/loop/entry metadata even though proof and
-ghost syntax is not yet admitted, so it is not empty. Before erasure, the
+ghost semantic checking is deferred to Phase 2 (syntax is parsed from Phase 0),
+so it is not empty. Before erasure, the
 ownership and borrow verifiers validate every ghost access through
 `GhostAccessFact` bound to the same verified loans, regions, move paths, and
 places; a ghost read of a moved or unavailable exec place is rejected,
@@ -4662,8 +5200,9 @@ The stage produces:
 
 - `GhostErasedMir` for a **verification-requested** module, an immutable
   wrapper whose payload is a `CheckedMir` containing only executable
-  operations, with all ghost/spec/proof nodes, proof blocks, contract
-  attachments, and verification surfaces removed. It retains the
+  operations, with all ghost/spec/proof nodes, proof blocks, `prove`
+  statements (standalone and `prove ... by`), contract attachments, inline
+  `#[trigger]` annotations, and verification surfaces removed. It retains the
   `CoroutineElaboratedMir` lineage, the `CheckedMir` payload, and the recorded
   drop-discharge inventory. Its exact payload also carries
   `ErasedSurfaceDigest`, the acyclic
@@ -4847,34 +5386,46 @@ For every admitted exclusive mutable borrow (`&mut T` parameter or mutating
 introduces two logical variables tied to the verified RFC 0007 loan/place
 facts: `current(place)` for the value at the current program point and
 `final(place)` (the prophecy) for the value when that borrow/region ends.
-Every write updates `current`; loan creation and region end constrain `final`
-to equal the value stored when the region ends on that path. Postconditions
-observe `old(place)` at entry and `current`/`final` at function return. This is
-the Creusot-style prophecy encoding: it relates the initial and final values of
-an exclusive mutable borrow without manual heap-frame labels, and it is
-validated against `facts::VerifiedOwnershipInputs` (its `loans()`, `regions()`,
-and `outlives()` facts), the `VerifiedOwnershipEventOverlay`, and the
-`CheckedMir` revision triple rather than re-deriving loans. Prophecy variables
-exist only in the VC and are erased with the proof context.
+The contract surface pairs `old(...)` and `final(...)` symmetrically:
+`old(e)` denotes `e` at call entry, and `final(e)` denotes `e` at the end of
+the observed borrow/region; both are valid only in `ensures` and
+`ensures raises` clauses (`ZOM5006`/`ZOM5005`), and illegal nesting is
+`ZOM5012`. Every write updates `current`; loan creation and region end
+constrain `final` to equal the value stored when the region ends on that path.
+Postconditions observe `old(place)` at entry and `final(place)` at borrow/
+region end; a function that does not return a borrow has its `&mut T`
+parameter region end at the callee's normal return, so `*x == final(*x)` holds
+at normal return. This is the Creusot-style prophecy encoding: it relates the
+initial and final values of an exclusive mutable borrow without manual
+heap-frame labels, and it is validated against `facts::VerifiedOwnershipInputs`
+(its `loans()`, `regions()`, and `outlives()` facts), the
+`VerifiedOwnershipEventOverlay`, and the `CheckedMir` revision triple rather
+than re-deriving loans. Prophecy variables exist only in the VC and are erased
+with the proof context.
 
 The admitted shapes and limits are explicit:
 
-- **Admitted shape and returned-borrow exclusion.** Phase 2 admits functions
+- **Admitted shape and returned-borrow staging.** Phase 2 admits functions
   and methods that take `&mut T` parameters or a mutating `this` receiver and
   return a non-borrow value (or a shared read-only borrow whose ownership facts
-  are admitted). A function that returns a mutable borrow (`&mut`) or a
-  reborrow that outlives the callee is excluded from prophecy reasoning and
-  rejected with `ZOM5706 ProphecyShapeUnsupported` (or `unknown_incomplete` for
-  a non-contract path); a returned borrow of a function-local value remains
-  RFC 0007 `ZOM4061`. This exclusion avoids conflating the callee return
+  are admitted). Returned mutable borrows (`-> &mut T`) are first-class in the
+  grammar and reserved at the contract level: the canonical shape is
+  `mutating fn get_mut(this, idx: i32) -> &mut T` with postcondition
+  `*ret == old(this.view())[idx]` and `final(this.view()) ==
+  old(this.view()).update(idx, final(*ret))`. Phase 2 keeps returned mutable
+  borrows excluded from prophecy reasoning and rejects them with `ZOM5706
+  ProphecyShapeUnsupported` fail-closed (or `unknown_incomplete` for a
+  non-contract path); Phase 3 unlocks the returned-borrow encoding (see the
+  implementation plan). A returned borrow of a function-local value remains
+  RFC 0007 `ZOM4061`. This staging avoids conflating the callee return
   timepoint with the caller's future borrow-expiry timepoint. A shared `&T`
   borrow is read-only: it never receives a mutable prophecy and cannot be
   mutated by the callee.
 - **Return timepoint versus future expiry.** A callee's postcondition is
   evaluated at the callee's return timepoint. For an admitted `&mut` parameter
-  the borrow region ends at the callee's normal return, so `final(place)` is
-  constrained to `current(place)` at that return point; the callee's
-  `ensures` reads `place` as that return value. The caller's own loan may
+  that is not returned, the borrow region ends at the callee's normal return,
+  so `final(place)` is constrained to `current(place)` at that return point and
+  the callee's `ensures` may state `*x == final(*x)`. The caller's own loan may
   continue after the call; its future expiry value is the caller's
   `final_caller(place)`, constrained at the caller's own region end, not at the
   callee return. The call summary maps the callee's return value of `place`
@@ -4903,9 +5454,10 @@ The admitted shapes and limits are explicit:
   transitions. A panic edge has no postcondition obligation, while cleanup
   still runs under RFC 0006/0007. On every path the caller observes the mapped
   post-call state only on the branch that returned.
-- **Entry and exit reads.** `old(place)` is the entry value; reading `place` in
-  a postcondition reads its return-time final value for an admitted callee
-  parameter; a place not written on a path satisfies `final(place) ==
+- **Entry and exit reads.** `old(place)` is the entry value; `final(place)` is
+  the value at the end of the observed borrow/region; reading `place` in a
+  postcondition reads its return-time value for an admitted non-returned
+  callee parameter; a place not written on a path satisfies `final(place) ==
   old(place)`. Read-only observations are limited to places the caller has
   permission to observe (owned places, `&T` shared borrows, `old` snapshots,
   and `view` abstract models); a contract never reads private state of another
@@ -4929,10 +5481,13 @@ The admitted shapes and limits are explicit:
 - **Unsupported shapes.** Shared borrows with interior mutability, raw
   pointers, `unsafe` mutation, aliasing mutable borrows, closures capturing
   `&mut`, coroutine/task suspension, mutable globals, returned mutable
-  borrows, and unverified calls are not admitted to prophecy reasoning. A
-  contract over such a shape emits `ZOM5706 ProphecyShapeUnsupported` or
-  reports `unknown_incomplete`; it is never silently proved. Phase 2 admits
-  only the verified exclusive-borrow shape above.
+  borrows (until Phase 3), and unverified calls are not admitted to prophecy
+  reasoning. A contract over such a shape emits `ZOM5706
+  ProphecyShapeUnsupported` or reports `unknown_incomplete`; it is never
+  silently proved. Phase 2 admits only the verified exclusive-borrow shape
+  above; Phase 3 adds returned-borrow encoding for the reserved `-> &mut T`
+  shape with the `get_mut`-style postconditions and the matching `final`
+  relation.
 
 #### Error Effects And Refinement Integration
 
@@ -4947,9 +5502,10 @@ established and consumed independently: the success branch uses only `ensures
 (err)` and the residual frame/atomicity relation. A residual branch with no
 `ensures raises` clause still carries the default strong atomicity obligation
 for caller-observable places and type invariants. `old(...)` in both clauses is
-evaluated in the same call-entry state, and a residual mutation must be
-explicitly related to `old(...)`; the mere presence of a `raises` clause does
-not prove state atomicity.
+evaluated in the same call-entry state, `final(...)` is evaluated at the
+borrow/region end, and a residual mutation must be explicitly related to
+`old(...)`/`final(...)`; the mere presence of a `raises` clause does not prove
+state atomicity.
 
 RFC 0022's planned `CheckedFlowRefinementFact` map will supply effective types
 at each use once RFC 0022's implementation slice lands; the current checker
@@ -5122,12 +5678,12 @@ RFC 0047 public allocation. The partition is:
 
 | Range | Purpose | Representative codes |
 |---|---|---|
-| `ZOM5000-ZOM5099` | Contract declaration, typing, and well-formedness | `ZOM5001 ContractExpressionInvalid`, `ZOM5002 ContractClauseInvalid`, `ZOM5003 ContractAnnotationTargetInvalid`, `ZOM5004 BodylessDeclarationRequiresAssumption`, `ZOM5006 OldOutsidePostcondition`, `ZOM5007 EntryPreconditionNotProved`, `ZOM5008 EntryPreconditionNotGuardable`, `ZOM5009 FunctionValuePreconditionUnsupported`, `ZOM5010 OracleEntryContractForbidden`, `ZOM5011 EntryGuardNotEquivalent` |
-| `ZOM5100-ZOM5199` | Contract soundness and anti-cheat | `ZOM5101 VacuousPrecondition`, `ZOM5102 ContractPatternShadowsConstant`, `ZOM5103 EmptyRefinementType` |
+| `ZOM5000-ZOM5099` | Contract declaration, typing, and well-formedness | `ZOM5001 ContractExpressionInvalid`, `ZOM5002 ContractClauseInvalid`, `ZOM5003 ContractAnnotationTargetInvalid`, `ZOM5004 BodylessDeclarationRequiresAssumption`, `ZOM5005 FinalOutsidePostcondition`, `ZOM5006 OldOutsidePostcondition`, `ZOM5007 EntryPreconditionNotProved`, `ZOM5008 EntryPreconditionNotGuardable`, `ZOM5009 FunctionValuePreconditionUnsupported`, `ZOM5010 OracleEntryContractForbidden`, `ZOM5011 EntryGuardNotEquivalent`, `ZOM5012 FinalNestingInvalid`, `ZOM5013 RuntimeAssertInProofContext` |
+| `ZOM5100-ZOM5199` | Contract soundness and anti-cheat | `ZOM5101 VacuousPrecondition`, `ZOM5102 ContractPatternShadowsConstant`, `ZOM5103 EmptyRefinementType`, `ZOM5104 QuantifierTriggerMissing`, `ZOM5105 QuantifierTriggerCycle`, `ZOM5106 QuantifierTriggerInvalid` |
 | `ZOM5200-ZOM5299` | Refuted and unknown obligations | `ZOM5201 PostconditionRefuted`, `ZOM5202 PreconditionNotProved`, `ZOM5203 LoopInvariantNotPreserved`, `ZOM5204 LoopInvariantNotEstablished`, `ZOM5205 DecreasesNotWellFounded`, `ZOM5206 BoundsCheckNotProved`, `ZOM5207 RefinementProofObligationFailed`, `ZOM5208 RaisesPostconditionRefuted`, `ZOM5209 InterfaceContractViolation`, `ZOM5210 ProofAssertRefuted`, `ZOM5211 TerminationNotProved`, `ZOM5212 VerificationUnknown` (warning), `ZOM5213 IntegerOverflowNotProved`, `ZOM5214 DivisionByZeroNotProved`, `ZOM5215 ShiftCountNotProved`, `ZOM5216 CastCheckNotProved`, `ZOM5217 PanicReachabilityNotProved`, `ZOM5218 ResidualFrameNotProved`, `ZOM5219 DefinednessNotProved` |
 | `ZOM5300-ZOM5399` | Contract lock, fingerprints, manifest, diff | `ZOM5301 ContractLockMissing`, `ZOM5302 ContractFingerprintMismatch`, `ZOM5303 LockedEnsuresWeakened`, `ZOM5304 LockedRequiresTightened`, `ZOM5305 LockedTotalRemoved`, `ZOM5306 LockedAssumptionAdded`, `ZOM5307 ContractDiffUnknown`, `ZOM5308 VerifyManifestInvalid`, `ZOM5309 VerificationAssumptionDenied`, `ZOM5310 LockedSymbolRemoved`, `ZOM5311 UnlistedAssumption`, `ZOM5312 LockBaselineInvalid`, `ZOM5313 LockMigrationUnapproved`, `ZOM5314 LockRecordIncomplete`, `ZOM5315 LockApprovalInvalid`, `ZOM5316 LockedWriteSetExpanded` |
-| `ZOM5400-ZOM5499` | Modes, opacity, proof structure, companion files | `ZOM5401 ExecReadsGhost`, `ZOM5402 SpecCallsExecEffect`, `ZOM5403 ProofCallsExec`, `ZOM5404 RevealTargetNotOpaque`, `ZOM5406 ProofBlockOutsideProofContext`, `ZOM5407 GhostValueEscapesToExec`, `ZOM5408 CompanionProofBindingMissing`, `ZOM5409 CompanionProofDuplicate`, `ZOM5410 CompanionProofAnchorAmbiguous`, `ZOM5411 ExecCallsSpec`, `ZOM5412 ExecCallsProof`, `ZOM5413 SpecCallsProof`, `ZOM5414 RevealTargetInvalid`, `ZOM5415 CompanionExecutableItemForbidden`, `ZOM5416 CompanionSymbolAmbiguous`, `ZOM5417 CompanionWithoutMain`, `ZOM5418 CompanionOutsideModule` |
-| `ZOM5500-ZOM5599` | Refinement declaration and typing | `ZOM5501 RefinementPredicateNotPure`, `ZOM5502 RefinementAliasRecursive`, `ZOM5503 RefinementCarrierUnsupported`, `ZOM5504 RefinementBinderInvalid`, `ZOM5505 RefinementTrustBoundaryInvalid` |
+| `ZOM5400-ZOM5499` | Modes, opacity, proof structure, companion files | `ZOM5401 ExecReadsGhost`, `ZOM5402 SpecCallsExecEffect`, `ZOM5403 ProofCallsExec`, `ZOM5404 RevealTargetNotOpaque`, `ZOM5405 VerifyOpaqueTargetInvalid`, `ZOM5406 ProofBlockOutsideProofContext`, `ZOM5407 GhostValueEscapesToExec`, `ZOM5408 CompanionProofBindingMissing`, `ZOM5409 CompanionProofDuplicate`, `ZOM5410 CompanionProofAnchorAmbiguous`, `ZOM5411 ExecCallsSpec`, `ZOM5412 ExecCallsProof`, `ZOM5413 SpecCallsProof`, `ZOM5414 RevealTargetInvalid`, `ZOM5415 CompanionExecutableItemForbidden`, `ZOM5416 CompanionSymbolAmbiguous`, `ZOM5417 CompanionWithoutMain`, `ZOM5418 CompanionOutsideModule`, `ZOM5419 CompanionTargetInvalid` |
+| `ZOM5500-ZOM5599` | Refinement declaration and typing | `ZOM5501 RefinementPredicateNotPure`, `ZOM5502 RefinementAliasRecursive`, `ZOM5503 RefinementCarrierUnsupported`, `ZOM5504 RefinementBinderInvalid`, `ZOM5505 RefinementTrustBoundaryInvalid`, `ZOM5506 ConstGenericRefinementUnsupported`, `ZOM5507 ParameterRefinementBinderInvalid` |
 | `ZOM5600-ZOM5699` | Loop and termination declaration rules | `ZOM5601 LoopContractOutsideLoop`, `ZOM5602 DecreasesMissingForTotal`, `ZOM5603 DecreasesExpressionNotIntegral`, `ZOM5604 InvariantTargetInvalid`, `ZOM5605 ForInDecreasesUnsupported`, `ZOM5606 PureCallNotTotal`, `ZOM5607 PureEffectViolation`, `ZOM5608 TotalCallsUnverified`, `ZOM5609 LoopClauseExpressionMustBePure` |
 | `ZOM5700-ZOM5799` | Interface behavior contracts | `ZOM5701 InterfaceViewMissing`, `ZOM5702 ImplRequiresStrongerThanInterface`, `ZOM5703 ImplEnsuresWeakerThanInterface`, `ZOM5704 InterfaceRaisesIncompatible`, `ZOM5705 DynContractUnsupported`, `ZOM5706 ProphecyShapeUnsupported`, `ZOM5707 TotalDispatchCycleUnsupported` |
 | `ZOM5800-ZOM5899` | Level 4 export and backend equivalence | `ZOM5801 Lean4ExportUnsupported`, `ZOM5802 BackendEquivalenceUnsupported`, `ZOM5803 ProofKernelRejected`, `ZOM5804 ProofToolchainIdentityMismatch` |
@@ -5136,7 +5692,9 @@ RFC 0047 public allocation. The partition is:
 The new definitions live in `compiler/diagnostics/defs/diagnostics-verification.def`
 (owned by `error-system`), with parser-shape failures for the new attribute
 remaining in `diagnostics-parse.def` (`ZOM2114 InvalidVerifyAttribute`, a new
-entry added by Phase 0; the current parse file ends at `ZOM2113`). The
+entry added by Phase 0; the current parse file already has `ZOM2113`,
+`ZOM2115`, and `ZOM2116`, so `ZOM2114` fills the gap between `ZOM2113` and
+`ZOM2115`). The
 current diagnostic catalog is closed: `compiler/diagnostics/core/diagnostic-ids.h`
 and `diagnostic-info.h` include only the six existing `.def` files, and
 `isAllocatedCode` in `diagnostic-info.h` permits only `2000..4999` and
@@ -5149,8 +5707,11 @@ diagnostic catalog/coverage tests (including the coverage script's discovery of
 passing. There is no separate diagnostic-reservation JSON file in the current
 tree; `docs/design/diagnostics.md` is the allocation record and Phase 0
 updates it rather than assuming an existing reservation table. Phase 0 can
-then emit `ZOM5004`, `ZOM5007`-`ZOM5011`, `ZOM5301`-`ZOM5316`, and `ZOM2114`
-without depending on a later phase.
+then emit `ZOM5001`-`ZOM5006` (including `ZOM5006 OldOutsidePostcondition`),
+`ZOM5012`, `ZOM5013`, `ZOM5301`-`ZOM5316`, `ZOM5405`, `ZOM5419`, `ZOM5506`,
+`ZOM5507`, and `ZOM2114` without depending on a later phase; Phase 1 owns the entry-edge and SMT verifier diagnostics
+`ZOM5007`-`ZOM5011`, `ZOM5101`-`ZOM5103`, and `ZOM5201`-`ZOM5219`; Phase 2 adds
+the `ZOM5104`-`ZOM5106` trigger diagnostics when trigger inference lands.
 
 All user-actionable failures are `DiagnosticFact` values projected by the
 verification diagnostic projector and collected through the RFC 0047
@@ -5478,26 +6039,40 @@ bounded:
 ZOM is pre-1.0 and this RFC introduces no compatibility layer. Soft keywords
 keep existing identifiers usable: `requires`, `ensures`, `invariant`,
 `decreases`, `spec`, `proof`, `ghost`, `pure`, `total`, `admit`, `reveal`,
-`old`, `forall`, and `exists` remain `IDENTIFIER` tokens and are recognized
-only in their new positions; the context-only connector `by` is never
-reserved and is recognized only between `assert (...)` and its proof block.
-`require` remains the reserved hard keyword `REQUIRE` and is never a soft
-keyword; `requires` is a distinct identifier. `mut` remains the declaration
-keyword (no compound `let`-plus-`mut` binding form), `this` is only a receiver parameter in
+`old`, `final`, `forall`, `exists`, and `prove` remain `IDENTIFIER` tokens and
+are recognized only in their new positions; `trigger` is not a keyword but a
+reserved inline attribute name admitted only inside quantifier bodies. The
+context-only connector `by` is never reserved and is recognized only between
+`prove(...)` and its proof block. `assert` was already the hard keyword
+`ASSERT`; its grammar is runtime-only (`assert(cond);` and
+`assert(cond, "msg");`) and never static, while `prove` carries the static
+proof assertion. `require` remains the reserved lexical keyword `REQUIRE` (a
+`pathSegment` at `ZomParser.g4:1298`, not a module-declaration keyword) and is
+never a soft keyword; `requires` is a distinct identifier. `final` is a soft
+keyword and never collides with the hard bitwise XOR token `^`. Every contract
+clause, invariant, loop clause, and refinement clause uses a braced
+`ContractBlock` with comma conjunction; the LL(2) clause predicates replace any
+balanced-brace lookahead. `mut` remains the declaration keyword (no compound
+`let`-plus-`mut` binding form), `this` is only a receiver parameter in
 member signatures/constructors/accessors, and `mutating` remains a hard
 modifier required for methods that write through `this`. Existing expression
 precedence, ternary branch grammar (`Expression` in the true branch and
 `ConditionalExpression` in the false branch), and `where` trailing commas are
 preserved. `==>` and `<==>` are new operator tokens; previously `==` followed
 by `>` or `<=` followed by `>` was a syntax error in the new forms, so no
-valid existing expression changes meaning. `assert` was already reserved;
-adding its grammar makes previously rejected code valid. `verify` becomes a
-builtin single-segment attribute with a closed argument set; previously
-`#[verify(...)]` was rejected by the attribute-path policy, so no valid
-program changes meaning. Executable integer arithmetic is unchanged: ordinary
-`+`, `-`, and `*` remain modular per RFC 0021 and the existing explicit
-division/shift/cast guards remain; verification adds mathematical `Int`/`BitVec`
-models and no-overflow proof obligations only where exactness is claimed. The
+valid existing expression changes meaning. `verify` becomes a builtin
+single-segment attribute with a closed argument set (`assume`, `property`,
+`fuzz`, `repro`, `opaque`); previously `#[verify(...)]` was rejected by the
+attribute-path policy, so no valid program changes meaning.
+`#[proof::anchor(Identifier)]` requires an unquoted identifier, and the
+structured `CompanionTarget` grammar carries companion targets. Executable
+integer arithmetic is unchanged: ordinary `+`, `-`, and `*` remain modular per
+RFC 0021 and the existing explicit division/shift/cast guards remain;
+verification adds mathematical `Int`/`BitVec` models and no-overflow proof
+obligations only where exactness is claimed. A spec-promotable `pure total fn`
+becomes callable from contract/spec/proof contexts without changing its
+executable semantics; the promotion is a verification-layer interpretation with
+explicit `to_int`/`of_int` boundaries. The
 lock/manifest/JSON contracts are unversioned; `--lock-contracts` uses the
 trusted baseline selected by `--lock-base` and the trusted approval source
 selected by `--approval-base` (defaulting to the configured default branch) and
@@ -5514,13 +6089,20 @@ keep their existing diagnostics and behavior.
 ## Documentation And Teaching Plan
 
 - Add a normative contracts and verification chapter (`docs/spec/chapters/24-contracts-and-verification.md`)
-  and update `docs/spec/chapters/order.txt`; update Chapters 02 (soft keywords and
-  operators), 03 (refinement types, integer domain), 04 (precedence and
-  connectives), 05 (assertion and ghost statements), 06 (functions, aliases,
-  contracts, ghost), 08 (class/struct invariants), 09 (interface contracts and
-  `view`), 11 (`ensures raises`),
-  12 (generic/interface verification), 14 (prophecy and ownership integration),
-  16 (`#[verify(...)]` and `#[proof::anchor]`), and 17 (grammar reference).
+  and update `docs/spec/chapters/order.txt`; update Chapters 02 (soft keywords
+  `prove`/`final`, reserved `#[trigger]` attributes, and operators), 03
+  (refinement types with alias `it` and parameter-name binding, reserved
+  const-generic range alias, integer domain and spec promotion), 04
+  (precedence, `ContractBlock` comma conjunction, inline triggers), 05
+  (runtime `assert(cond, "msg")` versus static `prove(P)`, ghost/proof
+  statements), 06 (functions, aliases, braced contracts, `pure total fn` spec
+  promotion, ghost), 08 (class/struct invariants without trailing semicolon),
+  09 (interface contracts, `core::spec::{Seq, Set, Map}`, `IndexedList`,
+  `BoundedStack`), 11 (`ensures raises`), 12 (generic/interface verification),
+  14 (prophecy with `old`/`final` and returned-`&mut` staging), 16
+  (`#[verify(...)]` including `opaque`, `#[proof::anchor(Identifier)]`,
+  `#[trigger]`), and 17 (grammar reference). Document `core::spec` in the core
+  library specification and Chapter 06.
 - Update `docs/spec/ZomLexer.g4`, `docs/spec/ZomParser.g4`, and the grammar
   oracle tests so the five-way alignment check covers every new production and
   token.
@@ -5578,37 +6160,58 @@ keep their existing diagnostics and behavior.
 
 ## Acceptance Criteria
 
-- Parser/lexer/spec alignment: all new soft keywords, `require` reserved hard
-  keyword handling, `==>`/`<==>`, contract clauses, loop clauses, refinement
-  clauses, ghost/spec/proof forms, `#[verify(...)]`, `#[proof::anchor]`,
-  `assert ... by`, and `.proof.zom` productions match in `ZomLexer.g4`,
-  `ZomParser.g4`, Chapter 17, and the hand-written lexer/parser/AST;
-  `ClassElement` and `StructElement` admit `CallableQualifier*` on methods;
-  `proof fn` bodies are `ProofBlock` and only `ProofStatement` derives
-  `admit`/`reveal`/ghost assignments; loop clauses require a `BlockStatement`
-  body matching the lookahead predicate; `isContractBraceLiteral` covers
-  named/generic struct literals and unnamed prefix object literals plus
-  postfix/binary continuations such as `P { x: 1 }.x == 1`; `GhostDeclaration`
+- Parser/lexer/spec alignment: all new soft keywords (`prove`, `final`),
+  `require` reserved lexical keyword handling (`pathSegment`, not
+  `moduleDeclaration`), `==>`/`<==>`, unified braced
+  `ContractBlock` clauses (`requires`, `ensures`, `ensures (res)`, `ensures
+  raises (err)`, `invariant` without a trailing semicolon, `decreases`,
+  `where`), loop clauses, refinement clauses, ghost/spec/proof forms,
+  `#[verify(...)]` including `opaque`, `#[proof::anchor(Identifier)]`,
+  `assert(cond[, "msg"])` runtime statements, `prove(P);` / `prove(P) by { ... }`
+  static statements, inline `#[trigger]`/`#[trigger(e1, e2)]` annotations, and
+  structured `CompanionTarget` `.proof.zom` productions match in
+  `ZomLexer.g4`, `ZomParser.g4`, Chapter 17, and the hand-written
+  lexer/parser/AST; `ClassElement` and `StructElement` admit
+  `CallableQualifier*` on methods; `proof fn` bodies are `ProofBlock` and only
+  `ProofStatement` derives `prove`/`admit`/`reveal`/ghost assignments, while
+  `assert` is rejected in proof contexts (`ZOM5013`); loop clauses require a
+  `BlockStatement` body and LL(2) `invariant {`/`decreases {` predicates; the
+  clause loop is LL(2) (`requires {`, `ensures {`/`(`, `ensures raises (`,
+  `decreases {`) with no balanced-brace lookahead predicate, so struct and
+  object literals inside a
+  `ContractBlock` (`P { x: 1 }.x == 1`, `{ x: 1 }.x == 1`) parse by the
+  ordinary expression grammar; `GhostDeclaration`
   is a top-level `ModuleItem`/`ImplMember`/`ProofStatement`, not an ordinary
-  `Declaration`, and explicit `GhostAssignment`/`GhostFieldWrite` proof
-  statements have closed lexical/mutability/receiver scope rules;
+  `Declaration`, and proof-block assignments classified as
+  `GhostAssignment`/`GhostFieldWrite` (semantic classification of
+  `ExpressionStatement`) have closed lexical/mutability/receiver scope rules;
   `AliasDeclaration` and interface associated-type names use
-  `MemberIdentifier`; the `ProofCompanionItem` grammar does not duplicate
-  `GhostDeclaration`; `mut` as the declaration keyword (no compound binding
-  form), receiver-only `this`, `mutating` on receiver-writing methods, existing
-  ternary branch grammar, and `where` trailing commas are preserved; the
-  disambiguation cases `while (p) invariant(q) + 1;`, `requires`
-  struct/object/generic-literal and postfix-literal versus body, qualifier
-  chains, and `old`/`reveal`/`admit` calls have positive and negative tests;
+  `MemberIdentifier`; alias refinement binds `it` and parameter refinement
+  binds the parameter name (using `it` in a parameter refinement is
+  `ZOM5507`); the reserved const-generic `Bounded<const LO: i32, const HI:
+  i32>` alias is grammar-reserved and fails closed with `ZOM5506` until the
+  const-generic slice lands; the `ProofCompanionItem` grammar does not
+  duplicate `GhostDeclaration`; `mut` as the declaration keyword (no compound
+  binding form), receiver-only `this`, `mutating` on receiver-writing methods,
+  existing ternary branch grammar, and `where` trailing commas are preserved;
+  the disambiguation cases for a loop body call to an identifier spelled
+  `invariant` followed by `(` versus `invariant {`, `while (p) invariant
+  { P } { ... }`, `requires { P { x: 1 }.x == 1 } { ... }`, `requires { P } {
+  ... }`, qualifier chains, `prove`/`assert` statements, and
+  `old`/`final`/`reveal`/`admit` calls have positive and negative tests;
   `check-spec-alignment.py` passes.
 - Diagnostics: Phase 0 registers `ZOM5000-ZOM5999` in
   `diagnostics-verification.def`, adds `ZOM2114` to `diagnostics-parse.def`,
   updates the catalog headers, `isAllocatedCode`, and
   `docs/design/diagnostics.md`; `ZOM5101` vacuity, `ZOM5102` pattern
-  shadowing, `ZOM5103` empty refinement, `ZOM5007`-`ZOM5011` entry-edge/guard
-  codes, `ZOM5219` definedness, `ZOM5315` approval, `ZOM5316` write-set
-  expansion, `ZOM5609` loop-clause purity, `ZOM5707` total-dispatch cycle
-  rejection, `ZOM5804` toolchain identity, all
+  shadowing, `ZOM5103` empty refinement, `ZOM5005` final outside
+  postcondition, `ZOM5012` final nesting, `ZOM5013` runtime assert in proof
+  context, `ZOM5104`-`ZOM5106` quantifier trigger diagnostics, `ZOM5405`
+  verify opaque target, `ZOM5419` companion target syntax, `ZOM5506`
+  const-generic refinement gate, `ZOM5507` parameter refinement binder,
+  `ZOM5007`-`ZOM5011` entry-edge/guard codes, `ZOM5219` definedness, `ZOM5315`
+  approval, `ZOM5316` write-set expansion, `ZOM5609` loop-clause purity,
+  `ZOM5707` total-dispatch cycle rejection, `ZOM5804` toolchain identity, all
   other new lock/diff/manifest/mode/companion/refinement/termination/interface
   codes, and `ZOM5212` (warning) are emitted through `DiagnosticFact`
   projectors and asserted by tests; internal failures use the `Verification`
@@ -5647,9 +6250,15 @@ keep their existing diagnostics and behavior.
   header re-introduction, indirect/borrow/iterator writes, iterator
   exhaustion, and measure non-negativity induction), shared-relation recursion
   SCCs with frozen invocation-entry measures, panic reachability, and `raises`
-  dual exits without handwritten proofs; Level 3 structured proofs, ghost,
-  explicit ghost assignments/field writes, opacity/reveal, `assert ... by`,
-  exact `admit` targets/transitivity, and mode isolation work and are erased;
+  dual exits without handwritten proofs; spec-promotable `pure total fn`
+  bodies are callable from contracts with exact `Int` lifting and explicit
+  safety boundaries while ordinary `fn` and non-total `pure fn` stay rejected;
+  `core::spec::{Seq, Set, Map}` ghost collections and inline `#[trigger]`
+  annotations work in contracts, with fail-closed trigger diagnostics; Level 3
+  structured proofs, ghost, explicit ghost assignments/field writes,
+  opacity/reveal, `prove(P);` / `prove(P) by { ... }`, exact `admit`
+  targets/transitivity, and mode isolation work and are erased, while runtime
+  `assert(cond, "msg");` stays in the binary and is rejected in proof contexts;
   Level 4 Lean 4 export/check or backend equivalence produces recorded evidence
   only for the admitted fragment, with certificate supply, independent
   theorem-to-VC correspondence over the retained pre-erasure
@@ -5676,11 +6285,14 @@ keep their existing diagnostics and behavior.
   basic cycle contains at least one strict-decrease edge, recheck merged call graphs on dynamic target
   load, enforce Liskov on common carrier domains with side-specific effective
   preconditions and abstract-model `view` binding, admit only the documented
-  prophecy shapes
-  (returned mutable borrows excluded; return timepoint separated from caller
+  prophecy shapes with symmetric `old(...)`/`final(...)` (non-returning
+  `&mut` parameters end at return with `*x == final(*x)`; returned mutable
+  borrows remain `ZOM5706` fail-closed in Phase 2 and are unlocked with
+  returned-borrow encoding in Phase 3; return timepoint separated from caller
   future expiry; reborrow/all-exit transitions and caller-place mapping),
   enforce read-only observation permissions, and enforce refinement
-  proof-carrying construction and trust boundaries.
+  proof-carrying construction, parameter-name binding, container refinements,
+  and trust boundaries.
 - AI-native controls: `spec_fingerprint` with canonical `spec_record`,
   complete signature, caller-observable success/residual write-set commitments,
   effective residual failure-atomicity relation, finite recursive
@@ -5707,9 +6319,13 @@ keep their existing diagnostics and behavior.
   (`Q_eff`, `E_eff`) and residual-relation comparison after default atomicity
   expansion, and deterministic priority; `.proof.zom` uses
   the real package layout (`module collections;` in `src/collections.zom`,
-  companion `src/collections.proof.zom`) and binds by complete canonical
-  selector or function/loop/statement anchor with target-kind rules, isolated
-  companion scopes, and Phase 0 scan/invalidation; `verify-manifest.json`
+  companion `src/collections.proof.zom`) and binds by structured
+  `CompanionTarget` paths (`demo::collections::List<T>::push(this, T)`,
+  `demo::collections::drain_count::#loop_1`) with unquoted
+  `#[proof::anchor(loop_1)]`, target-kind rules, isolated companion scopes,
+  duplicate/ambiguous/missing/malformed diagnostics (`ZOM5408`-`ZOM5410`,
+  `ZOM5416`, `ZOM5419`), canonical target-path fingerprint/lock records, and
+  Phase 0 scan/invalidation; `verify-manifest.json`
   validates multiple distinct assumptions per symbol, stable IDs, resolved
   propositions/digests, separate TCB entries including solver, verification
   closure, certificate status, premise-closure digest, Level 4 request mode
@@ -5770,10 +6386,12 @@ keep their existing diagnostics and behavior.
   container/allocator samples and measurement criteria as a prerequisite for
   the Phase 1 ROI milestone (no publishable unknown tolerance), and the
   restricted semantic comparator for the protected Phase 1 migration path;
-  Phase 2 owns proofs/interfaces/prophecy/companion and the full general
-  `contract-diff` workflow plus its AI rewrite gate; Phase 3
-  owns certified bounds elimination and the pinned Lean/backend-equivalence
-  fragment; the Repository Impact table and required manifest ownership
+  Phase 2 owns proofs/interfaces/prophecy (including symmetric
+  `old`/`final` and spec-promotable `pure total fn` transparency), structured
+  companion binding, inline triggers, `core::spec` collections, and the full
+  general `contract-diff` workflow plus its AI rewrite gate; Phase 3 owns
+  returned-`&mut` prophecy encoding, certified bounds elimination, and the
+  pinned Lean/backend-equivalence fragment; the Repository Impact table and required manifest ownership
   updates (`compiler/verification/**`, `compiler/mono/**`,
   `docs/spec/chapters/05-statements.md`, `.codex/subagents/**`,
   cross-owner splits) are satisfied.
@@ -5785,43 +6403,69 @@ keep their existing diagnostics and behavior.
   residual-relation diff tests, recursive-reset/indirect-write/iterator-
   exhaustion regressions, mixed Level 0/verified package, cross-module failure
   rollback, unverified-premise and instance-substitution bounds tests,
-  companion binding/target/sibling tests, LSP settings/snapshot tests,
-  publication matrix tests, and sanitizer builds pass; format, RFC,
+  structured companion binding/target/sibling tests, unified contract-block
+  and LL(2) disambiguation tests, `assert`/`prove` split tests, parameter
+  refinement and reserved const-generic gate tests, trigger and
+  `core::spec` collection tests, symmetric `final` prophecy and returned-`&mut`
+  staging tests, LSP settings/snapshot tests, publication matrix tests, and
+  sanitizer builds pass; format, RFC,
   English-only, internal-versioning, and repo-lint gates pass; no Python
   source-text pattern tests are used as verification evidence.
 
 ## Implementation Plan
 
 1. **Phase 0 (syntax, diagnostics partition, Level 1 oracles, contract lock).**
-   - Add lexer tokens `==>`/`<==>`, soft-keyword predicates, parser/AST
-     productions, `#[verify(...)]` validator, `#[proof::anchor]` consumer,
+   - Add lexer tokens `==>`/`<==>`, soft-keyword predicates (`prove` and
+     `final` included), parser/AST productions, `#[verify(...)]` validator
+     (including `opaque`), `#[proof::anchor(Identifier)]` consumer,
      `BIGINT`/`ISIZE`/`USIZE` predefined-type alignment, and grammar oracle/lit
-     tests. Implement the corrected member grammar (`CallableQualifier*` on
+     tests. Implement the unified braced `ContractBlock` grammar for
+     `requires`, `ensures`, `ensures (res)`, `ensures raises (err)`,
+     `invariant` (class/struct/error members and companions, no trailing
+     semicolon), `decreases`, and `where`, with LL(2) clause predicates and no
+     balanced-brace lookahead predicate; implement
+     the corrected member grammar (`CallableQualifier*` on
      `ClassElement`/`StructElement` methods), `ProofBlock` for `proof fn`
-     bodies, loop clause block-body matching, the `isContractBraceLiteral`
-     predicate covering named/generic struct literals and unnamed prefix
-     object literals plus postfix/binary continuations such as
-     `P { x: 1 }.x == 1`, the deduplicated `ProofCompanionItem`,
-     `ModuleItem`-only `GhostDeclaration` (not an ordinary `Declaration`), and
-     explicit `GhostAssignment`/`GhostFieldWrite` proof statements. Align
+     bodies, loop clause block-body matching with LL(2) `invariant {` /
+     `decreases {`, the runtime `assert(cond[, "msg"]);` statement and the
+     static `prove(P);` / `prove(P) by { ... }` statement (parser/AST and
+     parser-level `ZOM5013` rejection of `assert` in proof contexts; full proof
+     checking and erasure of `prove` obligations land in Phase 2), inline
+     `#[trigger]` / `#[trigger(e1, e2)]`
+     annotations, alias `it` versus parameter-name refinement binding with the
+     reserved const-generic `Bounded<const LO, const HI>` syntax gated by
+     `ZOM5506`, the structured `CompanionTarget` `proof for` grammar, the
+     deduplicated `ProofCompanionItem`, `ModuleItem`-only `GhostDeclaration`
+     (not an ordinary `Declaration`), and proof-block assignment/expression
+     statements parsed as `ExpressionStatement` (the semantic
+     `GhostAssignment`/`GhostFieldWrite` classification and scope rules land in
+     Phase 2). Align
      `AliasDeclaration` and interface associated-type names with
      `MemberIdentifier`, matching `ZomParser.g4`'s `memberIdentifier`
      productions. Enforce `mut` as the declaration keyword (no compound binding
      form), the receiver restriction (`this` only in member
      signatures/constructors/accessors), `mutating` on receiver-writing
      methods, preserved ternary branches and `where` trailing commas, and the
-     mutually exclusive disambiguation tests for `while (p) invariant(q) + 1;`,
-     `requires` struct/object/generic-literal and postfix-literal versus body,
-     qualifier chains, and `old`/`reveal`/`admit` calls.
+     mutually exclusive disambiguation tests for a loop body call to an
+     identifier spelled `invariant` followed by `(` versus `invariant {`,
+     `while (p) invariant { P } { ... }`, struct/object literals inside a
+     contract block, qualifier chains, `assert`/`prove` statements, and
+     `old`/`final`/`reveal`/`admit` calls.
    - Register the `ZOM5000-ZOM5999` diagnostics partition first: add
      `diagnostics-verification.def` to `diagnostic-ids.h`/`diagnostic-info.h`,
      add `ZOM2114` to `diagnostics-parse.def`, widen `isAllocatedCode` to
      `5000..5999`, update the allocation table in
      `docs/design/diagnostics.md`, catalog/coverage tests, and coverage
-     discovery. Then enforce `ZOM5004`, `ZOM5007`-`ZOM5011`, `ZOM5316`, and the
-     new lock/approval/mode diagnostics; no later phase is required to make a
-     Phase 0 code valid.
-   - Implement runtime `assert (cond);` on the RFC 0006 panic boundary,
+     discovery. Then enforce `ZOM5001`-`ZOM5006` (including `ZOM5006
+     OldOutsidePostcondition`), `ZOM5012`, `ZOM5013`, `ZOM5316`, `ZOM5405`,
+     `ZOM5419`, `ZOM5506`, `ZOM5507`, and the new
+     lock/approval/mode diagnostics; no later phase is required to make a
+     Phase 0 code valid. Phase 1 owns the entry-edge/guard diagnostics
+     `ZOM5007`-`ZOM5011` and the verifier diagnostics `ZOM5101`-`ZOM5103` and
+     `ZOM5201`-`ZOM5219`; Phase 2 adds `ZOM5104`-`ZOM5106` with trigger
+     inference.
+   - Implement runtime `assert(cond);` and `assert(cond, "msg");` on the RFC
+     0006 panic boundary (with `ZOM5013` rejection in proof contexts),
      `#[verify(property)]`, `#[verify(fuzz)]`, `#[verify(repro)]`, the
      deterministic oracle runner with `--seed`/`--fuzz-iterations`, and
      reproduction-test emission. Phase 0 oracle tests call Level 0
@@ -5863,7 +6507,7 @@ keep their existing diagnostics and behavior.
      before Phase 1 uses them.
    - Gate: five-way grammar alignment including the existing type-keyword
      drift, disambiguation lit tests (including generic/object literals and
-     postfix chains in `requires`), diagnostics catalog static assertions,
+     postfix chains inside a contract block), diagnostics catalog static assertions,
      Level 1 oracles catch seeded violations on Level 0 implementations, lock
      rejects seeded contract/assumption/symbol/baseline/approval-rewrite
      mutations including first-lock, new-entry, same-clause write-set expansion,
@@ -5882,8 +6526,8 @@ keep their existing diagnostics and behavior.
    - Move the fail-closed publication prerequisites into this phase:
      `ContractVerifier`, `GhostErasedMir` (the non-executable
      `VerificationSurface` contains Phase 1 contract/refinement/loop/entry
-     metadata, which is erased; proof/ghost syntax is not yet admitted, so the
-     surface is not empty), `VerificationCapabilityLease`, acyclic
+     metadata, which is erased; proof/ghost semantic checking is deferred to
+     Phase 2 (syntax is parsed from Phase 0), so the surface is not empty), `VerificationCapabilityLease`, acyclic
      revision/coverage construction, one-to-many coverage, independent
      post-erasure verification, the new IR phase/kinds, extended
      `ExecutableMirVerifier`, monomorphization site/operand correspondence,
@@ -5898,15 +6542,17 @@ keep their existing diagnostics and behavior.
    - Implement the admitted Phase 1 slice: free functions and methods without
      interface/`dyn` contracts and without `&mut` prophecy; entry edges
      (proof/guard/reject, including public/exported, cross-package, function
-     value, and oracle entries), entry guard equivalence to the canonical
-     mathematical predicate (`ZOM5011`; bidirectional `guard_success <==>
-     P_math` for every public entry guard, with one-way sufficiency only for
-     internal guarded edges), and executable CFG guard emission for
+     value, and oracle entries) emitting `ZOM5007`-`ZOM5011`, entry guard
+     equivalence to the canonical mathematical predicate (`ZOM5011`;
+     bidirectional `guard_success <==> P_math` for every public entry guard,
+     with one-way sufficiency only for internal guarded edges), and executable
+     CFG guard emission for
      division/remainder/shift as required by RFC 0021 (`checked_div` admission
      target); refinement aliases/parameter refinements with static-only
      predicates; `requires`, `ensures (res)`, `ensures raises (err)`, `old` on
-     parameters/immutable places, loop invariants/decreases (break vs natural
-     exit, pure condition, measure induction, header re-introduction for every
+     parameters/immutable places, loop invariants and decreases, including
+     break vs natural exit, pure condition, measure induction, header
+     re-introduction for every
      writable location including indirect/borrow/iterator writes),
      shared-relation recursion SCCs with frozen invocation-entry measures,
      `total`/`pure` effect checks, call-site invalidation of `may_write` and
@@ -5961,8 +6607,8 @@ keep their existing diagnostics and behavior.
      wrong target is `usage_error`/`stale_report` exit 3; a non-refuted
      obligation, logical/unsat witness, mistyped/incomplete witness, or
      witness violating applicability preconditions is
-     `usage_error`/`ineligible_witness` exit 3; a `requires x >= 0;
-     ensures res >= 0` postcondition replay receiving `x = -1` is rejected as
+     `usage_error`/`ineligible_witness` exit 3; a `requires { x >= 0 }`
+     postcondition with `ensures (res) { res >= 0 }` replay receiving `x = -1` is rejected as
      `ineligible_witness`; normal return alone does not reproduce a
      postcondition failure unless the same predicate is false on the same
      entry/exit state; panic obligations reject normal returns; residual
@@ -5981,7 +6627,7 @@ keep their existing diagnostics and behavior.
      sample, and schema validation; public entry guards prove bidirectional
      `guard_success <==> P_math`; an internal edge may prove only the
      sufficient direction; a mismatched guard is refuted with `ZOM5011`; an
-     over-strict public guard (`requires x >= 0` lowered as `x > 0`, rejecting
+     over-strict public guard (`requires { x >= 0 }` lowered as `x > 0`, rejecting
      `x == 0`) is refuted with `ZOM5011`.
    - Exercise mixed Level 0/verified package transactions, cross-module staged
      summaries, and cross-module failure rollback; add the isolated replay
@@ -6034,15 +6680,26 @@ keep their existing diagnostics and behavior.
 
 3. **Phase 2 (structured proofs, ghost erasure, interfaces, companion, diff,
    prophecy).**
-   - Implement `spec fn` transparency/opacity and `reveal`, `proof fn`
-     `ProofBlock` bodies, `ghost` declarations/fields/blocks, explicit
-     `GhostAssignment` and `GhostFieldWrite` proof statements with their
-     lexical/mutability/receiver scope rules, `assert ... by`, `admit` with
-     exact target/scope/transitive assumptions, local proof isolation and
-     closed ghost-state rules, mode non-interference diagnostics, and
-     `.proof.zom` full proof checking, complete canonical selector and
-     function/loop/statement anchor binding, isolated companion scopes,
-     target/sibling visibility rules, discovery exclusions, and invalidation.
+   - Implement `spec fn` and spec-promotable `pure total fn`
+     transparency/opacity and `reveal` (including `#[verify(opaque)]` and the
+     `ZOM5404`/`ZOM5405`/`ZOM5414` diagnostics), `proof fn` `ProofBlock`
+     bodies, `ghost` declarations/fields/blocks, proof-block assignments
+     classified as `GhostAssignment` and `GhostFieldWrite` with their
+     lexical/mutability/receiver scope rules, `prove(P);` / `prove(P) by { ... }` semantic checking and
+     erasure, full `ZOM5013` enforcement for runtime `assert` across proof
+     fn/proof block/`prove ... by`/companion contexts (parser/AST and
+     parser-level rejection land in Phase 0), `admit` with
+     exact target/scope/transitive assumptions (legal only in `ProofBlock` or
+     companion proof-block scope),
+     local proof isolation and closed ghost-state rules, mode non-interference
+     diagnostics, inline `#[trigger]`/`#[trigger(e1, e2)]` inference and
+     fail-closed `ZOM5104`/`ZOM5105`/`ZOM5106` diagnostics,
+     `core::spec::{Seq, Set, Map}` ghost collections with native VC encoding,
+     and `.proof.zom` full proof checking with structured `CompanionTarget`
+     paths (`demo::collections::List<T>::push(this, T)`,
+     `demo::collections::drain_count::#loop_1`), unquoted
+     `#[proof::anchor(Identifier)]`, isolated companion scopes, target/sibling
+     visibility rules, discovery exclusions, and invalidation.
    - Extend `GhostErasedMir` with full ghost/proof/spec erasure, exact acyclic
      erased revision and one-to-many `VerificationCoverage`, and the complete
      `VerificationCapabilityLease`; enforce `takeGhostErasedMir()` across all
@@ -6057,9 +6714,11 @@ keep their existing diagnostics and behavior.
      success/residual/frame/effect variance, unified call-site `may_write`
      invalidation/preservation, invariant establishment credentials and
      all-exit borrow restoration, and ownership prophecy encoding for the
-     admitted exclusive-borrow shapes (including reborrow, all exits, return
-     timepoint versus caller future expiry, frames, read-only observations,
-     returned-mutable-borrow exclusion, and unsupported-shape rejection).
+     admitted exclusive-borrow shapes with symmetric `old(...)`/`final(...)`
+     (including non-returning `&mut` parameters ending at return with
+     `*x == final(*x)`, reborrow, all exits, return timepoint versus caller
+     future expiry, frames, read-only observations, returned-mutable-borrow
+     exclusion with `ZOM5706` fail-closed, and unsupported-shape rejection).
    - Implement the full `verify-manifest.json` ledger for all four assumption
      kinds and companion assumptions, complete signature/write-set/atomicity
      lock records, and extend the Phase 1 restricted semantic comparator to the
@@ -6086,11 +6745,14 @@ keep their existing diagnostics and behavior.
      zero locked contract changes, zero new assumptions, and deterministic
      JSON; stop if companion/proof maintenance or diff precision fails the
      gate.
-   - Add companion full symbol/anchor binding tests using real package layout:
-     `src/collections.zom` with `module collections;` and
-     `src/collections.proof.zom`, canonical selector resolution, function and
-     loop anchors, duplicate/ambiguous/missing targets, and rejection of
-     multi-segment `module a::b;` source.
+   - Add companion full structured-target/anchor binding tests using real
+     package layout: `src/collections.zom` with `module collections;` and
+     `src/collections.proof.zom`, structured paths
+     (`demo::collections::List<T>::push(this, T)` overload selector and
+     `demo::collections::drain_count::#loop_1` anchor), unquoted
+     `#[proof::anchor(loop_1)]`, duplicate/ambiguous/missing/malformed targets
+     (`ZOM5408`-`ZOM5410`, `ZOM5416`, `ZOM5419`), canonical target-path lock
+     records, and rejection of multi-segment `module a::b;` source.
    - Add total-dispatch cycle tests (`ZOM5707`): mutually recursive `total`
      dispatch across implementations rejected at link/vtable with no published
      vtable slot/target; a mixed direct-call plus dynamic-dispatch
@@ -6104,8 +6766,9 @@ keep their existing diagnostics and behavior.
      complete call graph and passes the unified SCC termination check,
      completing the load successfully; an open-world implementation
      lacking a verified credential rejected (`ZOM5705`/`unknown_incomplete`).
-   - Add contract-diff common-domain tests: `it > 0` to `it > 1` tightening is
-     detected at `it == 1` rather than hidden; same-carrier result refinement
+   - Add contract-diff common-domain tests: parameter refinement `p > 0` to
+     `p > 1` tightening (and alias `it > 0` to `it > 1`) is detected at the
+     boundary value `1` rather than hidden; same-carrier result refinement
      relaxation (positive-integer result refinement to plain `i32` with the
      fixed postcondition `ensures (res) { true }`, testing only the return-type
      refinement relaxation) is `WEAKENED`, not `UNCHANGED`, and the
@@ -6114,11 +6777,33 @@ keep their existing diagnostics and behavior.
      and refuse automatic migration; same-clause write-set expansion with
      changed fingerprint is rejected (`ZOM5316`).
    - Add Phase 2 ghost/spec mode tests: spec may read ghost values/fields but
-     cannot write/mutate them; `GhostAssignment`/`GhostFieldWrite` are derivable
-     only through `ProofStatement` in proof/ghost blocks; exec cannot read or
-     write ghost.
+     cannot write/mutate them; `GhostAssignment`/`GhostFieldWrite` are
+     semantic classifications of assignment `ExpressionStatement` items in
+     proof/ghost blocks; exec cannot read or write ghost; `assert` is rejected in proof fn/proof block/`prove ... by`/
+     `.proof.zom` (`ZOM5013`) and `prove` is erased in every context; a
+     spec-promotable `pure total fn` is callable from contracts/spec/proof with
+     exact `Int` lifting and `reveal`/`#[verify(opaque)]` behavior, while an
+     ordinary `fn`, non-total `pure fn`, or non-spec body is rejected;
+     `core::spec::{Seq, Set, Map}` operations and element-level contracts for
+     `IndexedList<T>`, `BoundedStack`, and `lower_bound`/`binary_search` are
+     checked; trigger inference, explicit `#[trigger]`/`#[trigger(e1, e2)]`,
+     missing-trigger (`ZOM5104`), cycle (`ZOM5105`), and invalid-trigger
+     (`ZOM5106`) cases are fail-closed; `final` outside postconditions
+     (`ZOM5005`) and illegal `final`/`old` nesting (`ZOM5012`) are rejected;
+     parameter refinement binds the parameter name and `it` in a parameter
+     refinement is `ZOM5507`; the reserved const-generic `Bounded` alias fails
+     closed with `ZOM5506`.
 
-4. **Phase 3 (LIR bounds elimination, Level 4).**
+4. **Phase 3 (returned-borrow prophecy, LIR bounds elimination, Level 4).**
+   - Unlock returned-`&mut` prophecy encoding for the grammar-reserved
+     `-> &mut T` shape: encode the callee return timepoint separately from the
+     caller's future borrow-expiry timepoint, support `get_mut`-style
+     postconditions (`*ret == old(this.view())[idx]`,
+     `final(this.view()) == old(this.view()).update(idx, final(*ret))`), and
+     remove the Phase 2 `ZOM5706 ProphecyShapeUnsupported` fail-closed
+     rejection only for the verified returned-borrow shape; other unsupported
+     shapes stay rejected. Add positive/negative returned-borrow prophecy tests
+     and keep Phase 2 behavior covered until the unlock lands.
    - Implement `VerifiedBoundsEliminationFacts` from closed proofs whose
      assumption closure is empty and whose checked certificate covers the full
      premise closure (entry facts, invariants/definedness, callee summaries,
@@ -6187,11 +6872,21 @@ keep their existing diagnostics and behavior.
 - Unit tests: ztest coverage for lexer soft keywords/operators and reserved
   `require`, parser/AST contract productions and disambiguation (including
   generic struct literals, unnamed object literals, and postfix chains such as
-  `P { x: 1 }.x == 1` in `requires`, `AliasDeclaration`/interface associated
-  type `MemberIdentifier`, proof-fn `ProofBlock` bodies, loop-clause block
-  bodies, deduplicated `ProofCompanionItem`, `ModuleItem`/`ProofStatement`
-  `GhostDeclaration`, explicit `GhostAssignment`/`GhostFieldWrite`, and
-  lexical/mutability/receiver scope rules), receiver/`mutating` rules,
+  `P { x: 1 }.x == 1` inside a `ContractBlock`, LL(2) contract/loop clause
+  disambiguation without balanced-brace lookahead, unified braced
+  `requires`/`ensures`/`invariant`/`decreases`/`where` blocks with comma
+  conjunction and trailing commas, runtime `assert(cond[, "msg"]);` versus
+  static `prove(P);`/`prove(P) by { ... }` and `ZOM5013`, alias `it` versus
+  parameter-name refinement binding and `ZOM5507`, reserved const-generic
+  `Bounded` gate `ZOM5506`, inline `#[trigger]`/`#[trigger(e1, e2)]` and
+  `ZOM5104`-`ZOM5106`, symmetric `old`/`final` and `ZOM5005`/`ZOM5012`,
+  structured `CompanionTarget` paths and unquoted `#[proof::anchor(Identifier)]`
+  with `ZOM5408`-`ZOM5410`/`ZOM5416`/`ZOM5419`, `#[verify(opaque)]` and
+  `ZOM5405`, `AliasDeclaration`/interface associated type `MemberIdentifier`,
+  proof-fn `ProofBlock` bodies, loop-clause block bodies, deduplicated
+  `ProofCompanionItem`, `ModuleItem`/`ProofStatement` `GhostDeclaration`,
+  proof-block assignments classified as `GhostAssignment`/`GhostFieldWrite`,
+  and lexical/mutability/receiver scope rules), receiver/`mutating` rules,
   `#[verify(...)]` validation, `spec_fingerprint`/`spec_record`/complete
   signature/write-set/failure-atomicity commitments/recursive normalization/
   assumption identity/resolved propositions, trusted-baseline lock and trusted
@@ -6211,7 +6906,7 @@ keep their existing diagnostics and behavior.
   refinement construction/static-only predicates/trust boundaries, entry-edge
   proof/guard/reject rules and entry-guard mathematical equivalence (`ZOM5011`),
   bidirectional public-entry guard equivalence and over-strict guard
-  (`requires x >= 0` with `x > 0` rejecting `x == 0`) rejection,
+  (`requires { x >= 0 }` with `x > 0` rejecting `x == 0`) rejection,
   logical operator/quantifier definedness and clause-order independence, VC
   encoding and `Int`/`BitVec`/width/cast/`of_int` branches, modular arithmetic
   versus no-overflow obligations, definedness obligations, vacuity isolation,
@@ -6221,8 +6916,9 @@ keep their existing diagnostics and behavior.
   iterator-exhaustion regressions, pure loop conditions, measure
   non-negativity induction, recursion-group shared relations with frozen
   entry measures, `pure` versus `total`, mode non-interference, closed
-  proof/ghost state, `admit` target/transitivity/no-rollback, prophecy shapes
-  and returned-borrow exclusion, interface abstract frame/mapped concrete
+  proof/ghost state, `admit` target/transitivity/no-rollback, prophecy shapes,
+  symmetric `old`/`final`, and Phase 2 returned-borrow exclusion / Phase 3
+  unlock, interface abstract frame/mapped concrete
   write set/implementation credential binding/dyn admission and link/vtable
   rejection, total-dispatch cycle rejection/acceptance over the complete
   direct-plus-dispatch call graph, mixed direct/dispatch measure-reset cycle
@@ -6259,29 +6955,32 @@ keep their existing diagnostics and behavior.
   trailing commas, soft-keyword identifier compatibility, split module
   examples with imports, and `.proof.zom` parsing/binding/injection/visibility
   with the real package layout (`src/collections.zom` + `module collections;`,
-  companion `src/collections.proof.zom`), full symbol/anchor binding tests,
-  rejection of multi-segment `module a::b;`, real anchor, unique canonical
-  selector, and helper-lemma precondition example.
+  companion `src/collections.proof.zom`), structured target/anchor binding
+  tests, rejection of multi-segment `module a::b;`, real unquoted anchor
+  `#[proof::anchor(loop_1)]`, overload selector `(this, T)`, and helper-lemma
+  precondition example.
 - Conformance: negative diagnostic cases for every representative `ZOM5xxx`
   code including `ZOM5101`, `ZOM5007`-`ZOM5011`, `ZOM5219`, `ZOM5315`,
   `ZOM5316`, `ZOM5609`, `ZOM5707`, and `ZOM5804`, positive Level 0-4 examples,
   `ensures raises` positive/negative cases including the explicit-guard
   `checked_div` path, bidirectional public-entry guard and over-strict guard
-  (`requires x >= 0` lowered as `x > 0` rejecting `x == 0`) cases,
+  (`requires { x >= 0 }` lowered as `x > 0` rejecting `x == 0`) cases,
   property/fuzz/repro oracle witnesses including
   zero-argument repro and panic/raises replay, counterexample replay through
   the isolated replay entry (including ordinary postcondition and static-check
   failures that normal compilation still rejects, stale reports,
   non-refuted/ineligible-witness reports, applicability-precondition rejection
-  (including `requires x >= 0; ensures res >= 0` with `x = -1`), both
-  `entry_guard_equivalence` directions, and `ReplayOnly` isolation) and
+  (including `requires { x >= 0 }` with `ensures (res) { res >= 0 }` and `x = -1`),
+  both `entry_guard_equivalence` directions, and `ReplayOnly` isolation) and
   non-replayable evidence cases,
   lock/diff seeded mutations including baseline rewrite, approval binding,
   first lock, new entries, same-clause write-set expansion, reverse
   implication, near-synonym equivalence, same-carrier result refinement
   relaxation, one-directional over-budget equivalence, residual
-  relation changes, mixed/refuted/budget-exhausted diff cases, companion
-  target/anchor/selector/overload/sibling/removal cases, bounds-elimination
+  relation changes, mixed/refuted/budget-exhausted diff cases, structured companion
+  target/anchor/overload/sibling/removal cases, spec promotion and
+  `core::spec` collection cases, trigger fail-closed cases,
+  returned-`&mut` staging cases, bounds-elimination
   premise-closure/unverified-premise/instance-substitution cases, mixed
   Level 0/verified package and cross-module/late-monomorphization
   failure-rollback cases, total-dispatch complete-graph/mixed direct-dispatch
@@ -6323,3 +7022,4 @@ None.
 |---|---|---|
 | 2026-12-22 | DRAFT | Initial draft. |
 | 2026-12-26 | DRAFT | Added prior-art subsections for Aeneas, RustBelt and Iris, Tree Borrows, and checkable SMT proof certificates (Alethe and Carcara); cross-referenced RFC 0071 for backend equivalence and Level 5 certificate checking. |
+| 2026-12-30 | DRAFT | Syntax ergonomics revision: unified braced `ContractBlock` clauses with comma conjunction and LL(2) disambiguation (no balanced-brace lookahead); split runtime `assert(cond[, "msg"]);` from static `prove(P)`/`prove(P) by` with `ZOM5013`; added spec promotion of `pure total fn` with `reveal`/`#[verify(opaque)]`; parameter-name refinement binding plus reserved const-generic `Bounded` gate; inline `#[trigger]` quantifier annotations and `core::spec::{Seq, Set, Map}` with updated `IndexedList`/`BoundedStack`/`binary_search` examples; symmetric `final(...)` prophecy with Phase 2 returned-`&mut` staging and Phase 3 unlock; structured `CompanionTarget` proof paths with unquoted `#[proof::anchor(Identifier)]`; updated diagnostics partition, acceptance criteria, implementation plan, and test plan. |
