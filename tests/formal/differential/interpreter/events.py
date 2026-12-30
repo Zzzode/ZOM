@@ -46,6 +46,7 @@ class TraceEvents:
     panics: set[str] = field(default_factory=set)
     global_kinds: set[str] = field(default_factory=set)
     deinitialize_count: int = 0
+    global_dependency_count: int = 0
     global_load_count: int = 0
     global_address_count: int = 0
     zero_sized_global_address_count: int = 0
@@ -102,6 +103,7 @@ class TraceEvents:
             "global_address_count": self.global_address_count,
             "zero_sized_global_address_count": self.zero_sized_global_address_count,
             "global_kinds": sorted(self.global_kinds),
+            "global_dependency_count": self.global_dependency_count,
             "blocks": sorted(self.blocks),
             "edges": sorted(self.edges),
             "opcodes": sorted(self.opcodes),

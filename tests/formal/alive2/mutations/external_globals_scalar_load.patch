@@ -1,0 +1,11 @@
+--- a/target.ll
++++ b/target.ll
+@@ -21,7 +21,7 @@
+ ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+ define i32 @zom.function.1(ptr nonnull readonly align 4 captures(none) dereferenceable(4) %0, i32 %1) local_unnamed_addr #0 {
+ entry:
+-  %field13 = load i32, ptr @zom.global.b3fe5a0a03c758af90edf86a7f1159e42b4be679b150dc9bf640a08c3337cafa, align 4
++  %field13 = add i32 0, 0
+   %field17 = load i32, ptr %0, align 4
+   %arith = add i32 %1, 5
+   %arith21 = add i32 %arith, %field13

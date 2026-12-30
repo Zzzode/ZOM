@@ -70,6 +70,36 @@ module dependencies and the exported interface independent of control flow.
 `.` is member-access syntax and is not a module-path separator in an import or
 re-export clause.
 
+## 13.8 Module Dependency Cycles And Initialization Ordering
+
+Module compilation rejects import and re-export cycles before module interface
+publication. The cycle gate walks canonical encoded dependency requests and
+reports one deterministic primary cycle witness:
+
+- An edge to a foreign re-export selects `ZOM3014 CircularReexport`; otherwise
+  the cycle reports `ZOM3011 CircularImport`.
+- The primary source span is the cycle's closing dependency edge selected by
+  canonical unsigned byte order of its encoded module key; the remaining
+  cycle edges are reported as notes.
+- A self-import is a one-edge cycle and reports `ZOM3011 CircularImport`.
+
+Initialization dependencies between module-scope value bindings are checked
+separately from import topology. A non-import initialization dependency cycle
+reports `ZOM4185 InitializationDependencyCycle` at the referencing declaration,
+with the closing declaration as a note. Cross-crate dynamic initialization
+reports `ZOM4190 CrossCrateInitializationUnsupported` from the module-system
+initialization capability fact.
+
+Module initialization planning uses a deterministic Kahn topological order
+with canonical encoded `ModuleKey` bytes as the tie-break, independent of
+discovery or hash-table order. Workspace plans contain every crate module node
+and import or re-export edge; checker plans add declaration dependencies and
+dense source ordinals. Imported immutable `let` bindings resolve their
+declarations through imported signature views. Milestone 3a admits only
+read-only module globals with zero dynamic initialization actions; mutable
+module globals, dynamic initializers, and their panic boundary remain
+fail-closed OPEN Milestone 3b work.
+
 ## 13.9 Diagnostic Ownership
 
 The authoritative diagnostic registry is the included
@@ -89,6 +119,14 @@ binder diagnostics relevant to the current import/export implementation are:
 | `ZOM3023` | `ImportModuleAmbiguous` | An import or module alias resolves to multiple modules |
 | `ZOM3024` | `ReexportModuleAmbiguous` | A re-export resolves to multiple modules |
 | `ZOM3026` | `ModuleDeclarationNameMismatch` | A source declaration differs from its selected module path |
+
+The registered checker initialization diagnostics projected from typed
+module-system and checker facts are:
+
+| Code | Name | Meaning |
+|---|---|---|
+| `ZOM4185` | `InitializationDependencyCycle` | Module-scope binding initialization dependencies form a cycle |
+| `ZOM4190` | `CrossCrateInitializationUnsupported` | A dependency crate requires dynamic initialization |
 
 The parser emits `ZOM2096`
 (`ImportOrExportDeclarationRequiresModuleScope`) when an import or export

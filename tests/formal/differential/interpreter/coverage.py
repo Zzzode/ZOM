@@ -32,6 +32,7 @@ GLOBAL_COVERAGE_REQUIRED_KEYS = (
     "min_global_loads",
     "min_global_address_takes",
     "min_zero_sized_global_address_takes",
+    "min_global_dependencies",
     "required_global_kinds",
 )
 
@@ -46,6 +47,7 @@ class GlobalUsage:
     global_load_count: int
     global_address_count: int
     rvalue_kinds: tuple[str, ...]
+    global_dependency_count: int = 0
 
     @property
     def has_globals(self) -> bool:
@@ -76,11 +78,16 @@ def derive_global_usage(module: Any) -> GlobalUsage:
                 elif kind == "global-addr":
                     address_count += 1
                     kinds.add("global_addr")
+    dependency_count = sum(
+        len(getattr(declaration, "dependencies", None) or ())
+        for declaration in declarations
+    )
     return GlobalUsage(
         global_count=len(declarations),
         global_load_count=load_count,
         global_address_count=address_count,
         rvalue_kinds=tuple(sorted(kinds)),
+        global_dependency_count=dependency_count,
     )
 
 
@@ -145,6 +152,7 @@ def validate_contract_shape(
         "min_global_loads",
         "min_global_address_takes",
         "min_zero_sized_global_address_takes",
+        "min_global_dependencies",
     ):
         if key in contract:
             value = contract.get(key)
@@ -164,6 +172,10 @@ def validate_contract_shape(
             if global_usage.global_address_count > 0:
                 positive_minima.append(
                     ("min_global_address_takes", global_usage.global_address_count)
+                )
+            if global_usage.global_dependency_count > 0:
+                positive_minima.append(
+                    ("min_global_dependencies", global_usage.global_dependency_count)
                 )
         if events is not None and events.zero_sized_global_address_count > 0:
             positive_minima.append(
@@ -260,6 +272,11 @@ def check_coverage(
             "min_zero_sized_global_address_takes",
             events.zero_sized_global_address_count,
             "zero-sized global address-take count",
+        ),
+        (
+            "min_global_dependencies",
+            events.global_dependency_count,
+            "global dependency count",
         ),
     ):
         required = contract.get(key, 0)

@@ -500,6 +500,7 @@ class Machine:
         self.functions_by_name = {function.name: function for function in module.functions}
         self.memory = Memory(bounds.max_allocations, globals_model=self.globals_model)
         self.events = TraceEvents()
+        self.events.global_dependency_count = self.globals_model.dependency_count
         self.steps = 0
         self.depth = 0
 

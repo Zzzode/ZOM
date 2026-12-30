@@ -1,0 +1,15 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-global-dependency-derived-constant",
+  "harness": "differential-global-dependencies",
+  "id": "mutation-global-dependency-derived",
+  "kind": "mir",
+  "replacement": {
+    "integer": 10
+  },
+  "selector": {
+    "field": "global.constant.magnitude",
+    "global": 1
+  },
+  "summary": "Patch the dependent derived global constant from 9 to 10."
+}

@@ -1,0 +1,15 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-global-dependency-chain-constant",
+  "harness": "differential-global-dependencies",
+  "id": "mutation-global-dependency-total",
+  "kind": "mir",
+  "replacement": {
+    "integer": 28
+  },
+  "selector": {
+    "field": "global.constant.magnitude",
+    "global": 3
+  },
+  "summary": "Patch the chained dependent total global constant from 27 to 28."
+}

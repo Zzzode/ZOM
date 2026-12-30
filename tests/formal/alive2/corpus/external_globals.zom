@@ -1,0 +1,19 @@
+module alive2;
+
+import alive2::base::{shared, folded, pair};
+
+fn read_scalar(probe: &i32, bias: i32) -> i32 {
+  let pointer = &shared;
+  return *pointer + *probe + bias + folded;
+}
+
+fn read_pair(probe: &i32, index: i32) -> i32 {
+  let p = &pair;
+  return p.left + p.right + *probe + index;
+}
+
+fn combine_shift(probe: &i32, index: i32, bias: i32) -> i32 {
+  let p = &pair;
+  let pointer = &shared;
+  return (*pointer - p.left) + (bias - p.right) + *probe + index;
+}

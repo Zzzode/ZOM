@@ -177,8 +177,29 @@ instance.
   `GlobalLoad` reads a value from a read-only global slot; `GlobalAddr`
   derives a shared reference to a source global, and field or fixed-array
   index projections decompose into `GlobalAddr` plus `OffsetAddress` chains.
-  Imported immutable `let` bindings remain fail-closed until cross-module
-  lowering lands.
+  Imported immutable `let` bindings resolve through the imported signature
+  view and lower to `ExternalGlobal`, a declaration-only read-only global
+  distinct from defining `GlobalData`. Each `ExternalGlobal` records the
+  domain-separated `zom.global.<64hex>` symbol, value carrier, alignment, and
+  source `DefId` provenance, carries no initializer or section, and cannot
+  duplicate a defining global symbol. `ExternalGlobalLoad` and
+  `ExternalGlobalAddr` lower to symbolic loads and addresses of that
+  declaration; field and fixed-array projections share the same offset chain
+  and zero-sized sentinel rules as defining storage. The structural verifier
+  validates symbol digest, type, and alignment agreement, forbids duplicate
+  definitions and writes through external globals, and rejects sentinel
+  load/store operations. The LLVM translator emits `external constant`
+  declarations for them; imported `const` bindings remain value
+  substitutions.
+- Multi-module object emission assigns one independent object to each checked
+  MIR module. Modules are ordered by canonical encoded `ModuleKey` bytes, not
+  discovery order. The crate root's canonical module key uniquely owns the
+  root object `zom.module_init` symbol; dependency objects never define
+  `zom.module_init`, and their source functions use internal linkage in the
+  Milestone 3a zero-dynamic-action slice. The hosted link plan stages
+  `entry.o`, each module object (`module.o` for a single module or
+  `module.<name>.o` for multiple modules), and `runtime.a` for the target
+  linker.
 - `Subslice` projections lower in `lir-fat-pointers.cc`. A fixed-array source
   validates constant bounds at lowering time, offsets the base by
   `first * sizeof(T)`, and builds the result carrier with length
@@ -365,15 +386,18 @@ dereferenceable bytes imply non-null) and enforces the closed comparison
 carrier matrix described above. A finding projects an internal incident
 before object bytes are written. The verifier also validates global ordinals,
 constant carriers, safe unique symbols, linkage/visibility pairing, natural
-geometry, source-symbol digest format, sentinel geometry, and rejects
-`GlobalLoad` or field access through a zero-sized sentinel pointer. LLVM
-independently checks its module with `llvm::verifyModule`, emits source globals
-as constant LLVM globals with matching symbol, linkage, visibility, alignment,
-and initializer, verifies the emitted globals against LIR after translation,
-and rejects `undef`/`poison` initializers or operands and forbidden
-constructor/initializer sections (`llvm.global_ctors`, `llvm.global_dtors`,
-`__mod_init_func`, `.init_array`). Native execution tests exercise the
-semantics of source constructs through both boundaries.
+geometry, source-symbol digest format, sentinel geometry, external read-only
+global declaration metadata and provenance, and rejects `GlobalLoad`,
+`ExternalGlobalLoad`, field access, or stores through a zero-sized sentinel
+pointer or a read-only external global. LLVM independently checks its module
+with `llvm::verifyModule`, emits source globals as constant LLVM globals with
+matching symbol, linkage, visibility, alignment, and initializer, emits
+`ExternalGlobal` entries as `external constant` declarations without
+initializers or sections, verifies the emitted globals against LIR after
+translation, and rejects `undef`/`poison` initializers or operands and
+forbidden constructor/initializer sections (`llvm.global_ctors`,
+`llvm.global_dtors`, `__mod_init_func`, `.init_array`). Native execution tests
+exercise the semantics of source constructs through both boundaries.
 
 ## Identity, Lineage, And Determinism
 
@@ -392,8 +416,9 @@ channels.
 - `mir-to-lir-hosted-entry-test.cc` also covers source-ordinal global fallback
   for `const`, immutable `let`, string, zero-sized, and aggregate-projection
   bindings, and the on-demand zero-sized sentinel;
-- `lir-verifier-test.cc` covers source/helper global metadata, natural geometry,
-  sentinel storage rules, and `GlobalLoad`/sentinel rejection;
+- `lir-verifier-test.cc` covers source/helper/external global metadata, natural
+  geometry, sentinel storage rules, external read-only global writes, and
+  `GlobalLoad`/sentinel rejection;
 - `lir-algebra-codec-oracle-test.cc` pins the empty-registry framing;
 - `lir-legalization-test.cc` covers constant pow widths/boundaries and alias
   safety, zero-sized aggregate and error-union compaction, unit entry wrappers,
@@ -421,7 +446,11 @@ channels.
   `PointerAttributes` records;
 - `lir-verification-failure-test.cc` exercises incident projection.
 - Object-emission and native-execution tests exercise the production lowering,
-  both structural boundaries, and native behavior.
+  both structural boundaries, and native behavior, including the
+  `multi-module-native` integration fixture with diamond module dependencies,
+  imported immutable `let` reads and address-taking, canonical root
+  `zom.module_init`, read-only external global sections, and byte-identical
+  objects across discovery order.
 
 ## Known Gaps
 
@@ -447,3 +476,7 @@ channels.
   receiver walk unwraps reference chains.
 - The algebra codec has a native oracle. A session-owned LIR revision and
   a canonical LIR dump are open.
+- Milestone 3b mutable module globals, dynamic initialization actions, and
+  the initialization panic path remain OPEN and fail closed in MIR and LIR;
+  cross-module function calls and cross-object provider initializers are
+  outside the Milestone 3a slice.

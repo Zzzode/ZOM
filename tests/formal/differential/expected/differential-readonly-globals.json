@@ -2,6 +2,7 @@
   "coverage": {
     "min_deinitializations": 0,
     "min_global_address_takes": 2,
+    "min_global_dependencies": 0,
     "min_global_loads": 3,
     "min_steps": 46,
     "min_zero_sized_global_address_takes": 1,

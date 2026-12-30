@@ -1,0 +1,11 @@
+--- a/target.ll
++++ b/target.ll
+@@ -10,7 +10,7 @@
+ define i32 @zom.function.0(ptr nonnull readonly align 4 captures(none) dereferenceable(4) %0, i32 %1) local_unnamed_addr #0 {
+ entry:
+   %field16 = load i32, ptr @zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e, align 4
+-  %field20 = load i32, ptr getelementptr inbounds nuw (i8, ptr @zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e, i64 4), align 4
++  %field20 = load i32, ptr getelementptr inbounds nuw (i8, ptr @zom.global.5f2ffd8a164acf85f30dd7f82fc959a420756738244a99856f3b34f9df54cf3e, i64 0), align 4
+   %field25 = load i32, ptr %0, align 4
+   %arith = add i32 %field16, %1
+   %arith28 = add i32 %arith, %field20

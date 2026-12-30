@@ -1152,15 +1152,16 @@ def decode_global_record(
     dependencies_offset = cur.pos
     dependency_count = cur.count()
     dependencies = []
+    seen_dependencies = set()
     for _ in range(dependency_count):
         dependency_key = _parse_definition_key_frame(cur)
+        if dependency_key == definition_key:
+            raise DecodeError("module global dependency references itself")
+        if dependency_key in seen_dependencies:
+            raise DecodeError("duplicate module global dependency key")
+        seen_dependencies.add(dependency_key)
         digest = cur.take(32)
         dependencies.append(GlobalDependency(dependency_key, digest))
-    if dependencies:
-        raise DecodeError(
-            "module global constant dependencies are not supported by the "
-            "differential reference model"
-        )
     source_ordinal_offset = cur.pos
     source_ordinal = cur.u32()
     if index is not None and source_ordinal != index:
@@ -1202,6 +1203,29 @@ class InstanceRecord:
 
 
 @dataclass
+class InitializationPlanEdge:
+    kind: str
+    requester: bytes
+    dependency: bytes
+
+
+@dataclass
+class InitializationPlanBinding:
+    module: bytes
+    definition_key: bytes
+    source_ordinal: int
+    dependencies: list[bytes]
+
+
+@dataclass
+class InitializationPlan:
+    crate_key: bytes
+    modules: list[bytes]
+    edges: list[InitializationPlanEdge]
+    bindings: list[InitializationPlanBinding]
+
+
+@dataclass
 class Module:
     revision: str
     functions: list[Function]
@@ -1210,6 +1234,7 @@ class Module:
     module_count: int = 1
     instances: list[InstanceRecord] = field(default_factory=list)
     globals: list[GlobalDeclaration] = field(default_factory=list)
+    initialization_plan: Optional[InitializationPlan] = None
     raw_dump: str = ""
 
     @property
@@ -1274,12 +1299,119 @@ def validate_module_global_references(module: Module) -> None:
                     )
 
 
+_PLAN_MANIFEST_DOMAIN = b"zom.mir-initialization-plan\x00"
+_PLAN_EDGE_KINDS = {
+    0x01: "import",
+    0x02: "foreign-reexport",
+    0x03: "module-alias",
+    0x04: "binding-dependency",
+}
+
+
+def decode_initialization_plan_record(data: bytes) -> InitializationPlan:
+    if not data.startswith(_PLAN_MANIFEST_DOMAIN):
+        raise DecodeError("invalid MIR initialization plan manifest domain")
+    cur = _Cursor(data[len(_PLAN_MANIFEST_DOMAIN):])
+    crate_key = cur.byte_string()
+    if not crate_key:
+        raise DecodeError("MIR initialization plan crate key is empty")
+    module_count = cur.count()
+    if module_count == 0:
+        raise DecodeError("MIR initialization plan has no module nodes")
+    modules: list[bytes] = []
+    module_ordinal: dict[bytes, int] = {}
+    for _ in range(module_count):
+        module_key = cur.byte_string()
+        if not module_key or module_key in module_ordinal:
+            raise DecodeError("MIR initialization plan module key is invalid")
+        module_ordinal[module_key] = len(modules)
+        modules.append(module_key)
+    edge_count = cur.count()
+    edges: list[InitializationPlanEdge] = []
+    previous_edge: Optional[tuple[bytes, bytes, int]] = None
+    for _ in range(edge_count):
+        kind_code = cur.u8()
+        if kind_code not in _PLAN_EDGE_KINDS:
+            raise DecodeError(
+                f"MIR initialization plan edge kind is invalid: {kind_code}"
+            )
+        requester = cur.byte_string()
+        dependency = cur.byte_string()
+        if requester not in module_ordinal or dependency not in module_ordinal:
+            raise DecodeError("MIR initialization plan edge references an undeclared module")
+        if module_ordinal[dependency] >= module_ordinal[requester]:
+            raise DecodeError("MIR initialization plan edge violates topological order")
+        order_key = (requester, dependency, kind_code)
+        if previous_edge is not None and order_key <= previous_edge:
+            raise DecodeError("MIR initialization plan edges are not canonically sorted")
+        previous_edge = order_key
+        edges.append(
+            InitializationPlanEdge(
+                kind=_PLAN_EDGE_KINDS[kind_code],
+                requester=requester,
+                dependency=dependency,
+            )
+        )
+    binding_count = cur.count()
+    bindings: list[InitializationPlanBinding] = []
+    ordinals: dict[bytes, int] = {}
+    definitions: dict[bytes, set[bytes]] = {}
+    previous_binding: Optional[tuple[bytes, int]] = None
+    for _ in range(binding_count):
+        module_key = cur.byte_string()
+        if module_key not in module_ordinal:
+            raise DecodeError("MIR initialization plan binding references an undeclared module")
+        definition_key = _parse_definition_key_frame(cur)
+        source_ordinal = cur.u32()
+        expected = ordinals.get(module_key, 0)
+        if source_ordinal != expected:
+            raise DecodeError("MIR initialization plan source ordinal is not dense")
+        ordinals[module_key] = expected + 1
+        module_definitions = definitions.setdefault(module_key, set())
+        if definition_key in module_definitions:
+            raise DecodeError("duplicate MIR initialization plan definition key")
+        module_definitions.add(definition_key)
+        dependency_count = cur.count()
+        dependencies = []
+        seen_dependencies = set()
+        for _ in range(dependency_count):
+            dependency_key = _parse_definition_key_frame(cur)
+            if dependency_key == definition_key:
+                raise DecodeError("MIR initialization plan dependency references itself")
+            if dependency_key in seen_dependencies:
+                raise DecodeError("duplicate MIR initialization plan dependency key")
+            seen_dependencies.add(dependency_key)
+            dependencies.append(dependency_key)
+        order_key = (module_key, source_ordinal)
+        if previous_binding is not None and order_key <= previous_binding:
+            raise DecodeError("MIR initialization plan bindings are not canonically sorted")
+        previous_binding = order_key
+        bindings.append(
+            InitializationPlanBinding(
+                module=module_key,
+                definition_key=definition_key,
+                source_ordinal=source_ordinal,
+                dependencies=dependencies,
+            )
+        )
+    cur.done()
+    return InitializationPlan(
+        crate_key=crate_key,
+        modules=modules,
+        edges=edges,
+        bindings=bindings,
+    )
+
+
 _MODULE_HEADER = re.compile(
     r"^=== module ([0-9]+) revision ([0-9a-f]{64}) functions ([0-9]+) ===$"
 )
 _FUNCTION_HEADER = re.compile(r"^--- function ([0-9]+) bytes ([1-9][0-9]*) ---$")
 _GLOBALS_HEADER = re.compile(r"^=== module ([0-9]+) globals ([1-9][0-9]*) ===$")
 _GLOBAL_HEADER = re.compile(r"^--- global ([0-9]+) bytes ([1-9][0-9]*) ---$")
+_PLAN_HEADER = re.compile(
+    r"^=== module ([0-9]+) initialization plan bytes ([1-9][0-9]*) ===$"
+)
 _INSTANCE_HEADER = re.compile(
     r"^=== module ([0-9]+) instances ([1-9][0-9]*) ===$"
 )
@@ -1422,6 +1554,7 @@ def decode_dump(text: str) -> Module:
     functions: list[Function] = []
     instances: list[InstanceRecord] = []
     globals_list: list[GlobalDeclaration] = []
+    initialization_plan: Optional[InitializationPlan] = None
     index = 0
     module_count = 0
     revision = None
@@ -1487,6 +1620,39 @@ def decode_dump(text: str) -> Module:
                     module_globals.append(global_decl)
                     index += 1
         globals_list.extend(module_globals)
+        if index >= len(lines):
+            raise DecodeError("truncated Built MIR dump before initialization plan section")
+        plan_header = _PLAN_HEADER.fullmatch(lines[index])
+        if not plan_header:
+            raise DecodeError(
+                f"invalid Built MIR initialization plan header: {lines[index][:120]!r}"
+            )
+        if int(plan_header.group(1)) != module_index:
+            raise DecodeError("initialization plan section module index mismatch")
+        plan_byte_count = int(plan_header.group(2))
+        index += 1
+        if index >= len(lines):
+            raise DecodeError("truncated Built MIR dump before initialization plan payload")
+        plan_bytes = _decode_hex_line(lines[index], plan_byte_count)
+        plan = decode_initialization_plan_record(plan_bytes)
+        if initialization_plan is None:
+            initialization_plan = plan
+        elif (
+            initialization_plan.crate_key != plan.crate_key
+            or initialization_plan.modules != plan.modules
+            or [(edge.kind, edge.requester, edge.dependency) for edge in initialization_plan.edges]
+            != [(edge.kind, edge.requester, edge.dependency) for edge in plan.edges]
+            or [
+                (binding.module, binding.definition_key, binding.source_ordinal, binding.dependencies)
+                for binding in initialization_plan.bindings
+            ]
+            != [
+                (binding.module, binding.definition_key, binding.source_ordinal, binding.dependencies)
+                for binding in plan.bindings
+            ]
+        ):
+            raise DecodeError("module initialization plan manifests disagree")
+        index += 1
         if index < len(lines) and _INSTANCE_HEADER.fullmatch(lines[index]):
             while index < len(lines):
                 header_match = _INSTANCE_HEADER.fullmatch(lines[index])
@@ -1534,6 +1700,7 @@ def decode_dump(text: str) -> Module:
         module_count=module_count,
         instances=instances,
         globals=globals_list,
+        initialization_plan=initialization_plan,
         raw_dump=text,
     )
     validate_module_global_references(module)
