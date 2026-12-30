@@ -849,4 +849,47 @@ ZC_TEST("CheckerSourceDiagnosticProjector.EscapesAndTruncatesSourceHints") {
             "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl..."_zc);
 }
 
+ZC_TEST("CheckerSourceDiagnosticProjector.ProjectsInitializationCycleAndCrossCrateFailures") {
+  tests::checker_fixture::CheckerAuthoritySession cycleFixture(R"zom(class RecoveryOwner {}
+let first: i32 = second;
+let second: i32 = first;
+)zom"_zc);
+  auto cycleAnalysis =
+      analyzeModuleInitialization(cycleFixture.boundModule(), cycleFixture.identityAuthority());
+  ZC_REQUIRE(cycleAnalysis != zc::none);
+  const auto& cycleValue = ZC_REQUIRE_NONNULL(cycleAnalysis);
+  ZC_REQUIRE(!cycleValue.cycles.empty());
+  auto projectedCycles = projectInitializationDependencyCycleFailures(
+      cycleFixture.boundModule(), cycleFixture.identityAuthority(), cycleValue);
+  ZC_REQUIRE(projectedCycles.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& cycleBatch = projectedCycles.get<diagnostics::SemanticDiagnosticFactBatch>();
+  ZC_REQUIRE(cycleBatch.facts.size() == cycleValue.cycles.size());
+  ZC_EXPECT(cycleBatch.facts[0].code() == diagnostics::DiagID::InitializationDependencyCycle);
+  ZC_EXPECT(cycleBatch.provenance.size() >= 2);
+
+  tests::checker_fixture::CheckerAuthoritySession dynamicFixture(R"zom(class RecoveryOwner {}
+mut counter: i32 = 1;
+)zom"_zc);
+  auto dynamicAnalysis =
+      analyzeModuleInitialization(dynamicFixture.boundModule(), dynamicFixture.identityAuthority());
+  ZC_REQUIRE(dynamicAnalysis != zc::none);
+  const auto& dynamicValue = ZC_REQUIRE_NONNULL(dynamicAnalysis);
+  workspace::CrossCrateInitializationCapability capability;
+  capability.unsupported = true;
+  capability.offendingModule = dynamicValue.module.clone();
+  capability.offendingCrate = dynamicValue.module.crate().clone();
+  auto projectedCross = projectCrossCrateInitializationFailure(
+      dynamicFixture.boundModule(), dynamicFixture.identityAuthority(), dynamicValue, capability);
+  ZC_REQUIRE(projectedCross.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& crossBatch = projectedCross.get<diagnostics::SemanticDiagnosticFactBatch>();
+  ZC_REQUIRE(crossBatch.facts.size() == 1);
+  ZC_EXPECT(crossBatch.facts[0].code() == diagnostics::DiagID::CrossCrateInitializationUnsupported);
+  capability.unsupported = false;
+  auto invalidCross = projectCrossCrateInitializationFailure(
+      dynamicFixture.boundModule(), dynamicFixture.identityAuthority(), dynamicValue, capability);
+  ZC_EXPECT(invalidCross.is<diagnostics::SemanticDiagnosticBatchProjectionFailure>());
+  ZC_EXPECT(invalidCross.get<diagnostics::SemanticDiagnosticBatchProjectionFailure>() ==
+            diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection);
+}
+
 }  // namespace zomlang::compiler::checker
