@@ -169,6 +169,11 @@ zc::Maybe<zc::StringPtr> llvmCarrierFailure(const lir::Module& module) {
     if (!global.value().isConstant()) return "LIR global must hold a constant value"_zc;
     if (!validCarrier(global.value().constantCarrier())) return failure;
   }
+  for (const auto& global : module.externalGlobals()) {
+    if (global.carrier().kind() == lir::ValueTypeKind::Unit || !validCarrier(global.carrier())) {
+      return failure;
+    }
+  }
   for (const auto& symbol : module.externalSymbols()) {
     if (!validSignature(symbol.returnCarrier(), symbol.parameterCarriers())) return failure;
   }
@@ -316,7 +321,7 @@ zc::Maybe<zc::String> forbiddenIrFailure(const ::llvm::Module& module,
         return zc::str("LLVM global uses a forbidden initialization section: ", section.str());
       }
     }
-    if (constantHasUndefOrPoison(global.getInitializer())) {
+    if (global.hasInitializer() && constantHasUndefOrPoison(global.getInitializer())) {
       return zc::str("LLVM global initializer contains undef or poison: ", name.str());
     }
   }
@@ -363,9 +368,10 @@ LlvmTranslationResult LlvmTranslator::translate(
     OptLevel optLevel) {
   const auto functions = module.functions();
   const auto& aggregateTypes = module.aggregateTypes();
-  if (functions.size() < 1) {
+  if (functions.size() < 1 && module.globals().size() == 0 &&
+      module.externalGlobals().size() == 0) {
     return LlvmTranslationResult::failure(
-        zc::heapString("LIR module must contain at least one function"));
+        zc::heapString("LIR module must contain at least one function or module global"));
   }
   ZC_IF_SOME(failure, llvmCarrierFailure(module)) {
     return LlvmTranslationResult::failure(zc::heapString(failure));
@@ -621,6 +627,31 @@ LlvmTranslationResult LlvmTranslator::translate(
     if (constantHasUndefOrPoison(emitted->getInitializer())) {
       return LlvmTranslationResult::failure(
           zc::str("LLVM global initializer contains undef or poison: ", global.symbol()));
+    }
+  }
+
+  const auto externalGlobals = module.externalGlobals();
+  zc::Vector<::llvm::GlobalVariable*> llvmExternalGlobals;
+  for (const auto& external : externalGlobals) {
+    ::llvm::Type* valueType = llvmType(*context, aggregateTypes, external.carrier());
+    auto* declaration = new ::llvm::GlobalVariable(
+        *llvmModule, valueType, /*isConstant=*/true, ::llvm::GlobalValue::ExternalLinkage,
+        /*Initializer=*/nullptr, external.symbol().cStr());
+    declaration->setVisibility(::llvm::GlobalValue::DefaultVisibility);
+    if (external.alignmentBytes() != 0) {
+      declaration->setAlignment(::llvm::Align(external.alignmentBytes()));
+    }
+    llvmExternalGlobals.add(declaration);
+    if (declaration->getName() != ::llvm::StringRef(external.symbol().cStr()) ||
+        declaration->getLinkage() != ::llvm::GlobalValue::ExternalLinkage ||
+        declaration->getVisibility() != ::llvm::GlobalValue::DefaultVisibility ||
+        !declaration->isConstant() || declaration->hasInitializer() || declaration->hasSection() ||
+        declaration->getValueType() != valueType ||
+        (external.alignmentBytes() != 0 &&
+         (!declaration->getAlign().has_value() ||
+          declaration->getAlign()->value() != external.alignmentBytes()))) {
+      return LlvmTranslationResult::failure(
+          zc::str("LLVM external global declaration disagrees with LIR ", external.symbol()));
     }
   }
 
@@ -1020,6 +1051,25 @@ LlvmTranslationResult LlvmTranslator::translate(
                 zc::heapString("global ordinal out of range in GlobalAddr statement"));
           }
           stored = llvmGlobals[globalIndex];
+        } else if (statement.kind() == lir::StatementKind::ExternalGlobalLoad) {
+          const uint32_t globalOrdinal = statement.externalGlobalOrdinal();
+          if (globalOrdinal == 0 || globalOrdinal > llvmExternalGlobals.size()) {
+            return LlvmTranslationResult::failure(zc::heapString(
+                "external global ordinal out of range in ExternalGlobalLoad statement"));
+          }
+          auto* globalVar = llvmExternalGlobals[globalOrdinal - 1];
+          if (globalVar->getValueType() != destination->getAllocatedType()) {
+            return LlvmTranslationResult::failure(zc::heapString(
+                "ExternalGlobalLoad destination carrier disagrees with the global value"));
+          }
+          stored = new ::llvm::LoadInst(globalVar->getValueType(), globalVar, "global", target);
+        } else if (statement.kind() == lir::StatementKind::ExternalGlobalAddr) {
+          const uint32_t globalOrdinal = statement.externalGlobalOrdinal();
+          if (globalOrdinal == 0 || globalOrdinal > llvmExternalGlobals.size()) {
+            return LlvmTranslationResult::failure(zc::heapString(
+                "external global ordinal out of range in ExternalGlobalAddr statement"));
+          }
+          stored = llvmExternalGlobals[globalOrdinal - 1];
         } else if (statement.kind() == lir::StatementKind::FunctionSymbolAddr) {
           // The function symbol is the internal LLVM function itself; its
           // address is a constant pointer. Function ordinals are one-based

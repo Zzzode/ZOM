@@ -6918,6 +6918,95 @@ ZC_TEST("LLVM translation rejects malformed global metadata and sentinel accesse
   (void)i32;
 }
 
+namespace {
+lir::ExternalGlobal externalGlobalForTest(uint32_t ordinal, lir::ValueType carrier) {
+  constexpr auto digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_zc;
+  return lir::ExternalGlobal(ordinal, zc::str("zom.global.", digest), carrier, 4, 4,
+                             tests::testSemanticType(0), tests::testDefinition(ordinal));
+}
+
+lir::Module externalGlobalModuleForTest(zc::Vector<lir::ExternalGlobal>&& externals,
+                                        lir::ValueType localCarrier,
+                                        zc::Vector<lir::Statement>&& statements) {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, localCarrier));
+  if (statements.size() > 1) { locals.add(lir::Local(2, i32)); }
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(entryBlockId(), zc::mv(statements),
+                             lir::Terminator::returnInteger(constantI32(0))));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::str("zom.external_global_unit"), i32,
+                              zc::Vector<lir::Local>(), zc::mv(locals), zc::mv(blocks)));
+  return lir::Module(lir::AggregateTypeTable(), zc::mv(functions), zc::Vector<lir::Vtable>(),
+                     zc::Vector<lir::GlobalData>(), zc::Vector<lir::ExternalSymbol>(),
+                     zc::Vector<lir::InterfaceVtableLayout>(), zc::Vector<lir::DropRecipeBinding>(),
+                     lir::ModuleAbiMetadata(), zc::mv(externals));
+}
+}  // namespace
+
+ZC_TEST("LLVM translation rejects an empty LIR module") {
+  const lir::Module module;
+  auto result = translateFixture(module);
+  ZC_EXPECT(!result.verified());
+}
+
+ZC_TEST("LLVM translates external read-only globals and rejects malformed declarations") {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const auto i64 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit64));
+  const auto pointer = lir::ValueType::pointer(0);
+  {
+    zc::Vector<lir::ExternalGlobal> externals;
+    externals.add(externalGlobalForTest(1, i32));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::externalGlobalAddr(1, 1));
+    statements.add(lir::Statement::externalGlobalLoad(2, 1));
+    auto module = externalGlobalModuleForTest(zc::mv(externals), pointer, zc::mv(statements));
+    auto result = translateFixture(module);
+    if (!result.verified()) { ZC_FAIL_REQUIRE(result.diagnostic().cStr()); }
+    const std::string text(result.textualIr().cStr());
+    ZC_EXPECT(text.find("external constant i32") != std::string::npos);
+    ZC_EXPECT(text.find("load i32, ptr @zom.global.") != std::string::npos);
+    ZC_EXPECT(result.objectCode().size() > 0);
+  }
+  {
+    zc::Vector<lir::ExternalGlobal> externals;
+    externals.add(externalGlobalForTest(1, lir::ValueType::unit()));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::externalGlobalLoad(1, 1));
+    auto module = externalGlobalModuleForTest(zc::mv(externals), i32, zc::mv(statements));
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::ExternalGlobal> externals;
+    externals.add(externalGlobalForTest(1, i32));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::externalGlobalLoad(1, 2));
+    auto module = externalGlobalModuleForTest(zc::mv(externals), i32, zc::mv(statements));
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::ExternalGlobal> externals;
+    externals.add(externalGlobalForTest(1, i32));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::externalGlobalAddr(1, 2));
+    auto module = externalGlobalModuleForTest(zc::mv(externals), pointer, zc::mv(statements));
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+  {
+    zc::Vector<lir::ExternalGlobal> externals;
+    externals.add(externalGlobalForTest(1, i32));
+    zc::Vector<lir::Statement> statements;
+    statements.add(lir::Statement::externalGlobalLoad(1, 1));
+    auto module = externalGlobalModuleForTest(zc::mv(externals), i64, zc::mv(statements));
+    auto result = translateFixture(module);
+    ZC_EXPECT(!result.verified());
+  }
+}
+
 ZC_TEST("LLVM O2 translation accepts optimizer-generated poison in vectorized code") {
   const mir::MirPipelineFixture fixture(R"zom(
 fn fact(n: i32) -> i32 {

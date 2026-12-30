@@ -1,0 +1,12 @@
+module right;
+
+import multi_module_native::base::{folded, shared};
+
+const right_const: i32 = 17;
+let right_value_let: i32 = 19;
+
+export { right_const, right_value_let };
+
+export fn right_sum() -> i32 {
+  return folded + shared + right_const;
+}

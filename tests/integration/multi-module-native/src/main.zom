@@ -1,0 +1,17 @@
+module multi_module_native;
+
+import multi_module_native::base::{shared, folded, pair};
+import multi_module_native::left::{left_const, left_value_let};
+import multi_module_native::right::{right_const, right_value_let};
+
+fn helper(value: i32) -> i32 {
+  return value + 1;
+}
+
+fn main() -> i32 {
+  let p = &pair;
+  let left_ref = &left_value_let;
+  let right_ref = &right_value_let;
+  return helper(p.left + p.right + shared + folded + left_const + *left_ref + right_const +
+                *right_ref);
+}

@@ -397,6 +397,27 @@ add_test(
     ${ZOM_LLVM_IR_EXTRA_ARGS})
 set_tests_properties(llvm-ir-emission-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 180)
 
+# With the backend built, `zomc compile --emit=binary` emits one native object
+# per checked MIR module, links every module object with the hosted entry and
+# runtime archive, and executes the multi-module diamond fixture.
+if(ZOM_ENABLE_LLVM_BACKEND)
+  add_test(
+    NAME multi-module-native-cli
+    COMMAND
+      ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-multi-module-native.py"
+      --zomc
+      "$<TARGET_FILE:zomc>"
+      --llvm-nm
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-nm"
+      --llvm-objdump
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-objdump")
+  set_tests_properties(multi-module-native-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 300)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(multi-module-native-cli)
+  endif()
+endif()
+
 # With the backend built, `zomc compile --emit=binary` writes a native ELF
 # object for the scalar module-initializer fixture, the KR5.2 C1
 # boolean-conditional diamond fixture, the KR5.2 C2 reducible while-loop fixture,

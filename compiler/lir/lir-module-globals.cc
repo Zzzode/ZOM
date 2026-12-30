@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and limitations under
 
 #include "compiler/basic/crypto/sha256.h"
+#include "compiler/basic/sort.h"
+#include "compiler/checker/facts/cross-module-facts.h"
+#include "compiler/checker/facts/signature-facts.h"
 #include "compiler/lir/mir-to-lir-internal.h"
 #include "compiler/type/semantic-type-data.h"
 #include "zc/core/encoding.h"
@@ -187,6 +190,130 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
                                  global.type, linkage, visibility, global.definition, false));
     info.storageOrdinal = ordinal;
     sourceGlobals.insert(global.definition, zc::mv(info));
+  }
+  return true;
+}
+
+bool ModuleLowerer::buildExternalGlobals(zc::ArrayPtr<const mir::MirFunction> functions,
+                                         zc::ArrayPtr<const InstanceBody> instances,
+                                         bool& unsupported, zc::String& reason) {
+  const auto fail = [&](bool isUnsupported, zc::String&& message) {
+    unsupported = isUnsupported;
+    reason = zc::mv(message);
+    return false;
+  };
+  zc::Vector<DefId> referenced;
+  const auto addReference = [&](DefId definition) {
+    if (sourceGlobals.find(definition) != zc::none) return;
+    for (const auto& existing : referenced) {
+      if (existing == definition) return;
+    }
+    referenced.add(definition);
+  };
+  const auto scan = [&](const mir::MirFunction& body) {
+    for (const auto& block : body.blocks) {
+      for (const auto& statement : block.statements) {
+        if (statement.kind() != mir::MirStatementKind::Assign) continue;
+        const auto& rvalue = statement.assignmentValue().value;
+        if (rvalue.kind() == mir::MirRvalueKind::GlobalLoad) {
+          addReference(rvalue.globalLoadValue().global);
+        } else if (rvalue.kind() == mir::MirRvalueKind::GlobalAddr) {
+          addReference(rvalue.globalAddrValue().global);
+        }
+      }
+    }
+  };
+  for (const auto& function : functions) scan(function);
+  for (const auto& instance : instances) scan(instance.body);
+  if (referenced.empty()) return true;
+  if (metadata.identities == zc::none) {
+    return fail(false, zc::str("imported module bindings have no identity authority"));
+  }
+  const auto& identities = ZC_ASSERT_NONNULL(metadata.identities);
+  struct PendingExternal final {
+    DefId definition;
+    zc::Array<uint8_t> keyBytes;
+  };
+  zc::Vector<PendingExternal> pending(referenced.size());
+  for (const auto definition : referenced) {
+    auto entry = identities.definition(definition);
+    ZC_IF_SOME(value, entry) { pending.add(PendingExternal{definition, value.key().encode()}); }
+  }
+  basic::stableSort(pending.asPtr(), [](const auto& left, const auto& right) {
+    return left.keyBytes.asPtr() < right.keyBytes.asPtr();
+  });
+  const auto importedSignature =
+      [&](DefId definition) -> zc::Maybe<const checker::signature::SemanticSignature*> {
+    for (const auto& view : metadata.imports) {
+      ZC_IF_SOME(found, view.lookupDefinition(definition)) { return &found; }
+      ZC_IF_SOME(found, view.supportDefinition(definition)) { return &found; }
+    }
+    return zc::none;
+  };
+  for (const auto& candidate : pending) {
+    const auto definition = candidate.definition;
+    if (sourceGlobals.find(definition) != zc::none) continue;
+    auto imported = importedSignature(definition);
+    if (imported == zc::none) {
+      return fail(false, zc::str("global reference has no declared or imported binding"));
+    }
+    const auto& signature = *ZC_ASSERT_NONNULL(imported);
+    if (signature.definitionKind != identity::DefinitionKind::Static) {
+      return fail(false, zc::str("global reference is not a storage-backed module let"));
+    }
+    const auto& payload = signature.payload.variant();
+    if (!payload.is<checker::signature::ValueSignature>()) {
+      return fail(false, zc::str("global reference has a non-value signature"));
+    }
+    const auto& value = payload.get<checker::signature::ValueSignature>();
+    if (value.mutability != type::semantic::Mutability::Const) {
+      return fail(true, zc::str("mutable module bindings are not supported"));
+    }
+    if (!value.type.isValid()) {
+      return fail(false, zc::str("imported module binding type is invalid"));
+    }
+    auto carrierOpt = carrier(value.type);
+    if (carrierOpt == zc::none) {
+      return fail(true, zc::str("imported module binding type has no native carrier"));
+    }
+    const auto valueCarrier = ZC_ASSERT_NONNULL(carrierOpt);
+    auto layoutOpt = semanticLayout(value.type);
+    if (layoutOpt == zc::none) {
+      return fail(true, zc::str("imported module binding type has no verified native layout"));
+    }
+    const auto geometry = ZC_ASSERT_NONNULL(layoutOpt);
+    if (valueCarrier.kind() == ValueTypeKind::Unit || geometry.bytes == 0) {
+      return fail(true, zc::str("zero-sized imported module bindings are not supported"));
+    }
+    if (geometry.alignment == 0 || (geometry.alignment & (geometry.alignment - 1)) != 0 ||
+        geometry.bytes % geometry.alignment != 0) {
+      return fail(false, zc::str("imported module binding has an invalid natural layout"));
+    }
+    auto symbolOpt = sourceGlobalSymbol(definition);
+    if (symbolOpt == zc::none) {
+      return fail(false, zc::str("missing or ambiguous imported module binding identity"));
+    }
+    auto symbol = zc::mv(ZC_ASSERT_NONNULL(symbolOpt));
+    for (const auto& existing : globals) {
+      if (existing.symbol() == symbol.asPtr()) {
+        return fail(false, zc::str("imported module binding symbol duplicates a local global"));
+      }
+    }
+    for (const auto& existing : externalGlobals) {
+      if (existing.symbol() == symbol.asPtr() || existing.definition() == definition) {
+        return fail(false, zc::str("duplicate external module binding symbol or definition"));
+      }
+    }
+    const auto ordinal = static_cast<uint32_t>(externalGlobals.size() + 1);
+    SourceGlobal info;
+    info.definition = definition;
+    info.type = value.type;
+    info.carrier = valueCarrier;
+    info.storageOrdinal = ordinal;
+    info.external = true;
+    externalGlobals.add(ExternalGlobal(ordinal, zc::mv(symbol), valueCarrier, geometry.bytes,
+                                       geometry.alignment, value.type, definition));
+    sourceGlobals.insert(definition, zc::mv(info));
   }
   return true;
 }

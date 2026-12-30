@@ -586,9 +586,12 @@ PublicationAttempt publishAllocatorProbe(const HostedPublicationFixture& fixture
                                                             zc::WriteMode::MODIFY);
   auto closure = discoverHostToolchain(*fixture.filesystem, targetSpec);
   ZC_REQUIRE(closure != zc::none);
+  auto moduleObjects = zc::heapArrayBuilder<artifact::HostedModuleObject>(1);
+  moduleObjects.add(artifact::HostedModuleObject{zc::str("module"), moduleObject});
+  auto hostedModules = moduleObjects.finish();
   auto request = artifact::makeHostedExecutableLinkRequest(
       zc::mv(ZC_ASSERT_NONNULL(closure)), targetSpec, runRoot, fixture.entryObject.asPtr(),
-      moduleObject, fixture.runtimeArchive.asPtr(), requiredRuntimeSymbols, *directory);
+      hostedModules.asPtr(), fixture.runtimeArchive.asPtr(), requiredRuntimeSymbols, *directory);
   ZC_REQUIRE(request != zc::none);
   auto planResult = artifact::LinkPlanVerifier::verify(zc::mv(ZC_ASSERT_NONNULL(request)));
   ZC_REQUIRE(planResult.isVerified());

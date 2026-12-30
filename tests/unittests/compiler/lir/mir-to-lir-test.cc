@@ -2146,12 +2146,15 @@ void appendBlock(mir::MirFunction& function, mir::MirTerminator&& terminator,
 LoweringResult lowerCustomFunctions(const mir::MirPipelineFixture& fixture,
                                     zc::ArrayPtr<const mir::MirFunction> functions,
                                     zc::ArrayPtr<const NativeDropAction> drops = {},
-                                    zc::ArrayPtr<const mir::MirGlobalDeclaration> globals = {}) {
+                                    zc::ArrayPtr<const mir::MirGlobalDeclaration> globals = {},
+                                    bool includeIdentity = true) {
   const auto& session = fixture.sessionRef();
   const auto types = session.getSemanticTypeStore();
   ZC_REQUIRE(types != zc::none);
   auto identities = session.materializeCheckerIdentityAuthority();
   ZC_REQUIRE(identities != zc::none);
+  zc::Maybe<const checker::CheckerIdentityAuthority&> identityView;
+  if (includeIdentity) identityView = ZC_REQUIRE_NONNULL(identities);
   auto target = target::CanonicalTargetSpec::from(
       "x86_64-unknown-linux-gnu"_zc, "e-p:64:64"_zc, "generic"_zc, {}, "gnu"_zc,
       target::BackendPanicStrategy::Abort, target::ObjectFormat::Elf);
@@ -2160,7 +2163,7 @@ LoweringResult lowerCustomFunctions(const mir::MirPipelineFixture& fixture,
   return MirToLirLowering::lowerModule(
       functions, ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target), {},
       LoweringMetadata{session.getVerifiedSignatureFacts(),
-                       ZC_REQUIRE_NONNULL(identities),
+                       identityView,
                        session.getFrozenCoherenceView(),
                        session.getImportedSignatureViews(),
                        drops,
@@ -2850,6 +2853,26 @@ fn other(value: i64) -> i64 { return value; }
     }
     {
       auto function = globalAccessFunction(
+          stored.type, stored.type, mir::MirRvalue::globalLoad(stored.definition, stored.type));
+      const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {},
+                                               fixture.builtMir().globals());
+      ZC_REQUIRE(result.is<Module>());
+      const auto& lowered = result.get<Module>();
+      bool loaded = false;
+      for (const auto& function : lowered.functions()) {
+        for (const auto& block : function.blocks()) {
+          for (const auto& statement : block.statements()) {
+            if (statement.kind() == StatementKind::GlobalLoad && statement.globalOrdinal() != 0) {
+              loaded = true;
+            }
+          }
+        }
+      }
+      ZC_EXPECT(loaded);
+      ZC_EXPECT(LirStructuralVerifier::verify(lowered) == zc::none);
+    }
+    {
+      auto function = globalAccessFunction(
           otherType, otherType, mir::MirRvalue::globalLoad(stored.definition, stored.type));
       const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {},
                                                fixture.builtMir().globals());
@@ -2879,6 +2902,42 @@ fn number(value: i32) -> i32 { return value; }
     const auto result =
         lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
     ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+}
+
+ZC_TEST("External global lowering rejects missing identity and import authority") {
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+let stored: i32 = 3;
+fn other(value: i64) -> i64 { return value; }
+)zom"_zc);
+    const auto& stored = fixtureGlobal(fixture, identity::DefinitionKind::Static);
+    auto function =
+        globalAccessFunction(stored.type, stored.type,
+                             mir::MirRvalue::globalLoad(tests::testDefinition(99), stored.type));
+    const auto result = lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, {}, false);
+    ZC_EXPECT(result.is<InvalidMir>());
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+let stored: i32 = 3;
+fn answer() -> i32 { return stored; }
+)zom"_zc);
+    auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+    ZC_REQUIRE(identities != zc::none);
+    identity::DefId answerDefinition;
+    for (const auto& function : fixture.builtMir().functions()) {
+      ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+        if (definition.record().name() == "answer"_zc) answerDefinition = function.owner;
+      }
+    }
+    ZC_REQUIRE(answerDefinition.isValid());
+    const auto i32Type = fixtureFunctionResultType(fixture, "answer"_zc);
+    auto function = globalAccessFunction(i32Type, i32Type,
+                                         mir::MirRvalue::globalLoad(answerDefinition, i32Type));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_EXPECT(result.is<InvalidMir>());
   }
 }
 
@@ -2915,6 +2974,27 @@ fn borrow() -> &i32 { return &stored; }
     const auto result =
         lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
     ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto function = globalAccessFunction(
+        refType, refType,
+        mir::MirRvalue::globalAddr(stored.definition, zc::Vector<mir::MirProjection>(), refType));
+    const auto result =
+        lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
+    ZC_REQUIRE(result.is<Module>());
+    const auto& lowered = result.get<Module>();
+    bool addressed = false;
+    for (const auto& function : lowered.functions()) {
+      for (const auto& block : function.blocks()) {
+        for (const auto& statement : block.statements()) {
+          if (statement.kind() == StatementKind::GlobalAddr && statement.globalOrdinal() != 0) {
+            addressed = true;
+          }
+        }
+      }
+    }
+    ZC_EXPECT(addressed);
+    ZC_EXPECT(LirStructuralVerifier::verify(lowered) == zc::none);
   }
   {
     auto function =

@@ -134,6 +134,16 @@ struct TempOutputDirectory final {
   ZC_DISALLOW_COPY_AND_MOVE(TempOutputDirectory);
 };
 
+zc::Array<HostedModuleObject> singleModuleObject(zc::ArrayPtr<const uint8_t> bytes) {
+  auto builder = zc::heapArrayBuilder<HostedModuleObject>(1);
+  builder.add(HostedModuleObject{zc::str("module"), bytes});
+  return builder.finish();
+}
+
+zc::Array<HostedModuleObject> emptyModuleObjects() {
+  return singleModuleObject(zc::ArrayPtr<const uint8_t>());
+}
+
 }  // namespace
 
 ZC_TEST("Hosted link plan stages ELF x86_64 assets and sorts runtime symbols") {
@@ -148,9 +158,10 @@ ZC_TEST("Hosted link plan stages ELF x86_64 assets and sorts runtime symbols") {
   required.add(zc::str("__zom_heap_realloc"));
   required.add(zc::str("__zom_heap_alloc"));
 
-  auto request = makeHostedExecutableLinkRequest(
-      elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-      archiveBytes.asPtr(), required.asPtr(), *output.directory);
+  auto request =
+      makeHostedExecutableLinkRequest(elfClosure(), target, output.path, entryBytes.asPtr(),
+                                      singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                      archiveBytes.asPtr(), required.asPtr(), *output.directory);
   ZC_REQUIRE(request != zc::none);
   auto value = zc::mv(ZC_REQUIRE_NONNULL(request));
   ZC_EXPECT(value.outputRoot == output.path);
@@ -212,9 +223,10 @@ ZC_TEST("Hosted link plan projects Mach-O aarch64 symbols and keeps runtime exit
   required.add(zc::str("__zom_runtime_exit"));
   required.add(zc::str("__zom_heap_alloc"));
 
-  auto request = makeHostedExecutableLinkRequest(
-      machoClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-      archiveBytes.asPtr(), required.asPtr(), *output.directory);
+  auto request =
+      makeHostedExecutableLinkRequest(machoClosure(), target, output.path, entryBytes.asPtr(),
+                                      singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                      archiveBytes.asPtr(), required.asPtr(), *output.directory);
   ZC_REQUIRE(request != zc::none);
   auto value = zc::mv(ZC_REQUIRE_NONNULL(request));
   ZC_EXPECT(value.entrySymbol.asPtr() == "main"_zc.asBytes());
@@ -250,9 +262,10 @@ ZC_TEST("Hosted link plan adds Mach-O runtime exit for x86_64") {
   zc::Vector<zc::String> required;
   required.add(zc::str("__zom_task"));
 
-  auto request = makeHostedExecutableLinkRequest(
-      machoClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-      archiveBytes.asPtr(), required.asPtr(), *output.directory);
+  auto request =
+      makeHostedExecutableLinkRequest(machoClosure(), target, output.path, entryBytes.asPtr(),
+                                      singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                      archiveBytes.asPtr(), required.asPtr(), *output.directory);
   ZC_REQUIRE(request != zc::none);
   auto value = zc::mv(ZC_REQUIRE_NONNULL(request));
   ZC_EXPECT(value.entrySymbol.asPtr() == "main"_zc.asBytes());
@@ -275,9 +288,10 @@ ZC_TEST("Hosted link plan rejects unavailable target execution profiles") {
   for (const auto triple : triples) {
     TempOutputDirectory output;
     auto target = targetSpec(triple, target::ObjectFormat::Elf);
-    auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-        archiveBytes.asPtr(), required.asPtr(), *output.directory);
+    auto request =
+        makeHostedExecutableLinkRequest(elfClosure(), target, output.path, entryBytes.asPtr(),
+                                        singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                        archiveBytes.asPtr(), required.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
 }
@@ -291,17 +305,19 @@ ZC_TEST("Hosted link plan rejects incompatible closure, format, and duplicate sy
   {
     TempOutputDirectory output;
     auto target = targetSpec("x86_64-unknown-linux-gnu"_zc, target::ObjectFormat::Elf);
-    auto request = makeHostedExecutableLinkRequest(
-        machoClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-        archiveBytes.asPtr(), oneSymbol.asPtr(), *output.directory);
+    auto request =
+        makeHostedExecutableLinkRequest(machoClosure(), target, output.path, entryBytes.asPtr(),
+                                        singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                        archiveBytes.asPtr(), oneSymbol.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
   {
     TempOutputDirectory output;
     auto target = targetSpec("x86_64-unknown-linux-gnu"_zc, target::ObjectFormat::Coff);
-    auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-        archiveBytes.asPtr(), oneSymbol.asPtr(), *output.directory);
+    auto request =
+        makeHostedExecutableLinkRequest(elfClosure(), target, output.path, entryBytes.asPtr(),
+                                        singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                        archiveBytes.asPtr(), oneSymbol.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
   {
@@ -311,8 +327,9 @@ ZC_TEST("Hosted link plan rejects incompatible closure, format, and duplicate sy
     duplicates.add(zc::str("__zom_heap_alloc"));
     duplicates.add(zc::str("__zom_heap_alloc"));
     auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-        archiveBytes.asPtr(), duplicates.asPtr(), *output.directory);
+        elfClosure(), target, output.path, entryBytes.asPtr(),
+        singleModuleObject(moduleBytes.asPtr()).asPtr(), archiveBytes.asPtr(), duplicates.asPtr(),
+        *output.directory);
     ZC_EXPECT(request == zc::none);
   }
 }
@@ -327,35 +344,98 @@ ZC_TEST("Hosted link plan rejects empty and invalid staging inputs") {
   {
     TempOutputDirectory output;
     auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, zc::ArrayPtr<const uint8_t>(), moduleBytes.asPtr(),
+        elfClosure(), target, output.path, zc::ArrayPtr<const uint8_t>(),
+        singleModuleObject(moduleBytes.asPtr()).asPtr(), archiveBytes.asPtr(), required.asPtr(),
+        *output.directory);
+    ZC_EXPECT(request == zc::none);
+  }
+  {
+    TempOutputDirectory output;
+    auto request = makeHostedExecutableLinkRequest(
+        elfClosure(), target, output.path, entryBytes.asPtr(), emptyModuleObjects().asPtr(),
         archiveBytes.asPtr(), required.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
   {
     TempOutputDirectory output;
     auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, entryBytes.asPtr(), zc::ArrayPtr<const uint8_t>(),
+        elfClosure(), target, output.path, entryBytes.asPtr(),
+        singleModuleObject(moduleBytes.asPtr()).asPtr(), zc::ArrayPtr<const uint8_t>(),
+        required.asPtr(), *output.directory);
+    ZC_EXPECT(request == zc::none);
+  }
+  {
+    TempOutputDirectory output;
+    auto request =
+        makeHostedExecutableLinkRequest(elfClosure(), target, "relative/out"_zc, entryBytes.asPtr(),
+                                        singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                        archiveBytes.asPtr(), required.asPtr(), *output.directory);
+    ZC_EXPECT(request == zc::none);
+  }
+  {
+    TempOutputDirectory output;
+    auto request =
+        makeHostedExecutableLinkRequest(elfClosure(), target, "/out/"_zc, entryBytes.asPtr(),
+                                        singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                        archiveBytes.asPtr(), required.asPtr(), *output.directory);
+    ZC_EXPECT(request == zc::none);
+  }
+}
+
+ZC_TEST("Hosted link plan stages multiple module objects in order and rejects duplicates") {
+  auto target = targetSpec("x86_64-unknown-linux-gnu"_zc, target::ObjectFormat::Elf);
+  auto entryBytes = bytesOf("entry"_zc);
+  auto leftBytes = bytesOf("left-object"_zc);
+  auto rightBytes = bytesOf("right-object"_zc);
+  auto archiveBytes = bytesOf("archive"_zc);
+  zc::Vector<zc::String> required;
+  required.add(zc::str("__zom_heap_alloc"));
+  {
+    TempOutputDirectory output;
+    auto builder = zc::heapArrayBuilder<HostedModuleObject>(2);
+    builder.add(HostedModuleObject{zc::str("alpha"), leftBytes.asPtr()});
+    builder.add(HostedModuleObject{zc::str("beta"), rightBytes.asPtr()});
+    auto modules = builder.finish();
+    auto request = makeHostedExecutableLinkRequest(
+        elfClosure(), target, output.path, entryBytes.asPtr(), modules.asPtr(),
+        archiveBytes.asPtr(), required.asPtr(), *output.directory);
+    ZC_REQUIRE(request != zc::none);
+    auto value = zc::mv(ZC_REQUIRE_NONNULL(request));
+    const auto records = value.objectRecords.asPtr();
+    ZC_REQUIRE(records.size() == 4);
+    ZC_EXPECT(records[0].path() == zc::str(output.path, "/entry.o"));
+    ZC_EXPECT(records[1].path() == zc::str(output.path, "/module.alpha.o"));
+    ZC_EXPECT(records[2].path() == zc::str(output.path, "/module.beta.o"));
+    ZC_EXPECT(records[3].path() == zc::str(output.path, "/runtime.a"));
+    ZC_EXPECT(records[1].byteCount() == leftBytes.size());
+    ZC_EXPECT(records[2].byteCount() == rightBytes.size());
+    ZC_EXPECT(records[1].digest() == digestOfBytes(leftBytes.asPtr()));
+    ZC_EXPECT(records[2].digest() == digestOfBytes(rightBytes.asPtr()));
+    auto stagedLeft = output.directory->openFile(zc::Path("module.alpha.o"_zc))->readAllBytes();
+    auto stagedRight = output.directory->openFile(zc::Path("module.beta.o"_zc))->readAllBytes();
+    ZC_EXPECT(sameBytes(stagedLeft.asPtr(), leftBytes.asPtr()));
+    ZC_EXPECT(sameBytes(stagedRight.asPtr(), rightBytes.asPtr()));
+    auto plan = LinkPlanVerifier::verify(zc::mv(value));
+    ZC_EXPECT(plan.isVerified());
+  }
+  {
+    TempOutputDirectory output;
+    auto builder = zc::heapArrayBuilder<HostedModuleObject>(2);
+    builder.add(HostedModuleObject{zc::str("alpha"), leftBytes.asPtr()});
+    builder.add(HostedModuleObject{zc::str("alpha"), rightBytes.asPtr()});
+    auto modules = builder.finish();
+    auto request = makeHostedExecutableLinkRequest(
+        elfClosure(), target, output.path, entryBytes.asPtr(), modules.asPtr(),
         archiveBytes.asPtr(), required.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
   {
     TempOutputDirectory output;
+    auto builder = zc::heapArrayBuilder<HostedModuleObject>(1);
+    builder.add(HostedModuleObject{zc::str("../escape"), leftBytes.asPtr()});
+    auto modules = builder.finish();
     auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-        zc::ArrayPtr<const uint8_t>(), required.asPtr(), *output.directory);
-    ZC_EXPECT(request == zc::none);
-  }
-  {
-    TempOutputDirectory output;
-    auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, "relative/out"_zc, entryBytes.asPtr(), moduleBytes.asPtr(),
-        archiveBytes.asPtr(), required.asPtr(), *output.directory);
-    ZC_EXPECT(request == zc::none);
-  }
-  {
-    TempOutputDirectory output;
-    auto request = makeHostedExecutableLinkRequest(
-        elfClosure(), target, "/out/"_zc, entryBytes.asPtr(), moduleBytes.asPtr(),
+        elfClosure(), target, output.path, entryBytes.asPtr(), modules.asPtr(),
         archiveBytes.asPtr(), required.asPtr(), *output.directory);
     ZC_EXPECT(request == zc::none);
   }
@@ -371,9 +451,10 @@ ZC_TEST("Hosted link plan returns none when staging fails on an existing file") 
   required.add(zc::str("__zom_heap_alloc"));
   output.directory->openFile(zc::Path("entry.o"_zc), zc::WriteMode::CREATE | zc::WriteMode::PRIVATE)
       ->writeAll(entryBytes.asPtr());
-  auto request = makeHostedExecutableLinkRequest(
-      elfClosure(), target, output.path, entryBytes.asPtr(), moduleBytes.asPtr(),
-      archiveBytes.asPtr(), required.asPtr(), *output.directory);
+  auto request =
+      makeHostedExecutableLinkRequest(elfClosure(), target, output.path, entryBytes.asPtr(),
+                                      singleModuleObject(moduleBytes.asPtr()).asPtr(),
+                                      archiveBytes.asPtr(), required.asPtr(), *output.directory);
   ZC_EXPECT(request == zc::none);
 }
 

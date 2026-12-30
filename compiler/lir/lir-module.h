@@ -434,6 +434,8 @@ enum class StatementKind : uint8_t {
   BoundsCheck = 0x0f,
   FrameSentinelAddr = 0x10,
   GlobalLoad = 0x11,
+  ExternalGlobalAddr = 0x12,
+  ExternalGlobalLoad = 0x13,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -525,6 +527,17 @@ public:
   /// never loaded.
   ZC_NODISCARD static Statement globalLoad(uint32_t destinationOrdinal,
                                            uint32_t globalOrdinal) noexcept;
+  /// \brief Stores the address of an external read-only module global into a
+  /// pointer destination slot. The external global is identified by its
+  /// one-based dense ordinal in the module's external global vector.
+  ZC_NODISCARD static Statement externalGlobalAddr(uint32_t destinationOrdinal,
+                                                   uint32_t externalGlobalOrdinal) noexcept;
+  /// \brief Loads the value of an external read-only module global into a
+  /// destination slot. The external global is identified by its one-based
+  /// dense ordinal in the module's external global vector; the destination
+  /// carrier must match the declared read-only global carrier.
+  ZC_NODISCARD static Statement externalGlobalLoad(uint32_t destinationOrdinal,
+                                                   uint32_t externalGlobalOrdinal) noexcept;
   /// \brief Stores the address of a module-local function into a pointer
   /// destination slot (a non-capturing closure's bare code pointer). The
   /// function is identified by its module-local ordinal (one-based, matching
@@ -583,6 +596,9 @@ public:
   /// GlobalLoad statement. Reuses the field-offset storage; the two accessors
   /// name the same slot with the semantics each statement kind requires.
   ZC_NODISCARD uint32_t globalOrdinal() const noexcept { return fieldOffsetValue; }
+  /// \brief The one-based external-global ordinal for an ExternalGlobalAddr or
+  /// ExternalGlobalLoad statement.
+  ZC_NODISCARD uint32_t externalGlobalOrdinal() const noexcept { return fieldOffsetValue; }
   /// \brief The one-based module-local function ordinal for a
   /// FunctionSymbolAddr statement. Reuses the field-offset storage; the
   /// accessors name the same slot with the semantics each statement kind
@@ -1379,6 +1395,50 @@ private:
   bool zeroSizedSentinelValue = false;
 };
 
+/// \brief One immutable external read-only module global declaration.
+///
+/// Unlike `GlobalData`, an external global defines no storage in this module.
+/// It names a storage-backed immutable module binding owned by another module
+/// and identified by the same domain-separated `zom.global.<digest>` symbol.
+/// The declaration carries only the verified carrier geometry, shared semantic
+/// type, and declaring `DefId` provenance; it is never zero-sized and never
+/// writable. The ordinal is one-based and matches the module's external global
+/// vector position.
+class ExternalGlobal final {
+public:
+  ExternalGlobal(uint32_t ordinal, zc::String&& symbol, ValueType carrier, uint32_t sizeBytes,
+                 uint32_t alignmentBytes, identity::SemanticTypeId sourceType,
+                 identity::DefId definition) noexcept
+      : ordinalValue(ordinal),
+        symbolValue(zc::mv(symbol)),
+        carrierValue(carrier),
+        sizeBytesValue(sizeBytes),
+        alignmentBytesValue(alignmentBytes),
+        sourceTypeValue(sourceType),
+        definitionValue(definition) {}
+  ZC_DISALLOW_COPY(ExternalGlobal);
+  ExternalGlobal(ExternalGlobal&&) noexcept = default;
+  ExternalGlobal& operator=(ExternalGlobal&&) noexcept = default;
+  ~ExternalGlobal() noexcept = default;
+
+  ZC_NODISCARD uint32_t ordinal() const noexcept { return ordinalValue; }
+  ZC_NODISCARD zc::StringPtr symbol() const noexcept { return symbolValue; }
+  ZC_NODISCARD ValueType carrier() const noexcept { return carrierValue; }
+  ZC_NODISCARD uint32_t sizeBytes() const noexcept { return sizeBytesValue; }
+  ZC_NODISCARD uint32_t alignmentBytes() const noexcept { return alignmentBytesValue; }
+  ZC_NODISCARD identity::SemanticTypeId sourceType() const noexcept { return sourceTypeValue; }
+  ZC_NODISCARD identity::DefId definition() const noexcept { return definitionValue; }
+
+private:
+  uint32_t ordinalValue;
+  zc::String symbolValue;
+  ValueType carrierValue;
+  uint32_t sizeBytesValue = 0;
+  uint32_t alignmentBytesValue = 0;
+  identity::SemanticTypeId sourceTypeValue{};
+  identity::DefId definitionValue{};
+};
+
 enum class ExternalSymbolKind : uint8_t { Runtime, C };
 
 /// \brief A C ABI declaration, indexed by its one-based module ordinal.
@@ -1441,12 +1501,14 @@ public:
          zc::Vector<ExternalSymbol>&& externalSymbols = {},
          zc::Vector<InterfaceVtableLayout>&& interfaceLayouts = {},
          zc::Vector<DropRecipeBinding>&& dropRecipeBindings = {},
-         ModuleAbiMetadata&& abiMetadata = {}) noexcept
+         ModuleAbiMetadata&& abiMetadata = {},
+         zc::Vector<ExternalGlobal>&& externalGlobals = {}) noexcept
       : functionsValue(zc::mv(functions)),
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)),
         aggregateTypesValue(zc::mv(aggregateTypes)),
         externalSymbolsValue(zc::mv(externalSymbols)),
+        externalGlobalsValue(zc::mv(externalGlobals)),
         interfaceLayoutsValue(zc::mv(interfaceLayouts)),
         dropRecipeBindingsValue(zc::mv(dropRecipeBindings)),
         abiMetadataValue(zc::mv(abiMetadata)) {}
@@ -1460,6 +1522,9 @@ public:
   ZC_NODISCARD zc::ArrayPtr<const Vtable> vtables() const noexcept { return vtablesValue.asPtr(); }
   ZC_NODISCARD zc::ArrayPtr<const GlobalData> globals() const noexcept {
     return globalsValue.asPtr();
+  }
+  ZC_NODISCARD zc::ArrayPtr<const ExternalGlobal> externalGlobals() const noexcept {
+    return externalGlobalsValue.asPtr();
   }
 
   ZC_NODISCARD zc::ArrayPtr<const ExternalSymbol> externalSymbols() const noexcept {
@@ -1483,6 +1548,7 @@ private:
   zc::Vector<GlobalData> globalsValue;
   AggregateTypeTable aggregateTypesValue;
   zc::Vector<ExternalSymbol> externalSymbolsValue;
+  zc::Vector<ExternalGlobal> externalGlobalsValue;
   zc::Vector<InterfaceVtableLayout> interfaceLayoutsValue;
   zc::Vector<DropRecipeBinding> dropRecipeBindingsValue;
   ModuleAbiMetadata abiMetadataValue;

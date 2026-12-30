@@ -1,0 +1,13 @@
+module base;
+
+struct Pair { left: i32, right: i32 }
+
+let shared: i32 = 7;
+const folded: i32 = 5;
+let pair: Pair = Pair { left: 3, right: 4 };
+
+export { shared, folded, pair };
+
+export fn leaf() -> i32 {
+  return shared + folded;
+}

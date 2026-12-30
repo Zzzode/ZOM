@@ -165,8 +165,13 @@ private:
   zc::Maybe<int> nativeExitStatus;
 
   struct ReportedLirIncident final {};
-  struct NativeObject final {
+  struct NativeModuleObject final {
+    zc::String name;
     zc::Array<uint8_t> bytes;
+    bool isRoot;
+  };
+  struct NativeObject final {
+    zc::Vector<NativeModuleObject> modules;
     bool hasModuleInitializer;
     zc::Vector<zc::String> requiredRuntimeSymbols;
   };
