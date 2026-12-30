@@ -10,7 +10,9 @@
 #include "compiler/ownership/overlay/drop-elaborated-mir.h"
 #include "compiler/type/semantic-type-data.h"
 #include "compiler/type/semantic-type-store.h"
+#include "tests/unittests/compiler/lir/mir-to-lir-test-access.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
+#include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
 #include "zc/core/encoding.h"
 #include "zc/ztest/test.h"
@@ -714,6 +716,25 @@ ZC_TEST("Invalid module global declarations fail closed in LIR lowering") {
   { ZC_EXPECT(lowerGlobals(fixture, fixture.builtMir().globals(), false).is<InvalidMir>()); }
 }
 
+identity::SemanticTypeId functionResultType(const mir::MirPipelineFixture& fixture,
+                                            zc::StringPtr name) {
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  for (const auto& function : fixture.builtMir().functions()) {
+    ZC_IF_SOME(definition, ZC_REQUIRE_NONNULL(identities).definition(function.owner)) {
+      if (definition.record().name() == name) return function.resultType;
+    }
+  }
+  ZC_FAIL_REQUIRE("missing function result type", name);
+}
+
+zc::Maybe<uint32_t> globalOrdinalForDefinition(const Module& module, identity::DefId definition) {
+  for (const auto& global : module.globals()) {
+    if (global.definition() == definition) return global.ordinal();
+  }
+  return zc::none;
+}
+
 ZC_TEST("Const string fallback materializes a pointer constant") {
   const mir::MirPipelineFixture fixture("const message: str = \"hello\";"_zc);
   const auto module = requireModule(lowerSource(fixture));
@@ -726,6 +747,323 @@ ZC_TEST("Const string fallback materializes a pointer constant") {
   ZC_REQUIRE(statements.size() == 1u);
   ZC_EXPECT(statements[0].kind() == StatementKind::Assign);
   ZC_EXPECT(ending(fallback, TerminatorKind::ReturnInteger).returnIntegerValue().bits() == 0u);
+}
+
+ZC_TEST("Unknown global definition identity fails closed before symbol synthesis") {
+  const mir::MirPipelineFixture fixture("let seed: i32 = 1;"_zc);
+  auto global = cloneGlobal(fixture.builtMir().globals()[0]);
+  global.definition = tests::testDefinition(77);
+  zc::Vector<mir::MirGlobalDeclaration> globals;
+  globals.add(zc::mv(global));
+  const auto result = lowerGlobals(fixture, globals.asPtr());
+  ZC_EXPECT(result.is<InvalidMir>());
+}
+
+ZC_TEST("Constant value without a representation for its declared type is unsupported") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let message: str = "hello";
+fn number() -> i32 { return 1; }
+)zom"_zc);
+  const auto i32Type = functionResultType(fixture, "number"_zc);
+  auto global = cloneGlobal(fixture.builtMir().globals()[0]);
+  global.type = i32Type;
+  zc::Vector<mir::MirGlobalDeclaration> globals;
+  globals.add(zc::mv(global));
+  const auto result = lowerGlobals(fixture, globals.asPtr());
+  ZC_EXPECT(result.is<UnsupportedFeature>());
+}
+
+ZC_TEST("External linkage requires external visibility") {
+  const mir::MirPipelineFixture fixture("let seed: i32 = 1;"_zc);
+  auto global = cloneGlobal(fixture.builtMir().globals()[0]);
+  global.linkage = mir::MirGlobalLinkage::External;
+  global.visibility = mir::MirGlobalVisibility::Module;
+  zc::Vector<mir::MirGlobalDeclaration> globals;
+  globals.add(zc::mv(global));
+  const auto result = lowerGlobals(fixture, globals.asPtr());
+  ZC_EXPECT(result.is<InvalidMir>());
+}
+
+ZC_TEST("Non-union aggregate globals do not become fallback entries") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Pair { a: i32, b: i32 }
+let pair: Pair = Pair { a: 1, b: 2 };
+fn helper() -> i32 { return 7; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  ZC_REQUIRE(module.globals().size() == 1u);
+  const auto& pairGlobal = module.globals()[0];
+  ZC_EXPECT(pairGlobal.sizeBytes() == 8u);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(helper.symbolName() == "zom.module_init"_zc);
+  for (const auto& function : module.functions()) {
+    ZC_EXPECT(function.owner() != pairGlobal.definition());
+  }
+}
+
+ZC_TEST("Fallback selection skips ineligible globals in source order") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Pair { a: i32, b: i32 }
+let pair: Pair = Pair { a: 1, b: 2 };
+let seed: i32 = 3;
+fn helper() -> i32 { return 7; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  ZC_REQUIRE(module.globals().size() == 2u);
+  const auto& seedDeclaration = fixture.builtMir().globals()[1];
+  const auto seedOrdinal =
+      ZC_REQUIRE_NONNULL(globalOrdinalForDefinition(module, seedDeclaration.definition));
+  const auto& fallback = sourceFunction(fixture, module, "seed"_zc);
+  ZC_EXPECT(fallback.symbolName() == "zom.module_init"_zc);
+  const auto& helper = sourceFunction(fixture, module, "helper"_zc);
+  ZC_EXPECT(helper.symbolName() != "zom.module_init"_zc);
+  const auto& load = fallback.blocks()[0].statements()[0];
+  ZC_EXPECT(load.kind() == StatementKind::GlobalLoad);
+  ZC_EXPECT(load.globalOrdinal() == seedOrdinal);
+}
+
+detail::ModuleLowerer makeLowerer(const mir::MirPipelineFixture& fixture,
+                                  const checker::CheckerIdentityAuthority& identities) {
+  const auto& session = fixture.sessionRef();
+  const auto types = session.getSemanticTypeStore();
+  ZC_REQUIRE(types != zc::none);
+  LoweringMetadata metadata{session.getVerifiedSignatureFacts(),
+                            identities,
+                            session.getFrozenCoherenceView(),
+                            session.getImportedSignatureViews(),
+                            {},
+                            {},
+                            {}};
+  return detail::ModuleLowerer(ZC_REQUIRE_NONNULL(types), zc::mv(metadata), 8);
+}
+
+mir::MirGlobalDeclaration seededGlobal(const mir::MirPipelineFixture& fixture) {
+  return cloneGlobal(fixture.builtMir().globals()[0]);
+}
+
+detail::SourceGlobal sourceInfoFor(const mir::MirGlobalDeclaration& global, ValueType carrier,
+                                   uint32_t storageOrdinal, bool addresslessConstant) {
+  detail::SourceGlobal info;
+  info.definition = global.definition;
+  info.type = global.type;
+  info.carrier = carrier;
+  info.storageOrdinal = storageOrdinal;
+  info.addresslessConstant = addresslessConstant;
+  info.zeroSized = false;
+  info.addressTaken = false;
+  return info;
+}
+
+ZC_TEST("Global fallback synthesizes a raising entry for an i32 success role") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 7; }
+fn number() -> i32 { return 1; }
+let seed: i32 = 1;
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+  const auto unionType = functionResultType(fixture, "fetch"_zc);
+  const auto successType = functionResultType(fixture, "number"_zc);
+  const auto carrier = ZC_REQUIRE_NONNULL(lowerer.errorUnionCarrierFor(unionType, successType));
+
+  auto global = seededGlobal(fixture);
+  global.type = unionType;
+  ModuleLowererTestAccess::sourceGlobals(lowerer).insert(global.definition,
+                                                         sourceInfoFor(global, carrier, 1, false));
+  auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+  ZC_REQUIRE(result.is<Function>());
+  const auto& entry = result.get<Function>();
+  ZC_EXPECT(entry.returnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_REQUIRE(entry.blocks().size() == 3u);
+  const auto& probe = entry.blocks()[0];
+  ZC_REQUIRE(probe.statements().size() == 3u);
+  ZC_EXPECT(probe.statements()[0].kind() == StatementKind::GlobalLoad);
+  ZC_EXPECT(probe.statements()[0].globalOrdinal() == 1u);
+  ZC_EXPECT(probe.terminator().kind() == TerminatorKind::CondBranch);
+  const auto& successBlock = entry.blocks()[1];
+  ZC_REQUIRE(successBlock.statements().size() == 1u);
+  ZC_EXPECT(successBlock.statements()[0].kind() == StatementKind::ExtractField);
+  ZC_EXPECT(successBlock.terminator().kind() == TerminatorKind::ReturnLocal);
+  const auto& errorBlock = entry.blocks()[2];
+  ZC_EXPECT(errorBlock.terminator().kind() == TerminatorKind::ReturnInteger);
+  ZC_EXPECT(errorBlock.terminator().returnIntegerValue().bits() == 1u);
+}
+
+ZC_TEST("Global fallback synthesizes a raising entry for a unit success role") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Empty {}
+fn fetch() -> () raises Empty { return (); }
+fn nothing() -> () { return (); }
+let seed: i32 = 1;
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+  const auto unionType = functionResultType(fixture, "fetch"_zc);
+  const auto successType = functionResultType(fixture, "nothing"_zc);
+  const auto carrier = ZC_REQUIRE_NONNULL(lowerer.errorUnionCarrierFor(unionType, successType));
+
+  auto global = seededGlobal(fixture);
+  global.type = unionType;
+  ModuleLowererTestAccess::sourceGlobals(lowerer).insert(global.definition,
+                                                         sourceInfoFor(global, carrier, 1, false));
+  auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+  ZC_REQUIRE(result.is<Function>());
+  const auto& entry = result.get<Function>();
+  ZC_REQUIRE(entry.blocks().size() == 3u);
+  ZC_EXPECT(entry.blocks()[1].terminator().kind() == TerminatorKind::ReturnInteger);
+  ZC_EXPECT(entry.blocks()[1].terminator().returnIntegerValue().bits() == 0u);
+  ZC_EXPECT(entry.blocks()[2].terminator().returnIntegerValue().bits() == 1u);
+}
+
+ZC_TEST("Global fallback rejects ambiguous or unsupported union roles") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 7; }
+fn number() -> i32 { return 1; }
+fn text() -> str { return "x"; }
+let seed: i32 = 1;
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  const auto unionType = functionResultType(fixture, "fetch"_zc);
+  const auto i32Type = functionResultType(fixture, "number"_zc);
+  const auto strType = functionResultType(fixture, "text"_zc);
+
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    const auto carrier = ZC_REQUIRE_NONNULL(lowerer.errorUnionCarrierFor(unionType, i32Type));
+    ZC_REQUIRE(lowerer.errorUnionCarrierFor(unionType, strType) != zc::none);
+    auto global = seededGlobal(fixture);
+    global.type = unionType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, carrier, 1, false));
+    auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    const auto carrier = ZC_REQUIRE_NONNULL(lowerer.errorUnionCarrierFor(unionType, strType));
+    auto global = seededGlobal(fixture);
+    global.type = unionType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, carrier, 1, false));
+    auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+    ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    ZC_REQUIRE(lowerer.errorUnionCarrierFor(unionType, i32Type) != zc::none);
+    const auto floatCarrier = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary32));
+    auto global = seededGlobal(fixture);
+    global.type = unionType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, floatCarrier, 1, false));
+    auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+    ZC_EXPECT(result.is<InvalidMir>());
+  }
+}
+
+ZC_TEST("Global fallback guards malformed storage and carrier facts") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let integer: i32 = 1;
+let message: str = "hello";
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  const auto integerType = fixture.builtMir().globals()[0].type;
+  const auto stringType = fixture.builtMir().globals()[1].type;
+  const auto i32Carrier = integer(IntegerBitWidth::Bit32);
+  const auto pointerCarrier = ValueType::pointer(0);
+
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = seededGlobal(fixture);
+    auto result = ModuleLowererTestAccess::buildGlobalFallback(lowerer, global);
+    ZC_EXPECT(result.is<InvalidMir>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = seededGlobal(fixture);
+    global.type = integerType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, i32Carrier, 0, false));
+    ZC_EXPECT(ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<InvalidMir>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = seededGlobal(fixture);
+    global.type = stringType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, pointerCarrier, 0, false));
+    ZC_EXPECT(ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<InvalidMir>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = seededGlobal(fixture);
+    global.type = stringType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, ValueType::unit(), 1, false));
+    ZC_EXPECT(ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<InvalidMir>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = seededGlobal(fixture);
+    global.type = integerType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, pointerCarrier, 1, false));
+    ZC_EXPECT(
+        ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<UnsupportedFeature>());
+  }
+}
+
+ZC_TEST("Global fallback rejects addressless constants without a native representation") {
+  const mir::MirPipelineFixture fixture(R"zom(
+let integer: i32 = 1;
+let message: str = "hello";
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  const auto integerType = fixture.builtMir().globals()[0].type;
+  const auto stringType = fixture.builtMir().globals()[1].type;
+
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = cloneGlobal(fixture.builtMir().globals()[1]);
+    global.type = integerType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, integer(IntegerBitWidth::Bit32), 0, true));
+    ZC_EXPECT(
+        ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<UnsupportedFeature>());
+  }
+  {
+    auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+    auto global = cloneGlobal(fixture.builtMir().globals()[0]);
+    global.type = stringType;
+    ModuleLowererTestAccess::sourceGlobals(lowerer).insert(
+        global.definition, sourceInfoFor(global, ValueType::pointer(0), 0, true));
+    ZC_EXPECT(
+        ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<UnsupportedFeature>());
+  }
+}
+
+ZC_TEST("Raising global fallback rejects a union constant without a native representation") {
+  const mir::MirPipelineFixture fixture(R"zom(
+fn fetch() -> i32 raises str { return 7; }
+fn number() -> i32 { return 1; }
+let seed: i32 = 1;
+)zom"_zc);
+  auto identities = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(identities != zc::none);
+  auto lowerer = makeLowerer(fixture, ZC_REQUIRE_NONNULL(identities));
+  const auto unionType = functionResultType(fixture, "fetch"_zc);
+  const auto successType = functionResultType(fixture, "number"_zc);
+  const auto carrier = ZC_REQUIRE_NONNULL(lowerer.errorUnionCarrierFor(unionType, successType));
+  auto global = seededGlobal(fixture);
+  global.type = unionType;
+  ModuleLowererTestAccess::sourceGlobals(lowerer).insert(global.definition,
+                                                         sourceInfoFor(global, carrier, 0, true));
+  ZC_EXPECT(ModuleLowererTestAccess::buildGlobalFallback(lowerer, global).is<UnsupportedFeature>());
 }
 
 }  // namespace
