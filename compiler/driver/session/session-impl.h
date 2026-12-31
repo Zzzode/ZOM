@@ -39,6 +39,10 @@ class CompilerSessionSemanticContextResources;
 struct InitializedSemanticContextResources;
 }  // namespace session
 
+void appendImportedDefinition(identity::DefId definition, zc::Vector<identity::DefId>& definitions);
+void collectImportedDefinitions(const checker::cross_module::ImportedSignatureView& imported,
+                                zc::Vector<identity::DefId>& definitions);
+
 struct CompilerSession::Impl final {
   Impl(identity::SemanticContextFactory& contextFactory, const basic::LangOptions& opts,
        const basic::CompilerOptions& compOpts);
@@ -270,12 +274,21 @@ struct CompilerSession::Impl final {
       zc::ArrayPtr<const ParsedModuleRecord> parsedModules);
   bool stageModuleInitializationAnalysis(const ownership::AdmittedBoundModule& boundView,
                                          const checker::CheckerIdentityAuthority& identities,
+                                         bool rootCrate,
                                          zc::Maybe<checker::ModuleInitializationAnalysis>& output);
+  zc::Vector<identity::CrateKey> requestedRootCrateKeys() const;
+  bool collectModuleTaskConstructs(
+      const zc::Vector<ownership::AdmittedBoundModule>& checkerModules,
+      zc::ArrayPtr<const size_t> checkerFactIndexByModule,
+      const checker::checked::CheckedFactsRepository& stagedCheckedFactsRepository,
+      zc::ArrayPtr<const checker::checked::CheckedEvidenceLease> stagedCheckedEvidence,
+      zc::Vector<bool>& moduleHasTaskConstructs);
   bool prepareInitializationPlans(
       const zc::Vector<ownership::AdmittedBoundModule>& checkerModules,
       zc::ArrayPtr<const size_t> ordinaryBoundModuleIndices,
       const workspace::module_graph_query::MaterializedModuleGraph& materializedGraph,
       zc::ArrayPtr<const zc::Maybe<checker::ModuleInitializationAnalysis>> analyses,
+      zc::ArrayPtr<const bool> moduleHasTaskConstructs,
       const checker::CheckerIdentityAuthority& identities,
       zc::Vector<identity::InitializationPlan>& plans);
 };

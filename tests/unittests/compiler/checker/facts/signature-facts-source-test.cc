@@ -781,15 +781,31 @@ VerifiedSignatureFacts buildVerifiedFactsForSession(
                                          session.module(), shapeInputs.asPtr(), identities);
   ZC_REQUIRE(shapeResult.is<VerifiedMarkerShapeInventory>());
   auto shapes = zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>();
-  const auto configuration = MarkerPolicyConfiguration::explicitOnly();
-  zc::Vector<identity::ModuleId> noPreludeModules;
-  auto policyResult = MarkerPolicyRegistryBuilder::build(session.module(), configuration, shapes,
-                                                         noPreludeModules.asPtr(), identities);
+  auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
+      identities, session.semanticContext(), identities.fingerprint().clone());
+  ZC_REQUIRE(standardMarkers != zc::none);
+  const auto copyMarker =
+      ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Copy);
+  const auto linearMarker =
+      ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Linear);
+  auto copy = identities.definition(copyMarker);
+  ZC_REQUIRE(copy != zc::none);
+  auto owner = identities.module(ZC_ASSERT_NONNULL(copy).record().module());
+  ZC_REQUIRE(owner != zc::none);
+  zc::Vector<identity::ModuleId> authorizedPreludeModules;
+  authorizedPreludeModules.add(ZC_ASSERT_NONNULL(owner).handle());
+  auto configuration = core::buildMarkerPolicyConfiguration(
+      ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()),
+      ZC_REQUIRE_NONNULL(standardMarkers));
+  ZC_REQUIRE(configuration != zc::none);
+  auto policyResult =
+      MarkerPolicyRegistryBuilder::build(session.module(), ZC_ASSERT_NONNULL(configuration), shapes,
+                                         authorizedPreludeModules.asPtr(), identities);
   ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
   auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
-  auto result = SignatureFactsBuilder::build(
-      SignatureFactsBuildInput{admitted[ZC_ASSERT_NONNULL(userIndex)], session.semanticTypes(),
-                               zc::mv(shapes), zc::mv(policies), identities});
+  auto result = SignatureFactsBuilder::build(SignatureFactsBuildInput{
+      admitted[ZC_ASSERT_NONNULL(userIndex)], session.semanticTypes(), zc::mv(shapes),
+      zc::mv(policies), identities, nullptr, nullptr, copyMarker, linearMarker});
   ZC_REQUIRE(result.is<VerifiedSignatureFacts>());
   return zc::mv(result).get<VerifiedSignatureFacts>();
 }
@@ -1066,9 +1082,9 @@ impl !FlagNeg for i32;
   ZC_EXPECT(result.is<VerifiedSignatureFacts>());
 }
 
-// Mutable module bindings keep the scalar-literal admission slice and are
-// never folded into constant values.
-ZC_TEST("SignatureFactsBuilder admits mutable scalar module bindings without folding") {
+// Mutable module bindings publish their writable static image on the value
+// signature; they are never substituted as compile-time constants at use sites.
+ZC_TEST("SignatureFactsBuilder admits mutable scalar module bindings with static image") {
   tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
 mut counter: i32 = 1;
 mut flag = true;
@@ -1089,7 +1105,7 @@ mut text: str = "hi";
       const auto& value = signature.payload.variant().get<ValueSignature>();
       ZC_EXPECT(value.mutability == Mutability::Mutable);
       ZC_EXPECT(value.hasInitializer);
-      ZC_EXPECT(value.constantValue == zc::none);
+      ZC_EXPECT(value.constantValue != zc::none);
     }
     ZC_EXPECT(found);
     ++checked;
@@ -1111,6 +1127,312 @@ extern "C" {
   ZC_REQUIRE(failures.size() == 1);
   ZC_EXPECT(failures[0].diagnostic ==
             SignatureSourceDiagnostic::ExternDeclarationSemanticsUnavailable);
+}
+
+ZC_TEST("SignatureFactsBuilder admits dynamic and aggregate mutable module initializers") {
+  tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
+struct Pair { a: i32, b: i32 }
+enum Choice { Small, Large }
+mut seed: i32 = 1;
+mut derived: i32 = seed + 2;
+mut arr: [i32; 2] = [seed, 3];
+mut pair: Pair = Pair { a: seed, b: 2 };
+mut choice: Choice = Choice::Large;
+)zom"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+  const auto& inventory = session.boundModule().definitions();
+  struct Expectation final {
+    zc::StringPtr name;
+    bool hasImage;
+  };
+  const Expectation expectations[] = {{"seed"_zc, true},
+                                      {"derived"_zc, false},
+                                      {"arr"_zc, false},
+                                      {"pair"_zc, false},
+                                      {"choice"_zc, true}};
+  for (const auto& expectation : expectations) {
+    const auto definition =
+        findInventoryDefinition(inventory, identity::DefinitionKind::Static, expectation.name);
+    bool found = false;
+    for (const auto& signature : facts.signatures()) {
+      if (signature.definition != definition) continue;
+      found = true;
+      ZC_REQUIRE(signature.payload.variant().is<ValueSignature>());
+      const auto& value = signature.payload.variant().get<ValueSignature>();
+      ZC_EXPECT(value.mutability == Mutability::Mutable);
+      ZC_EXPECT(value.hasInitializer);
+      ZC_EXPECT((value.constantValue != zc::none) == expectation.hasImage);
+    }
+    ZC_EXPECT(found);
+  }
+}
+
+// A proven Copy, non-Linear, deinit-free storage slice admits primitives,
+// fixed arrays, and local nominal aggregates for both constant images and
+// restricted runtime initializers.
+ZC_TEST("SignatureFactsBuilder admits proven Copy module storage values") {
+  tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct Pair { a: i32, b: bool }
+struct Boxed { value: i32 }
+unsafe impl Copy for Boxed;
+enum Choice { Small, Large }
+mut scalar: i32 = 1;
+mut pair_value: Pair = Pair { a: 2, b: true };
+mut boxed_value: Boxed = Boxed { value: 4 };
+mut choice_value: Choice = Choice::Large;
+mut array_value: [Pair; 2] = [Pair { a: 1, b: false }, Pair { a: 2, b: true }];
+mut dynamic_pair: Pair = Pair { a: scalar, b: true };
+)zom"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+  const auto& inventory = session.boundModule().definitions();
+  const zc::StringPtr names[] = {"scalar"_zc,       "pair_value"_zc,  "boxed_value"_zc,
+                                 "choice_value"_zc, "array_value"_zc, "dynamic_pair"_zc};
+  size_t checked = 0;
+  for (const auto name : names) {
+    const auto definition =
+        findInventoryDefinition(inventory, identity::DefinitionKind::Static, name);
+    bool found = false;
+    for (const auto& signature : facts.signatures()) {
+      if (signature.definition != definition) continue;
+      found = true;
+      ZC_REQUIRE(signature.payload.variant().is<ValueSignature>());
+      const auto& value = signature.payload.variant().get<ValueSignature>();
+      ZC_EXPECT(value.mutability == Mutability::Mutable);
+      ZC_EXPECT(value.hasInitializer);
+      if (name == "dynamic_pair"_zc) { ZC_EXPECT(value.constantValue == zc::none); }
+    }
+    ZC_EXPECT(found);
+    ++checked;
+  }
+  ZC_EXPECT(checked == 6);
+}
+
+// The storage gate requires a positive Copy proof, a non-Linear proof, and no
+// deinit/Destructor obligation across the transitive stored components.
+ZC_TEST("SignatureFactsBuilder rejects non-Copy, Linear, deinit and generic module storage") {
+  const auto storageExpected = SignatureSourceDiagnostic::ModuleStorageTypeUnsupported;
+  expectSignatureDiagnosticsRepeated(R"zom(class RecoveryOwner {}
+import core::marker::{Copy, Linear};
+struct CellNegCopy { value: i32 }
+impl !Copy for CellNegCopy;
+struct CellLinear { value: i32 }
+unsafe impl Linear for CellLinear;
+struct Holder { cell: CellNegCopy }
+struct Managed { value: i32, deinit() {} }
+struct Box<T> { value: T }
+mut seed: i32 = 3;
+mut explicit_neg_copy: CellNegCopy = CellNegCopy { value: 3 };
+mut explicit_linear: CellLinear = CellLinear { value: 3 };
+mut dynamic_neg_copy: CellNegCopy = CellNegCopy { value: seed };
+mut holder: Holder = Holder { cell: CellNegCopy { value: 3 } };
+mut array_neg_copy: [CellNegCopy; 2] = [CellNegCopy { value: 1 }, CellNegCopy { value: 2 }];
+mut array_linear: [CellLinear; 1] = [CellLinear { value: seed }];
+mut managed_explicit: Managed = Managed { value: 3 };
+mut inferred_neg_copy = CellNegCopy { value: 3 };
+mut inferred_linear = CellLinear { value: 7 };
+mut inferred_managed = Managed { value: 3 };
+mut inferred_neg_copy_array = [CellNegCopy { value: 1 }, CellNegCopy { value: 2 }];
+mut inferred_linear_array = [CellLinear { value: 1 }, CellLinear { value: 2 }];
+mut boxed_annotated: Box<i32> = Box { value: 1 };
+mut boxed_inferred = Box { value: 1 };
+)zom"_zc,
+                                     storageExpected, 14, true);
+}
+
+ZC_TEST("SignatureFactsBuilder rejects constant zero divisors and out-of-range shifts") {
+  const auto arithmeticExpected = SignatureSourceDiagnostic::ConstantArithmeticFailure;
+  expectSignatureDiagnosticsRepeated(R"zom(class RecoveryOwner {}
+mut seed: i32 = 1;
+mut zero: i32 = 0;
+mut minus_one: i32 = 1 - 1;
+mut count64: i32 = 64;
+mut count32: i32 = 32;
+mut count_negative: i32 = -1;
+mut count_arithmetic: i32 = 1 - 2;
+mut bad_div_zero: i32 = seed / 0;
+mut bad_rem_zero: i32 = seed % 0;
+mut bad_shl_wide: i32 = seed << 64;
+mut bad_shr_wide: i32 = seed >> 32;
+mut bad_shl_negative_literal: i32 = seed << (0 - 1);
+mut bad_div_zero_storage: i32 = seed / zero;
+mut bad_rem_zero_storage: i32 = seed % zero;
+mut bad_div_zero_sum: i32 = seed / (zero + 0);
+mut bad_div_minus_one: i32 = seed / minus_one;
+mut bad_div_negated_zero: i32 = seed / (-zero);
+mut bad_shl_count64: i32 = seed << count64;
+mut bad_shr_count32: i32 = seed >> count32;
+mut bad_shr_count_negative: i32 = seed >> count_negative;
+mut bad_shl_count_arithmetic: i32 = seed << count_arithmetic;
+)zom"_zc,
+                                     arithmeticExpected, 14, true);
+}
+
+ZC_TEST("SignatureFactsBuilder admits dynamic symbolic arithmetic with valid mirrors") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+mut seed: i32 = 1;
+mut zero: i32 = 0;
+mut two: i32 = 2;
+mut value_add: i32 = seed + zero;
+mut value_div: i32 = seed / two;
+mut count: i32 = 3;
+mut value_shift: i32 = seed << count;
+mut plus: i32 = +zero;
+mut flipped: i32 = ~zero;
+mut flag: bool = true;
+mut negated: bool = !flag;
+mut factor32: f32 = 1.5;
+mut signed32: f32 = -factor32;
+mut factor64: f64 = 2.5;
+mut signed64: f64 = -factor64;
+mut sum64: f64 = factor64 + 2.0;
+mut product32: f32 = factor32 * 2.0;
+)zom"_zc,
+                                true);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+ZC_TEST("SignatureFactsBuilder keeps float runtime initializer chains symbolic") {
+  tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
+mut factor: f64 = 1.5;
+mut sum: f64 = factor + 2.0;
+)zom"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+  const auto& inventory = session.boundModule().definitions();
+  const auto definition =
+      findInventoryDefinition(inventory, identity::DefinitionKind::Static, "sum"_zc);
+  bool found = false;
+  for (const auto& signature : facts.signatures()) {
+    if (signature.definition != definition) continue;
+    found = true;
+    ZC_REQUIRE(signature.payload.variant().is<ValueSignature>());
+    const auto& value = signature.payload.variant().get<ValueSignature>();
+    ZC_EXPECT(value.mutability == Mutability::Mutable);
+    ZC_EXPECT(value.constantValue == zc::none);
+    ZC_REQUIRE(value.runtimeConstantMirror != zc::none);
+    ZC_IF_SOME(mirror, value.runtimeConstantMirror) {
+      auto floatValue = mirror.floatValue();
+      ZC_REQUIRE(floatValue != zc::none);
+      ZC_EXPECT(ZC_ASSERT_NONNULL(floatValue).width == CanonicalFloatWidth::Bits64);
+    }
+  }
+  ZC_EXPECT(found);
+}
+
+ZC_TEST("SignatureFactsBuilder rejects arithmetic traps through runtime constant mirrors") {
+  const auto arithmeticExpected = SignatureSourceDiagnostic::ConstantArithmeticFailure;
+  expectSignatureDiagnosticsRepeated(R"zom(class RecoveryOwner {}
+mut seed: i32 = 1;
+mut z: i32 = seed - 1;
+mut shifted_count: i32 = seed + 31;
+mut negative_count: i32 = -seed;
+mut z2: i32 = z + 0;
+mut z3: i32 = ~(seed - 1) + 1;
+mut minv: i32 = -2147483647 - 1;
+mut one: i32 = 1;
+mut neg: i32 = -one;
+mut minv8: i8 = -127 - 1;
+mut minv16: i16 = -32767 - 1;
+mut minv64: i64 = -9223372036854775807 - 1;
+mut m2: i32 = minv + 0;
+mut maxv: i32 = 2147483647;
+mut neg64: i64 = -1;
+mut seed_u8: u8 = 1;
+mut seed_f64: f64 = 1.0;
+mut zero_f64: f64 = 0.0;
+mut big_f64: f64 = 1e308;
+mut big_f32: f32 = 3.0e38;
+mut bad_div_z: i32 = seed / z;
+mut bad_rem_z: i32 = seed % z;
+mut bad_shl_count: i32 = seed << shifted_count;
+mut bad_shr_negative: i32 = seed >> negative_count;
+mut bad_div_z2: i32 = seed / z2;
+mut bad_div_z3: i32 = seed / z3;
+mut bad_div_minv_neg: i32 = minv / neg;
+mut bad_rem_minv_neg: i32 = minv % neg;
+mut bad_neg_minv8: i8 = -minv8;
+mut bad_neg_minv16: i16 = -minv16;
+mut bad_neg_minv32: i32 = -minv;
+mut bad_neg_minv64: i64 = -minv64;
+mut bad_neg_m2: i32 = -m2;
+mut bad_add_max: i32 = maxv + 1;
+mut bad_mul_max: i32 = maxv * 2;
+mut bad_div_minv64: i64 = minv64 / neg64;
+mut bad_rem_minv64: i64 = minv64 % neg64;
+mut bad_shl_negative_literal: i32 = seed << -1;
+mut bad_shl_u8: u8 = seed_u8 << 8;
+mut bad_div_f64: f64 = seed_f64 / zero_f64;
+mut bad_rem_f64: f64 = seed_f64 % zero_f64;
+mut bad_mul_big_f64: f64 = big_f64 * 10.0;
+mut bad_mul_big_f32: f32 = big_f32 * 2.0;
+)zom"_zc,
+                                     arithmeticExpected, 23, true);
+}
+
+ZC_TEST("SignatureFactsBuilder keeps runtime constant mirrors separate from constant images") {
+  tests::checker_fixture::CheckerAuthoritySession session(R"zom(class RecoveryOwner {}
+mut seed: i32 = 5;
+mut rem: i32 = seed % 3;
+mut quotient: i32 = seed / (seed + 1);
+mut shift_seed: i32 = 1;
+mut count: i32 = 5;
+mut shifted: i32 = shift_seed << count;
+mut wide_seed: u32 = 1;
+mut wide_shifted: u32 = wide_seed << 31;
+enum Choice { Small, Large(i32) }
+mut choice_seed: i32 = 4;
+mut dynamic_choice: Choice = Choice::Large(choice_seed);
+)zom"_zc);
+  auto facts = buildVerifiedFactsForSession(session);
+  const auto& inventory = session.boundModule().definitions();
+  struct Expectation final {
+    zc::StringPtr name;
+    uint64_t magnitude;
+  };
+  const Expectation expectations[] = {
+      {"rem"_zc, 2}, {"quotient"_zc, 0}, {"shifted"_zc, 32}, {"wide_shifted"_zc, 2147483648ULL}};
+  for (const auto& expectation : expectations) {
+    const auto definition =
+        findInventoryDefinition(inventory, identity::DefinitionKind::Static, expectation.name);
+    bool found = false;
+    for (const auto& signature : facts.signatures()) {
+      if (signature.definition != definition) continue;
+      found = true;
+      ZC_REQUIRE(signature.payload.variant().is<ValueSignature>());
+      const auto& value = signature.payload.variant().get<ValueSignature>();
+      ZC_EXPECT(value.mutability == Mutability::Mutable);
+      ZC_EXPECT(value.constantValue == zc::none);
+      ZC_REQUIRE(value.runtimeConstantMirror != zc::none);
+      ZC_IF_SOME(mirror, value.runtimeConstantMirror) {
+        auto integer = mirror.integerValue();
+        ZC_REQUIRE(integer != zc::none);
+        uint64_t magnitude = 0;
+        for (const uint8_t byte : ZC_ASSERT_NONNULL(integer).magnitude) {
+          magnitude = (magnitude << 8) | byte;
+        }
+        ZC_EXPECT(magnitude == expectation.magnitude);
+      }
+    }
+    ZC_EXPECT(found);
+  }
+}
+
+ZC_TEST("SignatureFactsBuilder admits inferred and annotated Copy module storage") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+struct Pair { value: i32 }
+mut seed = 1;
+mut pair = Pair { value: 1 };
+mut annotated_pair: Pair = Pair { value: 1 };
+)zom"_zc,
+                                true);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+ZC_TEST("SignatureFactsBuilder rejects exported mutable module storage") {
+  const auto exportExpected = SignatureSourceDiagnostic::MutableGlobalAcrossTasks;
+  expectSignatureDiagnostics(
+      "class RecoveryOwner {}\nmut counter: i32 = 1;\nexport { counter };\n"_zc,
+      zc::arrayPtr(exportExpected), true);
 }
 
 }  // namespace

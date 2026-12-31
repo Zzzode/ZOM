@@ -297,7 +297,8 @@ const SIGNATURE6: unit = ();
         SignatureScope(ModuleDefinitionSignatureScope{}), zc::Vector<SignatureModifier>(),
         zc::Vector<NormalizedAttributeFact>(),
         SemanticSignaturePayload(ValueSignature{unitType, Mutability::Const, true,
-                                                zc::mv(constantValue), zc::mv(noValueAbi)}),
+                                                zc::mv(constantValue), zc::mv(noValueAbi),
+                                                zc::none}),
         span()});
     for (size_t index = 1; index < result.size(); ++index) {
       auto current = zc::mv(result[index]);
@@ -419,7 +420,8 @@ private:
 // trivially green.
 class SourceFactsFixture final {
 public:
-  explicit SourceFactsFixture(zc::StringPtr sourceText) : session(sourceText) {
+  explicit SourceFactsFixture(zc::StringPtr sourceText, bool builtinMarkers = false)
+      : session(sourceText) {
     const auto& identities = session.identityAuthority();
     zc::Vector<ownership::AdmittedBoundModule> admitted(identities.modules().size());
     zc::Vector<MarkerShapeModuleInput> shapeInputs(identities.modules().size());
@@ -441,17 +443,39 @@ public:
     shapes = zc::heap<VerifiedMarkerShapeInventory>(
         zc::mv(shapeResult).get<VerifiedMarkerShapeInventory>());
 
-    const auto configuration = MarkerPolicyConfiguration::explicitOnly();
-    zc::Vector<identity::ModuleId> noPreludeModules;
-    auto policyResult = MarkerPolicyRegistryBuilder::build(session.module(), configuration, *shapes,
-                                                           noPreludeModules.asPtr(), identities);
+    auto configuration = MarkerPolicyConfiguration::explicitOnly();
+    zc::Vector<identity::ModuleId> authorizedPreludeModules;
+    identity::DefId copyMarker;
+    identity::DefId linearMarker;
+    if (builtinMarkers) {
+      auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
+          identities, session.semanticContext(), identities.fingerprint().clone());
+      ZC_REQUIRE(standardMarkers != zc::none);
+      copyMarker =
+          ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Copy);
+      linearMarker =
+          ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Linear);
+      auto copy = identities.definition(copyMarker);
+      ZC_REQUIRE(copy != zc::none);
+      auto owner = identities.module(ZC_ASSERT_NONNULL(copy).record().module());
+      ZC_REQUIRE(owner != zc::none);
+      authorizedPreludeModules.add(ZC_ASSERT_NONNULL(owner).handle());
+      auto builtin = core::buildMarkerPolicyConfiguration(
+          ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()),
+          ZC_REQUIRE_NONNULL(standardMarkers));
+      ZC_REQUIRE(builtin != zc::none);
+      configuration = zc::mv(ZC_ASSERT_NONNULL(builtin));
+    }
+    auto policyResult = MarkerPolicyRegistryBuilder::build(
+        session.module(), configuration, *shapes, authorizedPreludeModules.asPtr(), identities);
     ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
     policies = zc::heap<VerifiedMarkerPolicyRegistry>(
         zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>());
 
     ZC_IF_SOME(value, userIndex) {
-      auto factsResult = SignatureFactsBuilder::build(SignatureFactsBuildInput{
-          admitted[value], session.semanticTypes(), *shapes, *policies, identities});
+      auto factsResult = SignatureFactsBuilder::build(
+          SignatureFactsBuildInput{admitted[value], session.semanticTypes(), *shapes, *policies,
+                                   identities, nullptr, nullptr, copyMarker, linearMarker});
       ZC_REQUIRE(factsResult.is<VerifiedSignatureFacts>());
       facts = zc::heap<VerifiedSignatureFacts>(zc::mv(factsResult).get<VerifiedSignatureFacts>());
     }
@@ -621,12 +645,15 @@ inline SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
   auto configuration = MarkerPolicyConfiguration::explicitOnly();
   zc::Vector<identity::ModuleId> authorizedPreludeModules;
   identity::DefId copyMarker;
+  identity::DefId linearMarker;
   if (builtinMarkers) {
     auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
         identities, session.semanticContext(), identities.fingerprint().clone());
     ZC_REQUIRE(standardMarkers != zc::none);
     copyMarker =
         ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Copy);
+    linearMarker =
+        ZC_ASSERT_NONNULL(standardMarkers).definition(source::core::CoreSemanticRole::Linear);
     auto copy = identities.definition(copyMarker);
     ZC_REQUIRE(copy != zc::none);
     auto owner = identities.module(ZC_ASSERT_NONNULL(copy).record().module());
@@ -643,9 +670,9 @@ inline SignatureFactsBuildResult buildSignatures(zc::StringPtr sourceText,
   ZC_REQUIRE(policyResult.is<VerifiedMarkerPolicyRegistry>());
   auto policies = zc::mv(policyResult).get<VerifiedMarkerPolicyRegistry>();
   ZC_IF_SOME(value, userIndex) {
-    return SignatureFactsBuilder::build(
-        SignatureFactsBuildInput{admitted[value], session.semanticTypes(), zc::mv(shapes),
-                                 zc::mv(policies), identities, nullptr, nullptr, copyMarker});
+    return SignatureFactsBuilder::build(SignatureFactsBuildInput{
+        admitted[value], session.semanticTypes(), zc::mv(shapes), zc::mv(policies), identities,
+        nullptr, nullptr, copyMarker, linearMarker});
   }
   ZC_UNREACHABLE
 }
@@ -678,16 +705,27 @@ inline const InterfaceSignature* findInterfaceSignature(
 }
 
 inline void expectSignatureDiagnostics(zc::StringPtr source,
-                                       zc::ArrayPtr<const SignatureSourceDiagnostic> expected) {
-  auto result = buildSignatures(source);
+                                       zc::ArrayPtr<const SignatureSourceDiagnostic> expected,
+                                       bool builtinMarkers = false) {
+  auto result = buildSignatures(source, builtinMarkers);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
   const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
   ZC_REQUIRE(failures.size() == expected.size());
   for (const auto diagnostic : expected) {
     size_t matches = 0;
     for (const auto& failure : failures) { matches += failure.diagnostic == diagnostic; }
-    ZC_EXPECT(matches == 1, static_cast<uint16_t>(diagnostic));
+    size_t wanted = 0;
+    for (const auto candidate : expected) { wanted += candidate == diagnostic; }
+    ZC_EXPECT(matches == wanted, static_cast<uint16_t>(diagnostic));
   }
+}
+
+inline void expectSignatureDiagnosticsRepeated(zc::StringPtr source,
+                                               SignatureSourceDiagnostic diagnostic, size_t count,
+                                               bool builtinMarkers = false) {
+  zc::Vector<SignatureSourceDiagnostic> expected;
+  for (size_t index = 0; index < count; ++index) { expected.add(diagnostic); }
+  expectSignatureDiagnostics(source, expected.asPtr(), builtinMarkers);
 }
 
 }  // namespace test

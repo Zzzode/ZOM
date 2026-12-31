@@ -976,6 +976,8 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
     case DiagID::RecursiveTypeAliasCycle:
     case DiagID::InitializationDependencyCycle:
     case DiagID::CrossCrateInitializationUnsupported:
+    case DiagID::ModuleStorageTypeUnsupported:
+    case DiagID::MutableGlobalAcrossTasks:
     case DiagID::ConstantExpressionNotAllowed:
     case DiagID::ConstantEvaluationLimitExceeded:
     case DiagID::ConstantIndexOutOfBounds:
@@ -1147,6 +1149,8 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
       return matches(Stage::Body, Producer::Constant, Class::FailedInference, true);
     case DiagID::InitializationDependencyCycle:
     case DiagID::CrossCrateInitializationUnsupported:
+    case DiagID::ModuleStorageTypeUnsupported:
+    case DiagID::MutableGlobalAcrossTasks:
     case DiagID::ConstantExpressionNotAllowed:
     case DiagID::ConstantArithmeticFailure:
     case DiagID::ConstantEvaluationLimitExceeded:

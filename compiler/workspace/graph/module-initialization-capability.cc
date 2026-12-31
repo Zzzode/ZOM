@@ -21,7 +21,40 @@ int compareBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> r
   return 0;
 }
 
+bool sameCrate(const identity::CrateKey& left, const identity::CrateKey& right) {
+  return left.encode().asPtr() == right.encode().asPtr();
+}
+
 }  // namespace
+
+MutableGlobalCapability classifyMutableGlobalCapabilities(
+    zc::ArrayPtr<const ModuleInitializationActionSummary> modules) {
+  MutableGlobalCapability result;
+  for (const auto& summary : modules) {
+    if (!summary.hasMutableBindings) continue;
+    bool crateTaskCapable = summary.hasTaskConstructs;
+    if (!crateTaskCapable) {
+      for (const auto& other : modules) {
+        if (other.hasTaskConstructs && sameCrate(other.module.crate(), summary.module.crate())) {
+          crateTaskCapable = true;
+          break;
+        }
+      }
+    }
+    if (!crateTaskCapable) continue;
+    if (!result.unsupported || result.offendingModule == zc::none) {
+      result.unsupported = true;
+      result.offendingModule = summary.module.clone();
+      continue;
+    }
+    const auto candidateBytes = summary.module.encode();
+    const auto selectedBytes = ZC_ASSERT_NONNULL(result.offendingModule).encode();
+    if (compareBytes(candidateBytes.asPtr(), selectedBytes.asPtr()) < 0) {
+      result.offendingModule = summary.module.clone();
+    }
+  }
+  return result;
+}
 
 CrossCrateInitializationCapability classifyCrossCrateInitialization(
     zc::ArrayPtr<const identity::CrateKey> requestedRootCrates,

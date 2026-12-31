@@ -80,33 +80,6 @@ namespace zomlang::compiler::driver {
 
 namespace {
 namespace source_query = identity::source_query;
-
-/// \brief Appends one definition authorized by an imported module, keeping the
-/// list free of duplicates.
-void appendImportedDefinition(identity::DefId definition,
-                              zc::Vector<identity::DefId>& definitions) {
-  for (const auto existing : definitions) {
-    if (existing == definition) return;
-  }
-  definitions.add(definition);
-}
-
-/// \brief Collects every definition the requester may reference through its
-/// imported modules: the modules' lookup surfaces (definitions imported by
-/// name) and their support surfaces (definitions reached only through another
-/// published signature, such as an enum variant or a field).
-void collectImportedDefinitions(const checker::cross_module::ImportedSignatureView& imported,
-                                zc::Vector<identity::DefId>& definitions) {
-  for (const auto& module : imported.modules()) {
-    for (const auto& definition : module.lookupDefinitions()) {
-      appendImportedDefinition(definition.definition, definitions);
-    }
-    for (const auto& definition : module.supportDefinitions()) {
-      appendImportedDefinition(definition.definition, definitions);
-    }
-  }
-}
-
 }  // namespace
 
 bool CompilerSession::Impl::verifyCompilationSnapshot() {
@@ -1026,9 +999,21 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
     // role occupations from the previous compilation.
     impl->frontend.intrinsicRoleRegistry.reset();
     auto& intrinsicRoleRegistry = impl->frontend.intrinsicRoleRegistry;
+    auto requestedRootCrates = impl->requestedRootCrateKeys();
     for (const auto moduleIndex : checkerFactModuleIndices) {
       const auto& boundView = checkerModules[moduleIndex];
-      if (!impl->stageModuleInitializationAnalysis(boundView, checkerAuthority,
+      bool rootCrate = requestedRootCrates.empty();
+      auto crateEntry = checkerAuthority.crate(boundView.crate());
+      if (crateEntry != zc::none) {
+        const auto crateBytes = ZC_ASSERT_NONNULL(crateEntry).key().encode();
+        for (const auto& rootCrateKey : requestedRootCrates) {
+          if (rootCrateKey.encode().asPtr() == crateBytes.asPtr()) {
+            rootCrate = true;
+            break;
+          }
+        }
+      }
+      if (!impl->stageModuleInitializationAnalysis(boundView, checkerAuthority, rootCrate,
                                                    stagedInitializationAnalyses[moduleIndex]))
         return false;
       ZC_IF_SOME(shapes, stagedMarkerShapes) {
@@ -1057,7 +1042,8 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
           auto signatureResult = checker::signature::SignatureFactsBuilder::build(
               checker::signature::SignatureFactsBuildInput{
                   boundView, *impl->semanticTypeStore, shapes, policies, checkerAuthority,
-                  &intrinsicRoleRegistry, &importedViewForFacts, ZC_ASSERT_NONNULL(copyDefId)});
+                  &intrinsicRoleRegistry, &importedViewForFacts, ZC_ASSERT_NONNULL(copyDefId),
+                  ZC_ASSERT_NONNULL(linearDefId)});
           if (signatureResult.is<checker::signature::SignatureFactsSourceRejected>()) {
             if (!impl->collectSemanticDiagnostics(
                     checker::projectSignatureSourceDiagnostics(
@@ -1412,10 +1398,17 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                            checker::signature::CheckerInvariantKind::InferenceLifecycle,
                            checker::signature::CheckerInvariantStage::Verification, 0);
   }
+  zc::Vector<bool> moduleHasTaskConstructs;
+  if (!impl->collectModuleTaskConstructs(checkerModules, checkerFactIndexByModule.asPtr(),
+                                         *stagedCheckedFactsRepository,
+                                         stagedCheckedEvidence.asPtr(), moduleHasTaskConstructs)) {
+    return false;
+  }
   zc::Vector<identity::InitializationPlan> stagedInitializationPlans;
   if (!impl->prepareInitializationPlans(checkerModules, ordinaryBoundModuleIndices.asPtr(),
                                         materializedGraph, stagedInitializationAnalyses.asPtr(),
-                                        retainedCheckerAuthority, stagedInitializationPlans))
+                                        moduleHasTaskConstructs, retainedCheckerAuthority,
+                                        stagedInitializationPlans))
     return false;
   zc::Vector<checker::signature::VerifiedSignatureFacts> ordinarySignatureFacts(
       ordinaryBoundModuleIndices.size());

@@ -273,8 +273,12 @@ DIAG(4158, DynMarkerNotMarkerInterface, kError,
      "{0} is not a marker interface and cannot be used as a dyn marker bound", 1)
 
 // RFC 0070 initialization diagnostics.
+DIAG(4184, ModuleStorageTypeUnsupported, kError,
+     "module storage type is not Copy or requires drop cleanup", 0)
 DIAG(4185, InitializationDependencyCycle, kError,
      "initialization dependency forms a cycle", 0)
+DIAG(4186, MutableGlobalAcrossTasks, kError,
+     "mutable module binding is not allowed with task capabilities or export", 0)
 DIAG(4190, CrossCrateInitializationUnsupported, kError,
      "cross-crate dynamic initialization is not supported", 0)
 

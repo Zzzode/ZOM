@@ -47,55 +47,14 @@ EvaluationResult failure(FailureKind kind, ast::NodeId node,
   return EvaluationFailure{kind, node, zc::mv(arguments)};
 }
 
-checked::CheckerDisplayArgument typeArgument(identity::SemanticTypeId type) {
-  zc::Maybe<identity::SemanticIdentifier> noAlias;
-  return checked::CheckerDisplayArgument(checked::TypeDisplayArg{type, zc::mv(noAlias)});
-}
-
-checked::CheckerDisplayArgument countArgument(uint64_t count) {
-  return checked::CheckerDisplayArgument(checked::CountDisplayArg{count});
-}
-
-checked::CheckerDisplayArgument operatorArgument(PrimitiveOperation operation) {
-  return checked::CheckerDisplayArgument(checked::OperatorDisplayArg{OperatorKind(operation)});
-}
-
-checked::CheckerDisplayArgument definitionArgument(identity::DefId definition) {
-  return checked::CheckerDisplayArgument(checked::DefinitionDisplayArg{definition});
-}
-
-checked::CheckerDisplayArgument identifierArgument(identity::SemanticIdentifier identifier) {
-  return checked::CheckerDisplayArgument(checked::IdentifierDisplayArg{zc::mv(identifier)});
-}
-
-bool sameType(identity::SemanticTypeId left, identity::SemanticTypeId right) noexcept {
-  return left == right;
-}
-
-bool lessBytes(zc::ArrayPtr<const uint8_t> left, zc::ArrayPtr<const uint8_t> right) noexcept {
-  const size_t shared = left.size() < right.size() ? left.size() : right.size();
-  for (size_t index = 0; index < shared; ++index) {
-    if (left[index] != right[index]) return left[index] < right[index];
-  }
-  return left.size() < right.size();
-}
-
-struct StructField final {
-  identity::DefId definition;
-  identity::SemanticIdentifier name;
-  identity::SemanticTypeId type;
-};
-
-EvaluatedConstant scratchConstant() {
-  return EvaluatedConstant{CanonicalConstValue::unit(), identity::SemanticTypeId(),
-                           zc::Vector<identity::DefId>()};
-}
-
 struct Evaluator final {
   const EvaluationInput& input;
   const ast::Tree& tree;
   uint64_t steps = 0;
   zc::Vector<identity::DefId> dependencies;
+  bool runtimeMode = false;
+  zc::Vector<RuntimeInitializerNode> runtimeNodes;
+  zc::Vector<identity::DefId> runtimeDependencies;
 
   explicit Evaluator(const EvaluationInput& input) : input(input), tree(input.boundModule.tree()) {}
 
@@ -106,36 +65,25 @@ struct Evaluator final {
     dependencies.add(definition);
   }
 
-  zc::Maybe<identity::SemanticTypeId> primitiveType(PrimitiveKind kind) {
-    auto canonical =
-        input.semanticTypes.canonicalizeClosed(type::semantic::TypeData(PrimitiveTypeData{kind}));
-    if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
-    auto interned =
-        input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
-    if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-    return interned.get<type::SemanticTypeInterned>().id;
+  void recordRuntimeDependency(identity::DefId definition) {
+    for (const auto existing : runtimeDependencies) {
+      if (existing == definition) return;
+    }
+    runtimeDependencies.add(definition);
   }
 
-  zc::Maybe<identity::SemanticTypeId> internArray(identity::SemanticTypeId element,
-                                                  uint64_t length) {
-    auto canonical = input.semanticTypes.canonicalizeClosed(
-        type::semantic::TypeData(FixedArrayTypeData{element, length}));
-    if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
-    auto interned =
-        input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
-    if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-    return interned.get<type::SemanticTypeInterned>().id;
+  uint32_t appendRuntimeNode(RuntimeInitializerNode&& node) {
+    runtimeNodes.add(zc::mv(node));
+    return static_cast<uint32_t>(runtimeNodes.size() - 1);
   }
 
-  zc::Maybe<identity::SemanticTypeId> internNominal(identity::DefId definition) {
-    zc::Vector<identity::SemanticTypeId> arguments;
-    auto canonical = input.semanticTypes.canonicalizeClosed(
-        type::semantic::TypeData(NominalTypeData{definition, zc::mv(arguments)}));
-    if (!canonical.is<type::semantic::CanonicalTypeData>()) return zc::none;
-    auto interned =
-        input.semanticTypes.intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
-    if (!interned.is<type::SemanticTypeInterned>()) return zc::none;
-    return interned.get<type::SemanticTypeInterned>().id;
+  uint32_t materializeRuntimeOperand(EvaluatedConstant& value) {
+    if (value.runtimeSymbolic) return value.runtimeSlot;
+    RuntimeInitializerNode node;
+    node.kind = RuntimeInitializerOpKind::Literal;
+    node.type = value.type;
+    node.constant = value.value.clone();
+    return appendRuntimeNode(zc::mv(node));
   }
 
   zc::Maybe<PrimitiveKind> primitiveKind(identity::SemanticTypeId type) const {
@@ -262,6 +210,21 @@ struct Evaluator final {
     auto valueSignature = signatureOf(definitionId);
     if (valueSignature == zc::none) { return failure(FailureKind::UnsupportedExpression, node); }
     const auto& sig = ZC_ASSERT_NONNULL(valueSignature);
+    if (runtimeMode && sig.mutability == signature::Mutability::Mutable) {
+      recordRuntimeDependency(definitionId);
+      RuntimeInitializerNode load;
+      load.kind = RuntimeInitializerOpKind::GlobalLoad;
+      load.type = sig.type;
+      load.definition = definitionId;
+      const auto slot = appendRuntimeNode(zc::mv(load));
+      ZC_IF_SOME(constant, sig.constantValue) {
+        return makeSymbolicConstant(sig.type, slot, constant.clone());
+      }
+      ZC_IF_SOME(mirror, sig.runtimeConstantMirror) {
+        return makeSymbolicConstant(sig.type, slot, mirror.clone());
+      }
+      return makeSymbolicConstant(sig.type, slot);
+    }
     if (sig.mutability != signature::Mutability::Const || sig.constantValue == zc::none) {
       return failure(FailureKind::UnsupportedExpression, node);
     }
@@ -308,14 +271,49 @@ struct Evaluator final {
       return failure(FailureKind::InvalidUnaryOperands, node, zc::mv(arguments));
     }
     const auto kindValue = ZC_ASSERT_NONNULL(operandKind);
+    if (runtimeMode && operandValue.runtimeSymbolic) {
+      if (operation != PrimitiveOperation::UnaryPlus && operation != PrimitiveOperation::Neg &&
+          operation != PrimitiveOperation::LogicalNot && operation != PrimitiveOperation::BitNot) {
+        return failure(FailureKind::UnsupportedExpression, node);
+      }
+      RuntimeInitializerNode unary;
+      unary.kind = RuntimeInitializerOpKind::Unary;
+      unary.type = operandValue.type;
+      unary.operation = operation;
+      unary.operandA = operandValue.runtimeSlot;
+      const auto slot = appendRuntimeNode(zc::mv(unary));
+      auto folded = constantUnaryMirror(operation, operandValue, kindValue);
+      if (folded.status == ConstantMirrorStatus::ArithmeticFailure) {
+        zc::Vector<checked::CheckerDisplayArgument> arguments;
+        arguments.add(operatorArgument(operation));
+        return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+      }
+      return checkExpected(makeSymbolicConstant(operandValue.type, slot, zc::mv(folded.mirror)),
+                           expectedType, node);
+    }
     EvaluatedConstant result = scratchConstant();
     result.type = operandValue.type;
     if (operation == PrimitiveOperation::UnaryPlus) {
+      if (isFloatKind(kindValue)) {
+        ZC_IF_SOME(floatValue, operandValue.value.floatValue()) {
+          const bool is32 = floatValue.width == signature::CanonicalFloatWidth::Bits32;
+          if (!isFiniteFloat(is32, floatValue.bits)) {
+            zc::Vector<checked::CheckerDisplayArgument> arguments;
+            arguments.add(operatorArgument(operation));
+            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+          }
+        }
+      }
       result.value = operandValue.value.clone();
     } else if (operation == PrimitiveOperation::Neg) {
       if (isFloatKind(kindValue)) {
         ZC_IF_SOME(floatValue, operandValue.value.floatValue()) {
           const bool is32 = floatValue.width == signature::CanonicalFloatWidth::Bits32;
+          if (!isFiniteFloat(is32, floatValue.bits)) {
+            zc::Vector<checked::CheckerDisplayArgument> arguments;
+            arguments.add(operatorArgument(operation));
+            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+          }
           const uint64_t bits = is32 ? static_cast<uint32_t>(floatValue.bits) ^ 0x80000000U
                                      : floatValue.bits ^ 0x8000000000000000ULL;
           result.value = is32 ? CanonicalConstValue::float32(static_cast<uint32_t>(bits))
@@ -356,161 +354,6 @@ struct Evaluator final {
     if (!sized.is<EvaluatedConstant>()) return sized;
     result.value = zc::mv(sized).get<EvaluatedConstant>().value;
     return checkExpected(zc::mv(result), expectedType, node);
-  }
-
-  EvaluationResult evaluateArithmetic(PrimitiveOperation operation, IntValue left, IntValue right,
-                                      PrimitiveKind kind, ast::NodeId node) {
-    const bool signedKind = isSignedKind(kind);
-    const unsigned width = integerWidth(kind);
-    IntValue result;
-    switch (operation) {
-      case PrimitiveOperation::Add: {
-        if (!addIntegers(left, right, result) || !fitsInteger(result, kind)) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::Sub: {
-        const IntValue negated = normalized(IntValue{!right.negative, right.magnitude});
-        if (!addIntegers(left, negated, result) || !fitsInteger(result, kind)) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::Mul: {
-        if (!multiplyIntegers(left, right, result) || !fitsInteger(result, kind)) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::Div:
-      case PrimitiveOperation::Rem: {
-        left = normalized(left);
-        right = normalized(right);
-        if (right.magnitude == 0) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        const uint64_t quotient = left.magnitude / right.magnitude;
-        const uint64_t remainder = left.magnitude % right.magnitude;
-        if (operation == PrimitiveOperation::Div) {
-          result = normalized(IntValue{left.negative != right.negative, quotient});
-        } else {
-          result = normalized(IntValue{left.negative, remainder});
-        }
-        if (!fitsInteger(result, kind)) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::Pow: {
-        right = normalized(right);
-        if (right.negative || right.magnitude > UINT64_MAX) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        left = normalized(left);
-        if (right.magnitude == 0) {
-          result = normalized(IntValue{false, 1});
-        } else {
-          uint64_t base = left.magnitude;
-          uint64_t exponent = right.magnitude;
-          uint64_t accumulator = 1;
-          bool overflow = false;
-          while (exponent != 0 && !overflow) {
-            if ((exponent & 1) != 0) {
-              if (!mulMagnitude(accumulator, base, accumulator)) overflow = true;
-            }
-            exponent >>= 1;
-            if (exponent != 0 && !mulMagnitude(base, base, base)) overflow = true;
-          }
-          const bool negative = left.negative && (right.magnitude & 1) != 0;
-          result = normalized(IntValue{negative, accumulator});
-          if (overflow || !fitsInteger(result, kind)) {
-            zc::Vector<checked::CheckerDisplayArgument> arguments;
-            arguments.add(operatorArgument(operation));
-            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-          }
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::Shl:
-      case PrimitiveOperation::Shr:
-      case PrimitiveOperation::UShr: {
-        left = normalized(left);
-        right = normalized(right);
-        if (right.negative || right.magnitude >= width) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        const unsigned shift = static_cast<unsigned>(right.magnitude);
-        if (operation == PrimitiveOperation::Shl) {
-          uint64_t magnitude = 0;
-          if (shift != 0 && left.magnitude > (UINT64_MAX >> shift)) {
-            zc::Vector<checked::CheckerDisplayArgument> arguments;
-            arguments.add(operatorArgument(operation));
-            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-          }
-          magnitude = left.magnitude << shift;
-          result = normalized(IntValue{left.negative, magnitude});
-          if (!fitsInteger(result, kind)) {
-            zc::Vector<checked::CheckerDisplayArgument> arguments;
-            arguments.add(operatorArgument(operation));
-            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-          }
-          return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-        }
-        const uint64_t mask = widthMask(width);
-        uint64_t bits = toBits(left, width);
-        if (operation == PrimitiveOperation::Shr && signedKind) {
-          if (left.negative) {
-            const uint64_t signFill =
-                shift == 0 ? 0
-                           : (width == 64 ? (UINT64_MAX << (64 - shift))
-                                          : (((uint64_t{1} << shift) - 1) << (width - shift)));
-            bits = ((bits >> shift) | signFill) & mask;
-          } else {
-            bits = (bits >> shift) & mask;
-          }
-        } else {
-          bits = (bits >> shift) & mask;
-        }
-        result = fromBits(bits, width, signedKind);
-        if (!fitsInteger(result, kind)) {
-          zc::Vector<checked::CheckerDisplayArgument> arguments;
-          arguments.add(operatorArgument(operation));
-          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
-        }
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      case PrimitiveOperation::BitAnd:
-      case PrimitiveOperation::BitOr:
-      case PrimitiveOperation::BitXor: {
-        const uint64_t mask = widthMask(width);
-        const uint64_t leftBits = toBits(left, width);
-        const uint64_t rightBits = toBits(right, width);
-        uint64_t bits = 0;
-        if (operation == PrimitiveOperation::BitAnd) bits = leftBits & rightBits;
-        if (operation == PrimitiveOperation::BitOr) bits = leftBits | rightBits;
-        if (operation == PrimitiveOperation::BitXor) bits = leftBits ^ rightBits;
-        bits &= mask;
-        result = fromBits(bits, width, signedKind);
-        return EvaluatedConstant{encodeInteger(result), identity::SemanticTypeId(), {}};
-      }
-      default:
-        return failure(FailureKind::UnsupportedExpression, node);
-    }
   }
 
   EvaluationResult evaluateBinary(ast::NodeId node,
@@ -594,6 +437,63 @@ struct Evaluator final {
           node, zc::mv(arguments));
     }
     const auto kindValue = ZC_ASSERT_NONNULL(leftKind);
+    if (runtimeMode && (leftValue.runtimeSymbolic || rightValue.runtimeSymbolic)) {
+      const bool leftKnown = !leftValue.runtimeSymbolic || leftValue.runtimeConstantKnown;
+      const bool rightKnown = !rightValue.runtimeSymbolic || rightValue.runtimeConstantKnown;
+      if (rightKnown && hasInvalidIntegerDivisor(operation, rightValue.value)) {
+        zc::Vector<checked::CheckerDisplayArgument> arguments;
+        arguments.add(operatorArgument(operation));
+        return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+      }
+      if (rightKnown && hasInvalidShiftCount(operation, rightValue.value, kindValue)) {
+        zc::Vector<checked::CheckerDisplayArgument> arguments;
+        arguments.add(operatorArgument(operation));
+        return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+      }
+      if (operation == PrimitiveOperation::Pow) {
+        if (leftKnown && rightKnown && isIntegerKind(kindValue)) {
+          auto folded = binaryConstantMirror(operation, leftValue, rightValue, kindValue, node);
+          if (folded.status == ConstantMirrorStatus::ArithmeticFailure) {
+            zc::Vector<checked::CheckerDisplayArgument> arguments;
+            arguments.add(operatorArgument(operation));
+            return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+          }
+        }
+        return failure(FailureKind::UnsupportedExpression, node);
+      }
+      if (operation == PrimitiveOperation::Add && kindValue == PrimitiveKind::Str) {
+        return failure(FailureKind::UnsupportedExpression, node);
+      }
+      if (kindValue == PrimitiveKind::Str &&
+          (operation != PrimitiveOperation::Eq && operation != PrimitiveOperation::Ne)) {
+        return failure(FailureKind::UnsupportedExpression, node);
+      }
+      identity::SemanticTypeId resultType = leftValue.type;
+      if (comparison) {
+        auto boolType = internPrimitiveType(input.semanticTypes, PrimitiveKind::Bool);
+        if (boolType == zc::none) return invariant(input.module, node.value);
+        resultType = ZC_ASSERT_NONNULL(boolType);
+      }
+      zc::Maybe<CanonicalConstValue> mirror;
+      if (!comparison && (isIntegerKind(kindValue) || isFloatKind(kindValue))) {
+        auto folded = binaryConstantMirror(operation, leftValue, rightValue, kindValue, node);
+        if (folded.status == ConstantMirrorStatus::ArithmeticFailure) {
+          zc::Vector<checked::CheckerDisplayArgument> arguments;
+          arguments.add(operatorArgument(operation));
+          return failure(FailureKind::ArithmeticFailure, node, zc::mv(arguments));
+        }
+        mirror = zc::mv(folded.mirror);
+      }
+      RuntimeInitializerNode binary;
+      binary.kind = RuntimeInitializerOpKind::Binary;
+      binary.type = resultType;
+      binary.operation = operation;
+      binary.operandA = materializeRuntimeOperand(leftValue);
+      binary.operandB = materializeRuntimeOperand(rightValue);
+      const auto slot = appendRuntimeNode(zc::mv(binary));
+      return checkExpected(makeSymbolicConstant(resultType, slot, zc::mv(mirror)), expectedType,
+                           node);
+    }
     bool isStrAdd = false;
     if (operation == PrimitiveOperation::Add && kindValue == PrimitiveKind::Str) {
       isStrAdd =
@@ -686,7 +586,7 @@ struct Evaluator final {
           }
         }
       }
-      auto boolType = primitiveType(PrimitiveKind::Bool);
+      auto boolType = internPrimitiveType(input.semanticTypes, PrimitiveKind::Bool);
       if (boolType == zc::none) return invariant(input.module, node.value);
       EvaluatedConstant result{
           CanonicalConstValue::boolean(resultBool), ZC_ASSERT_NONNULL(boolType), {}};
@@ -776,8 +676,8 @@ struct Evaluator final {
     auto leftInt = decodeInteger(leftValue.value);
     auto rightInt = decodeInteger(rightValue.value);
     if (leftInt == zc::none || rightInt == zc::none) return invariant(input.module, node.value);
-    auto result = evaluateArithmetic(operation, ZC_ASSERT_NONNULL(leftInt),
-                                     ZC_ASSERT_NONNULL(rightInt), kindValue, node);
+    auto result = evaluateIntegerArithmetic(operation, ZC_ASSERT_NONNULL(leftInt),
+                                            ZC_ASSERT_NONNULL(rightInt), kindValue, node);
     if (!result.is<EvaluatedConstant>()) return result;
     auto computed = zc::mv(result).get<EvaluatedConstant>();
     computed.type = leftValue.type;
@@ -816,8 +716,9 @@ struct Evaluator final {
     if (elementNodes.size() == 0 && expectedArray == zc::none) {
       return failure(FailureKind::UnsupportedExpression, node);
     }
-    zc::Vector<CanonicalConstValue> values;
+    zc::Vector<EvaluatedConstant> evaluatedElements;
     zc::Maybe<identity::SemanticTypeId> elementType;
+    bool anySymbolic = false;
     if (expectedArray != zc::none) elementType = ZC_ASSERT_NONNULL(expectedArray).element;
     for (size_t index = 0; index < elementNodes.size(); ++index) {
       const auto element = elementNodes[index];
@@ -830,6 +731,7 @@ struct Evaluator final {
       auto elementResult = evalExpr(element, elementExpected, nextDepth);
       if (!elementResult.is<EvaluatedConstant>()) return elementResult;
       auto value = zc::mv(elementResult).get<EvaluatedConstant>();
+      if (value.runtimeSymbolic) anySymbolic = true;
       if (elementType == zc::none) {
         elementType = value.type;
       } else if (!sameType(ZC_ASSERT_NONNULL(elementType), value.type)) {
@@ -838,28 +740,44 @@ struct Evaluator final {
         arguments.add(typeArgument(value.type));
         return failure(FailureKind::ArrayElementTypeMismatch, element, zc::mv(arguments));
       }
-      values.add(zc::mv(value.value));
+      evaluatedElements.add(zc::mv(value));
     }
-    ZC_IF_SOME(fixed, expectedArray) {
-      if (values.size() != fixed.length) {
+    const size_t elementCount = evaluatedElements.size();
+    if (expectedArray != zc::none) {
+      const auto& fixed = ZC_ASSERT_NONNULL(expectedArray);
+      if (elementCount != fixed.length) {
         zc::Vector<checked::CheckerDisplayArgument> arguments;
         arguments.add(countArgument(fixed.length));
-        arguments.add(countArgument(values.size()));
+        arguments.add(countArgument(elementCount));
         return failure(FailureKind::ArrayLengthMismatch, node, zc::mv(arguments));
       }
       if (elementType == zc::none) elementType = fixed.element;
-      EvaluatedConstant result{
-          CanonicalConstValue::array(zc::mv(values)), ZC_ASSERT_NONNULL(expectedType), {}};
-      auto sized = checkValueSize(result.value, node);
-      if (!sized.is<EvaluatedConstant>()) return sized;
-      result.value = zc::mv(sized).get<EvaluatedConstant>().value;
-      return result;
     }
     if (elementType == zc::none) return failure(FailureKind::UnsupportedExpression, node);
-    auto arrayType = internArray(ZC_ASSERT_NONNULL(elementType), values.size());
-    if (arrayType == zc::none) return invariant(input.module, node.value);
-    EvaluatedConstant result{
-        CanonicalConstValue::array(zc::mv(values)), ZC_ASSERT_NONNULL(arrayType), {}};
+    identity::SemanticTypeId arrayType = identity::SemanticTypeId();
+    if (expectedArray != zc::none) {
+      arrayType = ZC_ASSERT_NONNULL(expectedType);
+    } else {
+      auto interned =
+          internFixedArrayType(input.semanticTypes, ZC_ASSERT_NONNULL(elementType), elementCount);
+      if (interned == zc::none) return invariant(input.module, node.value);
+      arrayType = ZC_ASSERT_NONNULL(interned);
+    }
+    if (anySymbolic) {
+      auto mirror = arrayConstantMirror(evaluatedElements.asPtr(), input);
+      RuntimeInitializerNode array;
+      array.kind = RuntimeInitializerOpKind::ArrayAggregate;
+      array.type = arrayType;
+      for (auto& element : evaluatedElements) {
+        array.operands.add(materializeRuntimeOperand(element));
+      }
+      const auto slot = appendRuntimeNode(zc::mv(array));
+      return checkExpected(makeSymbolicConstant(arrayType, slot, zc::mv(mirror)), expectedType,
+                           node);
+    }
+    zc::Vector<CanonicalConstValue> values;
+    for (auto& element : evaluatedElements) { values.add(zc::mv(element.value)); }
+    EvaluatedConstant result{CanonicalConstValue::array(zc::mv(values)), arrayType, {}};
     auto sized = checkValueSize(result.value, node);
     if (!sized.is<EvaluatedConstant>()) return sized;
     result.value = zc::mv(sized).get<EvaluatedConstant>().value;
@@ -881,6 +799,9 @@ struct Evaluator final {
       return invariant(input.module, node.value);
     }
     auto resolved = resolveSourceType(typeSyntax);
+    if (resolved == zc::none && runtimeMode && expectedType != zc::none) {
+      resolved = expectedType;
+    }
     if (resolved == zc::none) { return failure(FailureKind::TypeResolutionFailed, typeSyntax); }
     const auto type = ZC_ASSERT_NONNULL(resolved);
     identity::DefId nominalDefinition;
@@ -898,7 +819,7 @@ struct Evaluator final {
       isEnum = entry.record().kind() == identity::DefinitionKind::Enum;
     }
     if (isEnum) {
-      auto unitType = primitiveType(PrimitiveKind::Unit);
+      auto unitType = internPrimitiveType(input.semanticTypes, PrimitiveKind::Unit);
       if (unitType == zc::none) return invariant(input.module, node.value);
       zc::Vector<checked::CheckerDisplayArgument> arguments;
       arguments.add(typeArgument(type));
@@ -934,7 +855,9 @@ struct Evaluator final {
     }
     zc::Vector<uint8_t> initialized;
     for (size_t index = 0; index < fields.size(); ++index) initialized.add(0);
-    zc::Vector<signature::ConstObjectField> objectFields;
+    zc::Vector<zc::Maybe<EvaluatedConstant>> fieldValues;
+    fieldValues.resize(fields.size());
+    bool anySymbolic = false;
     for (const auto property : tree.list(properties)) {
       if (!tree.contains(property) || tree.node(property).kind != ast::SyntaxKind::ObjectProperty) {
         return invariant(input.module, property.value);
@@ -979,7 +902,8 @@ struct Evaluator final {
         arguments.add(typeArgument(value.type));
         return failure(FailureKind::TypeMismatch, valueNode, zc::mv(arguments));
       }
-      objectFields.add(signature::ConstObjectField{field.name.clone(), zc::mv(value.value)});
+      if (value.runtimeSymbolic) anySymbolic = true;
+      fieldValues[fieldIndex] = zc::mv(value);
     }
     for (size_t index = 0; index < fields.size(); ++index) {
       if (initialized[index] == 0) {
@@ -987,6 +911,24 @@ struct Evaluator final {
         arguments.add(definitionArgument(fields[index].definition));
         return failure(FailureKind::MissingStructField, node, zc::mv(arguments));
       }
+    }
+    if (runtimeMode && anySymbolic) {
+      auto mirror = structConstantMirror(fields.asPtr(), fieldValues.asPtr(), input);
+      RuntimeInitializerNode aggregate;
+      aggregate.kind = RuntimeInitializerOpKind::StructAggregate;
+      aggregate.type = type;
+      aggregate.definition = nominalDefinition;
+      for (size_t index = 0; index < fields.size(); ++index) {
+        aggregate.fields.add(fields[index].definition);
+        aggregate.operands.add(materializeRuntimeOperand(ZC_ASSERT_NONNULL(fieldValues[index])));
+      }
+      const auto slot = appendRuntimeNode(zc::mv(aggregate));
+      return checkExpected(makeSymbolicConstant(type, slot, zc::mv(mirror)), expectedType, node);
+    }
+    zc::Vector<signature::ConstObjectField> objectFields;
+    for (size_t index = 0; index < fields.size(); ++index) {
+      objectFields.add(signature::ConstObjectField{
+          fields[index].name.clone(), ZC_ASSERT_NONNULL(fieldValues[index]).value.clone()});
     }
     basic::stableSort(objectFields.asPtr(), [](const auto& left, const auto& right) {
       identity::CanonicalEncoder leftEncoder;
@@ -1032,7 +974,7 @@ struct Evaluator final {
     bool isEnum = false;
     ZC_IF_SOME(entry, record) { isEnum = entry.record().kind() == identity::DefinitionKind::Enum; }
     if (!isEnum) return EvaluationFailure{FailureKind::UnsupportedExpression, memberNode, {}};
-    auto enumType = internNominal(enumDefinition);
+    auto enumType = internNominalType(input.semanticTypes, enumDefinition);
     if (enumType == zc::none) return invariant(input.module, memberNode.value);
     const auto enumTypeValue = ZC_ASSERT_NONNULL(enumType);
     auto nominalSignature = nominalOf(enumDefinition);
@@ -1081,6 +1023,7 @@ struct Evaluator final {
       auto objectResult = evalExpr(object, zc::none, aggregateDepth);
       if (!objectResult.is<EvaluatedConstant>()) return objectResult;
       auto objectValue = zc::mv(objectResult).get<EvaluatedConstant>();
+      if (objectValue.runtimeSymbolic) { return failure(FailureKind::UnsupportedExpression, node); }
       auto lookup = input.semanticTypes.get(objectValue.type);
       if (!lookup.is<type::SemanticTypeLookup>()) return invariant(input.module, node.value);
       const auto& typeData = lookup.get<type::SemanticTypeLookup>().data();
@@ -1164,7 +1107,8 @@ struct Evaluator final {
       argumentsValue.add(countArgument(nodes.size()));
       return failure(FailureKind::CallArgumentCountMismatch, node, zc::mv(argumentsValue));
     }
-    zc::Vector<CanonicalConstValue> payloadValues;
+    zc::Vector<EvaluatedConstant> evaluatedPayload;
+    bool anySymbolic = false;
     for (size_t index = 0; index < nodes.size(); ++index) {
       const auto argument = nodes[index];
       if (!tree.contains(argument)) return invariant(input.module, node.value);
@@ -1177,8 +1121,25 @@ struct Evaluator final {
         argumentsValue.add(typeArgument(value.type));
         return failure(FailureKind::TypeMismatch, argument, zc::mv(argumentsValue));
       }
-      payloadValues.add(zc::mv(value.value));
+      if (value.runtimeSymbolic) anySymbolic = true;
+      evaluatedPayload.add(zc::mv(value));
     }
+    if (runtimeMode && anySymbolic) {
+      auto mirror =
+          enumVariantConstantMirror(found.variantDefinition, evaluatedPayload.asPtr(), input);
+      RuntimeInitializerNode variant;
+      variant.kind = RuntimeInitializerOpKind::EnumVariant;
+      variant.type = found.enumType;
+      variant.definition = found.variantDefinition;
+      for (auto& element : evaluatedPayload) {
+        variant.operands.add(materializeRuntimeOperand(element));
+      }
+      const auto slot = appendRuntimeNode(zc::mv(variant));
+      return checkExpected(makeSymbolicConstant(found.enumType, slot, zc::mv(mirror)), expectedType,
+                           node);
+    }
+    zc::Vector<CanonicalConstValue> payloadValues;
+    for (auto& element : evaluatedPayload) { payloadValues.add(zc::mv(element.value)); }
     EvaluatedConstant result{
         CanonicalConstValue::enumeration(found.variantDefinition, zc::mv(payloadValues)),
         found.enumType,
@@ -1200,6 +1161,7 @@ struct Evaluator final {
     auto objectResult = evalExpr(object, zc::none, aggregateDepth);
     if (!objectResult.is<EvaluatedConstant>()) return objectResult;
     auto objectValue = zc::mv(objectResult).get<EvaluatedConstant>();
+    if (objectValue.runtimeSymbolic) { return failure(FailureKind::UnsupportedExpression, node); }
     auto lookup = input.semanticTypes.get(objectValue.type);
     if (!lookup.is<type::SemanticTypeLookup>()) return invariant(input.module, node.value);
     const auto& data = lookup.get<type::SemanticTypeLookup>().data();
@@ -1341,42 +1303,58 @@ EvaluationResult evaluate(const EvaluationInput& input) {
   return evaluated;
 }
 
-zc::Maybe<identity::Sha256Digest> valueDigest(const signature::CanonicalConstValue& value,
-                                              identity::ModuleId module,
-                                              const CheckerIdentityAuthority& identities,
-                                              const type::SemanticTypeStore& semanticTypes) {
-  auto bytes = signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
-      value, module, identities, semanticTypes);
-  if (bytes == zc::none) return zc::none;
-  ZC_IF_SOME(encoded, bytes) {
-    identity::CanonicalEncoder encoder;
-    signature::detail::encodeAscii(encoder, "zom.constant-value"_zcc);
-    encoder.encodeUint8(0);
-    encoder.encodeByteString(encoded.asPtr());
-    return identity::sha256(encoder.finish().asPtr());
+RuntimeInitializerResult evaluateRuntimeInitializer(const EvaluationInput& input) {
+  if (!input.semanticContext.isValid() ||
+      input.identities.semanticContext() != input.semanticContext ||
+      input.semanticTypes.context() != input.semanticContext ||
+      input.boundModule.semanticContext() != input.semanticContext ||
+      input.boundModule.module() != input.module ||
+      !input.boundModule.tree().contains(input.expression)) {
+    zc::Vector<signature::CheckerVerificationFailure> failures;
+    failures.add(signature::CheckerVerificationFailure(signature::detail::checkerInvariant(
+        signature::CheckerInvariantKind::InputReceiptMismatch, input.module, 0)));
+    return EvaluationInvariant{zc::mv(failures)};
   }
-  return zc::none;
-}
-
-checked::ConstantFactMap::Entry evaluateScalar(identity::DefId definition, ast::NodeId expression,
-                                               const checked::CheckedLiteralFact& literal) {
-  using DependencyMap = checked::ImmutableFactMap<identity::DefId, identity::Sha256Digest>;
-  return checked::ConstantFactMap::Entry{
-      definition,
-      checked::ConstantEvaluationFact{definition,
-                                      expression,
-                                      literal.literal.clone(),
-                                      literal.type,
-                                      DependencyMap::fromEntries({}),
-                                      {}},
-      {}};
-}
-
-bool hasInvalidIntegerDivisor(PrimitiveOperation operation,
-                              const checked::CanonicalConstValue& divisor) {
-  if (operation != PrimitiveOperation::Div && operation != PrimitiveOperation::Rem) return false;
-  ZC_IF_SOME(integer, divisor.integerValue()) { return integer.magnitude.size() == 0; }
-  return false;
+  Evaluator evaluator(input);
+  evaluator.runtimeMode = true;
+  auto result = evaluator.evalExpr(input.expression, input.expectedType, 0);
+  if (result.is<EvaluationInvariant>()) { return zc::mv(result).get<EvaluationInvariant>(); }
+  if (result.is<EvaluationFailure>()) { return zc::mv(result).get<EvaluationFailure>(); }
+  auto evaluated = zc::mv(result).get<EvaluatedConstant>();
+  ZC_IF_SOME(expected, input.expectedType) {
+    if (!sameType(expected, evaluated.type)) {
+      zc::Vector<checked::CheckerDisplayArgument> arguments;
+      arguments.add(typeArgument(expected));
+      arguments.add(typeArgument(evaluated.type));
+      return EvaluationFailure{FailureKind::TypeMismatch, input.expression, zc::mv(arguments)};
+    }
+  }
+  EvaluatedRuntimeInitializer output;
+  output.type = evaluated.type;
+  if (evaluated.runtimeSymbolic) {
+    output.root = evaluated.runtimeSlot;
+    output.nodes = zc::mv(evaluator.runtimeNodes);
+    if (evaluated.runtimeConstantKnown) { output.runtimeConstantMirror = evaluated.value.clone(); }
+  } else {
+    RuntimeInitializerNode literal;
+    literal.kind = RuntimeInitializerOpKind::Literal;
+    literal.type = evaluated.type;
+    literal.constant = evaluated.value.clone();
+    output.nodes.add(zc::mv(literal));
+    output.root = 0;
+  }
+  output.dependencies = zc::mv(evaluator.runtimeDependencies);
+  for (const auto dependency : evaluator.dependencies) {
+    bool duplicate = false;
+    for (const auto existing : output.dependencies) {
+      if (existing == dependency) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) output.dependencies.add(dependency);
+  }
+  return output;
 }
 
 }  // namespace zomlang::compiler::checker::constant_evaluation

@@ -22,6 +22,7 @@ struct ModuleInitializationBinding final {
   identity::DefId definition;
   uint32_t sourceOrdinal = 0;
   bool dynamicInitialization = false;
+  bool mutableBinding = false;
   zc::Vector<identity::DefId> dependencies;
 };
 
@@ -38,6 +39,7 @@ struct ModuleInitializationAnalysis final {
   identity::ModuleKey module;
   zc::Vector<ModuleInitializationBinding> bindings;
   zc::Vector<ModuleInitializationCycleFailure> cycles;
+  bool hasMutableBindings = false;
 
   ZC_NODISCARD bool hasDynamicInitializationActions() const noexcept {
     for (const auto& binding : bindings) {
@@ -52,6 +54,7 @@ struct ModuleInitializationAnalysis final {
 /// Returns absent when the bound module and identity authority do not agree on
 /// the verified inventory or a module-scope declaration cannot be represented.
 ZC_NODISCARD zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities);
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    bool rootCrate = true);
 
 }  // namespace zomlang::compiler::checker

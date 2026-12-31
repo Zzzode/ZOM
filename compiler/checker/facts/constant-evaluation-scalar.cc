@@ -13,12 +13,13 @@ namespace zomlang::compiler::checker::constant_evaluation::detail {
 bool isIntegerKind(PrimitiveKind kind) noexcept {
   return kind == PrimitiveKind::I8 || kind == PrimitiveKind::I16 || kind == PrimitiveKind::I32 ||
          kind == PrimitiveKind::I64 || kind == PrimitiveKind::U8 || kind == PrimitiveKind::U16 ||
-         kind == PrimitiveKind::U32 || kind == PrimitiveKind::U64;
+         kind == PrimitiveKind::U32 || kind == PrimitiveKind::U64 || kind == PrimitiveKind::Isize ||
+         kind == PrimitiveKind::Usize;
 }
 
 bool isSignedKind(PrimitiveKind kind) noexcept {
   return kind == PrimitiveKind::I8 || kind == PrimitiveKind::I16 || kind == PrimitiveKind::I32 ||
-         kind == PrimitiveKind::I64;
+         kind == PrimitiveKind::I64 || kind == PrimitiveKind::Isize;
 }
 
 bool isFloatKind(PrimitiveKind kind) noexcept {
@@ -38,6 +39,8 @@ unsigned integerWidth(PrimitiveKind kind) noexcept {
       return 32;
     case PrimitiveKind::I64:
     case PrimitiveKind::U64:
+    case PrimitiveKind::Isize:
+    case PrimitiveKind::Usize:
       return 64;
     default:
       return 0;

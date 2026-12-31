@@ -1033,6 +1033,50 @@ SemanticDiagnosticBatchProjectionResult projectCrossCrateInitializationFailure(
   return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
 }
 
+SemanticDiagnosticBatchProjectionResult projectMutableGlobalAcrossTasksFailure(
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    const ModuleInitializationAnalysis& analysis) {
+  auto module = identities.module(boundModule.module());
+  if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
+  const auto& moduleEntry = ZC_ASSERT_NONNULL(module);
+  if (moduleEntry.key().encode().asPtr() != analysis.module.encode().asPtr()) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  for (const auto& binding : analysis.bindings) {
+    if (!binding.mutableBinding) continue;
+    auto identity = identities.definition(binding.definition);
+    if (identity == zc::none) {
+      return SemanticDiagnosticBatchProjectionFailure::InvalidOwnerIdentity;
+    }
+    const binder::MaterializedDefinitionInventoryEntry* declaration = nullptr;
+    for (const auto& entry : boundModule.definitions().definitions()) {
+      if (entry.definition != binding.definition) continue;
+      declaration = &entry;
+      break;
+    }
+    if (declaration == nullptr ||
+        !declaration->source.source().belongsTo(moduleEntry.key().crate())) {
+      return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
+    auto owner = ZC_ASSERT_NONNULL(identity).key().encode();
+    zc::Vector<uint32_t> path;
+    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticStage::ConstantEvaluation));
+    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticProducer::Constant));
+    appendDigestPath(path, owner.asPtr());
+    SemanticDiagnosticFactBatch batch;
+    if (!appendProjection(
+            batch, diagnostics::projectSemanticDiagnosticFact(
+                       moduleEntry.key(), diagnostics::SemanticDiagnosticDomain::Checker,
+                       owner.asPtr(), path.asPtr(), diagnostics::DiagID::MutableGlobalAcrossTasks,
+                       zc::Vector<zc::String>(), declaration->source,
+                       zc::Vector<diagnostics::SemanticDiagnosticRelatedSite>()))) {
+      return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
+    return batch;
+  }
+  return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+}
+
 SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(
     const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,
     const coherence::CoherenceFailureRef& failure) {

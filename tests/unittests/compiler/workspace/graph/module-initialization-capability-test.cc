@@ -108,4 +108,48 @@ ZC_TEST("CrossCrateInitializationCapability selects the canonical offending modu
   ZC_EXPECT(sameCrate(ZC_ASSERT_NONNULL(multipleSupported.offendingCrate), dependency));
 }
 
+ZC_TEST("MutableGlobalCapability rejects mutable bindings in task-capable crates") {
+  const auto root = crate();
+  const auto dependency = coreCrate();
+  const auto dependencySecond = secondCrate();
+  const auto rootMutable = module(root, "mutable"_zc);
+  const auto rootTask = module(root, "task"_zc);
+  const auto dependencyMutable = module(dependency, "mutable"_zc);
+  const auto dependencyTask = module(dependency, "task"_zc);
+  const auto otherTask = module(dependencySecond, "task"_zc);
+  {
+    zc::Vector<ModuleInitializationActionSummary> summaries;
+    summaries.add(ModuleInitializationActionSummary{rootMutable.clone(), false, true, false});
+    summaries.add(ModuleInitializationActionSummary{rootTask.clone(), false, false, true});
+    summaries.add(ModuleInitializationActionSummary{dependencyTask.clone(), false, false, true});
+    auto capability = classifyMutableGlobalCapabilities(summaries.asPtr());
+    ZC_EXPECT(capability.unsupported);
+    ZC_REQUIRE(capability.offendingModule != zc::none);
+    ZC_EXPECT(sameKey(ZC_ASSERT_NONNULL(capability.offendingModule), rootMutable));
+  }
+  {
+    zc::Vector<ModuleInitializationActionSummary> summaries;
+    summaries.add(ModuleInitializationActionSummary{dependencyMutable.clone(), false, true, false});
+    summaries.add(ModuleInitializationActionSummary{dependencyTask.clone(), false, false, true});
+    summaries.add(ModuleInitializationActionSummary{otherTask.clone(), false, false, true});
+    auto capability = classifyMutableGlobalCapabilities(summaries.asPtr());
+    ZC_EXPECT(capability.unsupported);
+    ZC_REQUIRE(capability.offendingModule != zc::none);
+    ZC_EXPECT(sameKey(ZC_ASSERT_NONNULL(capability.offendingModule), dependencyMutable));
+  }
+  {
+    zc::Vector<ModuleInitializationActionSummary> summaries;
+    summaries.add(ModuleInitializationActionSummary{dependencyMutable.clone(), false, true, false});
+    summaries.add(ModuleInitializationActionSummary{otherTask.clone(), false, false, true});
+    auto capability = classifyMutableGlobalCapabilities(summaries.asPtr());
+    ZC_EXPECT(!capability.unsupported);
+  }
+  {
+    zc::Vector<ModuleInitializationActionSummary> summaries;
+    summaries.add(ModuleInitializationActionSummary{rootTask.clone(), false, false, true});
+    auto capability = classifyMutableGlobalCapabilities(summaries.asPtr());
+    ZC_EXPECT(!capability.unsupported);
+  }
+}
+
 }  // namespace zomlang::compiler::workspace

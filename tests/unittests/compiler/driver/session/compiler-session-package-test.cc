@@ -364,7 +364,7 @@ package::DigestVerifiedSourceSnapshot mutableLibrarySnapshot() {
                  zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
       ->writeAll("let main = 0;"_zc);
   sourceDirectory->openFile(zc::Path({"src"_zc, "lib.zom"_zc}), zc::WriteMode::CREATE)
-      ->writeAll("mut counter: i32 = 1;\nexport { counter };\n"_zc);
+      ->writeAll("mut counter: i32 = 1;\n"_zc);
   MemoryFreshDirectoryFactory factory;
   package::SourceDirectoryMaterializer materializer;
   auto result = materializer.materialize(*sourceDirectory, factory);
@@ -2259,6 +2259,63 @@ ZC_TEST("CompilerSession accepts a task_spawn intrinsic matching its role contra
   ZC_REQUIRE(session.checkSources());
   ZC_EXPECT(!session.hasDiagnosticErrors());
   ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
+}
+
+ZC_TEST("CompilerSession rejects mutable module bindings in task-capable crates") {
+  basic::LangOptions languageOptions;
+  basic::CompilerOptions compilerOptions;
+  identity::SemanticContextFactory contextFactory;
+  CompilerSession session(contextFactory, languageOptions, compilerOptions);
+  auto registry = targetRegistry();
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, R"zom(import core::task::{Task};
+
+mut counter: i32 = 1;
+
+fn compute(value: i64) -> i64 { return value + 1; }
+
+fn main() -> i32 {
+  let work = spawn compute(21);
+  let result = work.join();
+  return 0;
+}
+)zom"_zc));
+  ZC_REQUIRE(input != zc::none);
+  ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+
+  auto coreInputs = core_library_test::coreSourceInputs();
+  coreInputs.add(CoreSourceInput{zc::heapString("core.task"_zc), zc::heapString("core/task.zom"_zc),
+                                 zc::heapArray<zc::byte>(zc::StringPtr(R"zom(module task;
+import marker::{Copy};
+
+export class Task<T> {
+  private handle: i64,
+  public fn join(#[zom::param::move] this) -> i64 { return __zom_task_join(this.handle); }
+}
+
+impl !Copy for Task<i64>;
+
+#[zom::intrinsic(role = task_spawn)]
+fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;
+#[zom::intrinsic(role = task_join)]
+fn __zom_task_join(handle: i64) -> i64;
+)zom"_zc)
+                                                             .asBytes())});
+  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+
+  const auto roots = session.getFinalizedCompilationRoots();
+  ZC_REQUIRE(roots.size() == 1);
+  ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+  ZC_REQUIRE(session.parseSources());
+  ZC_REQUIRE(session.bindSources());
+  ZC_EXPECT(!session.checkSources());
+  ZC_EXPECT(session.hasDiagnosticErrors());
+  ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 1);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 0);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
 }

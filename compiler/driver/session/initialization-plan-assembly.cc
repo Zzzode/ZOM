@@ -11,11 +11,37 @@
 
 namespace zomlang::compiler::driver {
 
+/// \brief Appends one definition authorized by an imported module, keeping the
+/// list free of duplicates.
+void appendImportedDefinition(identity::DefId definition,
+                              zc::Vector<identity::DefId>& definitions) {
+  for (const auto existing : definitions) {
+    if (existing == definition) return;
+  }
+  definitions.add(definition);
+}
+
+/// \brief Collects every definition the requester may reference through its
+/// imported modules: the modules' lookup surfaces (definitions imported by
+/// name) and their support surfaces (definitions reached only through another
+/// published signature, such as an enum variant or a field).
+void collectImportedDefinitions(const checker::cross_module::ImportedSignatureView& imported,
+                                zc::Vector<identity::DefId>& definitions) {
+  for (const auto& module : imported.modules()) {
+    for (const auto& definition : module.lookupDefinitions()) {
+      appendImportedDefinition(definition.definition, definitions);
+    }
+    for (const auto& definition : module.supportDefinitions()) {
+      appendImportedDefinition(definition.definition, definitions);
+    }
+  }
+}
+
 bool CompilerSession::Impl::stageModuleInitializationAnalysis(
     const ownership::AdmittedBoundModule& boundView,
-    const checker::CheckerIdentityAuthority& identities,
+    const checker::CheckerIdentityAuthority& identities, bool rootCrate,
     zc::Maybe<checker::ModuleInitializationAnalysis>& output) {
-  auto initialization = checker::analyzeModuleInitialization(boundView, identities);
+  auto initialization = checker::analyzeModuleInitialization(boundView, identities, rootCrate);
   if (initialization == zc::none) {
     return rejectOne(boundView.module(), checker::signature::CheckerInvariantKind::InvalidFact,
                      checker::signature::CheckerInvariantStage::Signature, 0);
@@ -43,55 +69,45 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     zc::ArrayPtr<const size_t> ordinaryBoundModuleIndices,
     const workspace::module_graph_query::MaterializedModuleGraph& materializedGraph,
     zc::ArrayPtr<const zc::Maybe<checker::ModuleInitializationAnalysis>> analyses,
+    zc::ArrayPtr<const bool> moduleHasTaskConstructs,
     const checker::CheckerIdentityAuthority& identities,
     zc::Vector<identity::InitializationPlan>& plans) {
   const auto ordinaryDiagnosticModule = checkerModules[ordinaryBoundModuleIndices[0]].module();
+  const auto rejectVerificationInvariant = [&](identity::ModuleId module) -> bool {
+    return rejectOne(module, checker::signature::CheckerInvariantKind::InvalidFact,
+                     checker::signature::CheckerInvariantStage::Verification, 0);
+  };
+  if (moduleHasTaskConstructs.size() != analyses.size()) {
+    return rejectVerificationInvariant(ordinaryDiagnosticModule);
+  }
   zc::Vector<workspace::ModuleInitializationActionSummary> moduleActionSummaries;
-  for (const auto& analysis : analyses) {
-    if (analysis == zc::none) {
-      return rejectOne(ordinaryDiagnosticModule,
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
-    }
+  for (size_t analysisIndex = 0; analysisIndex < analyses.size(); ++analysisIndex) {
+    const auto& analysis = analyses[analysisIndex];
+    if (analysis == zc::none) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
     const auto& value = ZC_ASSERT_NONNULL(analysis);
     moduleActionSummaries.add(workspace::ModuleInitializationActionSummary{
-        value.module.clone(), value.hasDynamicInitializationActions()});
+        value.module.clone(), value.hasDynamicInitializationActions(), value.hasMutableBindings,
+        moduleHasTaskConstructs[analysisIndex]});
   }
   auto requestedRoots = zc::ArrayPtr<const package::FinalizedCompilationRoot>();
   ZC_IF_SOME(graph, workspace.crateGraph) { requestedRoots = graph.requestedRoots(); }
-  if (requestedRoots.size() == 0) {
-    return rejectOne(ordinaryDiagnosticModule,
-                     checker::signature::CheckerInvariantKind::InvalidFact,
-                     checker::signature::CheckerInvariantStage::Verification, 0);
-  }
+  if (requestedRoots.size() == 0) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
   zc::Vector<identity::CrateKey> requestedRootCrates;
   for (const auto& root : requestedRoots) { requestedRootCrates.add(root.crateKey().clone()); }
   auto crossCrateCapability = workspace::classifyCrossCrateInitialization(
       requestedRootCrates.asPtr(), moduleActionSummaries.asPtr());
   if (crossCrateCapability.unsupported) {
-    if (crossCrateCapability.offendingModule == zc::none) {
-      return rejectOne(ordinaryDiagnosticModule,
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
-    }
-    auto offendingHandle =
-        identities.module(ZC_ASSERT_NONNULL(crossCrateCapability.offendingModule));
-    if (offendingHandle == zc::none) {
-      return rejectOne(ordinaryDiagnosticModule,
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
-    }
+    const auto& offendingEntry = ZC_ASSERT_NONNULL(
+        identities.module(ZC_ASSERT_NONNULL(crossCrateCapability.offendingModule)));
     size_t offendingIndex = checkerModules.size();
     for (size_t index = 0; index < checkerModules.size(); ++index) {
-      if (checkerModules[index].module() == ZC_ASSERT_NONNULL(offendingHandle).handle()) {
+      if (checkerModules[index].module() == offendingEntry.handle()) {
         offendingIndex = index;
         break;
       }
     }
     if (offendingIndex == checkerModules.size() || analyses[offendingIndex] == zc::none) {
-      return rejectOne(ordinaryDiagnosticModule,
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
+      return rejectVerificationInvariant(ordinaryDiagnosticModule);
     }
     if (!collectSemanticDiagnostics(
             checker::projectCrossCrateInitializationFailure(
@@ -102,13 +118,34 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     }
     return false;
   }
+  auto mutableCapability =
+      workspace::classifyMutableGlobalCapabilities(moduleActionSummaries.asPtr());
+  if (mutableCapability.unsupported) {
+    const auto& offendingEntry =
+        ZC_ASSERT_NONNULL(identities.module(ZC_ASSERT_NONNULL(mutableCapability.offendingModule)));
+    size_t offendingIndex = checkerModules.size();
+    for (size_t index = 0; index < checkerModules.size(); ++index) {
+      if (checkerModules[index].module() == offendingEntry.handle()) {
+        offendingIndex = index;
+        break;
+      }
+    }
+    if (offendingIndex == checkerModules.size() || analyses[offendingIndex] == zc::none) {
+      return rejectVerificationInvariant(ordinaryDiagnosticModule);
+    }
+    if (!collectSemanticDiagnostics(checker::projectMutableGlobalAcrossTasksFailure(
+                                        checkerModules[offendingIndex], identities,
+                                        ZC_ASSERT_NONNULL(analyses[offendingIndex])),
+                                    diagnostics::DiagnosticIncidentProducer::Checker)) {
+      return false;
+    }
+    return false;
+  }
   zc::Vector<identity::CrateKey> plannedCrates;
   for (const auto index : ordinaryBoundModuleIndices) {
     auto crateEntry = identities.crate(checkerModules[index].crate());
     if (crateEntry == zc::none) {
-      return rejectOne(checkerModules[index].module(),
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
+      return rejectVerificationInvariant(checkerModules[index].module());
     }
     const auto& crateKey = ZC_ASSERT_NONNULL(crateEntry).key();
     bool alreadyPlanned = false;
@@ -122,9 +159,7 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     plannedCrates.add(crateKey.clone());
     auto skeleton = workspace::buildCrateInitializationSkeleton(crateKey, materializedGraph);
     if (skeleton == zc::none) {
-      return rejectOne(checkerModules[index].module(),
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
+      return rejectVerificationInvariant(checkerModules[index].module());
     }
     const auto& skeletonPlan = ZC_ASSERT_NONNULL(skeleton);
     zc::Vector<identity::ModuleKey> planModules;
@@ -173,12 +208,45 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     }
     auto plan = identity::InitializationPlan::from(crateKey.clone(), zc::mv(planModules),
                                                    zc::mv(planEdges), zc::mv(planBindings));
-    if (plan == zc::none) {
-      return rejectOne(checkerModules[index].module(),
-                       checker::signature::CheckerInvariantKind::InvalidFact,
-                       checker::signature::CheckerInvariantStage::Verification, 0);
-    }
+    if (plan == zc::none) { return rejectVerificationInvariant(checkerModules[index].module()); }
     plans.add(zc::mv(ZC_ASSERT_NONNULL(plan)));
+  }
+  return true;
+}
+
+zc::Vector<identity::CrateKey> CompilerSession::Impl::requestedRootCrateKeys() const {
+  zc::Vector<identity::CrateKey> requestedRootCrates;
+  ZC_IF_SOME(graph, workspace.crateGraph) {
+    for (const auto& root : graph.requestedRoots()) {
+      requestedRootCrates.add(root.crateKey().clone());
+    }
+  }
+  return requestedRootCrates;
+}
+
+bool CompilerSession::Impl::collectModuleTaskConstructs(
+    const zc::Vector<ownership::AdmittedBoundModule>& checkerModules,
+    zc::ArrayPtr<const size_t> checkerFactIndexByModule,
+    const checker::checked::CheckedFactsRepository& stagedCheckedFactsRepository,
+    zc::ArrayPtr<const checker::checked::CheckedEvidenceLease> stagedCheckedEvidence,
+    zc::Vector<bool>& moduleHasTaskConstructs) {
+  moduleHasTaskConstructs.resize(checkerModules.size());
+  const auto rejectVerificationInvariant = [&](identity::ModuleId module) -> bool {
+    return rejectOne(module, checker::signature::CheckerInvariantKind::InvalidFact,
+                     checker::signature::CheckerInvariantStage::Verification, 0);
+  };
+  for (size_t moduleIndex = 0; moduleIndex < checkerModules.size(); ++moduleIndex) {
+    const auto factIndex = checkerFactIndexByModule[moduleIndex];
+    if (factIndex >= stagedCheckedEvidence.size()) {
+      return rejectVerificationInvariant(checkerModules[moduleIndex].module());
+    }
+    auto facts = stagedCheckedFactsRepository.lookup(stagedCheckedEvidence[factIndex]);
+    if (facts == zc::none) {
+      return rejectVerificationInvariant(checkerModules[moduleIndex].module());
+    }
+    const auto& verifiedFacts = ZC_ASSERT_NONNULL(facts);
+    moduleHasTaskConstructs[moduleIndex] =
+        verifiedFacts.taskSpawns().size() != 0 || verifiedFacts.taskJoins().size() != 0;
   }
   return true;
 }
