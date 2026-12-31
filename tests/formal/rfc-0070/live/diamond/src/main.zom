@@ -1,0 +1,8 @@
+module live_diamond;
+
+import live_diamond::mid2::{mid2_anchor};
+
+mut seed: i32 = 4;
+mut a: i32 = seed + 1;
+
+fn main() -> i32 { return mid2_anchor; }

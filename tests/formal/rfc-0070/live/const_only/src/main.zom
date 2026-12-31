@@ -1,0 +1,4 @@
+module live_const_only;
+
+struct Pair { a: i32, b: i32 }
+let pair: Pair = Pair { a: 1, b: 2 };

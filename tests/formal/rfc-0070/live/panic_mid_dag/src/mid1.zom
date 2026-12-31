@@ -1,0 +1,9 @@
+module mid1;
+
+import live_panic_mid_dag::base::{base_anchor};
+
+const mid1_anchor: i32 = 0;
+export { mid1_anchor };
+
+mut seed: i32 = 2;
+mut a: i32 = seed + 1;

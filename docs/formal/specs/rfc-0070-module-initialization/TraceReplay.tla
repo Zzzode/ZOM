@@ -23,6 +23,7 @@ TraceAdvance ==
     traceIndex < Len(TraceEvents)
     /\ Next
     /\ state.lastEvent' = TraceEvents[traceIndex + 1]
+    /\ state' # state
     /\ traceIndex' = traceIndex + 1
 
 TraceFinish ==

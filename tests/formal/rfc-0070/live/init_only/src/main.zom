@@ -1,0 +1,6 @@
+module live_init_only;
+
+import live_init_only::mid::{mid_anchor};
+
+mut seed: f64 = 1.0;
+mut derived: f64 = seed + 2.0;

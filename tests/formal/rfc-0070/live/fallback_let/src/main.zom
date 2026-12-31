@@ -1,0 +1,8 @@
+module live_fallback_let;
+
+import live_fallback_let::dep::{dep_anchor};
+
+let picked: i32 = 0;
+mut seed: i32 = 2;
+mut a: i32 = seed + 1;
+mut b: i32 = seed + 2;

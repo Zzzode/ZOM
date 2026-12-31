@@ -1,0 +1,8 @@
+[package]
+name = "live_fallback_let"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "live_fallback_let"
+path = "src/main.zom"

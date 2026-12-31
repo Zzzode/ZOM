@@ -1,13 +1,16 @@
 # RFC 0070 Module Initialization TLA+ Protocol Model
 
 This directory contains the Stage 4 / Layer 4 protocol model for RFC 0070
-module initialization mutable globals and constant evaluation.  It checks the
+module initialization mutable globals and constant evaluation. It checks the
 finite state machine for deterministic module initialization, compile-time
 cycle rejection, entry selection, coordinator calls, panic-101 abort behavior,
-and design-time trace replay.
+design-time golden trace replay, and the Stage B live implementation trace gate
+that compiles, links, and runs real multi-module programs through
+`tests/formal/rfc-0070/run-layer4.sh --live-trace <zomc>`.
 
-This is protocol-level evidence.  It is not a substitute for native compiler
-tests, runtime tests, or the later Milestone 3 live implementation trace gate.
+This is protocol-level evidence over a finite state machine and structurally
+converted traces. It is not a substitute for native compiler tests, runtime
+tests, or residual TCB validation.
 
 ## Files
 
@@ -21,8 +24,12 @@ tests, runtime tests, or the later Milestone 3 live implementation trace gate.
 - `TraceReplay.cfg`: Tier 0 replay configuration.
 - `traces/*.ndjson`: ten golden protocol traces.
 - `traces/mutation/*.ndjson`: three trace mutation negatives.
+- `tests/formal/rfc-0070/init-trace.c`: test-only C ABI sink linked into live
+  trace programs; it is never part of the compiler runtime archive.
+- `tests/formal/rfc-0070/live/*`: ten real source fixtures for the Stage B
+  compile, link, run, and fault-injection scenarios.
 
-The executable harness is `tests/formal/rfc-0070/run-layer4.sh`.  The canonical
+The executable harness is `tests/formal/rfc-0070/run-layer4.sh`. The canonical
 tool identity and evidence summary are in
 `tests/formal/assurance-manifest.json`.
 
@@ -131,15 +138,30 @@ mismatched payload fields, and unrecognized event labels are rejected with a
 mismatches in a temporary directory outside the repository, and the harness
 runs it before golden trace replay and fails closed on a non-zero exit.
 `TraceReplay.tla` advances only when the next generated event is enabled by
-the same transition relation used by the main model.  Module and action
-identity are carried by validated event labels; structured NDJSON payload
-fields are validated against those labels rather than replayed as separate
-state variables.
+the same transition relation used by the main model and changes the model state
+(`state' # state`), so terminal stuttering cannot absorb a duplicate trailing
+event. Module and action identity are carried by validated event labels;
+structured NDJSON payload fields are validated against those labels rather
+than replayed as separate state variables. Live `module:call` records carry
+exactly `zom.module.init.<64 lowercase hex>`, and one trace may not reuse a
+symbol across module identifiers or change a module symbol.
 
-The ten committed NDJSON files are design-time golden protocol traces.  They are
-not live compiler or runtime traces.  The Milestone 3 live implementation trace
-gate remains deferred until the implemented compiler/runtime path emits traces
-that can be converted and replayed by this harness.
+The ten committed golden NDJSON files are design-time protocol traces. The
+Stage B live trace gate additionally compiles the ten fixtures under
+`tests/formal/rfc-0070/live/` with the real `zomc` native backend using the
+env-gated test-only trace/fault seams (`ZOM_TEST_INIT_TRACE`,
+`ZOM_TEST_INIT_TRACE_RAW`, and `ZOM_TEST_INIT_FAULT_MODULE` /
+`ZOM_TEST_INIT_FAULT_ACTION`), links the emitted module objects with the host
+C compiler, the test sink, and the static runtime assets, and runs them. The
+raw live NDJSON events are validated structurally and mapped to the model's
+fixed scenario module/action identifiers while preserving the real SHA-256
+symbols; the parent process observes exit status 101 and single-line RFC 0046
+panic stderr before appending the `panic:exit:101` model event. Default builds
+emit no trace symbols, trace calls, or fault branches. The live gate requires
+all ten traces and five mutations generated from the real traces
+(`drop-event`, `wrong-module-order`, `continue-after-panic`,
+`duplicate-coordinator-call`, and `fallback-reinit`) to be rejected by TLC with
+zero survivors.
 
 ## Trusted Computing Base
 
@@ -162,7 +184,10 @@ The model does not execute or prove:
 - user destructors, `atexit`, stdio buffers, heap, TLS, OS scheduling, or
   concurrent initialization;
 - the full status-conversion arithmetic and target ABI;
-- live compiler/runtime trace emission before Milestone 3.
+- the env-gated test-only compiler/runtime trace seam and
+  `tests/formal/rfc-0070/init-trace.c` sink used by the Stage B live gate;
+- the host C compiler, linker, libc, static runtime archive, and process exit
+  status path used to build and run the live trace scenarios.
 
 These areas are residual implementation and platform TCB and are covered by
 their own compiler, runtime, linker, and integration verification layers.
@@ -172,6 +197,7 @@ their own compiler, runtime, linker, and integration verification layers.
 ```bash
 bash tests/formal/rfc-0070/run-layer4.sh --tier0
 bash tests/formal/rfc-0070/run-layer4.sh --tier1
+bash tests/formal/rfc-0070/run-layer4.sh --live-trace build-llvm/bin/zomc
 ```
 
 The harness verifies the pinned JAR SHA-256 before model checking and fails
