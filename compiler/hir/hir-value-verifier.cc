@@ -120,9 +120,32 @@ zc::Maybe<uint32_t> verifyHirValueConstants(const HirNodeBuilder& builder,
     }
     auto constantEntry = facts.constants().entryFor(declaration.definition);
     if (!immutableConstant) {
-      if (constantEntry != zc::none || declaration.constantValue != zc::none ||
-          declaration.dependencies.size() != 0) {
+      if (declaration.definitionKind != identity::DefinitionKind::Static ||
+          declaration.mutability != type::semantic::Mutability::Mutable ||
+          constantEntry != zc::none || declaration.dependencies.size() != 0 ||
+          declaration.declaredType != declaration.inferredType) {
         return declaration.node.ordinal();
+      }
+      auto initializer = builder.table.runtimeInitializers(declaration.initializer);
+      if (initializer == zc::none || ZC_ASSERT_NONNULL(initializer).operations.size() < 2 ||
+          ZC_ASSERT_NONNULL(initializer).type != declaration.inferredType) {
+        return declaration.node.ordinal();
+      }
+      const auto& operations = ZC_ASSERT_NONNULL(initializer).operations;
+      const auto& store = operations[operations.size() - 1];
+      if (store.kind != checker::constant_evaluation::RuntimeInitializerOpKind::GlobalStore ||
+          store.definition != declaration.definition) {
+        return declaration.node.ordinal();
+      }
+      if (declaration.constantValue != zc::none) {
+        const auto& root = operations[ZC_ASSERT_NONNULL(initializer).root];
+        if (operations.size() != 2 ||
+            root.kind != checker::constant_evaluation::RuntimeInitializerOpKind::Literal ||
+            root.constant == zc::none ||
+            !sameConstant(ZC_ASSERT_NONNULL(declaration.constantValue),
+                          ZC_ASSERT_NONNULL(root.constant), module, identities, semanticTypes)) {
+          return declaration.node.ordinal();
+        }
       }
       continue;
     }
@@ -143,9 +166,17 @@ zc::Maybe<uint32_t> verifyHirValueConstants(const HirNodeBuilder& builder,
     for (size_t index = 0; index < declaration.dependencies.size(); ++index) {
       const auto& dependency = declaration.dependencies[index];
       const auto& expected = dependencyEntries[index];
+      auto identity = identities.definition(dependency.definition);
+      if (identity == zc::none) return declaration.node.ordinal();
+      bool moduleValueKind = false;
+      ZC_IF_SOME(record, identity) {
+        const auto kind = record.record().kind();
+        moduleValueKind =
+            kind == identity::DefinitionKind::Constant || kind == identity::DefinitionKind::Static;
+      }
+      if (!moduleValueKind) return declaration.node.ordinal();
       if (dependency.definition != expected.key || dependency.digest != expected.value ||
-          dependency.definition == declaration.definition ||
-          identities.definition(dependency.definition) == zc::none) {
+          dependency.definition == declaration.definition) {
         return declaration.node.ordinal();
       }
       if (isLocalDefinition(dependency.definition)) {

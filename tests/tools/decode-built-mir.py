@@ -265,6 +265,88 @@ def strict_constant(record: Record) -> str:
     return value
 
 
+RUNTIME_OPS = (
+    "literal", "global-load", "unary", "binary", "array-aggregate",
+    "struct-aggregate", "enum-variant", "global-store",
+)
+UNARY_OPS = (1, 2, 3, 4)
+BINARY_OPS = tuple(range(0x0C, 0x11)) + tuple(range(0x12, 0x22))
+
+
+def decode_runtime_initializer_node(
+    record: Record, index: int, global_type_key: bytes
+) -> dict:
+    kind = record.number()
+    if kind < 1 or kind > len(RUNTIME_OPS):
+        raise ValueError(f"invalid runtime initializer op kind {kind}")
+    type_key, _display, _meta = record.type_raw()
+    node = {"kind": RUNTIME_OPS[kind - 1], "type_key": type_key}
+    if kind == 1:
+        node["constant"] = strict_constant(record)
+    elif kind == 2:
+        definition = record.frame()
+        if len(definition) != 32:
+            raise ValueError("runtime global-load definition key is not 32 bytes")
+        node["definition"] = definition
+    elif kind == 3:
+        operation = record.number()
+        if operation not in UNARY_OPS:
+            raise ValueError(f"invalid runtime unary operation {operation}")
+        operand = record.number(4)
+        if operand >= index:
+            raise ValueError("runtime unary operand does not precede its node")
+        node["operation"] = operation
+        node["operand"] = operand
+    elif kind == 4:
+        operation = record.number()
+        if operation not in BINARY_OPS:
+            raise ValueError(f"invalid runtime binary operation {operation}")
+        left = record.number(4)
+        right = record.number(4)
+        if left >= index or right >= index:
+            raise ValueError("runtime binary operand does not precede its node")
+        node["operation"] = operation
+        node["operands"] = [left, right]
+    elif kind in (5, 6, 7):
+        if kind == 6:
+            definition = record.frame()
+            if len(definition) != 32:
+                raise ValueError("runtime struct-aggregate definition key is not 32 bytes")
+            node["definition"] = definition
+        elif kind == 7:
+            definition = record.frame()
+            if len(definition) != 32:
+                raise ValueError("runtime enum-variant definition key is not 32 bytes")
+            node["definition"] = definition
+        if kind == 6:
+            field_count = record.count()
+            if field_count == 0 or field_count > MAX_SEQUENCE:
+                raise ValueError("invalid runtime struct-aggregate field count")
+            fields = [record.frame() for _ in range(field_count)]
+            if any(len(field) != 32 for field in fields):
+                raise ValueError("runtime struct-aggregate field key is not 32 bytes")
+            node["fields"] = fields
+        operand_count = record.count()
+        if operand_count == 0 or operand_count > MAX_SEQUENCE:
+            raise ValueError("invalid runtime aggregate operand count")
+        if kind == 6 and operand_count != len(node["fields"]):
+            raise ValueError("runtime struct-aggregate field and operand counts differ")
+        operands = [record.number(4) for _ in range(operand_count)]
+        if any(operand >= index for operand in operands):
+            raise ValueError("runtime aggregate operand does not precede its node")
+        node["operands"] = operands
+    elif kind == 8:
+        definition = record.frame()
+        if len(definition) != 32:
+            raise ValueError("runtime global-store definition key is not 32 bytes")
+        operand = record.number(4)
+        if operand >= index:
+            raise ValueError("runtime global-store operand does not precede its node")
+        node["definition"] = definition
+        node["operand"] = operand
+    return node
+
+
 def decode_global_record(record: Record, index: int) -> dict:
     definition_key = record.frame()
     if len(definition_key) != 32:
@@ -274,7 +356,8 @@ def decode_global_record(record: Record, index: int) -> dict:
         raise ValueError(f"invalid module global definition kind {kind_code}")
     mutability = record.name(("const", "mutable"))
     type_key, _type_display, _type_meta = record.type_raw()
-    strict_constant(record)
+    constant_present = record.present()
+    constant_value = strict_constant(record) if constant_present else None
     dependency_count = record.count()
     dependencies = []
     seen_dependencies = set()
@@ -299,16 +382,73 @@ def decode_global_record(record: Record, index: int) -> dict:
         or (linkage == "external" and visibility == "external")
     ):
         raise ValueError("module global linkage and visibility disagree")
+    runtime_initialized = record.present()
+    runtime_root = None
+    runtime_operations = []
+    runtime_dependencies = []
+    if runtime_initialized:
+        if kind_code != 0x12 or mutability != "mutable" or linkage != "internal":
+            raise ValueError("runtime initializer requires an internal mutable static binding")
+        runtime_root = record.number(4)
+        operation_count = record.count()
+        if operation_count < 2 or operation_count > MAX_SEQUENCE:
+            raise ValueError("invalid runtime initializer operation count")
+        for operation_index in range(operation_count):
+            runtime_operations.append(
+                decode_runtime_initializer_node(record, operation_index, type_key)
+            )
+        for earlier in runtime_operations[:-1]:
+            if earlier["kind"] == "global-store":
+                raise ValueError(
+                    "runtime initializer global-store must be the final operation"
+                )
+        if runtime_root >= operation_count - 1:
+            raise ValueError("runtime initializer root must precede the global store")
+        store = runtime_operations[-1]
+        if (
+            store["kind"] != "global-store"
+            or store["definition"] != definition_key
+            or store["type_key"] != type_key
+            or store["operand"] != runtime_root
+        ):
+            raise ValueError("runtime initializer must end with a matching global store")
+        runtime_dependency_count = record.count()
+        if runtime_dependency_count > MAX_SEQUENCE:
+            raise ValueError("invalid runtime initializer dependency count")
+        seen_runtime_dependencies = set()
+        for _ in range(runtime_dependency_count):
+            dependency_key = record.frame()
+            if len(dependency_key) != 32:
+                raise ValueError("runtime initializer dependency key is not 32 bytes")
+            if dependency_key == definition_key:
+                raise ValueError("runtime initializer dependency references itself")
+            if dependency_key in seen_runtime_dependencies:
+                raise ValueError("duplicate runtime initializer dependency key")
+            seen_runtime_dependencies.add(dependency_key)
+            runtime_dependencies.append(dependency_key)
+    else:
+        if kind_code == 0x12 and mutability == "mutable":
+            raise ValueError("mutable static binding lacks a runtime initializer")
+    if mutability == "mutable" and kind_code != 0x12:
+        raise ValueError("mutable module global must be a static binding")
+    if mutability == "const" and not constant_present:
+        raise ValueError("immutable module global lacks a static constant image")
     record.done()
     return {
         "definition_key": definition_key,
         "kind": kind_code,
         "mutability": mutability,
         "type_key": type_key,
+        "constant_present": constant_present,
+        "constant_value": constant_value,
         "dependencies": dependencies,
         "source_ordinal": source_ordinal,
         "linkage": linkage,
         "visibility": visibility,
+        "runtime_initialized": runtime_initialized,
+        "runtime_root": runtime_root,
+        "runtime_operations": runtime_operations,
+        "runtime_dependencies": runtime_dependencies,
     }
 
 
@@ -749,6 +889,35 @@ def read_dump(
             tail = next(lines, None)
     if tail is None:
         raise ValueError("missing Built MIR initialization plan section")
+    for declaration in globals_by_key.values():
+        for operation in declaration["runtime_operations"]:
+            if operation["kind"] == "global-load":
+                if operation["definition"] == declaration["definition_key"]:
+                    raise ValueError("runtime global-load references its own binding")
+                target = globals_by_key.get(operation["definition"])
+                if target is None:
+                    raise ValueError(
+                        "runtime global-load target is not a declared module global"
+                    )
+                if target["kind"] != 0x12 or target["mutability"] != "mutable":
+                    raise ValueError("runtime global-load target is not a mutable static binding")
+                if operation["type_key"] != target["type_key"]:
+                    raise ValueError("runtime global-load type disagrees with target declaration")
+                if target["source_ordinal"] >= declaration["source_ordinal"]:
+                    raise ValueError(
+                        "runtime global-load target does not precede its declaration"
+                    )
+        for dependency_key in declaration["runtime_dependencies"]:
+            dependency = globals_by_key.get(dependency_key)
+            if dependency is None:
+                continue
+            if (
+                dependency["mutability"] == "mutable"
+                and dependency["source_ordinal"] >= declaration["source_ordinal"]
+            ):
+                raise ValueError(
+                    "runtime initializer dependency does not precede its declaration"
+                )
     plan_header = re.fullmatch(
         r"=== module 0 initialization plan bytes ([1-9][0-9]*) ===", tail
     )

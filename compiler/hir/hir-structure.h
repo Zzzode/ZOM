@@ -432,4 +432,10 @@ struct HirStructure final {
   }
 };
 
+bool verifyRuntimeInitializerRecord(const HirRuntimeInitializerExpression& node,
+                                    const HirStructure& structure, const HirNodeTable& table,
+                                    const zc::HashMap<identity::DefId, size_t>& declarationIndex,
+                                    identity::ModuleId module,
+                                    const checker::CheckerIdentityAuthority& identities);
+
 }  // namespace zomlang::compiler::hir::detail

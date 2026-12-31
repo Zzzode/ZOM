@@ -128,8 +128,9 @@ HirBuildContext::RecursiveBodyBuilder::moduleBinding(identity::DefId definition)
       if (valueSignature.constantValue == zc::none) return zc::none;
       constant = ZC_ASSERT_NONNULL(valueSignature.constantValue).clone();
     }
-  } else {
-    if (valueSignature.mutability != type::semantic::Mutability::Const) return zc::none;
+  } else if (valueSignature.mutability != type::semantic::Mutability::Const &&
+             valueSignature.mutability != type::semantic::Mutability::Mutable) {
+    return zc::none;
   }
   return ModuleBinding{definition, valueSignature.type, kind, valueSignature.mutability,
                        local,      zc::mv(constant)};
@@ -354,8 +355,7 @@ HirNodeId HirBuildContext::RecursiveBodyBuilder::placeExpression(ast::NodeId sou
   if (tree.node(source).kind == SyntaxKind::IdentExpr) {
     ZC_IF_SOME(binding, moduleBindingAt(source)) {
       if (binding.kind == identity::DefinitionKind::Constant) return {};
-      if (binding.kind == identity::DefinitionKind::Static &&
-          binding.mutability == type::semantic::Mutability::Const && binding.type == type) {
+      if (binding.kind == identity::DefinitionKind::Static && binding.type == type) {
         const auto node = output.allocNode(source);
         output.add(HirGlobalReferenceExpression{node, binding.definition, type,
                                                 HirValueCategory::Place, span(source)});

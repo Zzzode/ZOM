@@ -968,21 +968,59 @@ struct MirGlobalDependency final {
   identity::Sha256Digest digest;
 };
 
-/// \brief One module-scope read-only global declaration.
+/// \brief Operation kind of one canonical runtime initializer node.
+enum class MirRuntimeInitializerOpKind : uint8_t {
+  Literal = 0x01,
+  GlobalLoad = 0x02,
+  Unary = 0x03,
+  Binary = 0x04,
+  ArrayAggregate = 0x05,
+  StructAggregate = 0x06,
+  EnumVariant = 0x07,
+  GlobalStore = 0x08,
+};
+
+/// \brief One canonical operation of a module mutable binding runtime initializer.
+struct MirRuntimeInitializerNode final {
+  MirRuntimeInitializerOpKind kind = MirRuntimeInitializerOpKind::Literal;
+  identity::SemanticTypeId type{};
+  identity::DefId definition{};
+  checker::PrimitiveOperation operation = checker::PrimitiveOperation::Add;
+  uint32_t operandA = 0;
+  uint32_t operandB = 0;
+  zc::Vector<uint32_t> operands;
+  zc::Vector<identity::DefId> fields;
+  zc::Maybe<checker::checked::CanonicalConstValue> constant;
+
+  MirRuntimeInitializerNode() = default;
+  MirRuntimeInitializerNode(MirRuntimeInitializerNode&&) noexcept = default;
+  MirRuntimeInitializerNode& operator=(MirRuntimeInitializerNode&&) noexcept = default;
+  ZC_DISALLOW_COPY(MirRuntimeInitializerNode);
+};
+
+/// \brief One module-scope immutable or controlled mutable global declaration.
 ///
 /// Constants are addressless and only carried for revision and fallback entry
 /// materialization; immutable `let` declarations also lower to read-only
-/// storage in LIR. The table is canonical and participates in the revision.
+/// storage in LIR. Mutable `mut` declarations lower to writable storage and
+/// retain their explicit initialization action body in canonical operation
+/// order instead of inferring actions from function vector order. The table is
+/// canonical and participates in the revision.
 struct MirGlobalDeclaration final {
   identity::DefId definition;
   identity::DefinitionKind definitionKind;
   type::semantic::Mutability mutability;
   identity::SemanticTypeId type;
-  checker::checked::CanonicalConstValue constantValue;
+  /// Static storage image. Absent for dynamic mutable initializers.
+  zc::Maybe<checker::checked::CanonicalConstValue> constantValue;
   zc::Vector<MirGlobalDependency> dependencies;
   uint32_t sourceOrdinal = 0;
   MirGlobalLinkage linkage;
   MirGlobalVisibility visibility;
+  bool runtimeInitialized = false;
+  uint32_t runtimeRoot = 0;
+  zc::Vector<MirRuntimeInitializerNode> runtimeOperations;
+  zc::Vector<identity::DefId> runtimeDependencies;
 };
 
 /// \brief Whether one Built MIR function is a standalone subject of the

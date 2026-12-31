@@ -105,15 +105,37 @@ LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeI
 }
 
 mir::MirGlobalDeclaration cloneGlobal(const mir::MirGlobalDeclaration& source) {
-  return {source.definition,
-          source.definitionKind,
-          source.mutability,
-          source.type,
-          source.constantValue.clone(),
-          {},
-          source.sourceOrdinal,
-          source.linkage,
-          source.visibility};
+  mir::MirGlobalDeclaration result;
+  result.definition = source.definition;
+  result.definitionKind = source.definitionKind;
+  result.mutability = source.mutability;
+  result.type = source.type;
+  ZC_IF_SOME(image, source.constantValue) { result.constantValue = image.clone(); }
+  for (const auto& dependency : source.dependencies) {
+    result.dependencies.add(mir::MirGlobalDependency{dependency.definition, dependency.digest});
+  }
+  result.sourceOrdinal = source.sourceOrdinal;
+  result.linkage = source.linkage;
+  result.visibility = source.visibility;
+  result.runtimeInitialized = source.runtimeInitialized;
+  result.runtimeRoot = source.runtimeRoot;
+  for (const auto& operation : source.runtimeOperations) {
+    mir::MirRuntimeInitializerNode clone;
+    clone.kind = operation.kind;
+    clone.type = operation.type;
+    clone.definition = operation.definition;
+    clone.operation = operation.operation;
+    clone.operandA = operation.operandA;
+    clone.operandB = operation.operandB;
+    for (const auto operand : operation.operands) clone.operands.add(operand);
+    for (const auto field : operation.fields) clone.fields.add(field);
+    ZC_IF_SOME(constant, operation.constant) { clone.constant = constant.clone(); }
+    result.runtimeOperations.add(zc::mv(clone));
+  }
+  for (const auto dependency : source.runtimeDependencies) {
+    result.runtimeDependencies.add(dependency);
+  }
+  return result;
 }
 
 LoweringResult lowerGlobals(const mir::MirPipelineFixture& fixture,

@@ -1,5 +1,6 @@
 set(MIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/built-mir.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/built-mir-initialization.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-closure-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-encoding.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/mir-types.cc

@@ -23,6 +23,10 @@ struct BuiltMirTestAccess {
     return candidate.builtFunctions;
   }
 
+  static zc::Vector<MirGlobalDeclaration>& globals(BuiltMirCandidate& candidate) {
+    return candidate.builtGlobals;
+  }
+
   static void setRevision(BuiltMirCandidate& candidate, MirRevisionId revision) {
     candidate.revision = revision;
   }

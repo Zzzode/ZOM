@@ -1057,7 +1057,8 @@ HirFactCollection HirBuildContext::collect() {
         definition.record.kind() == identity::DefinitionKind::Constant ||
         (definition.record.kind() == identity::DefinitionKind::Static &&
          valueSignature.mutability == checker::signature::Mutability::Const);
-    auto literalIndex = facts.literals().indexOf(initializer);
+    const bool mutableStatic = definition.record.kind() == identity::DefinitionKind::Static &&
+                               valueSignature.mutability == checker::signature::Mutability::Mutable;
     auto declarationLinkage = linkage(valueSignature);
     auto declarationVisibility = visibility(root.visibility);
     if (declarationLinkage == zc::none || declarationVisibility == zc::none ||
@@ -1074,11 +1075,10 @@ HirFactCollection HirBuildContext::collect() {
                                            ir::IrFailureKind::InvalidFact, module, registries,
                                            ordinal + 2);
     }
-    if (!immutableConstant &&
-        (!isScalarLiteral(tree.node(initializer).kind) || literalIndex == zc::none)) {
+    if (!immutableConstant && !mutableStatic) {
       return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                           ir::IrFailureKind::MissingRequiredFact, module,
-                                           registries, ordinal + 2);
+                                           ir::IrFailureKind::InvalidFact, module, registries,
+                                           ordinal + 2);
     }
 
     auto constantIndex = facts.constants().indexOf(definition.definition);
@@ -1086,6 +1086,10 @@ HirFactCollection HirBuildContext::collect() {
     checker::checked::CanonicalConstValue materialized =
         checker::checked::CanonicalConstValue::unit();
     zc::Vector<HirConstantDependency> dependencies;
+    bool pendingRuntimeInitialized = false;
+    zc::Vector<checker::constant_evaluation::RuntimeInitializerNode> pendingRuntimeOperations;
+    uint32_t pendingRuntimeRoot = 0;
+    zc::Vector<identity::DefId> pendingRuntimeDependencies;
     ir::CompactSpan initializerSpanValue = ZC_ASSERT_NONNULL(initializerSpan);
     if (immutableConstant) {
       if (constantIndex == zc::none || valueSignature.constantValue == zc::none) {
@@ -1119,22 +1123,97 @@ HirFactCollection HirBuildContext::collect() {
       materialized = evaluated.value.clone();
       constant = evaluated.value.clone();
     } else {
-      if (constantIndex != zc::none || valueSignature.constantValue != zc::none ||
-          literalIndex == zc::none) {
-        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
-                                             ir::IrFailureKind::AdditionalFact, module, registries,
-                                             ordinal + 2);
+      if (constantIndex != zc::none || valueSignature.constantValue != zc::none) {
+        // Mutable bindings are never substituted as constant facts; the
+        // checker only publishes an optional storage image on the signature.
+        if (valueSignature.constantValue == zc::none || constantIndex != zc::none) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::AdditionalFact, module,
+                                               registries, ordinal + 2);
+        }
       }
-      size_t literalSlot = 0;
-      ZC_IF_SOME(value, literalIndex) { literalSlot = value; }
-      const auto& literal = facts.literals().entries()[literalSlot].value;
-      if (literal.type != nodeType.value ||
-          !spanMatches(literal.sourceSpan, initializerSpanValue)) {
+      class RuntimeInitializerProvider final
+          : public checker::constant_evaluation::EvaluationProvider {
+      public:
+        explicit RuntimeInitializerProvider(const HirBuildContext& owner) : owner(owner) {}
+        zc::Maybe<identity::SemanticTypeId> resolveSourceType(ast::NodeId) override {
+          return zc::none;
+        }
+        zc::Maybe<const checker::signature::SemanticSignature&> lookupSignature(
+            identity::DefId target) override {
+          return owner.lookupSignature(target);
+        }
+
+      private:
+        const HirBuildContext& owner;
+      };
+      RuntimeInitializerProvider provider(*this);
+      auto runtime = checker::constant_evaluation::evaluateRuntimeInitializer(
+          checker::constant_evaluation::EvaluationInput{bound.semanticContext(), module, bound,
+                                                        registries, semanticTypes, initializer,
+                                                        definitionType.value, provider});
+      if (runtime.is<checker::constant_evaluation::EvaluationInvariant>() ||
+          runtime.is<checker::constant_evaluation::EvaluationFailure>()) {
         return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
                                              ir::IrFailureKind::InvalidFact, module, registries,
                                              ordinal + 2);
       }
-      materialized = literal.literal.clone();
+      auto runtimeValue =
+          zc::mv(runtime).get<checker::constant_evaluation::EvaluatedRuntimeInitializer>();
+      if (runtimeValue.type != definitionType.value || runtimeValue.nodes.size() == 0 ||
+          runtimeValue.root >= runtimeValue.nodes.size()) {
+        return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                             ir::IrFailureKind::InvalidFact, module, registries,
+                                             ordinal + 2);
+      }
+      if (valueSignature.constantValue != zc::none) {
+        const auto& node = runtimeValue.nodes[runtimeValue.root];
+        if (runtimeValue.nodes.size() != 1 ||
+            node.kind != checker::constant_evaluation::RuntimeInitializerOpKind::Literal ||
+            node.constant == zc::none) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::InvalidFact, module, registries,
+                                               ordinal + 2);
+        }
+        bool same = false;
+        ZC_IF_SOME(signatureImage, valueSignature.constantValue) {
+          same = sameConstant(signatureImage, ZC_ASSERT_NONNULL(node.constant), module, registries,
+                              checkedTypes);
+        }
+        if (!same) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::InvalidFact, module, registries,
+                                               ordinal + 2);
+        }
+        materialized = ZC_ASSERT_NONNULL(node.constant).clone();
+        constant = ZC_ASSERT_NONNULL(node.constant).clone();
+      }
+      {
+        bool mirrorMatches = false;
+        ZC_IF_SOME(signatureMirror, valueSignature.runtimeConstantMirror) {
+          ZC_IF_SOME(runtimeMirror, runtimeValue.runtimeConstantMirror) {
+            mirrorMatches =
+                sameConstant(signatureMirror, runtimeMirror, module, registries, checkedTypes);
+          }
+        } else {
+          mirrorMatches = runtimeValue.runtimeConstantMirror == zc::none;
+        }
+        if (!mirrorMatches) {
+          return rejectHir<HirModuleCandidate>(ir::IrFailurePhase::HirConstruction,
+                                               ir::IrFailureKind::InvalidFact, module, registries,
+                                               ordinal + 2);
+        }
+      }
+      pendingRuntimeInitialized = true;
+      pendingRuntimeOperations = zc::mv(runtimeValue.nodes);
+      pendingRuntimeRoot = runtimeValue.root;
+      pendingRuntimeDependencies = zc::mv(runtimeValue.dependencies);
+      checker::constant_evaluation::RuntimeInitializerNode store;
+      store.kind = checker::constant_evaluation::RuntimeInitializerOpKind::GlobalStore;
+      store.type = definitionType.value;
+      store.definition = definition.definition;
+      store.operandA = pendingRuntimeRoot;
+      pendingRuntimeOperations.add(zc::mv(store));
     }
 
     if (!typeExists(definitionType.value, checkedTypes)) {
@@ -1156,12 +1235,28 @@ HirFactCollection HirBuildContext::collect() {
     ZC_IF_SOME(value, declarationVisibility) { visibilityValue = zc::mv(value); }
     ZC_IF_SOME(value, declarationLinkage) { linkageValue = value; }
     ZC_IF_SOME(value, declarationSpan) { declarationSpanValue = value; }
-    pending.add(PendingValueDeclaration{
-        definition.definition, definition.record.kind(), valueSignature.type, definitionType.value,
-        valueSignature.mutability, zc::mv(visibilityValue), linkageValue, declarationSpanValue,
-        compactSpan(definition.source), initializerSpanValue, zc::mv(materialized),
-        zc::mv(constant), zc::mv(dependencies), ZC_ASSERT_NONNULL(sourceOrdinal),
-        zc::mv(orderingKey), bindingSite.introducer, patternNode, initializer});
+    pending.add(PendingValueDeclaration{definition.definition,
+                                        definition.record.kind(),
+                                        valueSignature.type,
+                                        definitionType.value,
+                                        valueSignature.mutability,
+                                        zc::mv(visibilityValue),
+                                        linkageValue,
+                                        declarationSpanValue,
+                                        compactSpan(definition.source),
+                                        initializerSpanValue,
+                                        zc::mv(materialized),
+                                        zc::mv(constant),
+                                        zc::mv(dependencies),
+                                        pendingRuntimeInitialized,
+                                        zc::mv(pendingRuntimeOperations),
+                                        pendingRuntimeRoot,
+                                        zc::mv(pendingRuntimeDependencies),
+                                        ZC_ASSERT_NONNULL(sourceOrdinal),
+                                        zc::mv(orderingKey),
+                                        bindingSite.introducer,
+                                        patternNode,
+                                        initializer});
   }
   return CollectedHirFacts{};
 }

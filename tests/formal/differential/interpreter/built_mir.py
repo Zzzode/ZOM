@@ -1109,22 +1109,119 @@ class GlobalDependency:
     digest: bytes
 
 
+_RUNTIME_OP_KINDS = {
+    1: "literal",
+    2: "global-load",
+    3: "unary",
+    4: "binary",
+    5: "array-aggregate",
+    6: "struct-aggregate",
+    7: "enum-variant",
+    8: "global-store",
+}
+_RUNTIME_UNARY_OPS = {1, 2, 3, 4}
+_RUNTIME_BINARY_OPS = set(range(0x0C, 0x11)) | set(range(0x12, 0x22))
+
+
+@dataclass
+class RuntimeInitializerNode:
+    kind: str
+    offset: int
+    kind_offset: int
+    type: TypeInfo
+    constant: Optional[ConstValue] = None
+    definition: Optional[bytes] = None
+    definition_offset: Optional[int] = None
+    operation: Optional[int] = None
+    operation_offset: Optional[int] = None
+    operand_a: Optional[int] = None
+    operand_b: Optional[int] = None
+    operands: list[int] = field(default_factory=list)
+    fields: list[bytes] = field(default_factory=list)
+
+
 @dataclass
 class GlobalDeclaration:
     definition_key: bytes
     definition_kind: str
     mutability: str
     type: TypeInfo
-    constant: ConstValue
+    constant: Optional[ConstValue]
     dependencies: list[GlobalDependency]
     source_ordinal: int
     linkage: str
     visibility: str
     record_bytes: bytes
+    runtime_initialized: bool = False
+    runtime_root: Optional[int] = None
+    runtime_operations: list[RuntimeInitializerNode] = field(default_factory=list)
+    runtime_dependencies: list[bytes] = field(default_factory=list)
     hex_line_index: Optional[int] = None
     mutability_offset: Optional[int] = None
     dependencies_offset: Optional[int] = None
     source_ordinal_offset: Optional[int] = None
+
+
+def _parse_runtime_initializer_node(
+    cur: _Cursor, index: int, types: dict[bytes, TypeInfo]
+) -> RuntimeInitializerNode:
+    offset = cur.pos
+    kind_offset = cur.pos
+    tag = cur.u8()
+    if tag not in _RUNTIME_OP_KINDS:
+        raise DecodeError(f"unknown runtime initializer op tag {tag}")
+    node = RuntimeInitializerNode(
+        kind=_RUNTIME_OP_KINDS[tag],
+        offset=offset,
+        kind_offset=kind_offset,
+        type=_parse_type_frame(cur, types),
+    )
+    if node.kind == "literal":
+        node.constant = _parse_const_frame(cur, types)
+    elif node.kind == "global-load":
+        node.definition_offset = cur.pos + 8
+        node.definition = _parse_definition_key_frame(cur)
+    elif node.kind == "unary":
+        node.operation_offset = cur.pos
+        node.operation = cur.u8()
+        if node.operation not in _RUNTIME_UNARY_OPS:
+            raise DecodeError(f"invalid runtime unary operation {node.operation}")
+        node.operand_a = cur.u32()
+        if node.operand_a >= index:
+            raise DecodeError("runtime unary operand does not precede its node")
+    elif node.kind == "binary":
+        node.operation_offset = cur.pos
+        node.operation = cur.u8()
+        if node.operation not in _RUNTIME_BINARY_OPS:
+            raise DecodeError(f"invalid runtime binary operation {node.operation}")
+        node.operand_a = cur.u32()
+        node.operand_b = cur.u32()
+        if node.operand_a >= index or node.operand_b >= index:
+            raise DecodeError("runtime binary operand does not precede its node")
+    elif node.kind in ("array-aggregate", "struct-aggregate", "enum-variant"):
+        if node.kind in ("struct-aggregate", "enum-variant"):
+            node.definition_offset = cur.pos + 8
+            node.definition = _parse_definition_key_frame(cur)
+        if node.kind == "struct-aggregate":
+            field_count = cur.count()
+            if field_count == 0:
+                raise DecodeError("runtime struct-aggregate has no fields")
+            node.fields = [_parse_definition_key_frame(cur) for _ in range(field_count)]
+        operand_count = cur.count()
+        if operand_count == 0:
+            raise DecodeError("runtime aggregate has no operands")
+        if node.kind == "struct-aggregate" and operand_count != len(node.fields):
+            raise DecodeError("runtime struct-aggregate field and operand counts differ")
+        node.operands = [cur.u32() for _ in range(operand_count)]
+        if any(operand >= index for operand in node.operands):
+            raise DecodeError("runtime aggregate operand does not precede its node")
+    elif node.kind == "global-store":
+        node.definition_offset = cur.pos + 8
+        node.definition = _parse_definition_key_frame(cur)
+        node.operand_a = cur.u32()
+        if node.operand_a >= index:
+            raise DecodeError("runtime global-store operand does not precede its node")
+    return node
 
 
 def decode_global_record(
@@ -1148,7 +1245,8 @@ def decode_global_record(
     mutability_offset = cur.pos
     mutability = cur.name(("const", "mutable"))
     type_info = _parse_type_frame(cur, types)
-    constant = _parse_const_frame(cur, types)
+    constant_present = cur.present()
+    constant = _parse_const_frame(cur, types) if constant_present else None
     dependencies_offset = cur.pos
     dependency_count = cur.count()
     dependencies = []
@@ -1176,6 +1274,52 @@ def decode_global_record(
         or (linkage == "external" and visibility == "external")
     ):
         raise DecodeError("module global linkage and visibility disagree")
+    runtime_initialized = cur.present()
+    runtime_root: Optional[int] = None
+    runtime_operations: list[RuntimeInitializerNode] = []
+    runtime_dependencies: list[bytes] = []
+    if runtime_initialized:
+        if kind_code != 0x12 or mutability != "mutable" or linkage != "internal":
+            raise DecodeError("runtime initializer requires an internal mutable static binding")
+        runtime_root = cur.u32()
+        operation_count = cur.count()
+        if operation_count < 2:
+            raise DecodeError("runtime initializer has fewer than two operations")
+        for operation_index in range(operation_count):
+            runtime_operations.append(
+                _parse_runtime_initializer_node(cur, operation_index, types)
+            )
+        for earlier in runtime_operations[:-1]:
+            if earlier.kind == "global-store":
+                raise DecodeError(
+                    "runtime initializer global-store must be the final operation"
+                )
+        if runtime_root >= operation_count - 1:
+            raise DecodeError("runtime initializer root must precede the global store")
+        store = runtime_operations[-1]
+        if (
+            store.kind != "global-store"
+            or store.definition != definition_key
+            or store.type.digest != type_info.digest
+            or store.operand_a != runtime_root
+        ):
+            raise DecodeError("runtime initializer must end with a matching global store")
+        dependency_count = cur.count()
+        seen_runtime_dependencies = set()
+        for _ in range(dependency_count):
+            dependency_key = _parse_definition_key_frame(cur)
+            if dependency_key == definition_key:
+                raise DecodeError("runtime initializer dependency references itself")
+            if dependency_key in seen_runtime_dependencies:
+                raise DecodeError("duplicate runtime initializer dependency key")
+            seen_runtime_dependencies.add(dependency_key)
+            runtime_dependencies.append(dependency_key)
+    elif kind_code == 0x12 and mutability == "mutable":
+        raise DecodeError("mutable static binding lacks a runtime initializer")
+    if mutability == "mutable" and kind_code != 0x12:
+        raise DecodeError("mutable module global must be a static binding")
+    if mutability == "const" and not constant_present:
+        raise DecodeError("immutable module global lacks a static constant image")
     cur.done()
     return GlobalDeclaration(
         definition_key=definition_key,
@@ -1188,6 +1332,10 @@ def decode_global_record(
         linkage=linkage,
         visibility=visibility,
         record_bytes=data,
+        runtime_initialized=runtime_initialized,
+        runtime_root=runtime_root,
+        runtime_operations=runtime_operations,
+        runtime_dependencies=runtime_dependencies,
         mutability_offset=mutability_offset,
         dependencies_offset=dependencies_offset,
         source_ordinal_offset=source_ordinal_offset,
@@ -1252,6 +1400,42 @@ def validate_module_global_references(module: Module) -> None:
         if declaration.definition_key in by_key:
             raise DecodeError("duplicate module global definition key")
         by_key[declaration.definition_key] = declaration
+    for declaration in module.globals:
+        for operation in declaration.runtime_operations:
+            if operation.kind == "global-load":
+                if operation.definition == declaration.definition_key:
+                    raise DecodeError("runtime global-load references its own binding")
+                target = by_key.get(operation.definition)
+                if target is None:
+                    raise DecodeError(
+                        "runtime global-load target is not a declared module global"
+                    )
+                if target.definition_kind != "static" or target.mutability != "mutable":
+                    raise DecodeError(
+                        "runtime global-load target is not a mutable static binding"
+                    )
+                if operation.type.digest != target.type.digest:
+                    raise DecodeError(
+                        "runtime global-load type disagrees with target declaration"
+                    )
+                if target.source_ordinal >= declaration.source_ordinal:
+                    raise DecodeError(
+                        "runtime global-load target does not precede its declaration"
+                    )
+            elif operation.kind == "literal":
+                if operation.constant is None:
+                    raise DecodeError("runtime literal lacks a constant value")
+        for dependency_key in declaration.runtime_dependencies:
+            dependency = by_key.get(dependency_key)
+            if dependency is None:
+                continue
+            if (
+                dependency.mutability == "mutable"
+                and dependency.source_ordinal >= declaration.source_ordinal
+            ):
+                raise DecodeError(
+                    "runtime initializer dependency does not precede its declaration"
+                )
     bodies = list(module.functions) + [instance.body for instance in module.instances]
     for function in bodies:
         for block in function.blocks:

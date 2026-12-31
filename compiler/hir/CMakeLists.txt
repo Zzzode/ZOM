@@ -19,6 +19,7 @@ set(HIR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-match.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/build/recursive-hir-places.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-module.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/hir-runtime-initializer-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-composite-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-closure-verifier.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/hir-match-verifier.cc
