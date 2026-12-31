@@ -56,9 +56,15 @@ HirFactCollection HirBuildContext::materialize(HirNodeBuilder& nodes) {
         value.sourceOrdinal});
     nodes.table.add(HirBindingPattern{patternId, value.definition, value.inferredType,
                                       value.inferredType, true, value.patternSpan});
-    nodes.table.add(HirScalarLiteralExpression{initializerId, value.inferredType,
-                                               value.literal.clone(), HirValueCategory::Value,
-                                               value.initializerSpan});
+    if (value.runtimeInitialized) {
+      nodes.table.add(HirRuntimeInitializerExpression{
+          initializerId, value.inferredType, zc::mv(value.runtimeOperations), value.runtimeRoot,
+          zc::mv(value.runtimeDependencies), value.initializerSpan});
+    } else {
+      nodes.table.add(HirScalarLiteralExpression{initializerId, value.inferredType,
+                                                 value.literal.clone(), HirValueCategory::Value,
+                                                 value.initializerSpan});
+    }
   }
   for (auto& value : pendingFunctions) {
     HirFnCtx fnCtx(nodes);

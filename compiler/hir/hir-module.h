@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "compiler/checker/facts/constant-evaluation.h"
 #include "compiler/checker/operator-kind.h"
 #include "compiler/hir/checked-module.h"
 #include "compiler/ir/hir-node-id.h"
@@ -876,6 +877,19 @@ struct HirFunctionDeclaration final {
 struct HirConstantDependency final {
   identity::DefId definition;
   identity::Sha256Digest digest;
+};
+
+/// \brief One restricted runtime initializer action body attached to a mutable
+/// module binding declaration. The operations form a canonical acyclic
+/// operation list whose root produces the binding value; nothing is inferred
+/// from function vector order.
+struct HirRuntimeInitializerExpression final {
+  HirNodeId node;
+  identity::SemanticTypeId type;
+  zc::Vector<checker::constant_evaluation::RuntimeInitializerNode> operations;
+  uint32_t root = 0;
+  zc::Vector<identity::DefId> dependencies;
+  ir::CompactSpan sourceSpan;
 };
 
 /// \brief One module-scope let, mut, or const declaration in semantic HIR.

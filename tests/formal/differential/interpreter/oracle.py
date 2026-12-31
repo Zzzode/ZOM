@@ -759,12 +759,21 @@ class Runner:
             if not module.globals or module.globals[0].mutability_offset is None:
                 print("formal-differential self-test: fixture has no mutable-capable global", file=sys.stderr)
                 return 1
-            lines = list(module.dump_lines)
             declaration = module.globals[0]
-            changed = bytearray(declaration.record_bytes)
-            changed[declaration.mutability_offset] = 2
-            lines[declaration.hex_line_index or 0] = bytes(changed).hex()
-            writable = built_mir.decode_dump(built_mir.render_dump_from_lines(lines))
+            writable_lines = list(module.dump_lines)
+            writable_bytes = bytearray(declaration.record_bytes)
+            writable_bytes[declaration.mutability_offset] = 2
+            writable_lines[declaration.hex_line_index or 0] = bytes(writable_bytes).hex()
+            try:
+                built_mir.decode_dump(built_mir.render_dump_from_lines(writable_lines))
+            except DecodeError:
+                print("negative self-test: writable-static-without-runtime: rejected")
+            else:
+                print(
+                    "formal-differential self-test: writable static without runtime action was accepted",
+                    file=sys.stderr,
+                )
+                return 1
             bad_kind_lines = list(module.dump_lines)
             bad_kind = bytearray(declaration.record_bytes)
             if declaration.mutability_offset is None:
@@ -799,6 +808,37 @@ class Runner:
                 )
                 return 1
             print("negative self-test: official-decoder-corrupted-global-kind: rejected")
+            runtime_flag_lines = list(module.dump_lines)
+            runtime_flag = bytearray(declaration.record_bytes)
+            runtime_flag[-1] = 1
+            runtime_flag_lines[declaration.hex_line_index or 0] = bytes(runtime_flag).hex()
+            runtime_flag_dump = built_mir.render_dump_from_lines(runtime_flag_lines)
+            try:
+                built_mir.decode_dump(runtime_flag_dump)
+            except DecodeError:
+                print("negative self-test: runtime-flag-without-action: rejected")
+            else:
+                print(
+                    "formal-differential self-test: runtime flag without action was accepted",
+                    file=sys.stderr,
+                )
+                return 1
+            runtime_flag_dump_path = root / "runtime-flag-without-action.mir"
+            runtime_flag_dump_path.write_text(runtime_flag_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(runtime_flag_dump_path),
+                 str(root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode == 0:
+                print(
+                    "formal-differential self-test: official decoder accepted runtime flag without action",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: official-decoder-runtime-flag-without-action: rejected")
             global_address = None
             for function in module.functions:
                 for block in function.blocks:
@@ -929,7 +969,6 @@ class Runner:
             multi = copy.deepcopy(module)
             multi.module_count = 2
             cases = (
-                ("writable-global", writable, "writable module globals"),
                 ("dynamic-initializer", dynamic, "module initializer"),
                 ("multi-module", multi, "multi-module"),
             )
@@ -949,6 +988,382 @@ class Runner:
                         f"formal-differential self-test: {label} did not fail closed",
                         file=sys.stderr,
                     )
+                    return 1
+            rem_source = (
+                "struct Empty {}\n"
+                "mut seed: i32 = 7;\n"
+                "mut rem_value: i32 = seed % 3;\n"
+                "fn entry() -> i32 { return rem_value; }\n"
+            )
+            rem_root = root / "rem"
+            (rem_root / "src").mkdir(parents=True)
+            (rem_root / "src" / "main.zom").write_text(rem_source, encoding="ascii")
+            (rem_root / "Zom.toml").write_text(
+                '[package]\nname = "rem"\nversion = "0.1.0"\nedition = "2026"\n\n'
+                '[[bin]]\nname = "rem"\npath = "src/main.zom"\n',
+                encoding="ascii",
+            )
+            rem_proc = subprocess.run(
+                [
+                    str(zomc),
+                    "compile",
+                    "--manifest-path",
+                    str(rem_root / "Zom.toml"),
+                    "--package",
+                    "rem",
+                    "--bin",
+                    "rem",
+                    "--emit=mir",
+                ],
+                cwd=rem_root,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if rem_proc.returncode != 0 or not rem_proc.stdout:
+                print("formal-differential self-test: failed to compile remainder fixture",
+                      file=sys.stderr)
+                return 1
+            try:
+                rem_dump = rem_proc.stdout.decode("ascii")
+                rem_module = built_mir.decode_dump(rem_dump)
+            except (UnicodeDecodeError, DecodeError) as error:
+                print(f"formal-differential self-test: remainder decode failed: {error}",
+                      file=sys.stderr)
+                return 1
+            rem_dump_path = root / "remainder.mir"
+            rem_dump_path.write_text(rem_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(rem_dump_path),
+                 str(rem_root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode != 0:
+                print(
+                    "formal-differential self-test: official decoder rejected remainder fixture: "
+                    f"{decoder_proc.stderr.decode('utf-8', 'replace')}",
+                    file=sys.stderr,
+                )
+                return 1
+            print("positive self-test: remainder-runtime-initializer: decoded by both decoders")
+            rem_global = None
+            for declaration in rem_module.globals:
+                if declaration.runtime_initialized and any(
+                    operation.kind == "binary" and operation.operation == 0x10
+                    for operation in declaration.runtime_operations
+                ):
+                    rem_global = declaration
+                    break
+            if rem_global is None or rem_global.mutability_offset is None:
+                print(
+                    "formal-differential self-test: remainder fixture has no rem runtime initializer",
+                    file=sys.stderr,
+                )
+                return 1
+            bad_mutable = bytearray(rem_global.record_bytes)
+            bad_mutable[rem_global.mutability_offset - 1] = 0x11
+            mutable_lines = list(rem_module.dump_lines)
+            mutable_lines[rem_global.hex_line_index or 0] = bytes(bad_mutable).hex()
+            mutable_dump = built_mir.render_dump_from_lines(mutable_lines)
+            try:
+                built_mir.decode_dump(mutable_dump)
+            except DecodeError:
+                print("negative self-test: mutable-constant-global-kind: rejected")
+            else:
+                print(
+                    "formal-differential self-test: mutable constant global kind was accepted",
+                    file=sys.stderr,
+                )
+                return 1
+            mutable_dump_path = root / "mutable-constant-kind.mir"
+            mutable_dump_path.write_text(mutable_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(mutable_dump_path),
+                 str(rem_root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode == 0:
+                print(
+                    "formal-differential self-test: official decoder accepted mutable constant "
+                    "global kind",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: official-decoder-mutable-constant-global-kind: rejected")
+            rem_operations = rem_global.runtime_operations
+            rem_record = rem_global.record_bytes
+            first_operation = rem_operations[0]
+            final_store = rem_operations[-1]
+            operations_end = len(rem_record) - 8 - 32 * len(rem_global.runtime_dependencies)
+            count_offset = first_operation.offset - 8
+            recorded_count = int.from_bytes(
+                rem_record[count_offset:first_operation.offset], "big"
+            )
+            if (
+                final_store.kind != "global-store"
+                or recorded_count != len(rem_operations)
+                or final_store.offset >= operations_end
+            ):
+                print(
+                    "formal-differential self-test: cannot locate remainder runtime operations",
+                    file=sys.stderr,
+                )
+                return 1
+            store_bytes = rem_record[final_store.offset:operations_end]
+            nonfinal = bytearray(rem_record[:operations_end])
+            nonfinal += store_bytes
+            nonfinal += rem_record[operations_end:]
+            nonfinal[count_offset:first_operation.offset] = (
+                recorded_count + 1
+            ).to_bytes(8, "big")
+            nonfinal_lines = list(rem_module.dump_lines)
+            header_index = (rem_global.hex_line_index or 0) - 1
+            header = re.fullmatch(
+                r"--- global ([0-9]+) bytes ([1-9][0-9]*) ---",
+                nonfinal_lines[header_index],
+            )
+            if header is None:
+                print("formal-differential self-test: bad global header", file=sys.stderr)
+                return 1
+            nonfinal_lines[header_index] = (
+                f"--- global {header.group(1)} bytes {len(nonfinal)} ---"
+            )
+            nonfinal_lines[rem_global.hex_line_index or 0] = bytes(nonfinal).hex()
+            nonfinal_dump = built_mir.render_dump_from_lines(nonfinal_lines)
+            try:
+                built_mir.decode_dump(nonfinal_dump)
+            except DecodeError:
+                print("negative self-test: nonfinal-global-store: rejected")
+            else:
+                print(
+                    "formal-differential self-test: non-final global-store was accepted",
+                    file=sys.stderr,
+                )
+                return 1
+            nonfinal_dump_path = root / "nonfinal-global-store.mir"
+            nonfinal_dump_path.write_text(nonfinal_dump, encoding="ascii")
+            decoder_proc = subprocess.run(
+                [sys.executable, str(self.official_decoder), str(nonfinal_dump_path),
+                 str(rem_root / "src" / "main.zom")],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if decoder_proc.returncode == 0:
+                print(
+                    "formal-differential self-test: official decoder accepted non-final "
+                    "global-store",
+                    file=sys.stderr,
+                )
+                return 1
+            print("negative self-test: official-decoder-nonfinal-global-store: rejected")
+            globals_source = (
+                "struct Empty {}\n"
+                "const frozen: i32 = 4;\n"
+                "let plain: i32 = 5;\n"
+                "mut seed: i32 = 1;\n"
+                "mut wide: i64 = 7;\n"
+                "mut derived: i32 = seed + 2;\n"
+                "mut later: i32 = 3;\n"
+                "fn entry() -> i32 { return derived; }\n"
+            )
+            globals_root = root / "globals"
+            (globals_root / "src").mkdir(parents=True)
+            (globals_root / "src" / "main.zom").write_text(globals_source, encoding="ascii")
+            (globals_root / "Zom.toml").write_text(
+                '[package]\nname = "globals"\nversion = "0.1.0"\nedition = "2026"\n\n'
+                '[[bin]]\nname = "globals"\npath = "src/main.zom"\n',
+                encoding="ascii",
+            )
+            globals_proc = subprocess.run(
+                [
+                    str(zomc),
+                    "compile",
+                    "--manifest-path",
+                    str(globals_root / "Zom.toml"),
+                    "--package",
+                    "globals",
+                    "--bin",
+                    "globals",
+                    "--emit=mir",
+                ],
+                cwd=globals_root,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if globals_proc.returncode != 0 or not globals_proc.stdout:
+                print(
+                    "formal-differential self-test: failed to compile malformed-global fixture",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                globals_dump = globals_proc.stdout.decode("ascii")
+                globals_module = built_mir.decode_dump(globals_dump)
+            except (UnicodeDecodeError, DecodeError) as error:
+                print(
+                    f"formal-differential self-test: malformed-global fixture decode failed: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            by_ordinal = {declaration.source_ordinal: declaration for declaration in globals_module.globals}
+            if len(by_ordinal) != 6 or any(index not in by_ordinal for index in range(6)):
+                print(
+                    "formal-differential self-test: malformed-global fixture lacks six globals",
+                    file=sys.stderr,
+                )
+                return 1
+            frozen_declaration = by_ordinal[0]
+            plain_declaration = by_ordinal[1]
+            wide_declaration = by_ordinal[3]
+            derived_declaration = by_ordinal[4]
+            later_declaration = by_ordinal[5]
+            load_node = next(
+                (
+                    operation
+                    for operation in derived_declaration.runtime_operations
+                    if operation.kind == "global-load"
+                ),
+                None,
+            )
+            if (
+                load_node is None
+                or load_node.definition_offset is None
+                or frozen_declaration.mutability_offset is None
+                or plain_declaration.mutability_offset is None
+            ):
+                print(
+                    "formal-differential self-test: malformed-global fixture lacks offsets",
+                    file=sys.stderr,
+                )
+                return 1
+            def render_patch(declaration, patches):
+                record = bytearray(declaration.record_bytes)
+                for offset, payload in patches:
+                    if offset is None or offset < 0 or offset + len(payload) > len(record):
+                        return None
+                    record[offset : offset + len(payload)] = payload
+                if declaration.hex_line_index is None:
+                    return None
+                lines = list(globals_module.dump_lines)
+                lines[declaration.hex_line_index] = bytes(record).hex()
+                return built_mir.render_dump_from_lines(lines)
+            def reject_both_decoders(label, dump_text):
+                try:
+                    built_mir.decode_dump(dump_text)
+                except DecodeError:
+                    pass
+                else:
+                    print(
+                        f"formal-differential self-test: {label} was accepted by reference decoder",
+                        file=sys.stderr,
+                    )
+                    return 1
+                dump_path = root / f"malformed-{label}.mir"
+                dump_path.write_text(dump_text, encoding="ascii")
+                decoder_proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(self.official_decoder),
+                        str(dump_path),
+                        str(globals_root / "src" / "main.zom"),
+                    ],
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                if decoder_proc.returncode == 0:
+                    print(
+                        f"formal-differential self-test: {label} was accepted by official decoder",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(f"negative self-test: {label}: rejected by both decoders")
+                return 0
+            if len(derived_declaration.runtime_dependencies) != 1:
+                print(
+                    "formal-differential self-test: malformed-global fixture lacks a dependency",
+                    file=sys.stderr,
+                )
+                return 1
+            dependency_offset = derived_declaration.record_bytes.rfind(
+                derived_declaration.runtime_dependencies[0]
+            )
+            if dependency_offset < 0:
+                print(
+                    "formal-differential self-test: malformed-global fixture lacks dependency bytes",
+                    file=sys.stderr,
+                )
+                return 1
+            malformed_cases = (
+                (
+                    "global-kind-invalid",
+                    frozen_declaration,
+                    [(frozen_declaration.mutability_offset - 1, b"\x02")],
+                ),
+                (
+                    "global-mutability-invalid",
+                    frozen_declaration,
+                    [(frozen_declaration.mutability_offset, b"\x7f")],
+                ),
+                (
+                    "mutable-static-without-runtime",
+                    plain_declaration,
+                    [
+                        (plain_declaration.mutability_offset - 1, b"\x12"),
+                        (plain_declaration.mutability_offset, b"\x02"),
+                    ],
+                ),
+                (
+                    "runtime-global-load-self",
+                    derived_declaration,
+                    [(load_node.definition_offset, derived_declaration.definition_key)],
+                ),
+                (
+                    "runtime-global-load-undeclared",
+                    derived_declaration,
+                    [(load_node.definition_offset, b"\xcd" * 32)],
+                ),
+                (
+                    "runtime-global-load-const",
+                    derived_declaration,
+                    [(load_node.definition_offset, frozen_declaration.definition_key)],
+                ),
+                (
+                    "runtime-global-load-immutable",
+                    derived_declaration,
+                    [(load_node.definition_offset, plain_declaration.definition_key)],
+                ),
+                (
+                    "runtime-global-load-type",
+                    derived_declaration,
+                    [(load_node.definition_offset, wide_declaration.definition_key)],
+                ),
+                (
+                    "runtime-global-load-order",
+                    derived_declaration,
+                    [(load_node.definition_offset, later_declaration.definition_key)],
+                ),
+                (
+                    "runtime-dependency-forward-mutable",
+                    derived_declaration,
+                    [(dependency_offset, later_declaration.definition_key)],
+                ),
+            )
+            for label, declaration, patches in malformed_cases:
+                dump_text = render_patch(declaration, patches)
+                if dump_text is None:
+                    print(
+                        f"formal-differential self-test: cannot render {label} record",
+                        file=sys.stderr,
+                    )
+                    return 1
+                if reject_both_decoders(label, dump_text) != 0:
                     return 1
         for filename in (
             "differential-readonly-globals.json",

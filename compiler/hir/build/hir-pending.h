@@ -25,6 +25,10 @@ struct PendingValueDeclaration final {
   checker::checked::CanonicalConstValue literal;
   zc::Maybe<checker::checked::CanonicalConstValue> constant;
   zc::Vector<HirConstantDependency> dependencies;
+  bool runtimeInitialized = false;
+  zc::Vector<checker::constant_evaluation::RuntimeInitializerNode> runtimeOperations;
+  uint32_t runtimeRoot = 0;
+  zc::Vector<identity::DefId> runtimeDependencies;
   uint32_t sourceOrdinal = 0;
   zc::Array<uint8_t> orderingKey;
   /// Source AST nodes threaded to the HIR side-table so the per-node

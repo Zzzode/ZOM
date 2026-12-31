@@ -30,4 +30,33 @@ zc::Maybe<zc::Array<uint8_t>> encodeBuiltInitializationPlan(
 
 bool verifyClosureBoundaries(const MirFunction& function, const hir::VerifiedHirModule& hir);
 
+bool sameConstantValue(const checker::checked::CanonicalConstValue& left,
+                       const checker::checked::CanonicalConstValue& right,
+                       identity::ModuleId module,
+                       const checker::CheckerIdentityAuthority& identities,
+                       const type::SemanticTypeStore& semanticTypes);
+
+bool populateRuntimeInitializer(const hir::HirRuntimeInitializerExpression& node,
+                                identity::SemanticTypeId type, identity::DefId definition,
+                                MirGlobalDeclaration& global);
+
+bool runtimeInitializerMatches(const hir::HirRuntimeInitializerExpression& node,
+                               const MirGlobalDeclaration& global, identity::ModuleId module,
+                               const checker::CheckerIdentityAuthority& identities,
+                               const type::SemanticTypeStore& semanticTypes);
+
+bool globalDependenciesMatch(const hir::HirValueDeclaration& declaration,
+                             const MirGlobalDeclaration& global);
+
+bool verifyGlobalDeclaration(const hir::HirValueDeclaration& declaration,
+                             const MirGlobalDeclaration& global,
+                             const hir::VerifiedHirModule& hirModule, identity::ModuleId module,
+                             const checker::CheckerIdentityAuthority& identities,
+                             const type::SemanticTypeStore& semanticTypes);
+
+bool validateModuleGlobalReferences(zc::ArrayPtr<const MirGlobalDeclaration> globals,
+                                    const checker::CheckerIdentityAuthority& identities,
+                                    identity::ModuleId module,
+                                    const MirGlobalDeclaration* replacement = nullptr);
+
 }  // namespace zomlang::compiler::mir::detail

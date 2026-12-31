@@ -114,6 +114,33 @@ def main() -> int:
                 exact_count=exact_count,
             )
 
+        def check_valid_multihop_chains() -> None:
+            name = "valid_multihop_chains"
+            manifest = write_package(
+                root / name,
+                name,
+                {
+                    "main.zom": (
+                        "mut seed: i32 = 5;\n"
+                        "mut rem: i32 = seed % 3;\n"
+                        "mut quotient: i32 = seed / (seed + 1);\n"
+                        "mut shift_seed: i32 = 1;\n"
+                        "mut count: i32 = 5;\n"
+                        "mut shifted: i32 = shift_seed << count;\n"
+                        "mut wide_seed: u32 = 1;\n"
+                        "mut wide_shifted: u32 = wide_seed << 31;\n"
+                        "fn main() -> i32 { return rem + quotient + shifted; }\n"
+                    ),
+                },
+            )
+            exit_code, output = compile_package(zomc, manifest, name, "mir")
+            if exit_code != 0:
+                raise RuntimeError(f"{name} unexpectedly failed:\n{output}")
+            if "[ZOM" in output or "internal compiler error" in output:
+                raise RuntimeError(f"{name} reported diagnostics:\n{output}")
+            if "globals 8 ===" not in output:
+                raise RuntimeError(f"{name} did not emit all mutable globals:\n{output}")
+
         tasks = [
             lambda: check_package(
                 "storage",
@@ -251,6 +278,7 @@ def main() -> int:
                 "mut neg: i32 = -one;\nmut bad: i32 = minv % neg;\n",
                 "ZOM4081",
             ),
+            check_valid_multihop_chains,
         ]
         workers = min(4, max(1, os.cpu_count() or 1))
         with ThreadPoolExecutor(max_workers=workers) as executor:

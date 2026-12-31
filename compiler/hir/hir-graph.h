@@ -107,6 +107,7 @@ enum HirPool : uint64_t {
   ErrorOperator = poolBit(HirNodeKind::ErrorOperator),
   ErrorUnionConstruction = poolBit(HirNodeKind::ErrorUnionConstruction),
   GlobalReference = poolBit(HirNodeKind::GlobalReference),
+  RuntimeInitializer = poolBit(HirNodeKind::RuntimeInitializer),
 };
 
 constexpr uint64_t kExpression =
@@ -115,7 +116,7 @@ constexpr uint64_t kExpression =
     LocalIndex | DynUpcast | Borrow | PointerCast | Dereference | FieldProjection |
     IndexProjection | TupleAggregate | TupleProjection | EnumConstruction | FunctionAddress |
     FunctionValueCall | ArrayAggregate | MatchExpression | ClosureEnvironment | ClosureCall |
-    ErrorOperator | ErrorUnionConstruction | GlobalReference;
+    ErrorOperator | ErrorUnionConstruction | GlobalReference | RuntimeInitializer;
 constexpr uint64_t kPlace = LocalReference | LocalField | ParameterField | ParameterReference |
                             LocalIndex | Dereference | FieldProjection | IndexProjection |
                             TupleProjection | GlobalReference;

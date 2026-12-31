@@ -25,6 +25,35 @@ bool encodeDefinition(identity::CanonicalEncoder& encoder, identity::DefId defin
   return false;
 }
 
+bool definitionHasKind(const checker::CheckerIdentityAuthority& identities,
+                       identity::DefId definition, identity::DefinitionKind kind) {
+  if (definition == identity::DefId{} || !definition.isValid()) return false;
+  auto entry = identities.definition(definition);
+  if (entry == zc::none) return false;
+  bool matches = false;
+  ZC_IF_SOME(value, entry) { matches = value.record().kind() == kind; }
+  return matches;
+}
+
+bool definitionIsLocalKind(const checker::CheckerIdentityAuthority& identities,
+                           identity::ModuleId module, identity::DefId definition,
+                           identity::DefinitionKind kind) {
+  if (definition == identity::DefId{} || !definition.isValid()) return false;
+  auto moduleEntry = identities.module(module);
+  auto definitionEntry = identities.definition(definition);
+  if (moduleEntry == zc::none || definitionEntry == zc::none) return false;
+  bool matches = false;
+  ZC_IF_SOME(value, definitionEntry) {
+    matches = value.record().kind() == kind;
+    if (matches) {
+      auto moduleKey = ZC_ASSERT_NONNULL(moduleEntry).key().encode();
+      auto ownerKey = value.record().module().encode();
+      matches = moduleKey.asPtr() == ownerKey.asPtr();
+    }
+  }
+  return matches;
+}
+
 bool encodeType(identity::CanonicalEncoder& encoder, identity::SemanticTypeId type,
                 const type::SemanticTypeStore& semanticTypes) {
   auto lookup = semanticTypes.get(type);
@@ -472,26 +501,235 @@ bool encodeTerminator(identity::CanonicalEncoder& encoder, const MirTerminator& 
 
 }  // namespace
 
+namespace {
+
+bool encodeRuntimeInitializerNode(identity::CanonicalEncoder& encoder,
+                                  const MirRuntimeInitializerNode& node, size_t index,
+                                  identity::DefId owner, identity::ModuleId module,
+                                  const checker::CheckerIdentityAuthority& identities,
+                                  const type::SemanticTypeStore& semanticTypes) {
+  const auto kindByte = static_cast<uint8_t>(node.kind);
+  if (kindByte < 0x01 || kindByte > 0x08) return false;
+  encoder.encodeUint8(kindByte);
+  if (!encodeType(encoder, node.type, semanticTypes)) return false;
+  switch (node.kind) {
+    case MirRuntimeInitializerOpKind::Literal:
+      if (node.constant == zc::none || node.definition != identity::DefId{} || node.operandA != 0 ||
+          node.operandB != 0 || node.operands.size() != 0 || node.fields.size() != 0) {
+        return false;
+      }
+      return encodeConstant(encoder, ZC_ASSERT_NONNULL(node.constant), module, identities,
+                            semanticTypes);
+    case MirRuntimeInitializerOpKind::GlobalLoad:
+      if (node.constant != zc::none || node.definition == identity::DefId{} ||
+          !node.definition.isValid() || node.definition == owner || node.operandA != 0 ||
+          node.operandB != 0 || node.operands.size() != 0 || node.fields.size() != 0 ||
+          !definitionIsLocalKind(identities, module, node.definition,
+                                 identity::DefinitionKind::Static)) {
+        return false;
+      }
+      return encodeDefinition(encoder, node.definition, identities);
+    case MirRuntimeInitializerOpKind::Unary: {
+      const auto operationByte = static_cast<uint8_t>(node.operation);
+      if (node.constant != zc::none || node.definition != identity::DefId{} ||
+          operationByte < 0x01 || operationByte > 0x04 || node.operandA >= index ||
+          node.operandB != 0 || node.operands.size() != 0 || node.fields.size() != 0) {
+        return false;
+      }
+      encoder.encodeUint8(operationByte);
+      encoder.encodeUint32(node.operandA);
+      return true;
+    }
+    case MirRuntimeInitializerOpKind::Binary: {
+      const auto operationByte = static_cast<uint8_t>(node.operation);
+      const bool arithmetic =
+          operationByte >= 0x0c && operationByte <= 0x19 && operationByte != 0x11;
+      const bool comparison = operationByte >= 0x1a && operationByte <= 0x21;
+      if (node.constant != zc::none || node.definition != identity::DefId{} ||
+          (!arithmetic && !comparison) || node.operandA >= index || node.operandB >= index ||
+          node.operands.size() != 0 || node.fields.size() != 0) {
+        return false;
+      }
+      encoder.encodeUint8(operationByte);
+      encoder.encodeUint32(node.operandA);
+      encoder.encodeUint32(node.operandB);
+      return true;
+    }
+    case MirRuntimeInitializerOpKind::ArrayAggregate:
+      if (node.constant != zc::none || node.definition != identity::DefId{} || node.operandA != 0 ||
+          node.operandB != 0 || node.operands.size() == 0 || node.fields.size() != 0) {
+        return false;
+      }
+      encoder.encodeSequenceSize(node.operands.size());
+      for (const auto operand : node.operands) {
+        if (operand >= index) return false;
+        encoder.encodeUint32(operand);
+      }
+      return true;
+    case MirRuntimeInitializerOpKind::StructAggregate:
+      if (node.constant != zc::none || node.operandA != 0 || node.operandB != 0 ||
+          node.operands.size() == 0 || node.fields.size() != node.operands.size() ||
+          !definitionHasKind(identities, node.definition, identity::DefinitionKind::Struct) ||
+          !encodeDefinition(encoder, node.definition, identities)) {
+        return false;
+      }
+      encoder.encodeSequenceSize(node.fields.size());
+      for (const auto field : node.fields) {
+        if (!definitionHasKind(identities, field, identity::DefinitionKind::Field) ||
+            !encodeDefinition(encoder, field, identities)) {
+          return false;
+        }
+      }
+      encoder.encodeSequenceSize(node.operands.size());
+      for (const auto operand : node.operands) {
+        if (operand >= index) return false;
+        encoder.encodeUint32(operand);
+      }
+      return true;
+    case MirRuntimeInitializerOpKind::EnumVariant:
+      if (node.constant != zc::none || node.operandA != 0 || node.operandB != 0 ||
+          node.operands.size() == 0 || node.fields.size() != 0 ||
+          !definitionHasKind(identities, node.definition, identity::DefinitionKind::EnumVariant) ||
+          !encodeDefinition(encoder, node.definition, identities)) {
+        return false;
+      }
+      encoder.encodeSequenceSize(node.operands.size());
+      for (const auto operand : node.operands) {
+        if (operand >= index) return false;
+        encoder.encodeUint32(operand);
+      }
+      return true;
+    case MirRuntimeInitializerOpKind::GlobalStore:
+      if (node.constant != zc::none || node.operation != checker::PrimitiveOperation::Add ||
+          node.operandA >= index || node.operandB != 0 || node.operands.size() != 0 ||
+          node.fields.size() != 0 || node.definition != owner ||
+          !definitionIsLocalKind(identities, module, node.definition,
+                                 identity::DefinitionKind::Static)) {
+        return false;
+      }
+      if (!encodeDefinition(encoder, node.definition, identities)) return false;
+      encoder.encodeUint32(node.operandA);
+      return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 zc::Maybe<zc::Array<uint8_t>> encodeGlobal(const MirGlobalDeclaration& global,
                                            identity::ModuleId module,
                                            const checker::CheckerIdentityAuthority& identities,
                                            const type::SemanticTypeStore& semanticTypes) {
+  if (global.definitionKind != identity::DefinitionKind::Constant &&
+      global.definitionKind != identity::DefinitionKind::Static) {
+    return zc::none;
+  }
+  if (!definitionIsLocalKind(identities, module, global.definition, global.definitionKind)) {
+    return zc::none;
+  }
+  if (global.mutability != type::semantic::Mutability::Const &&
+      global.mutability != type::semantic::Mutability::Mutable) {
+    return zc::none;
+  }
+  if (global.mutability == type::semantic::Mutability::Mutable &&
+      (global.definitionKind != identity::DefinitionKind::Static || !global.runtimeInitialized)) {
+    return zc::none;
+  }
+  if (global.mutability == type::semantic::Mutability::Const && global.constantValue == zc::none) {
+    return zc::none;
+  }
+  const bool internalLinkage = global.linkage == MirGlobalLinkage::Internal &&
+                               global.visibility == MirGlobalVisibility::Module;
+  const bool externalLinkage = global.linkage == MirGlobalLinkage::External &&
+                               global.visibility == MirGlobalVisibility::External;
+  if (!internalLinkage && !externalLinkage) return zc::none;
+  if (global.runtimeInitialized &&
+      (global.mutability != type::semantic::Mutability::Mutable ||
+       global.definitionKind != identity::DefinitionKind::Static || !internalLinkage)) {
+    return zc::none;
+  }
   identity::CanonicalEncoder encoder;
   if (!encodeDefinition(encoder, global.definition, identities)) return zc::none;
   encoder.encodeUint8(static_cast<uint8_t>(global.definitionKind));
   encoder.encodeUint8(static_cast<uint8_t>(global.mutability));
   if (!encodeType(encoder, global.type, semanticTypes)) return zc::none;
-  if (!encodeConstant(encoder, global.constantValue, module, identities, semanticTypes)) {
-    return zc::none;
+  ZC_IF_SOME(image, global.constantValue) {
+    encoder.encodeUint8(0x01);
+    if (!encodeConstant(encoder, image, module, identities, semanticTypes)) return zc::none;
   }
+  if (global.constantValue == zc::none) encoder.encodeUint8(0x00);
   encoder.encodeSequenceSize(global.dependencies.size());
-  for (const auto& dependency : global.dependencies) {
+  for (size_t index = 0; index < global.dependencies.size(); ++index) {
+    const auto& dependency = global.dependencies[index];
+    if (dependency.definition == global.definition) return zc::none;
+    for (size_t previous = 0; previous < index; ++previous) {
+      if (global.dependencies[previous].definition == dependency.definition) return zc::none;
+    }
+    auto definitionIdentity = identities.definition(dependency.definition);
+    if (definitionIdentity == zc::none) return zc::none;
+    bool moduleValueKind = false;
+    ZC_IF_SOME(record, definitionIdentity) {
+      const auto kind = record.record().kind();
+      moduleValueKind =
+          kind == identity::DefinitionKind::Constant || kind == identity::DefinitionKind::Static;
+    }
+    if (!moduleValueKind) return zc::none;
     if (!encodeDefinition(encoder, dependency.definition, identities)) return zc::none;
     encoder.encodeDigest(dependency.digest);
   }
   encoder.encodeUint32(global.sourceOrdinal);
   encoder.encodeUint8(static_cast<uint8_t>(global.linkage));
   encoder.encodeUint8(static_cast<uint8_t>(global.visibility));
+  encoder.encodeUint8(global.runtimeInitialized ? 0x01 : 0x00);
+  if (!global.runtimeInitialized) {
+    if (global.runtimeOperations.size() != 0 || global.runtimeDependencies.size() != 0 ||
+        global.runtimeRoot != 0) {
+      return zc::none;
+    }
+    return encoder.finish();
+  }
+  if (global.runtimeOperations.size() < 2 ||
+      global.runtimeRoot >= global.runtimeOperations.size() - 1 ||
+      global.runtimeOperations[global.runtimeOperations.size() - 1].kind !=
+          MirRuntimeInitializerOpKind::GlobalStore ||
+      global.runtimeOperations[global.runtimeOperations.size() - 1].definition !=
+          global.definition ||
+      global.runtimeOperations[global.runtimeOperations.size() - 1].operandA !=
+          global.runtimeRoot ||
+      global.runtimeOperations[global.runtimeOperations.size() - 1].type != global.type) {
+    return zc::none;
+  }
+  for (size_t index = 0; index + 1 < global.runtimeOperations.size(); ++index) {
+    if (global.runtimeOperations[index].kind == MirRuntimeInitializerOpKind::GlobalStore) {
+      return zc::none;
+    }
+  }
+  encoder.encodeUint32(global.runtimeRoot);
+  encoder.encodeSequenceSize(global.runtimeOperations.size());
+  for (size_t index = 0; index < global.runtimeOperations.size(); ++index) {
+    if (!encodeRuntimeInitializerNode(encoder, global.runtimeOperations[index], index,
+                                      global.definition, module, identities, semanticTypes)) {
+      return zc::none;
+    }
+  }
+  encoder.encodeSequenceSize(global.runtimeDependencies.size());
+  for (size_t index = 0; index < global.runtimeDependencies.size(); ++index) {
+    const auto dependency = global.runtimeDependencies[index];
+    if (dependency == global.definition) return zc::none;
+    for (size_t previous = 0; previous < index; ++previous) {
+      if (global.runtimeDependencies[previous] == dependency) return zc::none;
+    }
+    auto definitionIdentity = identities.definition(dependency);
+    if (definitionIdentity == zc::none) return zc::none;
+    bool moduleValueKind = false;
+    ZC_IF_SOME(record, definitionIdentity) {
+      const auto kind = record.record().kind();
+      moduleValueKind =
+          kind == identity::DefinitionKind::Constant || kind == identity::DefinitionKind::Static;
+    }
+    if (!moduleValueKind) return zc::none;
+    if (!encodeDefinition(encoder, dependency, identities)) return zc::none;
+  }
   return encoder.finish();
 }
 

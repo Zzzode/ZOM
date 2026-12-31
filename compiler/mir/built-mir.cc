@@ -1032,6 +1032,18 @@ zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeFunctionRecord(
 
 zc::Maybe<zc::Array<uint8_t>> VerifiedBuiltMir::encodeGlobalRecord(
     const MirGlobalDeclaration& global, const type::SemanticTypeStore& semanticTypes) const {
+  bool declared = false;
+  for (const auto& moduleGlobal : impl->globals) {
+    if (moduleGlobal.definition == global.definition) {
+      declared = true;
+      break;
+    }
+  }
+  if (!declared) return zc::none;
+  if (!detail::validateModuleGlobalReferences(impl->globals.asPtr(), impl->identities, module(),
+                                              &global)) {
+    return zc::none;
+  }
   return detail::encodeGlobal(global, module(), impl->identities, semanticTypes);
 }
 
@@ -1089,7 +1101,10 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
         declaration.definitionKind == identity::DefinitionKind::Constant ||
         (declaration.definitionKind == identity::DefinitionKind::Static &&
          declaration.mutability == type::semantic::Mutability::Const);
-    if (!immutableConstant || declaration.constantValue == zc::none ||
+    const bool mutableStatic = declaration.definitionKind == identity::DefinitionKind::Static &&
+                               declaration.mutability == type::semantic::Mutability::Mutable;
+    const bool external = declaration.visibility.kind() == hir::HirVisibilityKind::External;
+    if ((!immutableConstant && !mutableStatic) || (mutableStatic && external) ||
         declaration.inferredType != declaration.declaredType) {
       return rejectMirCapability<BuiltMirCandidate>(
           ir::IrFailureKind::UnsupportedSourceConstruct, declaration.definition, identities,
@@ -1099,17 +1114,40 @@ ir::IrOperationResult<BuiltMirCandidate> BuiltMirBuilder::build(const BuiltMirIn
     for (const auto& dependency : declaration.dependencies) {
       dependencies.add(MirGlobalDependency{dependency.definition, dependency.digest});
     }
-    const bool external = declaration.visibility.kind() == hir::HirVisibilityKind::External;
-    globals.add(MirGlobalDeclaration{
-        declaration.definition, declaration.definitionKind, declaration.mutability,
-        declaration.inferredType, ZC_ASSERT_NONNULL(declaration.constantValue).clone(),
-        zc::mv(dependencies), declaration.sourceOrdinal,
-        external ? MirGlobalLinkage::External : MirGlobalLinkage::Internal,
-        external ? MirGlobalVisibility::External : MirGlobalVisibility::Module});
+    MirGlobalDeclaration global;
+    global.definition = declaration.definition;
+    global.definitionKind = declaration.definitionKind;
+    global.mutability = declaration.mutability;
+    global.type = declaration.inferredType;
+    ZC_IF_SOME(image, declaration.constantValue) { global.constantValue = image.clone(); }
+    global.dependencies = zc::mv(dependencies);
+    global.sourceOrdinal = declaration.sourceOrdinal;
+    global.linkage = external ? MirGlobalLinkage::External : MirGlobalLinkage::Internal;
+    global.visibility = external ? MirGlobalVisibility::External : MirGlobalVisibility::Module;
+    if (mutableStatic) {
+      auto runtime = hirModule.runtimeInitializers(declaration.initializer);
+      if (runtime == zc::none) {
+        return rejectMir<BuiltMirCandidate>(
+            ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::InvalidFact, module,
+            declaration.definition, identities, static_cast<uint32_t>(globals.size() + 1));
+      }
+      if (!detail::populateRuntimeInitializer(ZC_ASSERT_NONNULL(runtime), declaration.inferredType,
+                                              declaration.definition, global)) {
+        return rejectMir<BuiltMirCandidate>(
+            ir::IrFailurePhase::MirConstruction, ir::IrFailureKind::InvalidFact, module,
+            declaration.definition, identities, static_cast<uint32_t>(globals.size() + 1));
+      }
+    }
+    globals.add(zc::mv(global));
   }
   basic::stableSort(globals.asPtr(), [](const auto& left, const auto& right) {
     return left.sourceOrdinal < right.sourceOrdinal;
   });
+  if (!detail::validateModuleGlobalReferences(globals.asPtr(), identities, module)) {
+    return rejectMir<BuiltMirCandidate>(ir::IrFailurePhase::MirConstruction,
+                                        ir::IrFailureKind::InvalidFact, module,
+                                        firstDefinition(hirModule), identities, 0);
+  }
   for (const auto& declaration : hirModule.functions()) {
     auto failure = collect(
         declaration.definition,
@@ -1236,52 +1274,17 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
     }
     globalIndex.insert(global.definition, index);
   }
-  const auto sameConstantValue = [&](const checker::checked::CanonicalConstValue& left,
-                                     const checker::checked::CanonicalConstValue& right) {
-    auto leftBytes =
-        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
-            left, module, identities, semanticStore);
-    auto rightBytes =
-        checker::signature::SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
-            right, module, identities, semanticStore);
-    if (leftBytes == zc::none || rightBytes == zc::none) return false;
-    bool equal = false;
-    ZC_IF_SOME(leftValue, leftBytes) {
-      ZC_IF_SOME(rightValue, rightBytes) { equal = leftValue.asPtr() == rightValue.asPtr(); }
-    }
-    return equal;
-  };
   for (const auto& declaration : hirModule.declarations()) {
-    const bool immutableConstant = declaration.definitionKind == DefinitionKind::Constant ||
-                                   (declaration.definitionKind == DefinitionKind::Static &&
-                                    declaration.mutability == type::semantic::Mutability::Const);
-    if (!immutableConstant || declaration.constantValue == zc::none) {
-      return rejectModule(ir::IrFailureKind::InvalidFact);
-    }
     auto found = globalIndex.find(declaration.definition);
     if (found == zc::none) return rejectModule(ir::IrFailureKind::InvalidFact);
     const auto& global = candidate.builtGlobals[ZC_ASSERT_NONNULL(found)];
-    const bool external = declaration.visibility.kind() == hir::HirVisibilityKind::External;
-    if (global.definitionKind != declaration.definitionKind ||
-        global.mutability != type::semantic::Mutability::Const ||
-        global.type != declaration.inferredType ||
-        global.sourceOrdinal != declaration.sourceOrdinal ||
-        global.linkage != (external ? MirGlobalLinkage::External : MirGlobalLinkage::Internal) ||
-        global.visibility !=
-            (external ? MirGlobalVisibility::External : MirGlobalVisibility::Module) ||
-        global.dependencies.size() != declaration.dependencies.size() ||
-        !sameConstantValue(global.constantValue, ZC_ASSERT_NONNULL(declaration.constantValue))) {
+    if (!detail::verifyGlobalDeclaration(declaration, global, hirModule, module, identities,
+                                         semanticStore)) {
       return rejectModule(ir::IrFailureKind::InvalidFact);
     }
-    for (size_t dependencyIndex = 0; dependencyIndex < global.dependencies.size();
-         ++dependencyIndex) {
-      if (global.dependencies[dependencyIndex].definition !=
-              declaration.dependencies[dependencyIndex].definition ||
-          global.dependencies[dependencyIndex].digest !=
-              declaration.dependencies[dependencyIndex].digest) {
-        return rejectModule(ir::IrFailureKind::InvalidFact);
-      }
-    }
+  }
+  if (!detail::validateModuleGlobalReferences(candidate.builtGlobals.asPtr(), identities, module)) {
+    return rejectModule(ir::IrFailureKind::InvalidFact);
   }
   zc::HashMap<identity::DefId, identity::SemanticTypeId> owners;
   for (const auto& function : hirModule.functions()) {
@@ -1397,9 +1400,11 @@ ir::IrOperationResult<VerifiedBuiltMir> BuiltMirVerifier::verify(BuiltMirCandida
             }
           } else {
             const auto& global = candidate.builtGlobals[ZC_ASSERT_NONNULL(found)];
+            const bool constantRead = global.mutability == type::semantic::Mutability::Const;
+            const bool mutableRead = global.mutability == type::semantic::Mutability::Mutable &&
+                                     global.runtimeInitialized;
             if (global.definitionKind != DefinitionKind::Static ||
-                global.mutability != type::semantic::Mutability::Const ||
-                global.type != load.resultType) {
+                (!constantRead && !mutableRead) || global.type != load.resultType) {
               return rejectFunction(ir::IrFailureKind::InvalidFact);
             }
           }

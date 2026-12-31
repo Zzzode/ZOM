@@ -6,12 +6,16 @@
 #include "compiler/mir/built-mir.h"
 
 #include "compiler/basic/crypto/sha256.h"
+#include "compiler/checker/checker-identity-authority.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/identity/source/source-snapshot.h"
+#include "compiler/ir/diagnostics/ir-failure.h"
+#include "compiler/mir/built-mir-internal.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
 #include "compiler/target/target-registry.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
+#include "tests/unittests/compiler/mir/built-mir-test-access.h"
 #include "tests/unittests/compiler/mir/mir-pipeline-fixture.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
 #include "tests/unittests/compiler/test-semantic-type-context.h"
@@ -1693,6 +1697,431 @@ ZC_TEST("Built MIR builder retains constant dependency records on module globals
   ZC_EXPECT(ZC_REQUIRE_NONNULL(baseRecord).asPtr() != ZC_REQUIRE_NONNULL(derivedRecord).asPtr());
 }
 
+ZC_TEST("Built MIR builder encodes mutable runtime initializers with global stores") {
+  MirPipelineFixture fixture(
+      "struct Pair { a: i32, b: i32 }\n"
+      "mut seed: i32 = 1;\n"
+      "mut derived: i32 = seed + 2;\n"
+      "mut arr: [i32; 2] = [seed, 3];\n"
+      "mut pair: Pair = Pair { a: seed, b: 2 };\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 4);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  for (const auto& global : builtMir.globals()) {
+    ZC_EXPECT(global.mutability == type::semantic::Mutability::Mutable);
+    ZC_EXPECT(global.definitionKind == identity::DefinitionKind::Static);
+    ZC_EXPECT(global.runtimeInitialized);
+    ZC_REQUIRE(global.runtimeOperations.size() >= 2);
+    const auto& store = global.runtimeOperations[global.runtimeOperations.size() - 1];
+    ZC_EXPECT(store.kind == MirRuntimeInitializerOpKind::GlobalStore);
+    ZC_EXPECT(store.definition == global.definition);
+    ZC_EXPECT(store.operandA == global.runtimeRoot);
+    ZC_EXPECT(store.operation == checker::PrimitiveOperation::Add);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(global, types) != zc::none);
+  }
+  const auto& seed = builtMir.globals()[0];
+  ZC_EXPECT(seed.constantValue != zc::none);
+  ZC_EXPECT(seed.runtimeOperations.size() == 2);
+  ZC_EXPECT(seed.runtimeOperations[0].kind == MirRuntimeInitializerOpKind::Literal);
+  ZC_EXPECT(seed.runtimeDependencies.empty());
+
+  const auto& derived = builtMir.globals()[1];
+  ZC_EXPECT(derived.constantValue == zc::none);
+  ZC_REQUIRE(derived.runtimeOperations.size() == 4);
+  ZC_EXPECT(derived.runtimeOperations[0].kind == MirRuntimeInitializerOpKind::GlobalLoad);
+  ZC_EXPECT(derived.runtimeOperations[0].definition == seed.definition);
+  ZC_EXPECT(derived.runtimeOperations[1].kind == MirRuntimeInitializerOpKind::Literal);
+  ZC_EXPECT(derived.runtimeOperations[2].kind == MirRuntimeInitializerOpKind::Binary);
+  ZC_EXPECT(derived.runtimeOperations[2].operation == checker::PrimitiveOperation::Add);
+  ZC_EXPECT(derived.runtimeRoot == 2);
+  ZC_REQUIRE(derived.runtimeDependencies.size() == 1);
+  ZC_EXPECT(derived.runtimeDependencies[0] == seed.definition);
+
+  const auto& arr = builtMir.globals()[2];
+  ZC_EXPECT(arr.constantValue == zc::none);
+  bool sawArrayAggregate = false;
+  for (const auto& operation : arr.runtimeOperations) {
+    if (operation.kind == MirRuntimeInitializerOpKind::ArrayAggregate) sawArrayAggregate = true;
+  }
+  ZC_EXPECT(sawArrayAggregate);
+
+  const auto& pair = builtMir.globals()[3];
+  ZC_EXPECT(pair.constantValue == zc::none);
+  bool sawStructAggregate = false;
+  for (const auto& operation : pair.runtimeOperations) {
+    if (operation.kind == MirRuntimeInitializerOpKind::StructAggregate) sawStructAggregate = true;
+  }
+  ZC_EXPECT(sawStructAggregate);
+}
+
+MirGlobalDeclaration cloneGlobalDeclaration(const MirGlobalDeclaration& source) {
+  MirGlobalDeclaration copy;
+  copy.definition = source.definition;
+  copy.definitionKind = source.definitionKind;
+  copy.mutability = source.mutability;
+  copy.type = source.type;
+  ZC_IF_SOME(image, source.constantValue) { copy.constantValue = image.clone(); }
+  for (const auto& dependency : source.dependencies) { copy.dependencies.add(dependency); }
+  copy.sourceOrdinal = source.sourceOrdinal;
+  copy.linkage = source.linkage;
+  copy.visibility = source.visibility;
+  copy.runtimeInitialized = source.runtimeInitialized;
+  copy.runtimeRoot = source.runtimeRoot;
+  for (const auto& operation : source.runtimeOperations) {
+    MirRuntimeInitializerNode converted;
+    converted.kind = operation.kind;
+    converted.type = operation.type;
+    converted.definition = operation.definition;
+    converted.operation = operation.operation;
+    converted.operandA = operation.operandA;
+    converted.operandB = operation.operandB;
+    for (const auto operand : operation.operands) converted.operands.add(operand);
+    for (const auto field : operation.fields) converted.fields.add(field);
+    ZC_IF_SOME(constant, operation.constant) { converted.constant = constant.clone(); }
+    copy.runtimeOperations.add(zc::mv(converted));
+  }
+  for (const auto& dependency : source.runtimeDependencies) {
+    copy.runtimeDependencies.add(dependency);
+  }
+  return copy;
+}
+
+identity::DefId findExternalInterfaceDefinition(const checker::CheckerIdentityAuthority& identities,
+                                                identity::ModuleId module) {
+  for (const auto& visible : identities.modules()) {
+    if (visible.module() == module) continue;
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      if (candidate.record().kind() == identity::DefinitionKind::Interface) {
+        return candidate.handle();
+      }
+    }
+  }
+  ZC_FAIL_REQUIRE("missing external interface definition");
+}
+
+ZC_TEST("Built MIR keeps valid float runtime initializer chains symbolic") {
+  MirPipelineFixture fixture(
+      "mut factor: f64 = 1.5;\n"
+      "mut sum: f64 = factor + 2.0;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 2);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto& sum = builtMir.globals()[1];
+  ZC_EXPECT(sum.constantValue == zc::none);
+  ZC_EXPECT(sum.runtimeInitialized);
+  bool sawGlobalLoad = false;
+  bool sawBinary = false;
+  for (const auto& operation : sum.runtimeOperations) {
+    if (operation.kind == MirRuntimeInitializerOpKind::GlobalLoad) sawGlobalLoad = true;
+    if (operation.kind == MirRuntimeInitializerOpKind::Binary) sawBinary = true;
+  }
+  ZC_EXPECT(sawGlobalLoad);
+  ZC_EXPECT(sawBinary);
+  ZC_EXPECT(builtMir.encodeGlobalRecord(sum, types) != zc::none);
+}
+
+ZC_TEST("Built MIR encoder rejects malformed global records fail-closed") {
+  MirPipelineFixture fixture(
+      "const base: i32 = 4;\n"
+      "let plain: i32 = 5;\n"
+      "mut seed: i32 = 1;\n"
+      "mut derived: i32 = seed + 2;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 4);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto& base = builtMir.globals()[0];
+  const auto& mutableGlobal = builtMir.globals()[3];
+  ZC_EXPECT(builtMir.encodeGlobalRecord(base, types) != zc::none);
+  ZC_EXPECT(builtMir.encodeGlobalRecord(mutableGlobal, types) != zc::none);
+
+  // Invalid definitionKind bytes are rejected instead of being written raw.
+  {
+    auto copy = cloneGlobalDeclaration(base);
+    copy.definitionKind = identity::DefinitionKind::Function;
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    copy.definitionKind = identity::DefinitionKind::Local;
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  // Invalid mutability bytes are rejected instead of being written raw.
+  {
+    auto copy = cloneGlobalDeclaration(base);
+    copy.mutability = static_cast<type::semantic::Mutability>(0x7f);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    copy.mutability = static_cast<type::semantic::Mutability>(0x00);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  // A mutable static binding requires a runtime initializer even with an
+  // immutable constant mirror present.
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    copy.runtimeInitialized = false;
+    copy.runtimeRoot = 0;
+    copy.runtimeOperations.clear();
+    copy.runtimeDependencies.clear();
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    ZC_IF_SOME(seedImage, builtMir.globals()[2].constantValue) {
+      copy.constantValue = seedImage.clone();
+    }
+    copy.runtimeInitialized = false;
+    copy.runtimeRoot = 0;
+    copy.runtimeOperations.clear();
+    copy.runtimeDependencies.clear();
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  // A runtime global-load may neither target itself nor carry a zero target.
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    bool mutated = false;
+    for (auto& operation : copy.runtimeOperations) {
+      if (operation.kind != MirRuntimeInitializerOpKind::GlobalLoad) continue;
+      operation.definition = copy.definition;
+      mutated = true;
+      break;
+    }
+    ZC_REQUIRE(mutated);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+  {
+    auto copy = cloneGlobalDeclaration(mutableGlobal);
+    bool mutated = false;
+    for (auto& operation : copy.runtimeOperations) {
+      if (operation.kind != MirRuntimeInitializerOpKind::GlobalLoad) continue;
+      operation.definition = identity::DefId{};
+      mutated = true;
+      break;
+    }
+    ZC_REQUIRE(mutated);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+  }
+}
+
+ZC_TEST("Built MIR builder and verifier admit forward constant runtime dependencies") {
+  MirPipelineFixture fixture(
+      "mut derived: i32 = trailing + 1;\n"
+      "const trailing: i32 = 9;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 2);
+  const auto& derived = builtMir.globals()[0];
+  const auto& trailing = builtMir.globals()[1];
+  ZC_REQUIRE(derived.runtimeDependencies.size() == 1);
+  ZC_EXPECT(derived.runtimeDependencies[0] == trailing.definition);
+  ZC_EXPECT(trailing.sourceOrdinal > derived.sourceOrdinal);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  ZC_EXPECT(builtMir.encodeGlobalRecord(derived, types) != zc::none);
+  ZC_EXPECT(builtMir.encodeGlobalRecord(trailing, types) != zc::none);
+}
+
+ZC_TEST("Built MIR verifier rejects malformed module global references") {
+  MirPipelineFixture fixture(
+      "const frozen: i32 = 4;\n"
+      "let plain: i32 = 5;\n"
+      "mut seed: i32 = 1;\n"
+      "mut wide: i64 = 7;\n"
+      "mut derived: i32 = seed + 2;\n"
+      "mut later: i32 = 3;\n"
+      "fn helper() -> i32 { return 0; }\n"_zc);
+  ZC_REQUIRE(fixture.builtMir().globals().size() == 6);
+  for (size_t index = 0; index < fixture.builtMir().globals().size(); ++index) {
+    ZC_REQUIRE(fixture.builtMir().globals()[index].sourceOrdinal == index);
+  }
+  const auto frozenDefinition = fixture.builtMir().globals()[0].definition;
+  const auto plainDefinition = fixture.builtMir().globals()[1].definition;
+  const auto wideDefinition = fixture.builtMir().globals()[3].definition;
+  const auto derivedDefinition = fixture.builtMir().globals()[4].definition;
+  const auto laterDefinition = fixture.builtMir().globals()[5].definition;
+  const auto& hirModule = fixture.sessionRef().getVerifiedHirModules()[0];
+  ZC_REQUIRE(hirModule.functions().size() == 1);
+  const auto helperDefinition = hirModule.functions()[0].definition;
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  auto authority = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  const auto externalInterface =
+      findExternalInterfaceDefinition(ZC_ASSERT_NONNULL(authority), hirModule.module());
+  ZC_REQUIRE(fixture.builtMir().globals()[4].runtimeDependencies.size() == 1);
+  {
+    auto copy = cloneGlobalDeclaration(fixture.builtMir().globals()[4]);
+    copy.runtimeDependencies[0] = externalInterface;
+    ZC_EXPECT(fixture.builtMir().encodeGlobalRecord(copy, types) == zc::none);
+  }
+  const auto encodeRejectsTarget = [&](identity::DefId target) {
+    auto copy = cloneGlobalDeclaration(fixture.builtMir().globals()[4]);
+    bool mutated = false;
+    for (auto& operation : copy.runtimeOperations) {
+      if (operation.kind != MirRuntimeInitializerOpKind::GlobalLoad) continue;
+      operation.definition = target;
+      mutated = true;
+      break;
+    }
+    ZC_REQUIRE(mutated);
+    ZC_EXPECT(fixture.builtMir().encodeGlobalRecord(copy, types) == zc::none);
+  };
+  encodeRejectsTarget(frozenDefinition);
+  encodeRejectsTarget(plainDefinition);
+  encodeRejectsTarget(wideDefinition);
+  encodeRejectsTarget(laterDefinition);
+  encodeRejectsTarget(helperDefinition);
+  encodeRejectsTarget(derivedDefinition);
+  auto overlayInput = fixture.sessionRef().getOwnershipEventOverlayInput(hirModule.module());
+  ZC_REQUIRE(overlayInput != zc::none);
+  ZC_IF_SOME(input, overlayInput) {
+    const BuiltMirInput mirInput{hirModule, input.body, {}};
+    const auto globalAt = [](auto& globals, uint32_t ordinal) -> MirGlobalDeclaration& {
+      for (auto& global : globals) {
+        if (global.sourceOrdinal == ordinal) return global;
+      }
+      ZC_FAIL_REQUIRE("missing test global declaration");
+    };
+    const auto loadOperation = [](MirGlobalDeclaration& global) -> MirRuntimeInitializerNode& {
+      for (auto& operation : global.runtimeOperations) {
+        if (operation.kind == MirRuntimeInitializerOpKind::GlobalLoad) return operation;
+      }
+      ZC_FAIL_REQUIRE("missing test global-load operation");
+    };
+    auto baseline = BuiltMirBuilder::build(mirInput);
+    ZC_EXPECT(baseline.isVerified());
+    const auto expectRejected = [&](auto&& mutate) {
+      auto candidate = BuiltMirBuilder::build(mirInput);
+      ZC_REQUIRE(candidate.isVerified());
+      auto corrupted = zc::mv(candidate).takeVerified();
+      mutate(BuiltMirTestAccess::globals(corrupted));
+      auto rejected = BuiltMirVerifier::verify(zc::mv(corrupted), mirInput);
+      ZC_EXPECT(rejected.isIrInvariantRejected());
+      if (rejected.isIrInvariantRejected()) {
+        ZC_REQUIRE(rejected.invariantFailures().facts().size() == 1);
+        ZC_EXPECT(rejected.invariantFailures().facts()[0].kind() == ir::IrFailureKind::InvalidFact);
+      }
+    };
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = frozenDefinition; });
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = plainDefinition; });
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = wideDefinition; });
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = laterDefinition; });
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = helperDefinition; });
+    expectRejected(
+        [&](auto& globals) { loadOperation(globalAt(globals, 4)).definition = derivedDefinition; });
+    expectRejected([&](auto& globals) {
+      auto& derived = globalAt(globals, 4);
+      derived.runtimeDependencies[0] = laterDefinition;
+    });
+    expectRejected([&](auto& globals) {
+      auto& derived = globalAt(globals, 4);
+      derived.runtimeDependencies[0] = helperDefinition;
+    });
+    expectRejected([&](auto& globals) {
+      auto& derived = globalAt(globals, 4);
+      derived.runtimeDependencies[0] = derived.definition;
+    });
+    expectRejected([&](auto& globals) {
+      auto& derived = globalAt(globals, 4);
+      derived.runtimeDependencies[0] = externalInterface;
+    });
+  }
+}
+
+ZC_TEST("Built MIR builder emits global loads for valid multi-hop mutable chains") {
+  MirPipelineFixture fixture(
+      "mut seed: i32 = 5;\n"
+      "mut rem: i32 = seed % 3;\n"
+      "mut quotient: i32 = seed / (seed + 1);\n"
+      "mut shift_seed: i32 = 1;\n"
+      "mut count: i32 = 5;\n"
+      "mut shifted: i32 = shift_seed << count;\n"
+      "mut wide_seed: u32 = 1;\n"
+      "mut wide_shifted: u32 = wide_seed << 31;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 8);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto globalAt = [&](uint32_t ordinal) -> const MirGlobalDeclaration& {
+    for (const auto& global : builtMir.globals()) {
+      if (global.sourceOrdinal == ordinal) return global;
+    }
+    ZC_FAIL_REQUIRE("missing test global declaration");
+  };
+  const auto hasGlobalLoad = [](const MirGlobalDeclaration& global,
+                                identity::DefId target) -> bool {
+    for (const auto& operation : global.runtimeOperations) {
+      if (operation.kind == MirRuntimeInitializerOpKind::GlobalLoad &&
+          operation.definition == target) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto& seed = globalAt(0);
+  const auto& rem = globalAt(1);
+  const auto& quotient = globalAt(2);
+  const auto& shiftSeed = globalAt(3);
+  const auto& count = globalAt(4);
+  const auto& shifted = globalAt(5);
+  const auto& wideSeed = globalAt(6);
+  const auto& wideShifted = globalAt(7);
+  for (const auto& global : builtMir.globals()) {
+    ZC_EXPECT(global.definitionKind == identity::DefinitionKind::Static);
+    ZC_EXPECT(global.mutability == type::semantic::Mutability::Mutable);
+    ZC_EXPECT(global.runtimeInitialized);
+    ZC_EXPECT(builtMir.encodeGlobalRecord(global, types) != zc::none);
+  }
+  ZC_EXPECT(hasGlobalLoad(rem, seed.definition));
+  ZC_EXPECT(rem.constantValue == zc::none);
+  ZC_EXPECT(hasGlobalLoad(quotient, seed.definition));
+  ZC_EXPECT(quotient.constantValue == zc::none);
+  ZC_EXPECT(hasGlobalLoad(shifted, shiftSeed.definition));
+  ZC_EXPECT(hasGlobalLoad(shifted, count.definition));
+  ZC_EXPECT(shifted.constantValue == zc::none);
+  ZC_EXPECT(hasGlobalLoad(wideShifted, wideSeed.definition));
+  ZC_EXPECT(wideShifted.constantValue == zc::none);
+}
+
+ZC_TEST("Built MIR verifier rejects non-value constant dependency definitions") {
+  MirPipelineFixture fixture(
+      "const base: i32 = 4;\n"
+      "const derived: i32 = base + 1;\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  ZC_REQUIRE(builtMir.globals().size() == 2);
+  const auto& derived = builtMir.globals()[1];
+  ZC_REQUIRE(derived.dependencies.size() == 1);
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto& hirModule = fixture.sessionRef().getVerifiedHirModules()[0];
+  auto authority = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  const auto externalInterface =
+      findExternalInterfaceDefinition(ZC_ASSERT_NONNULL(authority), hirModule.module());
+  auto corrupted = cloneGlobalDeclaration(derived);
+  corrupted.dependencies[0].definition = externalInterface;
+  ZC_EXPECT(builtMir.encodeGlobalRecord(corrupted, types) == zc::none);
+  auto selfDependency = cloneGlobalDeclaration(derived);
+  selfDependency.dependencies[0].definition = derived.definition;
+  ZC_EXPECT(builtMir.encodeGlobalRecord(selfDependency, types) == zc::none);
+  auto overlayInput = fixture.sessionRef().getOwnershipEventOverlayInput(hirModule.module());
+  ZC_REQUIRE(overlayInput != zc::none);
+  ZC_IF_SOME(input, overlayInput) {
+    const BuiltMirInput mirInput{hirModule, input.body, {}};
+    auto baseline = BuiltMirBuilder::build(mirInput);
+    ZC_EXPECT(baseline.isVerified());
+    auto candidate = BuiltMirBuilder::build(mirInput);
+    ZC_REQUIRE(candidate.isVerified());
+    auto verified = zc::mv(candidate).takeVerified();
+    for (auto& global : BuiltMirTestAccess::globals(verified)) {
+      if (global.sourceOrdinal == 1) { global.dependencies[0].definition = externalInterface; }
+    }
+    auto rejected = BuiltMirVerifier::verify(zc::mv(verified), mirInput);
+    ZC_EXPECT(rejected.isIrInvariantRejected());
+  }
+}
+
 ZC_TEST("Built MIR scope calls and enclosing returns retain their source scopes") {
   MirPipelineFixture fixture(
       "fn produce() -> i64 { return 5; }\n"
@@ -2473,6 +2902,86 @@ ZC_TEST("Built MIR structural verifier validates global loads and projected glob
   liveIndexProjections.add(MirProjection::index(local(2), objectType, i32));
   ZC_EXPECT(verifyMirStructure(addressFunction(refConst, zc::mv(liveIndexProjections), true),
                                context.semanticTypes()));
+}
+
+ZC_TEST("Built MIR encoder rejects forged global definitions fail-closed") {
+  MirPipelineFixture fixture(
+      "struct Pair { value: i32 }\n"
+      "enum Choice { Large(i32) }\n"
+      "mut seed: i32 = 1;\n"
+      "mut derived: i32 = seed + 2;\n"
+      "mut pair: Pair = Pair { value: seed };\n"
+      "mut choice: Choice = Choice::Large(seed);\n"
+      "fn helper() -> i32 { return 0; }\n"_zc);
+  const auto& builtMir = fixture.builtMir();
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.sessionRef().getSemanticTypeStore());
+  const auto& hirModule = fixture.sessionRef().getVerifiedHirModules()[0];
+  auto authority = fixture.sessionRef().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  const auto& identities = ZC_ASSERT_NONNULL(authority);
+  ZC_REQUIRE(hirModule.functions().size() == 1);
+  const auto helperDefinition = hirModule.functions()[0].definition;
+  const auto moduleEntry = identities.module(hirModule.module());
+  ZC_REQUIRE(moduleEntry != zc::none);
+  const auto moduleKeyBytes = ZC_ASSERT_NONNULL(moduleEntry).key().encode();
+  identity::DefId pairDefinition;
+  identity::DefId seedDefinition;
+  for (const auto& visible : identities.modules()) {
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      const auto ownerKey = candidate.record().module().encode();
+      if (ownerKey.asPtr() != moduleKeyBytes.asPtr()) continue;
+      if (candidate.record().kind() == identity::DefinitionKind::Struct &&
+          candidate.record().name() == "Pair"_zc) {
+        pairDefinition = candidate.handle();
+      }
+      if (candidate.record().kind() == identity::DefinitionKind::Static &&
+          candidate.record().name() == "seed"_zc) {
+        seedDefinition = candidate.handle();
+      }
+    }
+  }
+  ZC_REQUIRE(pairDefinition != identity::DefId{});
+  ZC_REQUIRE(seedDefinition != identity::DefId{});
+  const auto externalInterface = findExternalInterfaceDefinition(identities, hirModule.module());
+  const auto& derived = builtMir.globals()[1];
+  ZC_EXPECT(builtMir.encodeGlobalRecord(derived, types) != zc::none);
+  const auto expectForged = [&](identity::DefId target) {
+    auto copy = cloneGlobalDeclaration(derived);
+    copy.definition = target;
+    ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+    ZC_EXPECT(detail::encodeGlobal(copy, hirModule.module(), identities, types) == zc::none);
+  };
+  expectForged(helperDefinition);
+  expectForged(pairDefinition);
+  expectForged(externalInterface);
+  const auto mutateAggregate = [&](MirGlobalDeclaration& global, MirRuntimeInitializerOpKind kind,
+                                   identity::DefId target) {
+    bool mutated = false;
+    for (auto& operation : global.runtimeOperations) {
+      if (operation.kind != kind) continue;
+      operation.definition = target;
+      mutated = true;
+      break;
+    }
+    return mutated;
+  };
+  for (const auto& global : builtMir.globals()) {
+    for (const auto& operation : global.runtimeOperations) {
+      if (operation.kind == MirRuntimeInitializerOpKind::StructAggregate) {
+        auto copy = cloneGlobalDeclaration(global);
+        ZC_REQUIRE(
+            mutateAggregate(copy, MirRuntimeInitializerOpKind::StructAggregate, helperDefinition));
+        ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+        ZC_EXPECT(detail::encodeGlobal(copy, hirModule.module(), identities, types) == zc::none);
+      }
+      if (operation.kind == MirRuntimeInitializerOpKind::EnumVariant) {
+        auto copy = cloneGlobalDeclaration(global);
+        ZC_REQUIRE(mutateAggregate(copy, MirRuntimeInitializerOpKind::EnumVariant, seedDefinition));
+        ZC_EXPECT(builtMir.encodeGlobalRecord(copy, types) == zc::none);
+        ZC_EXPECT(detail::encodeGlobal(copy, hirModule.module(), identities, types) == zc::none);
+      }
+    }
+  }
 }
 
 }  // namespace zomlang::compiler::mir

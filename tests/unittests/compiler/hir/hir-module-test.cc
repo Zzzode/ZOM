@@ -14,6 +14,7 @@
 #include "compiler/hir/checked-module.h"
 #include "compiler/hir/hir-internal.h"
 #include "compiler/hir/hir-node-table.h"
+#include "compiler/hir/hir-structure.h"
 #include "compiler/mono/instance-set.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
@@ -1581,6 +1582,39 @@ fn entry() -> i32 { return 0; }
   }
   ZC_REQUIRE(dependent < records.size());
   records[dependent].dependencies.clear();
+  ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
+}
+
+ZC_TEST("HIR value verifier rejects non-value dependency definitions") {
+  HirPipelineFixture fixture(R"zom(
+const base: i32 = 1;
+const derived: i32 = base + 2;
+fn entry() -> i32 { return 0; }
+)zom"_zc);
+  detail::HirNodeBuilder builder;
+  cloneHirValueDeclarations(fixture.hirModule(), builder);
+  auto& records = test::HirCandidateTestAccess::declarations(builder);
+  size_t dependent = records.size();
+  for (size_t index = 0; index < records.size(); ++index) {
+    if (records[index].dependencies.size() != 0) dependent = index;
+  }
+  ZC_REQUIRE(dependent < records.size());
+  auto authority = fixture.compilerSession().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  identity::DefId externalInterface;
+  for (const auto& visible : ZC_ASSERT_NONNULL(authority).modules()) {
+    if (visible.module() == fixture.hirModule().module()) continue;
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      if (candidate.record().kind() == identity::DefinitionKind::Interface) {
+        externalInterface = candidate.handle();
+        break;
+      }
+    }
+    if (externalInterface != identity::DefId{}) break;
+  }
+  ZC_REQUIRE(externalInterface != identity::DefId{});
+  ZC_EXPECT(!rejectsHirValueConstants(fixture, builder));
+  records[dependent].dependencies[0].definition = externalInterface;
   ZC_EXPECT(rejectsHirValueConstants(fixture, builder));
 }
 
@@ -8389,17 +8423,347 @@ fn entry() -> i32 {
   ZC_EXPECT(foundAddress);
 }
 
-ZC_TEST("HIR pipeline drains a mutable module binding read as ZOM4099") {
-  identity::SemanticContextFactory contextFactory;
-  basic::LangOptions languageOptions;
-  basic::CompilerOptions compilerOptions;
-  driver::CompilerSession session(contextFactory, languageOptions, compilerOptions);
-  bool checked = HirPipelineFixture::prepareCheckedSession(
-      session, "mut slot: i32 = 2;\nfn entry() -> i32 { return slot; }\n"_zc);
-  ZC_EXPECT(!checked);
-  ZC_EXPECT(session.hasDiagnosticErrors());
-  ZC_EXPECT(session.getIncidents().empty());
+ZC_TEST("HIR pipeline attaches a dynamic runtime initializer to a mutable module binding") {
+  HirPipelineFixture fixture("mut slot: i32 = 2;\nfn entry() -> i32 { return slot; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 1);
+  const auto& declaration = module.declarations()[0];
+  ZC_EXPECT(declaration.definitionKind == identity::DefinitionKind::Static);
+  ZC_EXPECT(declaration.mutability == type::semantic::Mutability::Mutable);
+  ZC_EXPECT(declaration.constantValue != zc::none);
+  const auto runtime = module.runtimeInitializers(declaration.initializer);
+  ZC_REQUIRE(runtime != zc::none);
+  const auto& initializer = ZC_ASSERT_NONNULL(runtime);
+  ZC_REQUIRE(initializer.operations.size() == 2);
+  ZC_EXPECT(initializer.root == 0);
+  ZC_EXPECT(initializer.operations[0].kind ==
+            checker::constant_evaluation::RuntimeInitializerOpKind::Literal);
+  ZC_EXPECT(initializer.operations[0].constant != zc::none);
+  ZC_EXPECT(initializer.operations[1].kind ==
+            checker::constant_evaluation::RuntimeInitializerOpKind::GlobalStore);
+  ZC_EXPECT(initializer.operations[1].definition == declaration.definition);
+  ZC_EXPECT(initializer.dependencies.empty());
+}
+
+ZC_TEST("HIR runtime initializer verifier rejects malformed module references") {
+  HirPipelineFixture fixture(
+      "const frozen: i32 = 4;\n"
+      "let plain: i32 = 5;\n"
+      "mut seed: i32 = 1;\n"
+      "mut wide: i64 = 7;\n"
+      "mut derived: i32 = seed + 2;\n"
+      "mut later: i32 = 3;\n"
+      "const trailing: i32 = 9;\n"
+      "fn helper() -> i32 { return 0; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  ZC_REQUIRE(module.declarations().size() == 7);
+  const HirValueDeclaration* sourceDerived = nullptr;
+  for (const auto& declaration : module.declarations()) {
+    if (declaration.sourceOrdinal == 4) sourceDerived = &declaration;
+  }
+  ZC_REQUIRE(sourceDerived != nullptr);
+  auto sourceRuntime = module.runtimeInitializers(sourceDerived->initializer);
+  ZC_REQUIRE(sourceRuntime != zc::none);
+  const auto& sourceInitializer = ZC_ASSERT_NONNULL(sourceRuntime);
+
+  detail::HirNodeBuilder builder;
+  for (const auto& source : module.declarations()) {
+    const auto declarationNode = builder.allocateNode(ast::NodeId{});
+    const auto patternNode = builder.allocateNode(ast::NodeId{});
+    const auto initializerNode = builder.allocateNode(ast::NodeId{});
+    zc::Maybe<checker::checked::CanonicalConstValue> constant;
+    ZC_IF_SOME(value, source.constantValue) { constant = value.clone(); }
+    zc::Vector<HirConstantDependency> dependencies;
+    for (const auto& dependency : source.dependencies) {
+      dependencies.add(HirConstantDependency{dependency.definition, dependency.digest});
+    }
+    builder.table.add(HirValueDeclaration{
+        declarationNode, source.definition, source.definitionKind, source.declaredType,
+        source.inferredType, source.mutability, source.visibility.clone(), source.linkage,
+        source.sourceSpan, patternNode, initializerNode, zc::mv(constant), zc::mv(dependencies),
+        source.sourceOrdinal});
+  }
+  auto& declarations = test::HirCandidateTestAccess::declarations(builder);
+  ZC_REQUIRE(declarations.size() == 7);
+  const auto declarationAt = [&](uint32_t ordinal) -> HirValueDeclaration& {
+    for (auto& declaration : declarations) {
+      if (declaration.sourceOrdinal == ordinal) return declaration;
+    }
+    ZC_FAIL_REQUIRE("missing test HIR declaration");
+  };
+  const auto frozenDefinition = declarationAt(0).definition;
+  const auto frozenInitializer = declarationAt(0).initializer;
+  const auto plainDefinition = declarationAt(1).definition;
+  const auto wideDefinition = declarationAt(3).definition;
+  const auto derivedDefinition = declarationAt(4).definition;
+  const auto laterDefinition = declarationAt(5).definition;
+  const auto trailingDefinition = declarationAt(6).definition;
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto helperDefinition = module.functions()[0].definition;
+
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.compilerSession().getSemanticTypeStore());
+  detail::HirStructure structure{types,
+                                 builder.table,
+                                 zc::heapArray<detail::HirNodeStructure>(builder.table.size() + 1),
+                                 {},
+                                 {},
+                                 {},
+                                 {},
+                                 {},
+                                 {}};
+  for (const auto& declaration : declarations) {
+    structure.definitions.upsert(declaration.definition, module.module());
+  }
+  for (const auto& function : module.functions()) {
+    structure.definitions.upsert(function.definition, module.module());
+  }
+  zc::HashMap<identity::DefId, size_t> declarationIndex;
+  for (size_t index = 0; index < declarations.size(); ++index) {
+    declarationIndex.insert(declarations[index].definition, index);
+  }
+  auto authority = fixture.compilerSession().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  const auto& identities = ZC_ASSERT_NONNULL(authority);
+  identity::DefId externalInterface;
+  identity::ModuleId externalModule;
+  for (const auto& visible : identities.modules()) {
+    if (visible.module() == module.module()) continue;
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      if (candidate.record().kind() == identity::DefinitionKind::Interface) {
+        externalInterface = candidate.handle();
+        externalModule = visible.module();
+        break;
+      }
+    }
+    if (externalInterface != identity::DefId{}) break;
+  }
+  ZC_REQUIRE(externalInterface != identity::DefId{});
+  structure.definitions.upsert(externalInterface, externalModule);
+  const auto cloneRuntime = [&]() {
+    HirRuntimeInitializerExpression copy;
+    copy.node = declarationAt(4).initializer;
+    copy.type = sourceInitializer.type;
+    copy.root = sourceInitializer.root;
+    copy.sourceSpan = sourceInitializer.sourceSpan;
+    for (const auto& operation : sourceInitializer.operations) {
+      checker::constant_evaluation::RuntimeInitializerNode converted;
+      converted.kind = operation.kind;
+      converted.type = operation.type;
+      converted.definition = operation.definition;
+      converted.operation = operation.operation;
+      converted.operandA = operation.operandA;
+      converted.operandB = operation.operandB;
+      for (const auto operand : operation.operands) converted.operands.add(operand);
+      for (const auto field : operation.fields) converted.fields.add(field);
+      ZC_IF_SOME(constant, operation.constant) { converted.constant = constant.clone(); }
+      copy.operations.add(zc::mv(converted));
+    }
+    for (const auto& dependency : sourceInitializer.dependencies) {
+      copy.dependencies.add(dependency);
+    }
+    return copy;
+  };
+  auto baseline = cloneRuntime();
+  ZC_EXPECT(detail::verifyRuntimeInitializerRecord(baseline, structure, builder.table,
+                                                   declarationIndex, module.module(), identities));
+  auto forwardConstant = cloneRuntime();
+  forwardConstant.dependencies.add(trailingDefinition);
+  ZC_EXPECT(detail::verifyRuntimeInitializerRecord(forwardConstant, structure, builder.table,
+                                                   declarationIndex, module.module(), identities));
+  const auto expectRejected = [&](auto&& mutate) {
+    auto candidate = cloneRuntime();
+    mutate(candidate);
+    ZC_EXPECT(!detail::verifyRuntimeInitializerRecord(
+        candidate, structure, builder.table, declarationIndex, module.module(), identities));
+  };
+  const auto loadOperation = [](HirRuntimeInitializerExpression& runtime)
+      -> checker::constant_evaluation::RuntimeInitializerNode& {
+    for (auto& operation : runtime.operations) {
+      if (operation.kind == checker::constant_evaluation::RuntimeInitializerOpKind::GlobalLoad) {
+        return operation;
+      }
+    }
+    ZC_FAIL_REQUIRE("missing test HIR global-load operation");
+  };
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = derivedDefinition; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = identity::DefId{}; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = helperDefinition; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = frozenDefinition; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = plainDefinition; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = wideDefinition; });
+  expectRejected([&](auto& runtime) { loadOperation(runtime).definition = laterDefinition; });
+  expectRejected([&](auto& runtime) { runtime.dependencies.add(laterDefinition); });
+  expectRejected([&](auto& runtime) { runtime.dependencies.add(helperDefinition); });
+  expectRejected([&](auto& runtime) { runtime.dependencies.add(derivedDefinition); });
+  expectRejected([&](auto& runtime) { runtime.dependencies.add(externalInterface); });
+  expectRejected([&](auto& runtime) {
+    runtime.operations[runtime.operations.size() - 1].definition = laterDefinition;
+  });
+  {
+    auto& owner = declarationAt(4);
+    const auto saved = owner.definitionKind;
+    owner.definitionKind = identity::DefinitionKind::Constant;
+    expectRejected([](auto&) {});
+    owner.definitionKind = saved;
+    const auto savedMutability = owner.mutability;
+    owner.mutability = type::semantic::Mutability::Const;
+    expectRejected([](auto&) {});
+    owner.mutability = savedMutability;
+    const auto savedInitializer = owner.initializer;
+    owner.initializer = frozenInitializer;
+    expectRejected([](auto&) {});
+    owner.initializer = savedInitializer;
+  }
 }
 
 }  // namespace
+
+ZC_TEST("HIR runtime initializer verifier rejects aggregate target kinds") {
+  HirPipelineFixture fixture(
+      "struct Pair { value: i32 }\n"
+      "enum Choice { Small, Large(i32) }\n"
+      "mut seed: i32 = 1;\n"
+      "mut pair: Pair = Pair { value: seed };\n"
+      "mut choice: Choice = Choice::Large(seed);\n"
+      "fn helper() -> i32 { return 0; }\n"_zc);
+  const auto& module = fixture.hirModule();
+  const auto& types = ZC_REQUIRE_NONNULL(fixture.compilerSession().getSemanticTypeStore());
+  auto authority = fixture.compilerSession().materializeCheckerIdentityAuthority();
+  ZC_REQUIRE(authority != zc::none);
+  const auto& identities = ZC_ASSERT_NONNULL(authority);
+  const HirValueDeclaration* structOwner = nullptr;
+  const HirValueDeclaration* enumOwner = nullptr;
+  for (const auto& declaration : module.declarations()) {
+    auto runtime = module.runtimeInitializers(declaration.initializer);
+    if (runtime == zc::none) continue;
+    for (const auto& operation : ZC_ASSERT_NONNULL(runtime).operations) {
+      if (operation.kind ==
+          checker::constant_evaluation::RuntimeInitializerOpKind::StructAggregate) {
+        structOwner = &declaration;
+      }
+      if (operation.kind == checker::constant_evaluation::RuntimeInitializerOpKind::EnumVariant) {
+        enumOwner = &declaration;
+      }
+    }
+  }
+  ZC_REQUIRE(structOwner != nullptr);
+  ZC_REQUIRE(enumOwner != nullptr);
+  ZC_REQUIRE(module.functions().size() == 1);
+  const auto helperDefinition = module.functions()[0].definition;
+  identity::DefId seedDefinition;
+  for (const auto& declaration : module.declarations()) {
+    if (declaration.sourceOrdinal == 0 &&
+        declaration.definitionKind == identity::DefinitionKind::Static) {
+      seedDefinition = declaration.definition;
+    }
+  }
+  ZC_REQUIRE(seedDefinition != identity::DefId{});
+
+  detail::HirNodeBuilder builder;
+  for (const auto& source : module.declarations()) {
+    const auto declarationNode = builder.allocateNode(ast::NodeId{});
+    const auto patternNode = builder.allocateNode(ast::NodeId{});
+    const auto initializerNode = builder.allocateNode(ast::NodeId{});
+    zc::Maybe<checker::checked::CanonicalConstValue> constant;
+    ZC_IF_SOME(value, source.constantValue) { constant = value.clone(); }
+    zc::Vector<HirConstantDependency> dependencies;
+    for (const auto& dependency : source.dependencies) {
+      dependencies.add(HirConstantDependency{dependency.definition, dependency.digest});
+    }
+    builder.table.add(HirValueDeclaration{
+        declarationNode, source.definition, source.definitionKind, source.declaredType,
+        source.inferredType, source.mutability, source.visibility.clone(), source.linkage,
+        source.sourceSpan, patternNode, initializerNode, zc::mv(constant), zc::mv(dependencies),
+        source.sourceOrdinal});
+  }
+  detail::HirStructure structure{types,
+                                 builder.table,
+                                 zc::heapArray<detail::HirNodeStructure>(builder.table.size() + 1),
+                                 {},
+                                 {},
+                                 {},
+                                 {},
+                                 {},
+                                 {}};
+  for (const auto& visible : identities.modules()) {
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      structure.definitions.upsert(candidate.handle(), visible.module());
+    }
+    for (const auto& candidate : visible.definitions().closureDefinitions()) {
+      structure.definitions.upsert(candidate.definition, visible.module());
+    }
+  }
+  zc::HashMap<identity::DefId, size_t> declarationIndex;
+  for (size_t index = 0; index < builder.table.declarations().size(); ++index) {
+    declarationIndex.insert(builder.table.declarations()[index].definition, index);
+  }
+  identity::DefId externalInterface;
+  for (const auto& visible : identities.modules()) {
+    if (visible.module() == module.module()) continue;
+    for (const auto& candidate : visible.definitions().identities().definitions()) {
+      if (candidate.record().kind() == identity::DefinitionKind::Interface) {
+        externalInterface = candidate.handle();
+        break;
+      }
+    }
+    if (externalInterface != identity::DefId{}) break;
+  }
+  ZC_REQUIRE(externalInterface != identity::DefId{});
+
+  const auto cloneRuntime = [&](const HirValueDeclaration& owner) {
+    auto runtime = module.runtimeInitializers(owner.initializer);
+    ZC_REQUIRE(runtime != zc::none);
+    const auto& source = ZC_ASSERT_NONNULL(runtime);
+    HirRuntimeInitializerExpression copy;
+    copy.node = owner.initializer;
+    copy.type = source.type;
+    copy.root = source.root;
+    copy.sourceSpan = source.sourceSpan;
+    for (const auto& operation : source.operations) {
+      checker::constant_evaluation::RuntimeInitializerNode converted;
+      converted.kind = operation.kind;
+      converted.type = operation.type;
+      converted.definition = operation.definition;
+      converted.operation = operation.operation;
+      converted.operandA = operation.operandA;
+      converted.operandB = operation.operandB;
+      for (const auto operand : operation.operands) converted.operands.add(operand);
+      for (const auto field : operation.fields) converted.fields.add(field);
+      ZC_IF_SOME(constant, operation.constant) { converted.constant = constant.clone(); }
+      copy.operations.add(zc::mv(converted));
+    }
+    for (const auto& dependency : source.dependencies) copy.dependencies.add(dependency);
+    return copy;
+  };
+  const auto expectRejected = [&](const HirValueDeclaration& owner,
+                                  checker::constant_evaluation::RuntimeInitializerOpKind kind,
+                                  identity::DefId target) {
+    auto candidate = cloneRuntime(owner);
+    bool mutated = false;
+    for (auto& operation : candidate.operations) {
+      if (operation.kind != kind) continue;
+      operation.definition = target;
+      mutated = true;
+      break;
+    }
+    ZC_REQUIRE(mutated);
+    ZC_EXPECT(!detail::verifyRuntimeInitializerRecord(
+        candidate, structure, builder.table, declarationIndex, module.module(), identities));
+  };
+  auto baselineStruct = cloneRuntime(*structOwner);
+  ZC_EXPECT(detail::verifyRuntimeInitializerRecord(baselineStruct, structure, builder.table,
+                                                   declarationIndex, module.module(), identities));
+  auto baselineEnum = cloneRuntime(*enumOwner);
+  ZC_EXPECT(detail::verifyRuntimeInitializerRecord(baselineEnum, structure, builder.table,
+                                                   declarationIndex, module.module(), identities));
+  const auto structKind = checker::constant_evaluation::RuntimeInitializerOpKind::StructAggregate;
+  const auto enumKind = checker::constant_evaluation::RuntimeInitializerOpKind::EnumVariant;
+  expectRejected(*structOwner, structKind, externalInterface);
+  expectRejected(*structOwner, structKind, helperDefinition);
+  expectRejected(*structOwner, structKind, seedDefinition);
+  expectRejected(*enumOwner, enumKind, externalInterface);
+  expectRejected(*enumOwner, enumKind, helperDefinition);
+  expectRejected(*enumOwner, enumKind, seedDefinition);
+}
+
 }  // namespace zomlang::compiler::hir

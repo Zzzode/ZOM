@@ -130,7 +130,10 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
     }
     const auto geometry = ZC_ASSERT_NONNULL(layoutOpt);
     const bool zeroSized = geometry.bytes == 0;
-    auto valueOpt = constant(global.constantValue, global.type);
+    if (global.constantValue == zc::none) {
+      return fail(true, zc::str("module binding has no static storage image"));
+    }
+    auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
     if (valueOpt == zc::none) {
       return fail(true, zc::str("module binding constant has no native representation"));
     }
@@ -339,7 +342,10 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     zc::Vector<Local> locals;
     zc::Vector<BasicBlock> blocks;
     if (info.addresslessConstant) {
-      auto valueOpt = constant(global.constantValue, global.type);
+      if (global.constantValue == zc::none) {
+        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
+      }
+      auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};
       }
@@ -372,7 +378,10 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     locals.add(Local(1, pointer));
     zc::Vector<Statement> statements;
     if (info.addresslessConstant) {
-      auto valueOpt = constant(global.constantValue, global.type);
+      if (global.constantValue == zc::none) {
+        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
+      }
+      auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};
       }
@@ -428,7 +437,10 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     zc::Vector<Statement> probe;
     locals.add(Local(1, valueCarrier));
     if (info.addresslessConstant) {
-      auto valueOpt = constant(global.constantValue, global.type);
+      if (global.constantValue == zc::none) {
+        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
+      }
+      auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};
       }

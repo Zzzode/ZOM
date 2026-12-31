@@ -640,7 +640,6 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(
               if (!structure.defines(node.definition, module)) return false;
               const auto& declaration = table.declarations()[ZC_ASSERT_NONNULL(target)];
               return declaration.definitionKind == identity::DefinitionKind::Static &&
-                     declaration.mutability == type::semantic::Mutability::Const &&
                      declaration.declaredType == node.type && declaration.inferredType == node.type;
             }
             if (structure.defines(node.definition, module)) return false;
@@ -658,6 +657,14 @@ zc::Maybe<uint32_t> detail::verifyHirStructure(
             const auto& value = payload.template get<checker::signature::ValueSignature>();
             return value.mutability == type::semantic::Mutability::Const && value.type == node.type;
           });
+      invalid != zc::none)
+    return ZC_ASSERT_NONNULL(invalid);
+  if (auto invalid = registerPool(table.runtimeInitializers(), RuntimeInitializer,
+                                  [&](const auto& node) {
+                                    return verifyRuntimeInitializerRecord(node, structure, table,
+                                                                          declarationIndex, module,
+                                                                          identities);
+                                  });
       invalid != zc::none)
     return ZC_ASSERT_NONNULL(invalid);
   if (auto invalid = registerPool(table.localIndexProjections(), LocalIndex,
