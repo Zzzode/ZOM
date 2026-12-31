@@ -514,6 +514,9 @@ zc::Maybe<ExternalFunction> declareExternal(::llvm::Module& module,
       symbol.isVariadic());
   auto* declaration = ::llvm::Function::Create(signature, ::llvm::GlobalValue::ExternalLinkage,
                                                symbol.symbol().cStr(), &module);
+  if (symbol.kind() == lir::ExternalSymbolKind::ModuleInitializer) {
+    declaration->setVisibility(::llvm::GlobalValue::HiddenVisibility);
+  }
   declaration->setCallingConv(::llvm::CallingConv::C);
   // RFC 0006 panic entry points never return. The attribute lets the optimizer
   // remove the verified-unreachable continuation without weakening the trap

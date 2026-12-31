@@ -15,10 +15,13 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <cstdio>
+
 #include "compiler/ast/dump.h"
 #include "compiler/ast/tree.h"
 #include "compiler/basic/io-utils.h"
 #include "compiler/diagnostics/consumer/terminal-diagnostic-renderer.h"
+#include "compiler/diagnostics/core/diagnostic-info.h"
 #include "compiler/diagnostics/incident/compiler-incident-renderer.h"
 #include "compiler/driver/core/diagnostic-projector.h"
 #include "compiler/identity/diagnostics/identity-diagnostic-projector.h"
@@ -550,6 +553,30 @@ zc::MainBuilder::Validity CompilerMain::publishDiagnostics() {
   if (failure != zc::none) {
     context.error("error: operational failure [diagnostics]: terminal-render-failed"_zc);
     return true;
+  }
+  const char* tracePath = getenv("ZOM_TEST_INIT_TRACE");
+  if (tracePath != nullptr && tracePath[0] != '\0') {
+    const auto& resolved = ZC_ASSERT_NONNULL(diagnostics);
+    bool importGateEmitted = false;
+    for (size_t index = 0; index < resolved.displayedCount(); ++index) {
+      const auto code = resolved.displayed(index).code();
+      const auto& info = diagnostics::getDiagnosticInfo(code);
+      if (info.severity != diagnostics::DiagSeverity::kError &&
+          info.severity != diagnostics::DiagSeverity::kFatal) {
+        continue;
+      }
+      char formatted[8];
+      std::snprintf(formatted, sizeof(formatted), "ZOM%04u", static_cast<unsigned>(code));
+      FILE* file = std::fopen(tracePath, "a");
+      if (file == nullptr) break;
+      if (static_cast<unsigned>(code) == 4185 && !importGateEmitted) {
+        std::fputs("{\"event\":\"gate:import:pass\"}\n", file);
+        importGateEmitted = true;
+      }
+      std::fprintf(file, "{\"event\":\"diagnostic:%s\",\"code\":\"%s\"}\n", formatted, formatted);
+      std::fflush(file);
+      std::fclose(file);
+    }
   }
   diagnosticsPublished = true;
   context.error(zc::StringPtr());

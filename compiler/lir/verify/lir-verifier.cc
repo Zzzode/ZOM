@@ -16,6 +16,7 @@
 
 #include "compiler/basic/extern-contract.h"
 #include "compiler/ir/instance-identity.h"
+#include "compiler/lir/verify/lir-module-initialization-verifier.h"
 #include "compiler/lir/verify/lir-provenance.h"
 #include "zc/core/map.h"
 #include "zc/core/string.h"
@@ -178,25 +179,6 @@ bool validStorageGeometry(uint32_t sizeBytes, uint32_t alignmentBytes) noexcept 
   return validGeometry(sizeBytes, alignmentBytes, true);
 }
 
-bool validGlobalGeometry(uint32_t sizeBytes, uint32_t alignmentBytes) noexcept {
-  if (sizeBytes == 0 || alignmentBytes == 0 || alignmentBytes > kMaxSupportedAlignment) {
-    return false;
-  }
-  return isPowerOfTwo(alignmentBytes) && sizeBytes % alignmentBytes == 0;
-}
-
-bool isSourceGlobalSymbol(zc::StringPtr name) noexcept {
-  constexpr auto prefix = "zom.global."_zc;
-  if (!name.startsWith(prefix) || name.size() != prefix.size() + 64) return false;
-  for (size_t index = prefix.size(); index < name.size(); ++index) {
-    const char character = name[index];
-    const bool digit = character >= '0' && character <= '9';
-    const bool lower = character >= 'a' && character <= 'f';
-    if (!digit && !lower) return false;
-  }
-  return true;
-}
-
 }  // namespace
 
 zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& module) noexcept {
@@ -231,6 +213,15 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
 
   for (const auto& declaration : externalSymbols) {
     const auto symbol = declaration.symbol();
+    if (declaration.kind() == ExternalSymbolKind::ModuleInitializer) {
+      ZC_IF_SOME(finding, detail::verifyModuleInitializerExternalSymbol(declaration, symbols)) {
+        return finding;
+      }
+      continue;
+    }
+    if (detail::isModuleInitializerSymbolName(symbol)) {
+      return fault(LirVerificationFaultKind::ModuleInitializerMetadataMismatch, kFunctionLevel);
+    }
     if (!basic::isCIdentifier(symbol) || symbol.startsWith(basic::kRuntimeReferenceDomain) !=
                                              (declaration.kind() == ExternalSymbolKind::Runtime)) {
       return fault(LirVerificationFaultKind::ExternSymbolNotInRuntimeDomain, kFunctionLevel);
@@ -703,6 +694,14 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           ZC_IF_SOME(rightFinding, checkOperand(statement.right())) { return rightFinding; }
           continue;
         }
+        if (statement.kind() == StatementKind::GlobalStore) {
+          ZC_IF_SOME(finding,
+                     detail::verifyGlobalStoreStatement(function, statement, globals, functionIndex,
+                                                        blockOrdinal, statementIndex)) {
+            return finding;
+          }
+          continue;
+        }
         auto destinationFinding =
             requireSlot(statement.destinationOrdinal(), blockOrdinal, statementIndex);
         if (destinationFinding != zc::none) return destinationFinding;
@@ -977,6 +976,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
           }
           case StatementKind::StoreField:
           case StatementKind::BoundsCheck:
+          case StatementKind::GlobalStore:
             // Validated before the destination-oriented switch; unreachable here.
             return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                                  blockOrdinal, statementIndex);
@@ -1024,6 +1024,11 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
             if (statement.globalOrdinal() == 0 ||
                 statement.globalOrdinal() > static_cast<uint32_t>(globals.size())) {
               return functionFault(LirVerificationFaultKind::GlobalOrdinalOutOfRange, functionIndex,
+                                   blockOrdinal, statementIndex);
+            }
+            if (globals[statement.globalOrdinal() - 1].storageClass() ==
+                GlobalStorageClass::Writable) {
+              return functionFault(LirVerificationFaultKind::CarrierMismatch, functionIndex,
                                    blockOrdinal, statementIndex);
             }
             break;
@@ -1411,7 +1416,7 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     }
     const auto& valueCarrier = global.value().constantCarrier();
     if (valueCarrier.kind() == ValueTypeKind::Unit || !aggregateTypes.contains(valueCarrier) ||
-        !validGlobalGeometry(global.sizeBytes(), global.alignmentBytes())) {
+        !detail::validGlobalGeometry(global.sizeBytes(), global.alignmentBytes())) {
       return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
     }
     if (!isSafeFunctionSymbol(global.symbol()) || symbols.contains(global.symbol())) {
@@ -1431,15 +1436,16 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
         return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, kFunctionLevel);
       }
       sourceDefinitions.insert(global.definition());
-      if (global.sourceType() == zc::none || !isSourceGlobalSymbol(global.symbol()) ||
+      if (global.sourceType() == zc::none || !detail::isSourceGlobalSymbol(global.symbol()) ||
           !((global.linkage() == GlobalLinkage::Internal &&
              global.visibility() == GlobalVisibility::Module) ||
             (global.linkage() == GlobalLinkage::External &&
              global.visibility() == GlobalVisibility::External))) {
-        return fault(global.sourceType() == zc::none || !isSourceGlobalSymbol(global.symbol())
-                         ? LirVerificationFaultKind::EmptyOrDuplicateSymbol
-                         : LirVerificationFaultKind::CarrierMismatch,
-                     kFunctionLevel);
+        return fault(
+            global.sourceType() == zc::none || !detail::isSourceGlobalSymbol(global.symbol())
+                ? LirVerificationFaultKind::EmptyOrDuplicateSymbol
+                : LirVerificationFaultKind::CarrierMismatch,
+            kFunctionLevel);
       }
       if (global.isZeroSizedSentinel()) {
         if (global.sizeBytes() != 1 || global.alignmentBytes() != 1 ||
@@ -1466,10 +1472,10 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     if (global.ordinal() != index + 1 || !global.definition().isValid() ||
         !global.sourceType().isValid() || global.carrier().kind() == ValueTypeKind::Unit ||
         !aggregateTypes.contains(global.carrier()) ||
-        !validGlobalGeometry(global.sizeBytes(), global.alignmentBytes())) {
+        !detail::validGlobalGeometry(global.sizeBytes(), global.alignmentBytes())) {
       return fault(LirVerificationFaultKind::CarrierMismatch, kFunctionLevel);
     }
-    if (!isSourceGlobalSymbol(global.symbol()) || symbols.contains(global.symbol())) {
+    if (!detail::isSourceGlobalSymbol(global.symbol()) || symbols.contains(global.symbol())) {
       return fault(LirVerificationFaultKind::EmptyOrDuplicateSymbol, kFunctionLevel);
     }
     if (sourceDefinitions.contains(global.definition())) {
@@ -1477,6 +1483,9 @@ zc::Maybe<LirVerificationFinding> LirStructuralVerifier::verify(const Module& mo
     }
     sourceDefinitions.insert(global.definition());
     symbols.insert(global.symbol());
+  }
+  ZC_IF_SOME(initializationFault, detail::verifyModuleInitialization(module)) {
+    return initializationFault;
   }
 
   return zc::none;

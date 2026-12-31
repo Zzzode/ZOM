@@ -658,6 +658,10 @@ struct Analysis final {
         state[destination - 1] = makeProv(Prov::Kind::Opaque);
         break;
       }
+      case StatementKind::GlobalStore:
+        // GlobalStore's target global is verified before provenance analysis
+        // and does not change local-slot provenance.
+        break;
       case StatementKind::ExternalGlobalAddr: {
         const uint32_t destination = statement.destinationOrdinal();
         const auto ordinal = statement.externalGlobalOrdinal();

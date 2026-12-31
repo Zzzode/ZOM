@@ -712,7 +712,7 @@ ZC_TEST("Invalid module global declarations fail closed in LIR lowering") {
     global.mutability = type::semantic::Mutability::Mutable;
     zc::Vector<mir::MirGlobalDeclaration> globals;
     globals.add(zc::mv(global));
-    ZC_EXPECT(lowerGlobals(fixture, globals.asPtr()).is<UnsupportedFeature>());
+    ZC_EXPECT(lowerGlobals(fixture, globals.asPtr()).is<InvalidMir>());
   }
   {
     auto global = cloneGlobal(original);

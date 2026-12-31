@@ -1,0 +1,11 @@
+module base;
+
+const base_anchor: i32 = 0;
+export { base_anchor };
+
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+mut remainder: i32 = derived % 3;
+mut count: i32 = 5;
+mut shifted: i32 = seed << count;
+mut quotient: i32 = seed / (seed + 1);

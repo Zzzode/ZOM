@@ -14,6 +14,7 @@
 
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstdlib>
 
 #include "compiler/artifact/link/hosted-link-plan.h"
@@ -231,6 +232,45 @@ zc::String digestSuffix(zc::ArrayPtr<const uint8_t> bytes) {
   return zc::heapString(encoded.asPtr().first(8));
 }
 
+bool appendTestInitTraceLine(const char* line) {
+  const char* path = getenv("ZOM_TEST_INIT_TRACE");
+  if (path == nullptr || path[0] == '\0') return true;
+  FILE* file = fopen(path, "a");
+  if (file == nullptr) return false;
+  const bool written = fputs(line, file) >= 0 && fputc('\n', file) != EOF;
+  const bool flushed = fflush(file) == 0;
+  const bool closed = fclose(file) == 0;
+  return written && flushed && closed;
+}
+
+bool parseTestFaultAction(const char* text, uint32_t& value) {
+  if (text == nullptr || text[0] == '\0') return false;
+  uint64_t accumulated = 0;
+  for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+    if (*cursor < '0' || *cursor > '9') return false;
+    accumulated = accumulated * 10 + static_cast<uint64_t>(*cursor - '0');
+    if (accumulated > UINT32_MAX) return false;
+  }
+  value = static_cast<uint32_t>(accumulated);
+  return true;
+}
+
+bool moduleSelectorMatches(const identity::ModuleKey& key, zc::StringPtr selector) {
+  auto symbol = lir::moduleInitializerSymbol(key);
+  if (symbol != zc::none && ZC_ASSERT_NONNULL(symbol).asPtr() == selector) return true;
+  zc::Vector<char> joined;
+  for (size_t index = 0; index < key.path().size(); ++index) {
+    if (index != 0) joined.add('.');
+    for (const char character : key.path()[index].text()) joined.add(character);
+  }
+  if (joined.size() != 0) {
+    joined.add('\0');
+    if (zc::StringPtr(joined.begin(), joined.size() - 1) == selector) return true;
+  }
+  return key.path().size() != 0 &&
+         zc::StringPtr(key.path()[key.path().size() - 1].text()) == selector;
+}
+
 struct OrderedNativeModule final {
   size_t index;
   zc::Array<uint8_t> keyBytes;
@@ -309,6 +349,127 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
     }
   }
 
+  const auto& rootModuleEntry =
+      ZC_ASSERT_NONNULL(identityAuthority.module(mirModules[rootIndex].module()));
+  const auto rootModuleKeyBytes = rootModuleEntry.key().encode();
+  const auto rootCrateKeyBytes = rootModuleEntry.key().crate().encode();
+  struct DynamicModule final {
+    size_t index;
+    zc::Array<uint8_t> keyBytes;
+    bool dynamic;
+    bool matched = false;
+  };
+  zc::Vector<DynamicModule> dynamicModules;
+  for (size_t index = 0; index < mirModules.size(); ++index) {
+    auto entry = identityAuthority.module(mirModules[index].module());
+    if (entry == zc::none) {
+      return NativeObjectResult(zc::str("A checked module has no verified identity entry."));
+    }
+    bool dynamic = false;
+    for (const auto& global : mirModules[index].builtMir().globals()) {
+      if (global.mutability == type::semantic::Mutability::Mutable && global.runtimeInitialized &&
+          global.constantValue == zc::none) {
+        dynamic = true;
+        break;
+      }
+    }
+    dynamicModules.add(DynamicModule{index, ZC_ASSERT_NONNULL(entry).key().encode(), dynamic});
+  }
+  zc::Vector<lir::ModuleInitializationTarget> rootCoordinatorTargets;
+  bool anyDynamic = false;
+  for (const auto& module : dynamicModules) {
+    if (module.dynamic) anyDynamic = true;
+  }
+  if (anyDynamic) {
+    const auto plans = session->getInitializationPlans();
+    const identity::InitializationPlan* rootPlan = nullptr;
+    for (const auto& plan : plans) {
+      if (plan.crate().encode().asPtr() == rootCrateKeyBytes.asPtr()) {
+        rootPlan = &plan;
+        break;
+      }
+    }
+    if (rootPlan == nullptr) {
+      return NativeObjectResult(
+          zc::str("A crate with dynamic module initialization has no verified plan."));
+    }
+    for (const auto& moduleKey : rootPlan->moduleOrder()) {
+      const auto encoded = moduleKey.encode();
+      bool found = false;
+      bool dynamic = false;
+      size_t moduleIndex = mirModules.size();
+      for (const auto& module : dynamicModules) {
+        if (module.keyBytes.asPtr() == encoded.asPtr()) {
+          found = true;
+          dynamic = module.dynamic;
+          moduleIndex = module.index;
+          break;
+        }
+      }
+      if (!found || !dynamic) continue;
+      for (auto& module : dynamicModules) {
+        if (module.index == moduleIndex) {
+          if (module.matched) {
+            return NativeObjectResult(
+                zc::str("Dynamic module appears twice in the verified initialization plan."));
+          }
+          module.matched = true;
+          break;
+        }
+      }
+      auto symbol = lir::moduleInitializerSymbol(moduleKey);
+      if (symbol == zc::none) {
+        return NativeObjectResult(zc::str("Dynamic module has no valid initializer symbol."));
+      }
+      lir::ModuleInitializationTarget target;
+      target.symbol = zc::mv(ZC_ASSERT_NONNULL(symbol));
+      target.currentModule = encoded.asPtr() == rootModuleKeyBytes.asPtr();
+      rootCoordinatorTargets.add(zc::mv(target));
+    }
+    for (const auto& module : dynamicModules) {
+      if (module.dynamic && !module.matched) {
+        return NativeObjectResult(
+            zc::str("A dynamic module is absent from the verified initialization plan."));
+      }
+    }
+  }
+  const bool traceEnabled = [] {
+    const char* path = getenv("ZOM_TEST_INIT_TRACE");
+    return path != nullptr && path[0] != '\0';
+  }();
+  const char* faultModuleEnv = getenv("ZOM_TEST_INIT_FAULT_MODULE");
+  const bool faultRequested = faultModuleEnv != nullptr && faultModuleEnv[0] != '\0';
+  uint32_t faultActionOrdinal = 0;
+  if (faultRequested &&
+      !parseTestFaultAction(getenv("ZOM_TEST_INIT_FAULT_ACTION"), faultActionOrdinal)) {
+    return NativeObjectResult(
+        zc::str("The initialization panic fault action must be an unsigned 32-bit integer."));
+  }
+  if (faultRequested) {
+    bool matchedDynamicModule = false;
+    const zc::StringPtr selector(faultModuleEnv);
+    for (const auto& module : dynamicModules) {
+      auto entry = identityAuthority.module(mirModules[module.index].module());
+      if (entry == zc::none) continue;
+      if (!moduleSelectorMatches(ZC_ASSERT_NONNULL(entry).key(), selector)) continue;
+      if (!module.dynamic) {
+        return NativeObjectResult(
+            zc::str("The initialization panic fault module has no dynamic actions."));
+      }
+      matchedDynamicModule = true;
+    }
+    if (!matchedDynamicModule) {
+      return NativeObjectResult(
+          zc::str("The initialization panic fault module selector matched no dynamic module."));
+    }
+  }
+  if (traceEnabled) {
+    if (!appendTestInitTraceLine("{\"event\":\"gate:import:pass\"}") ||
+        !appendTestInitTraceLine("{\"event\":\"gate:init:pass\"}") ||
+        !appendTestInitTraceLine("{\"event\":\"plan:verified\"}")) {
+      return NativeObjectResult(zc::str("Failed to append the live initialization trace."));
+    }
+  }
   const auto executableModules = session->getVerifiedExecutableMirModules();
   const auto monoSets = session->getVerifiedMonoInstanceSets();
   const auto signatureFactSets = session->getVerifiedSignatureFacts();
@@ -325,6 +486,9 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
   zc::Vector<NativeModuleObject> nativeModules;
   zc::Vector<zc::String> requiredRuntimeSymbols;
   bool rootHasModuleInitializer = false;
+  bool rootCoordinatorEmitted = false;
+  bool rootBlockedInvalidEntry = false;
+  zc::String rootInvalidEntryName = zc::str("");
   for (auto& orderedModule : ordered) {
     const auto& mirModule = mirModules[orderedModule.index];
     const auto requester = mirModule.module();
@@ -435,6 +599,18 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
                                            moduleImports,   drops.asPtr(), panicSource};
     loweringMetadata.authority = loweringAuthority;
     loweringMetadata.synthesizeProcessEntry = orderedModule.isRoot;
+    if (orderedModule.isRoot) {
+      loweringMetadata.moduleInitializationOrder = rootCoordinatorTargets.asPtr();
+    }
+    loweringMetadata.emitInitializationTrace = traceEnabled;
+    if (faultRequested) {
+      auto entry = identityAuthority.module(requester);
+      if (entry != zc::none &&
+          moduleSelectorMatches(ZC_ASSERT_NONNULL(entry).key(), zc::StringPtr(faultModuleEnv))) {
+        loweringMetadata.injectInitializationPanic = true;
+        loweringMetadata.initializationPanicSourceOrdinal = faultActionOrdinal;
+      }
+    }
 
     auto lowered = lir::MirToLirLowering::lowerModule(
         mirModule.builtMir().functions(), ZC_ASSERT_NONNULL(semanticTypes),
@@ -460,7 +636,15 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
       return NativeObjectResult(
           zc::str("A dependency module object unexpectedly contains zom.module_init."));
     }
-    if (orderedModule.isRoot) rootHasModuleInitializer = hasModuleInitializer;
+    if (orderedModule.isRoot) {
+      rootHasModuleInitializer = hasModuleInitializer;
+      const auto& initializationInfo = lirModule.moduleInitialization();
+      rootCoordinatorEmitted = initializationInfo.emitsCoordinator;
+      rootBlockedInvalidEntry = initializationInfo.blockedInvalidEntry;
+      if (initializationInfo.blockedInvalidEntry) {
+        rootInvalidEntryName = zc::str(initializationInfo.invalidEntryName.asPtr());
+      }
+    }
 
     backend::llvm::LlvmTranslator translator;
     auto structural = lir::LirStructuralVerifier::verify(lirModule);
@@ -523,6 +707,27 @@ CompilerMain::NativeObjectResult CompilerMain::buildNativeObject() {
       for (size_t index = 0; index < object.size(); ++index) owned[index] = object[index];
       nativeModules.add(
           NativeModuleObject{zc::mv(orderedModule.name), zc::mv(owned), orderedModule.isRoot});
+    }
+  }
+  if (traceEnabled) {
+    if (rootBlockedInvalidEntry) {
+      const auto name =
+          rootInvalidEntryName.size() != 0 ? rootInvalidEntryName.asPtr() : "entry"_zc;
+      auto line = zc::str("{\"event\":\"entry:invalid:blocked\",\"entry\":\"", name,
+                          "\",\"fallbackBlocked\":true,\"coordinatorEmitted\":false}");
+      if (!appendTestInitTraceLine(line.cStr())) {
+        return NativeObjectResult(zc::str("Failed to append the live initialization trace."));
+      }
+    } else if (rootCoordinatorEmitted) {
+      if (!appendTestInitTraceLine(
+              "{\"event\":\"coordinator:emit\",\"coordinator\":\"zom.module_init\"}")) {
+        return NativeObjectResult(zc::str("Failed to append the live initialization trace."));
+      }
+    } else if (!rootHasModuleInitializer) {
+      if (!appendTestInitTraceLine("{\"event\":\"object:no-coordinator\",\"dynamicActions\":0,"
+                                   "\"coordinatorEmitted\":false}")) {
+        return NativeObjectResult(zc::str("Failed to append the live initialization trace."));
+      }
     }
   }
   return NativeObjectResult(NativeObject{zc::mv(nativeModules), rootHasModuleInitializer,
@@ -626,6 +831,7 @@ zc::Maybe<zc::String> CompilerMain::canonicalAbsolutePath(zc::StringPtr path) {
   return zc::str(resolved);
 }
 
+#if defined(__APPLE__)
 zc::String CompilerMain::commonDirectory(zc::StringPtr first, zc::StringPtr second) {
   size_t slash = 0;
   for (size_t index = 0; index < first.size() && index < second.size(); ++index) {
@@ -636,7 +842,6 @@ zc::String CompilerMain::commonDirectory(zc::StringPtr first, zc::StringPtr seco
   return zc::heapString(first.slice(0, slash));
 }
 
-#if defined(__APPLE__)
 zc::Maybe<zc::String> CompilerMain::queryAppleToolchain(zc::StringPtr option, zc::StringPtr tool) {
   auto command = zc::SubprocessCommand("/usr/bin/xcrun"_zc);
   command.envPolicy(zc::SubprocessEnvPolicy::Empty).arg("--sdk"_zc).arg("macosx"_zc).arg(option);

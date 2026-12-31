@@ -62,9 +62,18 @@ zc::Vector<NativeDropAction> nativeDropActions(const driver::CompilerSession& se
   return actions;
 }
 
+struct LoweringTestConfig final {
+  bool emitTrace = false;
+  bool injectPanic = false;
+  uint32_t panicOrdinal = 0;
+  zc::ArrayPtr<const ModuleInitializationTarget> order = {};
+  bool synthesizeProcessEntry = true;
+};
+
 LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
                               zc::ArrayPtr<const NativeDropAction> drops,
-                              bool includeIdentity = true, bool withProvenance = true) {
+                              bool includeIdentity = true, bool withProvenance = true,
+                              const LoweringTestConfig& config = {}) {
   const auto& session = fixture.sessionRef();
   const auto types = session.getSemanticTypeStore();
   ZC_REQUIRE(types != zc::none);
@@ -87,19 +96,29 @@ LoweringResult lowerWithDrops(const mir::MirPipelineFixture& fixture,
     panicSource.name = "main.zom"_zc;
     panicSource.text = zc::arrayPtr(fixture.sourceText().begin(), fixture.sourceText().size());
   }
-  return MirToLirLowering::lowerModule(
-      fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types), ZC_REQUIRE_NONNULL(target),
-      instances.asPtr(),
-      LoweringMetadata{session.getVerifiedSignatureFacts(), identityView,
-                       session.getFrozenCoherenceView(), session.getImportedSignatureViews(), drops,
-                       panicSource},
-      fixture.builtMir().globals());
+  LoweringMetadata metadata{
+      session.getVerifiedSignatureFacts(), identityView, session.getFrozenCoherenceView(),
+      session.getImportedSignatureViews(), drops,        panicSource};
+  for (const auto& global : fixture.builtMir().globals()) {
+    if (global.runtimeInitialized && global.constantValue == zc::none) {
+      metadata.authority.requester = fixture.builtMir().module();
+      break;
+    }
+  }
+  metadata.synthesizeProcessEntry = config.synthesizeProcessEntry;
+  metadata.moduleInitializationOrder = config.order;
+  metadata.emitInitializationTrace = config.emitTrace;
+  metadata.injectInitializationPanic = config.injectPanic;
+  metadata.initializationPanicSourceOrdinal = config.panicOrdinal;
+  return MirToLirLowering::lowerModule(fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(types),
+                                       ZC_REQUIRE_NONNULL(target), instances.asPtr(),
+                                       zc::mv(metadata), fixture.builtMir().globals());
 }
 
 LoweringResult lowerSource(const mir::MirPipelineFixture& fixture, bool includeIdentity = true,
-                           bool withProvenance = true) {
+                           bool withProvenance = true, const LoweringTestConfig& config = {}) {
   const auto drops = nativeDropActions(fixture.sessionRef());
-  return lowerWithDrops(fixture, drops.asPtr(), includeIdentity, withProvenance);
+  return lowerWithDrops(fixture, drops.asPtr(), includeIdentity, withProvenance, config);
 }
 
 Module requireModule(LoweringResult&& result) {
@@ -3013,6 +3032,520 @@ fn borrow() -> &i32 { return &stored; }
     const auto result =
         lowerCustomFunctions(fixture, zc::arrayPtr(&function, 1), {}, fixture.builtMir().globals());
     ZC_EXPECT(result.is<UnsupportedFeature>());
+  }
+}
+
+zc::String syntheticInitSymbol(char fill) {
+  zc::Vector<char> text;
+  for (size_t index = 0; index < 64; ++index) text.add(fill);
+  text.add('\0');
+  return zc::str("zom.module.init.", zc::StringPtr(text.begin(), text.size() - 1));
+}
+
+size_t countExternCallsTo(const Module& module, const Function& function, zc::StringPtr symbol) {
+  size_t count = 0;
+  for (const auto& block : function.blocks()) {
+    const auto& terminator = block.terminator();
+    if (terminator.kind() != TerminatorKind::ExternCall) continue;
+    const uint32_t ordinal = terminator.externSymbolOrdinal();
+    if (ordinal == 0 || ordinal > module.externalSymbols().size()) continue;
+    if (module.externalSymbols()[ordinal - 1].symbol() == symbol) ++count;
+  }
+  return count;
+}
+
+const Function* functionBySymbol(const Module& module, zc::StringPtr symbol) {
+  for (const auto& function : module.functions()) {
+    if (function.symbolName() == symbol) return &function;
+  }
+  return nullptr;
+}
+
+uint32_t functionOrdinalBySymbol(const Module& module, zc::StringPtr symbol) {
+  const auto functions = module.functions();
+  for (uint32_t index = 0; index < functions.size(); ++index) {
+    if (functions[index].symbolName() == symbol) return index;
+  }
+  ZC_FAIL_REQUIRE("missing module function symbol", symbol);
+}
+
+size_t countStatements(const Function& function, StatementKind kind) {
+  size_t count = 0;
+  for (const auto& block : function.blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() == kind) ++count;
+    }
+  }
+  return count;
+}
+
+size_t countTerminators(const Function& function, TerminatorKind kind) {
+  size_t count = 0;
+  for (const auto& block : function.blocks()) {
+    if (block.terminator().kind() == kind) ++count;
+  }
+  return count;
+}
+
+const ExternalSymbol* externalBySymbol(const Module& module, zc::StringPtr symbol) {
+  for (const auto& declaration : module.externalSymbols()) {
+    if (declaration.symbol() == symbol) return &declaration;
+  }
+  return nullptr;
+}
+
+ZC_TEST("Source dynamic mutable globals lower to a hidden initializer and root coordinator") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& info = module.moduleInitialization();
+  ZC_REQUIRE(info.definesModuleInit);
+  ZC_REQUIRE(info.moduleInitSymbol.size() == 16 + 64);
+  ZC_EXPECT(info.moduleInitSymbol.startsWith("zom.module.init."_zc));
+  ZC_REQUIRE(info.emitsCoordinator);
+  ZC_REQUIRE(info.coordinatorOrder.size() == 1u);
+  ZC_EXPECT(info.coordinatorOrder[0].asPtr() == info.moduleInitSymbol.asPtr());
+
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  ZC_EXPECT(init->linkage() == FunctionLinkage::External);
+  ZC_EXPECT(init->visibility() == FunctionVisibility::Hidden);
+  ZC_EXPECT(init->returnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(init->parameters().size() == 0u);
+  ZC_EXPECT(countStatements(*init, StatementKind::GlobalStore) == 1u);
+  ZC_EXPECT(countStatements(*init, StatementKind::GlobalLoad) == 1u);
+  ZC_EXPECT(countTerminators(*init, TerminatorKind::ReturnInteger) == 1u);
+
+  const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+  ZC_REQUIRE(coordinator != nullptr);
+  ZC_EXPECT(coordinator->linkage() == FunctionLinkage::External);
+  ZC_EXPECT(coordinator->visibility() == FunctionVisibility::Default);
+  ZC_EXPECT(coordinator->returnCarrier() == integer(IntegerBitWidth::Bit32));
+  ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::Call) == 2u);
+  const auto* entry = functionBySymbol(module, "zom.entry"_zc);
+  ZC_REQUIRE(entry != nullptr);
+  ZC_EXPECT(entry->linkage() == FunctionLinkage::Internal);
+
+  const uint32_t initOrdinal = functionOrdinalBySymbol(module, info.moduleInitSymbol.asPtr());
+  const uint32_t entryOrdinal = functionOrdinalBySymbol(module, "zom.entry"_zc);
+  zc::Vector<uint32_t> callees;
+  for (const auto& block : coordinator->blocks()) {
+    if (block.terminator().kind() == TerminatorKind::Call) {
+      callees.add(block.terminator().calleeIndex());
+    }
+  }
+  ZC_REQUIRE(callees.size() == 2u);
+  ZC_EXPECT(callees[0] == initOrdinal);
+  ZC_EXPECT(callees[1] == entryOrdinal);
+
+  size_t writable = 0;
+  size_t readOnly = 0;
+  for (const auto& global : module.globals()) {
+    if (!global.isSourceBinding()) continue;
+    if (global.storageClass() == GlobalStorageClass::Writable) ++writable;
+    if (global.storageClass() == GlobalStorageClass::ReadOnly) ++readOnly;
+  }
+  ZC_EXPECT(writable == 2u);
+  ZC_EXPECT(readOnly == 0u);
+  for (const auto& declaration : module.externalSymbols()) {
+    ZC_EXPECT(declaration.kind() != ExternalSymbolKind::ModuleInitializer);
+    ZC_EXPECT(!declaration.symbol().startsWith("zom_test_init_trace"_zc));
+  }
+}
+
+ZC_TEST("Source dynamic mutable aggregates floats arrays structs and enums lower") {
+  const mir::MirPipelineFixture fixture(R"zom(
+struct Point { x: f64, y: f64 }
+enum Color { Red, Green(f64) }
+mut base: f64 = 1.5;
+mut ratio: f64 = 2.5;
+mut shifted: f64 = ratio + 0.5;
+mut values: [f64; 2] = [base, 2.0];
+mut point: Point = Point { x: base, y: 4.0 };
+mut color: Color = Color::Green(base);
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& info = module.moduleInitialization();
+  ZC_REQUIRE(info.definesModuleInit);
+  ZC_REQUIRE(info.emitsCoordinator);
+  ZC_EXPECT(info.coordinatorOrder.size() == 1u);
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  ZC_EXPECT(countStatements(*init, StatementKind::GlobalStore) == 4u);
+  ZC_EXPECT(countStatements(*init, StatementKind::InsertField) >= 3u);
+  ZC_EXPECT(countStatements(*init, StatementKind::Arithmetic) >= 1u);
+  const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+  ZC_REQUIRE(coordinator != nullptr);
+  ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::Call) == 1u);
+  ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::ReturnInteger) == 1u);
+  const auto& returned = coordinator->blocks().back().terminator();
+  ZC_REQUIRE(returned.kind() == TerminatorKind::ReturnInteger);
+  ZC_EXPECT(returned.returnIntegerValue().bits() == 0u);
+  ZC_EXPECT(module.globals().size() == 6u);
+}
+
+ZC_TEST("Source dynamic mutable initializers lower unary binary comparisons and enums") {
+  const mir::MirPipelineFixture fixture(R"zom(
+enum Choice { None, Value(i32) }
+mut seed: i32 = 7;
+mut flag: bool = true;
+mut mask: u32 = 5;
+mut plus: i32 = +seed;
+mut negated: i32 = -seed;
+mut inverted: bool = !flag;
+mut complement: u32 = ~mask;
+mut sum: i32 = seed + 2;
+mut diff: i32 = seed - 2;
+mut product: i32 = seed * 2;
+mut quotient: i32 = seed / 2;
+mut remainder: i32 = seed % 3;
+mut shifted_left: i32 = seed << 1;
+mut shifted_right: i32 = seed >> 1;
+mut unsigned_shifted: u32 = mask >>> 1;
+mut bit_and: i32 = seed & 3;
+mut bit_or: i32 = seed | 4;
+mut bit_xor: i32 = seed ^ 1;
+mut bool_and: bool = flag && inverted;
+mut bool_or: bool = flag || inverted;
+mut eq: bool = seed == 7;
+mut ne: bool = seed != 7;
+mut lt: bool = seed < 9;
+mut le: bool = seed <= 7;
+mut gt: bool = seed > 3;
+mut ge: bool = seed >= 7;
+mut choice: Choice = Choice::Value(seed);
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& info = module.moduleInitialization();
+  ZC_REQUIRE(info.definesModuleInit);
+  ZC_REQUIRE(info.emitsCoordinator);
+  ZC_EXPECT(info.coordinatorOrder.size() == 1u);
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  ZC_EXPECT(countStatements(*init, StatementKind::GlobalStore) >= 24u);
+  ZC_EXPECT(countStatements(*init, StatementKind::Compare) >= 7u);
+  ZC_EXPECT(countStatements(*init, StatementKind::Arithmetic) >= 10u);
+  ZC_EXPECT(countStatements(*init, StatementKind::InsertField) >= 1u);
+  size_t writable = 0;
+  for (const auto& global : module.globals()) {
+    if (global.isSourceBinding() && global.storageClass() == GlobalStorageClass::Writable) {
+      ++writable;
+    }
+  }
+  ZC_EXPECT(writable >= 24u);
+  const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+  ZC_REQUIRE(coordinator != nullptr);
+  ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::Call) >= 1u);
+}
+
+ZC_TEST("Source float runtime negation subtracts from IEEE negative zero") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed32: f32 = 1.0;
+mut negated32: f32 = -seed32;
+mut seed64: f64 = 1.0;
+mut negated64: f64 = -seed64;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& info = module.moduleInitialization();
+  ZC_REQUIRE(info.definesModuleInit);
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  const auto binary32 = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary32));
+  const auto binary64 = ZC_REQUIRE_NONNULL(ValueType::floating(FloatFormat::Binary64));
+  size_t negations32 = 0;
+  size_t negations64 = 0;
+  for (const auto& block : init->blocks()) {
+    for (const auto& statement : block.statements()) {
+      if (statement.kind() != StatementKind::Arithmetic ||
+          statement.arithmeticOp() != ArithmeticOp::Sub || !statement.left().isFloatConstant()) {
+        continue;
+      }
+      const auto& destination = bodyLocal(*init, statement.destinationOrdinal()).carrier();
+      const auto& left = statement.left().floatConstantValue();
+      ZC_EXPECT(!statement.right().isConstant());
+      ZC_EXPECT(bodyLocal(*init, statement.right().localOrdinal()).carrier() == destination);
+      ZC_EXPECT(left.carrier() == destination);
+      if (destination == binary32) {
+        ZC_EXPECT(left.bits() == 0x80000000ULL);
+        ++negations32;
+      } else if (destination == binary64) {
+        ZC_EXPECT(left.bits() == 0x8000000000000000ULL);
+        ++negations64;
+      }
+    }
+  }
+  ZC_EXPECT(negations32 == 1u);
+  ZC_EXPECT(negations64 == 1u);
+}
+
+ZC_TEST("Source initialization trace seam emits helper calls only when enabled") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const auto plain = requireModule(lowerSource(fixture));
+  for (const auto& declaration : plain.externalSymbols()) {
+    ZC_EXPECT(declaration.kind() != ExternalSymbolKind::C ||
+              !declaration.symbol().startsWith("zom_test_init_trace"_zc));
+  }
+  LoweringTestConfig config;
+  config.emitTrace = true;
+  const auto traced = requireModule(lowerSource(fixture, true, true, config));
+  const auto* action = externalBySymbol(traced, "zom_test_init_trace_action_complete"_zc);
+  const auto* moduleCall = externalBySymbol(traced, "zom_test_init_trace_module_call"_zc);
+  const auto* moduleComplete = externalBySymbol(traced, "zom_test_init_trace_module_complete"_zc);
+  const auto* entryCall = externalBySymbol(traced, "zom_test_init_trace_entry"_zc);
+  ZC_REQUIRE(action != nullptr);
+  ZC_REQUIRE(moduleCall != nullptr);
+  ZC_REQUIRE(moduleComplete != nullptr);
+  ZC_REQUIRE(entryCall != nullptr);
+  ZC_EXPECT(action->kind() == ExternalSymbolKind::C);
+  ZC_EXPECT(moduleCall->kind() == ExternalSymbolKind::C);
+  ZC_EXPECT(moduleComplete->kind() == ExternalSymbolKind::C);
+  ZC_EXPECT(entryCall->kind() == ExternalSymbolKind::C);
+  const auto& info = traced.moduleInitialization();
+  const Function* init = functionBySymbol(traced, info.moduleInitSymbol.asPtr());
+  const Function* coordinator = functionBySymbol(traced, "zom.module_init"_zc);
+  ZC_REQUIRE(init != nullptr);
+  ZC_REQUIRE(coordinator != nullptr);
+  ZC_EXPECT(countExternCallsTo(traced, *init, "zom_test_init_trace_action_complete"_zc) == 1u);
+  ZC_EXPECT(countExternCallsTo(traced, *coordinator, "zom_test_init_trace_module_call"_zc) == 1u);
+  ZC_EXPECT(countExternCallsTo(traced, *coordinator, "zom_test_init_trace_module_complete"_zc) ==
+            1u);
+  ZC_EXPECT(countExternCallsTo(traced, *coordinator, "zom_test_init_trace_entry"_zc) == 1u);
+  ZC_EXPECT(countExternCallsTo(traced, *coordinator, "zom_test_init_trace_fallback"_zc) == 0u);
+  ZC_EXPECT(countExternCallsTo(traced, *coordinator, "zom_test_init_trace_coordinator_return"_zc) ==
+            0u);
+}
+
+ZC_TEST("Source init-only and fallback traces select their trace helper shapes") {
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+mut seed: f64 = 1.0;
+mut derived: f64 = seed + 2.0;
+)zom"_zc);
+    LoweringTestConfig config;
+    config.emitTrace = true;
+    const auto module = requireModule(lowerSource(fixture, true, true, config));
+    const auto& info = module.moduleInitialization();
+    ZC_REQUIRE(info.emitsCoordinator);
+    const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+    ZC_REQUIRE(coordinator != nullptr);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator, "zom_test_init_trace_entry"_zc) == 0u);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator, "zom_test_init_trace_fallback"_zc) == 0u);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator,
+                                 "zom_test_init_trace_coordinator_return"_zc) == 1u);
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+let picked: i32 = 0;
+mut seed: f64 = 1.0;
+mut derived: f64 = seed + 2.0;
+)zom"_zc);
+    LoweringTestConfig config;
+    config.emitTrace = true;
+    const auto module = requireModule(lowerSource(fixture, true, true, config));
+    const auto* fallback = externalBySymbol(module, "zom_test_init_trace_fallback"_zc);
+    ZC_REQUIRE(fallback != nullptr);
+    ZC_EXPECT(fallback->parameterCarriers().size() == 1u);
+    ZC_EXPECT(fallback->parameterCarriers()[0] == integer(IntegerBitWidth::Bit32));
+    const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+    ZC_REQUIRE(coordinator != nullptr);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator, "zom_test_init_trace_entry"_zc) == 0u);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator,
+                                 "zom_test_init_trace_coordinator_return"_zc) == 0u);
+    ZC_EXPECT(countExternCallsTo(module, *coordinator, "zom_test_init_trace_fallback"_zc) == 1u);
+    bool fallbackKindOne = false;
+    for (const auto& block : coordinator->blocks()) {
+      const auto& terminator = block.terminator();
+      if (terminator.kind() != TerminatorKind::ExternCall) continue;
+      const uint32_t ordinal = terminator.externSymbolOrdinal();
+      ZC_REQUIRE(ordinal >= 1 && ordinal <= module.externalSymbols().size());
+      const auto& symbol = module.externalSymbols()[ordinal - 1];
+      if (symbol.symbol() != "zom_test_init_trace_fallback"_zc) continue;
+      ZC_REQUIRE(terminator.callArguments().size() == 1u);
+      const auto& argument = terminator.callArguments()[0];
+      if (argument.isConstant() && argument.constantValue().bits() == 1u) {
+        fallbackKindOne = true;
+      }
+    }
+    ZC_EXPECT(fallbackKindOne);
+  }
+}
+
+uint32_t secondDynamicSourceOrdinal(const mir::MirPipelineFixture& fixture) {
+  zc::Vector<uint32_t> ordinals;
+  for (const auto& global : fixture.builtMir().globals()) {
+    if (global.runtimeInitialized && global.constantValue == zc::none) {
+      ordinals.add(global.sourceOrdinal);
+    }
+  }
+  ZC_REQUIRE(ordinals.size() >= 2u);
+  return ordinals[1];
+}
+
+ZC_TEST("Source initialization fault injection emits an abort call and stops later actions") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+mut later: i32 = derived + 1;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const uint32_t target = secondDynamicSourceOrdinal(fixture);
+  LoweringTestConfig config;
+  config.injectPanic = true;
+  config.panicOrdinal = target;
+  const auto module = requireModule(lowerSource(fixture, true, true, config));
+  const auto* abort = externalBySymbol(module, "__zom_abort_panic"_zc);
+  ZC_REQUIRE(abort != nullptr);
+  ZC_EXPECT(abort->kind() == ExternalSymbolKind::Runtime);
+  const auto& info = module.moduleInitialization();
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  bool abortCall = false;
+  for (const auto& block : init->blocks()) {
+    const auto& terminator = block.terminator();
+    if (terminator.kind() == TerminatorKind::ExternCall) {
+      const uint32_t ordinal = terminator.externSymbolOrdinal();
+      if (ordinal >= 1 && ordinal <= module.externalSymbols().size() &&
+          module.externalSymbols()[ordinal - 1].symbol() == "__zom_abort_panic"_zc) {
+        abortCall = true;
+      }
+    }
+  }
+  ZC_EXPECT(abortCall);
+  ZC_EXPECT(countTerminators(*init, TerminatorKind::Unreachable) == 1u);
+  ZC_EXPECT(countStatements(*init, StatementKind::GlobalStore) == 1u);
+  ZC_EXPECT(countTerminators(*init, TerminatorKind::ReturnInteger) == 0u);
+
+  LoweringTestConfig missing;
+  missing.injectPanic = true;
+  missing.panicOrdinal = 9999;
+  ZC_EXPECT(lowerSource(fixture, true, true, missing).is<InvalidMir>());
+}
+
+ZC_TEST("Source invalid named entry blocks fallback and coordinator emission") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+fn main(value: i32) -> i32 { return value; }
+)zom"_zc);
+  const auto module = requireModule(lowerSource(fixture));
+  const auto& info = module.moduleInitialization();
+  ZC_EXPECT(info.blockedInvalidEntry);
+  ZC_EXPECT(info.invalidEntryName == "main"_zc);
+  ZC_EXPECT(!info.emitsCoordinator);
+  ZC_EXPECT(info.coordinatorOrder.size() == 0u);
+  ZC_EXPECT(functionBySymbol(module, "zom.module_init"_zc) == nullptr);
+  ZC_EXPECT(functionBySymbol(module, "zom.entry"_zc) == nullptr);
+  const Function* init = functionBySymbol(module, info.moduleInitSymbol.asPtr());
+  ZC_REQUIRE(init != nullptr);
+  ZC_EXPECT(init->visibility() == FunctionVisibility::Hidden);
+}
+
+ZC_TEST("Source coordinator targets preserve canonical order and reject invalid plans") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const auto baseline = requireModule(lowerSource(fixture));
+  const auto ownSymbol = zc::str(baseline.moduleInitialization().moduleInitSymbol.asPtr());
+  const auto externalSymbol = syntheticInitSymbol('a');
+  {
+    zc::Vector<ModuleInitializationTarget> targets;
+    targets.add(ModuleInitializationTarget{zc::str(externalSymbol.asPtr()), false});
+    targets.add(ModuleInitializationTarget{zc::str(ownSymbol.asPtr()), true});
+    LoweringTestConfig config;
+    config.order = targets.asPtr();
+    const auto module = requireModule(lowerSource(fixture, true, true, config));
+    const auto& info = module.moduleInitialization();
+    ZC_REQUIRE(info.emitsCoordinator);
+    ZC_REQUIRE(info.coordinatorOrder.size() == 2u);
+    ZC_EXPECT(info.coordinatorOrder[0].asPtr() == externalSymbol.asPtr());
+    ZC_EXPECT(info.coordinatorOrder[1].asPtr() == ownSymbol.asPtr());
+    const auto* declaration = externalBySymbol(module, externalSymbol.asPtr());
+    ZC_REQUIRE(declaration != nullptr);
+    ZC_EXPECT(declaration->kind() == ExternalSymbolKind::ModuleInitializer);
+    const Function* coordinator = functionBySymbol(module, "zom.module_init"_zc);
+    ZC_REQUIRE(coordinator != nullptr);
+    ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::ExternCall) == 1u);
+    ZC_EXPECT(countTerminators(*coordinator, TerminatorKind::Call) == 2u);
+  }
+  {
+    zc::Vector<ModuleInitializationTarget> targets;
+    targets.add(ModuleInitializationTarget{zc::str(ownSymbol.asPtr()), true});
+    targets.add(ModuleInitializationTarget{zc::str(ownSymbol.asPtr()), true});
+    LoweringTestConfig config;
+    config.order = targets.asPtr();
+    ZC_EXPECT(lowerSource(fixture, true, true, config).is<InvalidMir>());
+  }
+  {
+    zc::Vector<ModuleInitializationTarget> targets;
+    targets.add(ModuleInitializationTarget{zc::str(externalSymbol.asPtr()), false});
+    LoweringTestConfig config;
+    config.order = targets.asPtr();
+    ZC_EXPECT(lowerSource(fixture, true, true, config).is<InvalidMir>());
+  }
+  {
+    zc::Vector<ModuleInitializationTarget> targets;
+    targets.add(ModuleInitializationTarget{zc::str(ownSymbol.asPtr()), false});
+    LoweringTestConfig config;
+    config.order = targets.asPtr();
+    ZC_EXPECT(lowerSource(fixture, true, true, config).is<InvalidMir>());
+  }
+  {
+    zc::Vector<ModuleInitializationTarget> targets;
+    targets.add(ModuleInitializationTarget{zc::str("not.an.init"_zc), false});
+    LoweringTestConfig config;
+    config.order = targets.asPtr();
+    ZC_EXPECT(lowerSource(fixture, true, true, config).is<InvalidMir>());
+  }
+}
+
+ZC_TEST("Zero-dynamic modules keep the compatibility entry and static mutable image") {
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+struct Pair { a: i32, b: i32 }
+let pair: Pair = Pair { a: 1, b: 2 };
+)zom"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const auto& info = module.moduleInitialization();
+    ZC_EXPECT(!info.definesModuleInit);
+    ZC_EXPECT(!info.emitsCoordinator);
+    ZC_EXPECT(info.moduleInitSymbol.size() == 0u);
+    ZC_EXPECT(functionBySymbol(module, "zom.module_init"_zc) == nullptr);
+  }
+  {
+    const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+)zom"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const auto& info = module.moduleInitialization();
+    ZC_EXPECT(!info.definesModuleInit);
+    ZC_EXPECT(!info.emitsCoordinator);
+    const Function* entry = functionBySymbol(module, "zom.module_init"_zc);
+    ZC_REQUIRE(entry != nullptr);
+    ZC_REQUIRE(module.globals().size() == 1u);
+    ZC_EXPECT(module.globals()[0].storageClass() == GlobalStorageClass::Writable);
+    ZC_EXPECT(countStatements(*entry, StatementKind::GlobalStore) == 0u);
+    ZC_EXPECT(countStatements(*entry, StatementKind::GlobalLoad) == 1u);
+  }
+  {
+    const mir::MirPipelineFixture fixture("fn entry() -> i32 { return 7; }"_zc);
+    const auto module = requireModule(lowerSource(fixture));
+    const auto& info = module.moduleInitialization();
+    ZC_EXPECT(!info.definesModuleInit);
+    ZC_EXPECT(!info.emitsCoordinator);
+    const Function* entry = functionBySymbol(module, "zom.module_init"_zc);
+    ZC_REQUIRE(entry != nullptr);
+    ZC_EXPECT(entry->returnCarrier() == integer(IntegerBitWidth::Bit32));
+    ZC_EXPECT(countStatements(*entry, StatementKind::GlobalStore) == 0u);
   }
 }
 

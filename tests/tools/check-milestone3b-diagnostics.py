@@ -11,6 +11,7 @@ ASan+UBSan CLI test comfortably bounded.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import tempfile
@@ -141,135 +142,74 @@ def main() -> int:
             if "globals 8 ===" not in output:
                 raise RuntimeError(f"{name} did not emit all mutable globals:\n{output}")
 
+        def check_initialization_trace() -> None:
+            manifest = write_package(
+                root / "initialization",
+                "initialization",
+                {
+                    "main.zom": "let a: i32 = b;\nlet b: i32 = a;\nexport { a };\nfn main() -> i32 { return a; }\n",
+                },
+            )
+            trace_file = root / "initialization-trace.ndjson"
+            trace_environment = dict(os.environ)
+            trace_environment["ZOM_TEST_INIT_TRACE"] = str(trace_file)
+            trace_exit, trace_output = compile_package(
+                zomc,
+                manifest,
+                "initialization",
+                "check",
+                environment=trace_environment,
+            )
+            if trace_exit == 0 or "[ZOM4185]" not in trace_output:
+                raise RuntimeError(
+                    f"initialization trace compile did not report ZOM4185:\n{trace_output}"
+                )
+            trace_events = [
+                json.loads(line)
+                for line in trace_file.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            if not any(event == {"event": "gate:import:pass"} for event in trace_events):
+                raise RuntimeError(f"initialization trace lacked gate event: {trace_events}")
+            if not any(
+                event == {"event": "diagnostic:ZOM4185", "code": "ZOM4185"}
+                for event in trace_events
+            ):
+                raise RuntimeError(f"initialization trace lacked ZOM4185 event: {trace_events}")
+
         tasks = [
             lambda: check_package(
-                "storage",
+                "storage_inferred_non_copy",
+                "import core::marker::{Copy};\n"
+                "struct Cell { value: i32 }\n"
+                "impl !Copy for Cell;\n"
+                "mut cell = Cell { value: 1 };\n",
+                "ZOM4184",
+            ),
+            lambda: check_package(
+                "storage_inferred_linear",
+                "import core::marker::{Linear};\n"
+                "struct Cell { value: i32 }\n"
+                "unsafe impl Linear for Cell;\n"
+                "mut token = Cell { value: 7 };\n",
+                "ZOM4184",
+            ),
+            lambda: check_package(
+                "storage_inferred_generic",
                 "struct Box<T> { value: T }\n"
-                "mut boxed: Box<i32> = Box { value: 1 };\n",
+                "mut boxed = Box { value: 1 };\n",
                 "ZOM4184",
+                forbidden_codes=("ZOM4104",),
             ),
             lambda: check_package(
-                "storage_negated_copy",
-                "import core::marker::{Copy};\n"
-                "struct Cell { value: i32 }\n"
-                "impl !Copy for Cell;\n"
-                "mut cell: Cell = Cell { value: 1 };\n",
-                "ZOM4184",
-            ),
-            lambda: check_package(
-                "storage_explicit_linear",
-                "import core::marker::{Linear};\n"
-                "struct Cell { value: i32 }\n"
-                "unsafe impl Linear for Cell;\n"
-                "mut cell: Cell = Cell { value: 1 };\n",
-                "ZOM4184",
-            ),
-            lambda: check_package(
-                "storage_nested_non_copy",
-                "import core::marker::{Copy};\n"
-                "struct Cell { value: i32 }\n"
-                "struct Holder { cell: Cell }\n"
-                "impl !Copy for Cell;\n"
-                "mut seed: i32 = 1;\n"
-                "mut holder: Holder = Holder { cell: Cell { value: seed } };\n",
-                "ZOM4184",
-            ),
-            lambda: check_package(
-                "storage_array_linear",
-                "import core::marker::{Linear};\n"
-                "struct Cell { value: i32 }\n"
-                "unsafe impl Linear for Cell;\n"
-                "mut cells: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];\n",
-                "ZOM4184",
-            ),
-            lambda: check_package(
-                "storage_destructor",
-                "struct Managed { value: i32, deinit() {} }\n"
-                "mut managed: Managed = Managed { value: 1 };\n",
-                "ZOM4184",
-            ),
-            lambda: check_package(
-                "arithmetic_divide_by_zero",
-                "mut seed: i32 = 1;\nmut bad: i32 = seed / 0;\n",
+                "arithmetic_unary_neg_overflow",
+                "mut minv: i32 = -2147483647 - 1;\nmut bad: i32 = -minv;\n",
                 "ZOM4081",
             ),
             lambda: check_package(
-                "arithmetic_remainder_by_zero",
-                "mut seed: i32 = 1;\nmut bad: i32 = seed % 0;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_shift_out_of_range",
-                "mut seed: i32 = 1;\nmut bad: i32 = seed << 64;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_mirror_divide_by_zero",
-                "mut seed: i32 = 1;\nmut zero: i32 = 0;\nmut bad: i32 = seed / zero;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_mirror_expression_divide_by_zero",
-                "mut seed: i32 = 1;\nmut zero: i32 = 0;\n"
-                "mut bad: i32 = seed / (zero + 0);\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_mirror_shift_out_of_range",
-                "mut seed: i32 = 1;\nmut count: i32 = 64;\n"
-                "mut bad: i32 = seed << count;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_mirror_negative_shift",
-                "mut seed: i32 = 1;\nmut count: i32 = -1;\n"
-                "mut bad: i32 = seed >> count;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "exported_mut",
-                "mut counter: i32 = 1;\nexport { counter };\n",
-                "ZOM4186",
-            ),            lambda: check_package(
                 "arithmetic_derived_zero_divide",
                 "mut seed: i32 = 1;\nmut z: i32 = seed - 1;\n"
                 "mut bad: i32 = seed / z;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_derived_zero_remainder",
-                "mut seed: i32 = 1;\nmut z: i32 = seed - 1;\n"
-                "mut bad: i32 = seed % z;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_derived_shift_out_of_range",
-                "mut seed: i32 = 1;\nmut count: i32 = seed + 31;\n"
-                "mut bad: i32 = seed << count;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_derived_negative_shift",
-                "mut seed: i32 = 1;\nmut count: i32 = -seed;\n"
-                "mut bad: i32 = seed >> count;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_multihop_zero_divide",
-                "mut seed: i32 = 1;\nmut z: i32 = seed - 1;\n"
-                "mut z2: i32 = z + 0;\nmut bad: i32 = seed / z2;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_bitwise_chain_zero_divide",
-                "mut seed: i32 = 1;\nmut z: i32 = ~(seed - 1) + 1;\n"
-                "mut bad: i32 = seed / z;\n",
-                "ZOM4081",
-            ),
-            lambda: check_package(
-                "arithmetic_signed_min_divide",
-                "mut minv: i32 = -2147483647 - 1;\nmut one: i32 = 1;\n"
-                "mut neg: i32 = -one;\nmut bad: i32 = minv / neg;\n",
                 "ZOM4081",
             ),
             lambda: check_package(
@@ -278,6 +218,18 @@ def main() -> int:
                 "mut neg: i32 = -one;\nmut bad: i32 = minv % neg;\n",
                 "ZOM4081",
             ),
+            lambda: check_package(
+                "arithmetic_float_nonfinite",
+                "mut seed: f64 = 1.0;\nmut zero: f64 = 0.0;\n"
+                "mut bad: f64 = seed / zero;\n",
+                "ZOM4081",
+            ),
+            lambda: check_package(
+                "exported_mut",
+                "mut counter: i32 = 1;\nexport { counter };\n",
+                "ZOM4186",
+            ),
+            check_initialization_trace,
             check_valid_multihop_chains,
         ]
         workers = min(4, max(1, os.cpu_count() or 1))

@@ -882,67 +882,6 @@ bool ModuleLowerer::isMainArgumentEntry(const Callable& callable) const {
   return isBytePointer(callable.body.locals[1].type) && isBytePointer(callable.body.locals[2].type);
 }
 
-ModuleLowerer::EntrySelection ModuleLowerer::selectEntry() {
-  EntrySelection selection;
-  for (uint32_t i = 0; i < callables.size(); ++i) {
-    const auto& candidate = callables[i];
-    if (candidate.instance != zc::none) { continue; }
-    const bool isFunction =
-        candidate.body.sourceDefinitionKind == identity::DefinitionKind::Function;
-    zc::StringPtr name = ""_zc;
-    if (isFunction) {
-      ZC_IF_SOME(identities, metadata.identities) {
-        ZC_IF_SOME(definition, identities.definition(candidate.body.owner)) {
-          name = definition.record().name();
-        }
-      }
-    }
-    const bool namedProcessEntry = isFunction &&
-                                   candidate.body.kind == mir::MirFunctionKind::Function &&
-                                   (name == "entry"_zc || name == "main"_zc);
-    const auto result = candidate.resultCarrier;
-    const auto semantic = typeData(candidate.result);
-    const bool stringResult =
-        semantic != zc::none && ZC_ASSERT_NONNULL(semantic).primitiveKind() == PrimitiveKind::Str;
-    const auto resultKind =
-        result == zc::none ? ValueTypeKind::Unit : ZC_ASSERT_NONNULL(result).kind();
-    const bool raisingResult =
-        result != zc::none && resultKind == ValueTypeKind::Aggregate && isRaisingEntry(candidate);
-    const bool unitResult = result != zc::none && resultKind == ValueTypeKind::Unit;
-    if (result == zc::none ||
-        (resultKind != ValueTypeKind::Integer && !stringResult && !raisingResult && !unitResult)) {
-      if (namedProcessEntry) { selection.invalidNamed = true; }
-      continue;
-    }
-    const uint32_t parameters = entryParameterCount(candidate);
-    if (parameters != 0) {
-      if (parameters != 3 || !isMainArgumentEntry(candidate) || !isFunction) {
-        if (namedProcessEntry) { selection.invalidNamed = true; }
-        continue;
-      }
-      if (namedProcessEntry) {
-        if (name == "entry"_zc || (selection.named == zc::none && name == "main"_zc)) {
-          selection.named = i;
-        }
-      }
-      continue;
-    }
-    if (isFunction && namedProcessEntry) {
-      if (name == "entry"_zc || (selection.named == zc::none && name == "main"_zc)) {
-        selection.named = i;
-      }
-    }
-    if (candidate.referenced) { continue; }
-    if (isFunction) {
-      if (selection.freeFunction == zc::none) { selection.freeFunction = i; }
-    } else if (candidate.body.sourceDefinitionKind == identity::DefinitionKind::Method &&
-               selection.staticMethod == zc::none) {
-      selection.staticMethod = i;
-    }
-  }
-  return selection;
-}
-
 zc::Maybe<zc::ArrayPtr<const VtableInterface>> ModuleLowerer::vtableLayout(PrincipalKey key) {
   using namespace checker::signature;
   ZC_IF_SOME(cached, vtableLayouts.find(key)) { return cached.asPtr().asConst(); }
@@ -1235,6 +1174,15 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
     return InvalidMir{zc::mv(globalsFailure)};
   }
   const auto selection = metadata.synthesizeProcessEntry ? selectEntry() : EntrySelection{};
+  const bool hasLocalDynamicInit = !dynamicGlobals.empty();
+  zc::Maybe<zc::String> ownInitSymbolMaybe;
+  bool emitModuleCoordinator = false;
+  zc::Vector<ModuleInitializationTarget> coordinatorTargets;
+  zc::String planningFailure;
+  if (!planModuleInitialization(hasLocalDynamicInit, selection.invalidNamed, ownInitSymbolMaybe,
+                                coordinatorTargets, emitModuleCoordinator, planningFailure)) {
+    return InvalidMir{zc::mv(planningFailure)};
+  }
   zc::Maybe<uint32_t> entryIndex;
   zc::Maybe<size_t> globalFallbackIndex;
   if (metadata.synthesizeProcessEntry) {
@@ -1251,6 +1199,7 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
       }
     }
   }
+  auto entryTrace = computeEntryTrace(globalFallbackIndex, entryIndex, declarations);
   zc::Maybe<Function> globalEntry;
   ZC_IF_SOME(index, globalFallbackIndex) {
     auto built = buildGlobalFallback(declarations[index]);
@@ -1300,7 +1249,8 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   }
   zc::Vector<Function> lowered(callables.size() + adapted.size() + (stringEntry != zc::none) +
                                (raisingEntry != zc::none) + (unitEntry != zc::none) +
-                               (globalEntry != zc::none));
+                               (globalEntry != zc::none) + (hasLocalDynamicInit ? 1 : 0) +
+                               (emitModuleCoordinator ? 1 : 0));
   for (auto& callable : callables) {
     const auto symbol = zc::str(callable.symbol);
     auto result = lowerFunction(*this, callable.body, zc::mv(callable.symbol),
@@ -1485,9 +1435,20 @@ LoweringResult ModuleLowerer::lower(zc::ArrayPtr<const mir::MirFunction> functio
   abi.coherenceRevision = zc::heapArray<uint8_t>(metadata.authority.coherenceRevision);
   abi.checkedFactsRevision = zc::heapArray<uint8_t>(metadata.authority.checkedFactsRevision);
   abi.targetLayoutIdentity = zc::heapArray<uint8_t>(metadata.authority.targetLayoutIdentity);
+  auto initializationResult = appendModuleInitialization(
+      declarations, coordinatorTargets.asPtr(), hasLocalDynamicInit, emitModuleCoordinator,
+      hasLocalDynamicInit ? ZC_ASSERT_NONNULL(ownInitSymbolMaybe).asPtr() : zc::StringPtr{},
+      zc::mv(entryTrace), selection.invalidNamed, selection.invalidEntryName.asPtr(), lowered);
+  if (initializationResult.is<UnsupportedFeature>()) {
+    return UnsupportedFeature{zc::mv(initializationResult.get<UnsupportedFeature>())};
+  }
+  if (initializationResult.is<InvalidMir>()) {
+    return InvalidMir{zc::mv(initializationResult.get<InvalidMir>())};
+  }
+  auto initializationInfo = zc::mv(initializationResult.get<ModuleInitializationInfo>());
   return Module(zc::mv(layouts), zc::mv(lowered), zc::mv(vtables), zc::mv(globals),
                 zc::mv(externalSymbols), zc::mv(sortedLayouts), zc::mv(bindings), zc::mv(abi),
-                zc::mv(externalGlobals));
+                zc::mv(externalGlobals), zc::mv(initializationInfo));
 }
 
 }  // namespace zomlang::compiler::lir::detail

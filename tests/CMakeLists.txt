@@ -416,6 +416,22 @@ if(ZOM_ENABLE_LLVM_BACKEND)
   if(ZOM_ENABLE_COVERAGE)
     add_coverage_to_test(multi-module-native-cli)
   endif()
+
+  add_test(
+    NAME module-initialization-cli
+    COMMAND
+      ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-module-initialization.py"
+      --zomc
+      "$<TARGET_FILE:zomc>"
+      --llvm-nm
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-nm"
+      --llvm-objdump
+      "${ZOM_RESOLVED_LLVM_TOOLS_BINARY_DIR}/llvm-objdump")
+  set_tests_properties(module-initialization-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 300)
+  if(ZOM_ENABLE_COVERAGE)
+    add_coverage_to_test(module-initialization-cli)
+  endif()
 endif()
 
 # With the backend built, `zomc compile --emit=binary` writes a native ELF
@@ -1517,7 +1533,8 @@ if(ZOM_ENABLE_LLVM_BACKEND)
       --reject-case
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/conditional-arith-arm-consumer/Zom.toml::conditional_arith_arm_consumer::conditional_arith_arm_consumer"
       --target-reject-case
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer")
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/core-library/aggregate-consumer/Zom.toml::aggregate_consumer::aggregate_consumer"
+      --signal-run)
   set_tests_properties(native-run-cli PROPERTIES LABELS "unittest;cli;llvm" TIMEOUT 1200)
   if(ZOM_ENABLE_COVERAGE)
     add_coverage_to_test(object-emission-cli)

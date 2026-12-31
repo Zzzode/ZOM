@@ -111,13 +111,32 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
     if (sourceGlobals.find(global.definition) != zc::none) {
       return fail(false, zc::str("duplicate module global definition identity"));
     }
-    if (global.mutability != type::semantic::Mutability::Const) {
-      return fail(true, zc::str("mutable module bindings are not supported"));
-    }
+    const bool mutableBinding = global.mutability == type::semantic::Mutability::Mutable;
     const bool constantBinding = global.definitionKind == identity::DefinitionKind::Constant;
     const bool immutableLet = global.definitionKind == identity::DefinitionKind::Static;
     if (!constantBinding && !immutableLet) {
       return fail(true, zc::str("unsupported module binding kind"));
+    }
+    if (mutableBinding) {
+      if (!immutableLet) {
+        return fail(true, zc::str("mutable module bindings must be static declarations"));
+      }
+      if (global.linkage != mir::MirGlobalLinkage::Internal ||
+          global.visibility != mir::MirGlobalVisibility::Module) {
+        return fail(true, zc::str("exported mutable module bindings are not supported"));
+      }
+      if (!global.runtimeInitialized || global.runtimeOperations.size() < 2 ||
+          global.runtimeRoot >= global.runtimeOperations.size() - 1 ||
+          global.runtimeOperations[global.runtimeOperations.size() - 1].kind !=
+              mir::MirRuntimeInitializerOpKind::GlobalStore ||
+          global.runtimeOperations[global.runtimeOperations.size() - 1].definition !=
+              global.definition ||
+          global.runtimeOperations[global.runtimeOperations.size() - 1].operandA !=
+              global.runtimeRoot) {
+        return fail(false, zc::str("mutable module binding has no valid initialization action"));
+      }
+    } else if (global.runtimeInitialized) {
+      return fail(false, zc::str("immutable module binding unexpectedly carries runtime actions"));
     }
     const auto carrierOpt = carrier(global.type);
     if (carrierOpt == zc::none) {
@@ -130,10 +149,19 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
     }
     const auto geometry = ZC_ASSERT_NONNULL(layoutOpt);
     const bool zeroSized = geometry.bytes == 0;
-    if (global.constantValue == zc::none) {
-      return fail(true, zc::str("module binding has no static storage image"));
+    const bool dynamicImage = mutableBinding && global.constantValue == zc::none;
+    if (mutableBinding && zeroSized) {
+      return fail(true, zc::str("zero-sized mutable module bindings are not supported"));
     }
-    auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
+    zc::Maybe<Operand> valueOpt;
+    if (dynamicImage) {
+      valueOpt = zeroConstant(valueCarrier);
+    } else {
+      if (global.constantValue == zc::none) {
+        return fail(true, zc::str("module binding has no static storage image"));
+      }
+      valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
+    }
     if (valueOpt == zc::none) {
       return fail(true, zc::str("module binding constant has no native representation"));
     }
@@ -146,6 +174,7 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
     info.carrier = valueCarrier;
     info.zeroSized = zeroSized;
     info.addressTaken = addressTaken.contains(global.definition);
+    info.writable = mutableBinding;
     if (constantBinding) {
       info.addresslessConstant = true;
       sourceGlobals.insert(global.definition, zc::mv(info));
@@ -188,10 +217,13 @@ bool ModuleLowerer::buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> func
     }
     const auto ordinal = static_cast<uint32_t>(globals.size() + 1);
     auto value = zc::mv(ZC_ASSERT_NONNULL(valueOpt));
-    this->globals.add(GlobalData(ordinal, zc::mv(value), zc::mv(symbol),
-                                 GlobalStorageClass::ReadOnly, geometry.bytes, geometry.alignment,
-                                 global.type, linkage, visibility, global.definition, false));
+    const auto storageClass =
+        mutableBinding ? GlobalStorageClass::Writable : GlobalStorageClass::ReadOnly;
+    this->globals.add(GlobalData(ordinal, zc::mv(value), zc::mv(symbol), storageClass,
+                                 geometry.bytes, geometry.alignment, global.type, linkage,
+                                 visibility, global.definition, false));
     info.storageOrdinal = ordinal;
+    if (dynamicImage) dynamicGlobals.add(index);
     sourceGlobals.insert(global.definition, zc::mv(info));
   }
   return true;
@@ -342,9 +374,6 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     zc::Vector<Local> locals;
     zc::Vector<BasicBlock> blocks;
     if (info.addresslessConstant) {
-      if (global.constantValue == zc::none) {
-        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
-      }
       auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};
@@ -378,9 +407,6 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     locals.add(Local(1, pointer));
     zc::Vector<Statement> statements;
     if (info.addresslessConstant) {
-      if (global.constantValue == zc::none) {
-        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
-      }
       auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};
@@ -437,9 +463,6 @@ zc::OneOf<Function, UnsupportedFeature, InvalidMir> ModuleLowerer::buildGlobalFa
     zc::Vector<Statement> probe;
     locals.add(Local(1, valueCarrier));
     if (info.addresslessConstant) {
-      if (global.constantValue == zc::none) {
-        return UnsupportedFeature{zc::str("module fallback has no static storage image")};
-      }
       auto valueOpt = constant(ZC_ASSERT_NONNULL(global.constantValue), global.type);
       if (valueOpt == zc::none) {
         return UnsupportedFeature{zc::str("module fallback constant has no native representation")};

@@ -14,9 +14,25 @@
 #include "compiler/lir/mir-to-lir.h"
 
 #include "compiler/artifact/target/host-execution-profile.h"
+#include "compiler/basic/crypto/sha256.h"
 #include "compiler/lir/mir-to-lir-internal.h"
+#include "zc/core/encoding.h"
 
 namespace zomlang::compiler::lir {
+
+zc::Maybe<zc::String> moduleInitializerSymbol(const identity::ModuleKey& moduleKey) {
+  const auto encodedKey = moduleKey.encode();
+  if (encodedKey.size() == 0) return zc::none;
+  zc::Vector<uint8_t> preimage;
+  preimage.addAll("zom.module.init"_zc.asBytes());
+  preimage.add(0x00);
+  preimage.addAll(encodedKey.asPtr());
+  auto digest = identity::sha256(preimage.asPtr());
+  if (digest == zc::none) return zc::none;
+  auto hex = zc::encodeHex(ZC_ASSERT_NONNULL(digest).bytes());
+  if (hex.size() != 64) return zc::none;
+  return zc::str("zom.module.init."_zc, hex.asPtr());
+}
 
 LoweringResult MirToLirLowering::lowerModule(
     zc::ArrayPtr<const mir::MirFunction> functions, const type::SemanticTypeStore& types,

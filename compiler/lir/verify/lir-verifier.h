@@ -109,6 +109,16 @@ enum class LirVerificationFaultKind : uint8_t {
   VtableCallRoleMismatch = 0x24,
   /// A drop thunk is not semantically bound to its concrete cleanup recipe.
   VtableDropThunkBindingMismatch = 0x25,
+  /// A module-initialization or coordinator function has an invalid signature.
+  ModuleInitializerSignatureMismatch = 0x26,
+  /// A module-initialization function has invalid linkage or visibility.
+  ModuleInitializerLinkageMismatch = 0x27,
+  /// Module-initialization metadata disagrees with the defined symbols.
+  ModuleInitializerMetadataMismatch = 0x28,
+  /// Coordinator initializer calls are incomplete or out of canonical order.
+  ModuleInitializerCallOrderMismatch = 0x29,
+  /// A module initializer is called more than once or outside the coordinator.
+  ModuleInitializerDuplicateCall = 0x2a,
 };
 
 /// \brief One immutable structural verification finding.

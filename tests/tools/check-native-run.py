@@ -151,6 +151,62 @@ def check_panic_case(
         raise RuntimeError(f"expected a forced-unwrap panic exit, got {exit_code}:\n{output}")
 
 
+SIGNAL_MANIFEST = """[package]
+name = "signal_run"
+version = "1.0.0"
+edition = "2026"
+
+[[bin]]
+name = "signal_run"
+path = "src/main.zom"
+"""
+
+SIGNAL_SOURCE = """extern "C" {
+  fn abort();
+}
+
+fn main() -> i32 {
+  unsafe { abort() };
+  return 0;
+}
+"""
+
+
+def check_signal_run(zomc: str) -> None:
+    """Assert a signal-terminated program is reported as a native run error."""
+    with tempfile.TemporaryDirectory(prefix="zom-signal-run-") as temporary:
+        root = Path(temporary)
+        (root / "src").mkdir()
+        (root / "Zom.toml").write_text(SIGNAL_MANIFEST, encoding="utf-8")
+        (root / "src" / "main.zom").write_text(SIGNAL_SOURCE, encoding="utf-8")
+        result = subprocess.run(
+            [
+                zomc,
+                "run",
+                "--manifest-path",
+                str(root / "Zom.toml"),
+                "--package",
+                "signal_run",
+                "--bin",
+                "signal_run",
+                "-O0",
+            ],
+            cwd=root,
+            env=dict(os.environ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        output = ANSI.sub("", result.stdout)
+        expected = "Published executable was terminated by signal 6."
+        if result.returncode == 0 or expected not in output:
+            raise RuntimeError(
+                f"signal-terminated program was not reported as a native run error:\n"
+                f"rc={result.returncode}\n{output}"
+            )
+
+
 def check_target_reject_case(zomc: str, manifest: str, package: str, binary: str) -> None:
     """Assert a cross-target run is rejected before any artifact is built."""
     exit_code, output = run(zomc, manifest, package, binary, target=TARGET_REJECT_TRIPLE)
@@ -222,6 +278,11 @@ def main() -> int:
         help="Program that must reach the runtime forced-unwrap panic entry; repeatable.",
     )
     parser.add_argument(
+        "--signal-run",
+        action="store_true",
+        help="Assert a signal-terminated program reports the native signal error.",
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         default=min(8, os.cpu_count() or 1),
@@ -281,6 +342,9 @@ def main() -> int:
                 partial(check_panic_case, zomc, manifest, package, binary, source_name),
             )
         )
+
+    if arguments.signal_run:
+        tasks.append(("signal run", partial(check_signal_run, zomc)))
 
     _run_parallel(arguments.jobs, tasks)
     print("zomc run executed every entry-compatible program and rejected every object-only program")

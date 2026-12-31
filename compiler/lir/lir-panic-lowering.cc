@@ -94,6 +94,16 @@ uint32_t ModuleLowerer::declarePanicRuntimeSymbol() {
   return panicSymbolOrdinal;
 }
 
+uint32_t ModuleLowerer::declareAbortPanicRuntimeSymbol() {
+  if (abortPanicSymbolOrdinal != 0) { return abortPanicSymbolOrdinal; }
+  zc::Vector<ValueType> parameters;
+  parameters.add(ValueType::pointer(0));
+  externalSymbols.add(ExternalSymbol(ExternalSymbolKind::Runtime, zc::str("__zom_abort_panic"),
+                                     ValueType::unit(), zc::mv(parameters)));
+  abortPanicSymbolOrdinal = static_cast<uint32_t>(externalSymbols.size());
+  return abortPanicSymbolOrdinal;
+}
+
 bool FunctionLowerer::lowerForcedUnwrapPanic(ir::CompactSpan span, LirBlockId current) {
   const auto site = module.panicLocation(span);
   if (site == zc::none) {

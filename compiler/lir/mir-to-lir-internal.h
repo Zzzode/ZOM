@@ -157,6 +157,7 @@ struct SourceGlobal final {
   bool zeroSized = false;
   bool addressTaken = false;
   bool external = false;
+  bool writable = false;
 };
 
 struct PrincipalKey final {
@@ -354,6 +355,7 @@ private:
     zc::Maybe<uint32_t> freeFunction;
     zc::Maybe<uint32_t> staticMethod;
     bool invalidNamed = false;
+    zc::String invalidEntryName;
   };
   EntrySelection selectEntry();
   bool buildSourceGlobals(zc::ArrayPtr<const mir::MirFunction> functions,
@@ -368,6 +370,35 @@ private:
   zc::Maybe<size_t> selectGlobalFallback(zc::ArrayPtr<const mir::MirGlobalDeclaration> globals);
   zc::OneOf<Function, UnsupportedFeature, InvalidMir> buildGlobalFallback(
       const mir::MirGlobalDeclaration& global);
+  struct EntryTraceInfo final {
+    uint32_t fallbackTraceKind;
+    zc::String entryName;
+  };
+  bool planModuleInitialization(bool hasLocalDynamicInit, bool invalidNamed,
+                                zc::Maybe<zc::String>& ownInitSymbol,
+                                zc::Vector<ModuleInitializationTarget>& coordinatorTargets,
+                                bool& emitModuleCoordinator, zc::String& reason);
+  EntryTraceInfo computeEntryTrace(zc::Maybe<size_t> globalFallbackIndex,
+                                   zc::Maybe<uint32_t> entryIndex,
+                                   zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations);
+  zc::OneOf<ModuleInitializationInfo, UnsupportedFeature, InvalidMir> appendModuleInitialization(
+      zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations,
+      zc::ArrayPtr<const ModuleInitializationTarget> coordinatorTargets, bool hasLocalDynamicInit,
+      bool emitModuleCoordinator, zc::StringPtr ownInitSymbol, EntryTraceInfo&& entryTrace,
+      bool invalidNamed, zc::StringPtr invalidEntryName, zc::Vector<Function>& lowered);
+  zc::Maybe<zc::String> ownModuleInitializerSymbol() const;
+  zc::Maybe<uint32_t> declareModuleInitializerSymbol(zc::StringPtr symbol);
+  zc::OneOf<Function, UnsupportedFeature, InvalidMir> buildModuleInitializer(
+      zc::ArrayPtr<const mir::MirGlobalDeclaration> declarations, zc::String&& symbol);
+  zc::OneOf<Function, UnsupportedFeature, InvalidMir> buildModuleCoordinator(
+      zc::ArrayPtr<const ModuleInitializationTarget> targets, bool hasLocalInit,
+      zc::StringPtr ownInitSymbol, zc::Maybe<uint32_t> localInitFunctionIndex,
+      zc::Maybe<uint32_t> entryFunctionIndex, zc::ArrayPtr<const Function> lowered,
+      zc::Vector<zc::String>& coordinatorOrder, zc::StringPtr entryTraceName,
+      uint32_t fallbackTraceKind);
+  uint32_t declareAbortPanicRuntimeSymbol();
+  uint32_t declareTestTraceSymbol(zc::StringPtr name, zc::Vector<ValueType>&& parameters);
+  zc::Maybe<Operand> testTraceStringOperand(zc::StringPtr text);
   /// \brief Counts leading MIR parameter locals of a callable body.
   uint32_t entryParameterCount(const Callable& callable) const;
   /// \brief True when the callable is the hosted main entry signature
@@ -415,6 +446,7 @@ private:
   zc::HashMap<SemanticTypeId, zc::Vector<SemanticTypeId>> errorUnionSuccesses;
   zc::Maybe<ValueType> panicInfoValue = zc::none;
   uint32_t panicSymbolOrdinal = 0;
+  uint32_t abortPanicSymbolOrdinal = 0;
   zc::HashMap<PrincipalKey, zc::Vector<VtableInterface>> vtableLayouts;
   zc::HashMap<VtableKey, uint32_t> vtableIndices;
   zc::HashSet<PrincipalKey> dispatchInterfaces;
@@ -431,6 +463,8 @@ private:
   zc::HashMap<uint32_t, uint32_t> vtableThunkOrdinals;
   zc::HashMap<SemanticTypeId, DropRecipeSummary> dropRecipeCache;
   zc::HashMap<SemanticTypeId, zc::Maybe<bool>> dropTrivialCache;
+  zc::Vector<size_t> dynamicGlobals;
+  zc::Vector<ModuleInitializationTarget> fallbackInitializationOrder;
 };
 
 zc::OneOf<Function, UnsupportedFeature, InvalidMir> lowerFunction(

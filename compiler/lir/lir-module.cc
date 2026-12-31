@@ -404,6 +404,11 @@ Statement Statement::globalLoad(uint32_t destinationOrdinal, uint32_t globalOrdi
                    Operand::localUse(0), Operand::localUse(0), globalOrdinal);
 }
 
+Statement Statement::globalStore(uint32_t globalOrdinal, Operand value) noexcept {
+  return Statement(StatementKind::GlobalStore, 0, ComparisonOp::Eq, zc::mv(value),
+                   Operand::localUse(0), globalOrdinal);
+}
+
 Statement Statement::externalGlobalAddr(uint32_t destinationOrdinal,
                                         uint32_t externalGlobalOrdinal) noexcept {
   return Statement(StatementKind::ExternalGlobalAddr, destinationOrdinal, ComparisonOp::Eq,
