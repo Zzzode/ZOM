@@ -1,0 +1,4 @@
+module module_init_const_only;
+
+struct Pair { left: i32, right: i32 }
+let pair: Pair = Pair { left: 1, right: 2 };

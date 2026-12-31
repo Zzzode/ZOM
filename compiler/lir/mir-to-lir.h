@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "compiler/identity/key/source-key.h"
 #include "compiler/identity/semantic/type-id.h"
 #include "compiler/ir/ir-identity.h"
 #include "compiler/lir/lir-module.h"
@@ -137,7 +138,15 @@ struct LoweringAuthority final {
   zc::ArrayPtr<const uint8_t> targetLayoutIdentity = {};
 };
 
-/// \brief Verified declaration and implementation metadata used by ABI layout.
+/// \brief One module-initialization target in canonical coordinator order.
+struct ModuleInitializationTarget final {
+  zc::String symbol;
+  bool currentModule = false;
+};
+
+/// \brief Computes the domain-separated `zom.module.init.<sha256>` symbol.
+ZC_NODISCARD zc::Maybe<zc::String> moduleInitializerSymbol(const identity::ModuleKey& moduleKey);
+
 struct LoweringMetadata final {
   zc::ArrayPtr<const checker::signature::VerifiedSignatureFacts> signatures;
   zc::Maybe<const checker::CheckerIdentityAuthority&> identities;
@@ -151,6 +160,20 @@ struct LoweringMetadata final {
   /// The crate root module sets this true; dependency module objects set it
   /// false so only the root object carries the runtime entry symbol.
   bool synthesizeProcessEntry = true;
+  /// \brief Canonical module-init symbols in coordinator call order.
+  ///
+  /// The root coordinator calls each target once in this order before the
+  /// process entry. Empty falls back to the current module's own dynamic
+  /// initializer when one exists.
+  zc::ArrayPtr<const ModuleInitializationTarget> moduleInitializationOrder = {};
+  /// \brief Test-only runtime trace instrumentation for module initialization.
+  ///
+  /// Set only by the env-gated live-trace seam; default false emits an
+  /// uninstrumented module with no trace symbols or calls.
+  bool emitInitializationTrace = false;
+  /// \brief Test-only panic fault injection target for this module.
+  bool injectInitializationPanic = false;
+  uint32_t initializationPanicSourceOrdinal = 0;
 };
 
 struct UnsupportedFeature final {

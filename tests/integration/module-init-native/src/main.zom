@@ -1,0 +1,8 @@
+module module_init_native;
+
+import module_init_native::base::{base_anchor};
+
+mut root_seed: i32 = 2;
+mut root_derived: i32 = root_seed + 1;
+
+fn main() -> i32 { return base_anchor; }

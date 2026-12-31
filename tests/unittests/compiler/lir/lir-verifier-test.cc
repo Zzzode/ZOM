@@ -2592,5 +2592,473 @@ ZC_TEST("Verifier rejects malformed external global metadata") {
   }
 }
 
+constexpr auto kInitDigestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"_zc;
+constexpr auto kInitDigestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"_zc;
+
+zc::String initSymbol(const zc::StringPtr digest) { return zc::str("zom.module.init.", digest); }
+
+Function makeFunction(zc::String&& symbol, ValueType returnCarrier, zc::Vector<Local>&& parameters,
+                      zc::Vector<Local>&& locals, zc::Vector<BasicBlock>&& blocks,
+                      FunctionLinkage linkage = FunctionLinkage::External,
+                      FunctionVisibility visibility = FunctionVisibility::Default) {
+  auto function = Function(tests::testDefinition(0), zc::mv(symbol), returnCarrier,
+                           zc::mv(parameters), zc::mv(locals), zc::mv(blocks));
+  if (linkage == FunctionLinkage::Internal) {
+    function = zc::mv(function).withLinkage(FunctionLinkage::Internal);
+  }
+  if (visibility == FunctionVisibility::Hidden) {
+    function = zc::mv(function).withVisibility(FunctionVisibility::Hidden);
+  }
+  return function;
+}
+
+Module initFunctionModule(zc::String&& symbol, ValueType returnCarrier,
+                          zc::Vector<Local>&& parameters, zc::Vector<Local>&& locals,
+                          zc::Vector<BasicBlock>&& blocks, zc::Vector<GlobalData>&& globals,
+                          ModuleInitializationInfo&& info,
+                          FunctionLinkage linkage = FunctionLinkage::External,
+                          FunctionVisibility visibility = FunctionVisibility::Hidden) {
+  zc::Vector<Function> functions;
+  functions.add(makeFunction(zc::mv(symbol), returnCarrier, zc::mv(parameters), zc::mv(locals),
+                             zc::mv(blocks), linkage, visibility));
+  return Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(), zc::mv(globals),
+                zc::Vector<ExternalSymbol>(), zc::Vector<InterfaceVtableLayout>(),
+                zc::Vector<DropRecipeBinding>(), ModuleAbiMetadata(), zc::Vector<ExternalGlobal>(),
+                zc::mv(info));
+}
+
+ModuleInitializationInfo moduleInitInfo(const zc::StringPtr digest) {
+  ModuleInitializationInfo info;
+  info.definesModuleInit = true;
+  info.moduleInitSymbol = initSymbol(digest);
+  return info;
+}
+
+ModuleInitializationInfo cloneModuleInitInfo(const ModuleInitializationInfo& info) {
+  ModuleInitializationInfo copy;
+  copy.definesModuleInit = info.definesModuleInit;
+  copy.moduleInitSymbol = zc::str(info.moduleInitSymbol.asPtr());
+  copy.emitsCoordinator = info.emitsCoordinator;
+  for (const auto& symbol : info.coordinatorOrder) {
+    copy.coordinatorOrder.add(zc::str(symbol.asPtr()));
+  }
+  copy.blockedInvalidEntry = info.blockedInvalidEntry;
+  copy.invalidEntryName = zc::str(info.invalidEntryName.asPtr());
+  return copy;
+}
+
+Module coordinatorModule(const ModuleInitializationInfo& info, bool duplicateSecondCall = false,
+                         bool omitSecondCall = false, bool declareExternal = true) {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  zc::Vector<Local> locals;
+  locals.add(Local(1, i32));
+  zc::Vector<BasicBlock> initBlocks;
+  initBlocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+  zc::Vector<Function> functions;
+  functions.add(makeFunction(initSymbol(kInitDigestA), i32, zc::Vector<Local>(),
+                             zc::Vector<Local>(), zc::mv(initBlocks), FunctionLinkage::External,
+                             FunctionVisibility::Hidden));
+  zc::Vector<BasicBlock> blocks;
+  if (omitSecondCall) {
+    blocks.add(BasicBlock(
+        blockId(1), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::externCall(1, 1, zc::Vector<Operand>(), blockId(2)))));
+    blocks.add(BasicBlock(blockId(2), zc::Vector<Statement>(),
+                          Terminator::returnInteger(constant(i32, 0))));
+  } else if (duplicateSecondCall) {
+    blocks.add(BasicBlock(
+        blockId(1), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::externCall(1, 1, zc::Vector<Operand>(), blockId(2)))));
+    blocks.add(BasicBlock(
+        blockId(2), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::externCall(1, 1, zc::Vector<Operand>(), blockId(3)))));
+    blocks.add(BasicBlock(blockId(3), zc::Vector<Statement>(),
+                          Terminator::returnInteger(constant(i32, 0))));
+  } else {
+    blocks.add(BasicBlock(
+        blockId(1), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::externCall(1, 1, zc::Vector<Operand>(), blockId(2)))));
+    blocks.add(BasicBlock(
+        blockId(2), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::callFunction(0, 1, zc::Vector<Operand>(), blockId(3)))));
+    blocks.add(BasicBlock(blockId(3), zc::Vector<Statement>(),
+                          Terminator::returnInteger(constant(i32, 0))));
+  }
+  functions.add(makeFunction(zc::heapString("zom.module_init"), i32, zc::Vector<Local>(),
+                             zc::mv(locals), zc::mv(blocks)));
+  zc::Vector<ExternalSymbol> externals;
+  if (declareExternal) {
+    externals.add(ExternalSymbol(ExternalSymbolKind::ModuleInitializer, initSymbol(kInitDigestB),
+                                 i32, zc::Vector<ValueType>()));
+  }
+  return Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(),
+                zc::Vector<GlobalData>(), zc::mv(externals), zc::Vector<InterfaceVtableLayout>(),
+                zc::Vector<DropRecipeBinding>(), ModuleAbiMetadata(), zc::Vector<ExternalGlobal>(),
+                cloneModuleInitInfo(info));
+}
+
+GlobalData writableGlobal(uint32_t ordinal, const zc::StringPtr digest, ValueType valueCarrier) {
+  return GlobalData(ordinal, Operand::constant(constant(valueCarrier, 0)),
+                    zc::str("zom.global.", digest), GlobalStorageClass::Writable, 4, 4,
+                    tests::testSemanticType(0), GlobalLinkage::Internal, GlobalVisibility::Module,
+                    tests::testDefinition(ordinal), false);
+}
+
+ModuleInitializationInfo coordinatorInfo(bool swapped) {
+  auto info = moduleInitInfo(kInitDigestA);
+  info.emitsCoordinator = true;
+  info.coordinatorOrder.add(initSymbol(swapped ? kInitDigestA : kInitDigestB));
+  info.coordinatorOrder.add(initSymbol(swapped ? kInitDigestB : kInitDigestA));
+  return info;
+}
+
+ZC_TEST("Verifier validates module initializer signature linkage and metadata") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i64 = carrier(IntegerBitWidth::Bit64);
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), moduleInitInfo(kInitDigestA));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i64, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i64, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), moduleInitInfo(kInitDigestA));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerSignatureMismatch);
+  }
+  {
+    zc::Vector<Local> parameters;
+    parameters.add(Local(1, i32));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::mv(parameters), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), moduleInitInfo(kInitDigestA));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerSignatureMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), moduleInitInfo(kInitDigestA),
+                           FunctionLinkage::External, FunctionVisibility::Default);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerLinkageMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), moduleInitInfo(kInitDigestA),
+                           FunctionLinkage::Internal, FunctionVisibility::Hidden);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerLinkageMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module = initFunctionModule(zc::heapString("zom.helper"), i32, zc::Vector<Local>(),
+                                     zc::Vector<Local>(), zc::mv(blocks), zc::Vector<GlobalData>(),
+                                     ModuleInitializationInfo(), FunctionLinkage::External,
+                                     FunctionVisibility::Hidden);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerLinkageMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), ModuleInitializationInfo());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerMetadataMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto info = moduleInitInfo(kInitDigestB);
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), zc::mv(info));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerMetadataMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    auto info = moduleInitInfo(kInitDigestA);
+    info.emitsCoordinator = true;
+    info.coordinatorOrder.add(initSymbol(kInitDigestA));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::Vector<Local>(),
+                           zc::mv(blocks), zc::Vector<GlobalData>(), zc::mv(info));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerMetadataMismatch);
+  }
+}
+
+ZC_TEST("Verifier enforces coordinator signature order uniqueness and declarations") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  auto info = coordinatorInfo(false);
+  {
+    auto module = coordinatorModule(info);
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    auto swapped = coordinatorInfo(true);
+    auto module = coordinatorModule(swapped);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerCallOrderMismatch);
+  }
+  {
+    auto module = coordinatorModule(info, /*duplicateSecondCall=*/true);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerDuplicateCall);
+  }
+  {
+    auto module = coordinatorModule(info, /*duplicateSecondCall=*/false,
+                                    /*omitSecondCall=*/true);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerCallOrderMismatch);
+  }
+  {
+    auto duplicateTargets = moduleInitInfo(kInitDigestA);
+    duplicateTargets.emitsCoordinator = true;
+    duplicateTargets.coordinatorOrder.add(initSymbol(kInitDigestB));
+    duplicateTargets.coordinatorOrder.add(initSymbol(kInitDigestB));
+    auto module = coordinatorModule(duplicateTargets);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerMetadataMismatch);
+  }
+  {
+    auto module = coordinatorModule(info, false, false, /*declareExternal=*/false);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ExternSymbolOrdinalOutOfRange);
+  }
+  {
+    auto noOrder = moduleInitInfo(kInitDigestA);
+    noOrder.emitsCoordinator = true;
+    auto module = coordinatorModule(noOrder);
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerMetadataMismatch);
+  }
+  {
+    zc::Vector<BasicBlock> initBlocks;
+    initBlocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    zc::Vector<Function> functions;
+    functions.add(makeFunction(initSymbol(kInitDigestA), i32, zc::Vector<Local>(),
+                               zc::Vector<Local>(), zc::mv(initBlocks), FunctionLinkage::External,
+                               FunctionVisibility::Hidden));
+    zc::Vector<Local> parameters;
+    parameters.add(Local(1, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(2, i32));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(
+        blockId(1), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::externCall(1, 2, zc::Vector<Operand>(), blockId(2)))));
+    blocks.add(BasicBlock(
+        blockId(2), zc::Vector<Statement>(),
+        ZC_ASSERT_NONNULL(Terminator::callFunction(0, 2, zc::Vector<Operand>(), blockId(3)))));
+    blocks.add(BasicBlock(blockId(3), zc::Vector<Statement>(),
+                          Terminator::returnInteger(constant(i32, 0))));
+    functions.add(makeFunction(zc::heapString("zom.module_init"), i32, zc::mv(parameters),
+                               zc::mv(locals), zc::mv(blocks)));
+    zc::Vector<ExternalSymbol> externals;
+    externals.add(ExternalSymbol(ExternalSymbolKind::ModuleInitializer, initSymbol(kInitDigestB),
+                                 i32, zc::Vector<ValueType>()));
+    auto signatureInfo = moduleInitInfo(kInitDigestA);
+    signatureInfo.emitsCoordinator = true;
+    signatureInfo.coordinatorOrder.add(initSymbol(kInitDigestB));
+    signatureInfo.coordinatorOrder.add(initSymbol(kInitDigestA));
+    auto module = Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(),
+                         zc::Vector<GlobalData>(), zc::mv(externals),
+                         zc::Vector<InterfaceVtableLayout>(), zc::Vector<DropRecipeBinding>(),
+                         ModuleAbiMetadata(), zc::Vector<ExternalGlobal>(), zc::mv(signatureInfo));
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerSignatureMismatch);
+  }
+  {
+    const auto i64 = carrier(IntegerBitWidth::Bit64);
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(BasicBlock(blockId(1), Terminator::returnInteger(constant(i32, 0))));
+    zc::Vector<Function> functions;
+    functions.add(makeFunction(zc::heapString("zom.helper"), i32, zc::Vector<Local>(),
+                               zc::Vector<Local>(), zc::mv(blocks)));
+    zc::Vector<ExternalSymbol> externals;
+    externals.add(ExternalSymbol(ExternalSymbolKind::ModuleInitializer, initSymbol(kInitDigestB),
+                                 i64, zc::Vector<ValueType>()));
+    auto module =
+        Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(),
+               zc::Vector<GlobalData>(), zc::mv(externals), zc::Vector<InterfaceVtableLayout>(),
+               zc::Vector<DropRecipeBinding>(), ModuleAbiMetadata(), zc::Vector<ExternalGlobal>());
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault ==
+              LirVerificationFaultKind::ModuleInitializerSignatureMismatch);
+  }
+}
+
+ZC_TEST("Verifier restricts GlobalStore to module initializers and writable bindings") {
+  const auto i32 = carrier(IntegerBitWidth::Bit32);
+  const auto i64 = carrier(IntegerBitWidth::Bit64);
+  const auto expectFault = [&](Module&& module, LirVerificationFaultKind expected) {
+    auto finding = LirStructuralVerifier::verify(module);
+    ZC_REQUIRE(finding != zc::none);
+    ZC_EXPECT(ZC_REQUIRE_NONNULL(finding).fault == expected);
+  };
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(writableGlobal(1, kInitDigestA, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::assign(1, Operand::constant(constant(i32, 5))));
+    statements.add(Statement::globalStore(1, Operand::localUse(1)));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    ZC_EXPECT(LirStructuralVerifier::verify(module) == zc::none);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(sourceGlobalData(1, zc::str("zom.global.", kGlobalDigest),
+                                 Operand::constant(constant(i32, 0))));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalStore(1, Operand::constant(constant(i32, 5))));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    expectFault(zc::mv(module), LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(GlobalData(1, Operand::constant(constant(i32, 0)), zc::str("zom.helper.zero"),
+                           GlobalStorageClass::Writable, 4, 4, identity::SemanticTypeId(),
+                           GlobalLinkage::Internal, GlobalVisibility::Module, identity::DefId(),
+                           false));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalStore(1, Operand::constant(constant(i32, 5))));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    expectFault(zc::mv(module), LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(writableGlobal(1, kInitDigestA, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i64));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalStore(1, Operand::localUse(1)));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    expectFault(zc::mv(module), LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(writableGlobal(1, kInitDigestA, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalStore(2, Operand::constant(constant(i32, 5))));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    expectFault(zc::mv(module), LirVerificationFaultKind::GlobalOrdinalOutOfRange);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(writableGlobal(1, kInitDigestA, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, ValueType::pointer(0)));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalAddr(1, 1));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    auto module =
+        initFunctionModule(initSymbol(kInitDigestA), i32, zc::Vector<Local>(), zc::mv(locals),
+                           zc::mv(blocks), zc::mv(globals), moduleInitInfo(kInitDigestA));
+    expectFault(zc::mv(module), LirVerificationFaultKind::CarrierMismatch);
+  }
+  {
+    zc::Vector<GlobalData> globals;
+    globals.add(writableGlobal(1, kInitDigestA, i32));
+    zc::Vector<Local> locals;
+    locals.add(Local(1, i32));
+    zc::Vector<Statement> statements;
+    statements.add(Statement::globalStore(1, Operand::constant(constant(i32, 5))));
+    zc::Vector<BasicBlock> blocks;
+    blocks.add(
+        BasicBlock(blockId(1), zc::mv(statements), Terminator::returnInteger(constant(i32, 0))));
+    zc::Vector<Function> functions;
+    functions.add(makeFunction(zc::heapString("zom.caller"), i32, zc::Vector<Local>(),
+                               zc::mv(locals), zc::mv(blocks)));
+    auto module =
+        Module(AggregateTypeTable(), zc::mv(functions), zc::Vector<Vtable>(), zc::mv(globals));
+    expectFault(zc::mv(module), LirVerificationFaultKind::ModuleInitializerCallOrderMismatch);
+  }
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::lir

@@ -451,6 +451,9 @@ LlvmTranslationResult LlvmTranslator::translate(
                                  : ::llvm::GlobalValue::ExternalLinkage;
     ::llvm::Function* llvmFunction = ::llvm::Function::Create(
         functionType, llvmLinkage, candidate.symbolName().cStr(), llvmModule.get());
+    if (candidate.visibility() == lir::FunctionVisibility::Hidden) {
+      llvmFunction->setVisibility(::llvm::GlobalValue::HiddenVisibility);
+    }
     llvmFunctions.add(llvmFunction);
     // Safe-reference attributes are attached only to module-defined functions;
     // ExternalSymbol C declarations are built separately and never receive
@@ -740,6 +743,14 @@ LlvmTranslationResult LlvmTranslator::translate(
           }
           ::llvm::Value* written = loadOperand(statement.storedValue(), target);
           new ::llvm::StoreInst(written, fieldAddress, /*isVolatile=*/false, target);
+          continue;
+        }
+        if (statement.kind() == lir::StatementKind::GlobalStore) {
+          // LirStructuralVerifier::verify checks the GlobalStore target kind,
+          // ordinal range, and carrier equality before LLVM translation.
+          auto* globalVar = llvmGlobals[statement.globalOrdinal() - 1];
+          ::llvm::Value* value = loadOperand(statement.value(), target);
+          new ::llvm::StoreInst(value, globalVar, /*isVolatile=*/false, target);
           continue;
         }
         if (statement.kind() == lir::StatementKind::BoundsCheck) {

@@ -180,8 +180,8 @@ private:
   zc::Maybe<zc::String> crossTargetRejection(const target::CanonicalTargetSpec& target);
   zc::MainBuilder::Validity emitNativeObject();
   static zc::Maybe<zc::String> canonicalAbsolutePath(zc::StringPtr path);
-  static zc::String commonDirectory(zc::StringPtr first, zc::StringPtr second);
 #if defined(__APPLE__)
+  static zc::String commonDirectory(zc::StringPtr first, zc::StringPtr second);
   static zc::Maybe<zc::String> queryAppleToolchain(zc::StringPtr option, zc::StringPtr tool);
 #endif
   static zc::Maybe<artifact::ToolchainClosureRecord> discoverNativeToolchain(

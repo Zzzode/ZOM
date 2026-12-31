@@ -6096,16 +6096,21 @@ lir::Module requireSourceModule(const mir::MirPipelineFixture& fixture) {
   auto identities = session.materializeCheckerIdentityAuthority();
   const auto source = fixture.sourceText();
   const auto target = verifiedTarget(x86Elf);
+  lir::LoweringMetadata metadata{session.getVerifiedSignatureFacts(),
+                                 ZC_REQUIRE_NONNULL(identities),
+                                 session.getFrozenCoherenceView(),
+                                 session.getImportedSignatureViews(),
+                                 {},
+                                 {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}};
+  for (const auto& global : fixture.builtMir().globals()) {
+    if (global.runtimeInitialized && global.constantValue == zc::none) {
+      metadata.authority.requester = fixture.builtMir().module();
+      break;
+    }
+  }
   auto lowered = lir::MirToLirLowering::lowerModule(
       fixture.builtMir().functions(), ZC_REQUIRE_NONNULL(session.getSemanticTypeStore()),
-      target.targetSpec(), {},
-      lir::LoweringMetadata{session.getVerifiedSignatureFacts(),
-                            ZC_REQUIRE_NONNULL(identities),
-                            session.getFrozenCoherenceView(),
-                            session.getImportedSignatureViews(),
-                            {},
-                            {"main.zom"_zc, zc::arrayPtr(source.begin(), source.size())}},
-      fixture.builtMir().globals());
+      target.targetSpec(), {}, zc::mv(metadata), fixture.builtMir().globals());
   if (lowered.is<lir::UnsupportedFeature>()) {
     ZC_FAIL_REQUIRE(lowered.get<lir::UnsupportedFeature>().reason.cStr());
   }
@@ -7068,6 +7073,77 @@ ZC_TEST(
                               ? zc::str("zom.symbol_projection")
                               : zc::str("_zom.symbol_projection");
     ZC_EXPECT(objectContains(result.objectCode(), expected));
+  }
+}
+
+ZC_TEST("LLVM lowers hidden module initializers writable globals and global stores") {
+  const mir::MirPipelineFixture fixture(R"zom(
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+fn main() -> i32 { return 0; }
+)zom"_zc);
+  const auto module = requireSourceModule(fixture);
+  const auto& info = module.moduleInitialization();
+  ZC_REQUIRE(info.definesModuleInit);
+  ZC_REQUIRE(info.emitsCoordinator);
+  const std::string initSymbol(info.moduleInitSymbol.cStr());
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const std::string text(result.textualIr().cStr());
+    const std::string definition = "define hidden i32 @" + initSymbol + "(";
+    ZC_EXPECT(text.find(definition) != std::string::npos);
+    ZC_EXPECT(text.find("@zom.module_init(") != std::string::npos);
+    ZC_EXPECT(text.find("global i32") != std::string::npos);
+    ZC_EXPECT(text.find("store i32") != std::string::npos);
+    ZC_EXPECT(text.find("llvm.global_ctors") == std::string::npos);
+    ZC_EXPECT(text.find(".init_array") == std::string::npos);
+    ZC_EXPECT(text.find("__mod_init_func") == std::string::npos);
+    ZC_EXPECT(result.objectCode().size() > 0);
+    ZC_EXPECT(objectContains(result.objectCode(), initSymbol));
+  }
+}
+
+ZC_TEST("LLVM declares hidden external module initializers for the coordinator") {
+  const auto i32 = ZC_REQUIRE_NONNULL(lir::ValueType::integer(lir::IntegerBitWidth::Bit32));
+  const std::string externalSymbol =
+      "zom.module.init.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const auto block1 = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(1));
+  const auto block2 = ZC_REQUIRE_NONNULL(lir::LirBlockId::fromOrdinal(2));
+  zc::Vector<lir::Local> locals;
+  locals.add(lir::Local(1, i32));
+  zc::Vector<lir::BasicBlock> blocks;
+  blocks.add(lir::BasicBlock(
+      block1, zc::Vector<lir::Statement>(),
+      ZC_REQUIRE_NONNULL(lir::Terminator::externCall(1, 1, zc::Vector<lir::Operand>(), block2))));
+  blocks.add(lir::BasicBlock(block2, zc::Vector<lir::Statement>(),
+                             lir::Terminator::returnInteger(constantI32(0))));
+  zc::Vector<lir::Function> functions;
+  functions.add(lir::Function(tests::testDefinition(0), zc::heapString("zom.module_init"), i32,
+                              zc::Vector<lir::Local>(), zc::mv(locals), zc::mv(blocks)));
+  zc::Vector<lir::ExternalSymbol> externals;
+  externals.add(lir::ExternalSymbol(lir::ExternalSymbolKind::ModuleInitializer,
+                                    zc::heapString(externalSymbol.c_str()), i32,
+                                    zc::Vector<lir::ValueType>()));
+  lir::ModuleInitializationInfo info;
+  info.emitsCoordinator = true;
+  info.coordinatorOrder.add(zc::heapString(externalSymbol.c_str()));
+  auto module =
+      lir::Module(lir::AggregateTypeTable(), zc::mv(functions), zc::Vector<lir::Vtable>(),
+                  zc::Vector<lir::GlobalData>(), zc::mv(externals),
+                  zc::Vector<lir::InterfaceVtableLayout>(), zc::Vector<lir::DropRecipeBinding>(),
+                  lir::ModuleAbiMetadata(), zc::Vector<lir::ExternalGlobal>(), zc::mv(info));
+  ZC_REQUIRE(lir::LirStructuralVerifier::verify(module) == zc::none);
+  for (const auto& platform : {x86Elf, armMach}) {
+    auto result = translateFixture(module, platform);
+    if (!result.verified()) ZC_FAIL_REQUIRE(result.diagnostic().cStr());
+    const std::string text(result.textualIr().cStr());
+    const std::string declaration = "declare hidden i32 @" + externalSymbol + "()";
+    ZC_EXPECT(text.find(declaration) != std::string::npos);
+    ZC_EXPECT(text.find("call i32 @" + externalSymbol + "()") != std::string::npos);
+    ZC_EXPECT(text.find("llvm.global_ctors") == std::string::npos);
+    ZC_EXPECT(text.find(".init_array") == std::string::npos);
+    ZC_EXPECT(text.find("__mod_init_func") == std::string::npos);
   }
 }
 

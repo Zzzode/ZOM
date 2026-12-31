@@ -150,6 +150,16 @@ enum class FunctionLinkage : uint8_t {
   Internal = 0x02,
 };
 
+/// \brief The symbol visibility of one LIR function.
+///
+/// Module-initialization functions are externally linked so the root
+/// coordinator can call them across objects, but hidden so they never enter a
+/// dynamic symbol table or an exported interface.
+enum class FunctionVisibility : uint8_t {
+  Default = 0x01,
+  Hidden = 0x02,
+};
+
 /// \brief Upper bound on the slot count of a multi-slot aggregate return.
 ///
 /// RFC 0021 packs a direct return of more than one value into an ordered carrier
@@ -436,6 +446,7 @@ enum class StatementKind : uint8_t {
   GlobalLoad = 0x11,
   ExternalGlobalAddr = 0x12,
   ExternalGlobalLoad = 0x13,
+  GlobalStore = 0x14,
 };
 
 /// \brief One LIR statement: store an operand or a comparison into a local slot,
@@ -527,6 +538,10 @@ public:
   /// never loaded.
   ZC_NODISCARD static Statement globalLoad(uint32_t destinationOrdinal,
                                            uint32_t globalOrdinal) noexcept;
+  /// \brief Stores a value into a writable module-level source global.
+  /// The global is identified by its one-based module-local ordinal; the
+  /// target must be a writable source binding whose carrier matches `value`.
+  ZC_NODISCARD static Statement globalStore(uint32_t globalOrdinal, Operand value) noexcept;
   /// \brief Stores the address of an external read-only module global into a
   /// pointer destination slot. The external global is identified by its
   /// one-based dense ordinal in the module's external global vector.
@@ -1201,6 +1216,8 @@ public:
   }
   /// \brief Whether this function is emitted as an external or internal symbol.
   ZC_NODISCARD FunctionLinkage linkage() const noexcept { return linkageValue; }
+  /// \brief Whether this function carries default or hidden symbol visibility.
+  ZC_NODISCARD FunctionVisibility visibility() const noexcept { return visibilityValue; }
   /// \brief The monomorphized instance this function was lowered from, if any.
   ZC_NODISCARD zc::Maybe<ir::InstanceId> instance() const noexcept {
     ZC_IF_SOME(value, instanceValue) { return value; }
@@ -1227,7 +1244,24 @@ public:
   ZC_NODISCARD Function withLinkage(FunctionLinkage linkage) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
                     returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
-                    zc::mv(blocksValue), linkage, zc::mv(instanceValue), zc::mv(instanceFrameValue),
+                    zc::mv(blocksValue), linkage, visibilityValue, zc::mv(instanceValue),
+                    zc::mv(instanceFrameValue), zc::mv(frameSentinelsValue),
+                    zc::mv(returnProvenanceValue));
+  }
+  /// \brief Consumes this function and returns one with hidden or default visibility.
+  ZC_NODISCARD Function withVisibility(FunctionVisibility visibility) && noexcept {
+    return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
+                    returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
+                    zc::mv(blocksValue), linkageValue, visibility, zc::mv(instanceValue),
+                    zc::mv(instanceFrameValue), zc::mv(frameSentinelsValue),
+                    zc::mv(returnProvenanceValue));
+  }
+  /// \brief Consumes this function and returns one with a new symbol and linkage.
+  ZC_NODISCARD Function withSymbolAndLinkage(zc::String&& symbol,
+                                             FunctionLinkage linkage) && noexcept {
+    return Function(ownerValue, zc::mv(symbol), zc::mv(returnCarrierValue), returnAttributesValue,
+                    zc::mv(parametersValue), zc::mv(localsValue), zc::mv(blocksValue), linkage,
+                    FunctionVisibility::Default, zc::mv(instanceValue), zc::mv(instanceFrameValue),
                     zc::mv(frameSentinelsValue), zc::mv(returnProvenanceValue));
   }
 
@@ -1237,17 +1271,17 @@ public:
                                      zc::Array<uint8_t>&& identityFrame) && noexcept {
     return Function(ownerValue, zc::mv(symbolNameValue), zc::mv(returnCarrierValue),
                     returnAttributesValue, zc::mv(parametersValue), zc::mv(localsValue),
-                    zc::mv(blocksValue), linkageValue, zc::Maybe<ir::InstanceId>(instance),
-                    zc::mv(identityFrame), zc::mv(frameSentinelsValue),
-                    zc::mv(returnProvenanceValue));
+                    zc::mv(blocksValue), linkageValue, visibilityValue,
+                    zc::Maybe<ir::InstanceId>(instance), zc::mv(identityFrame),
+                    zc::mv(frameSentinelsValue), zc::mv(returnProvenanceValue));
   }
 
 private:
   Function(identity::DefId owner, zc::String&& symbolName, ValueType returnCarrier,
            PointerAttributes returnAttributes, zc::Vector<Local>&& parameters,
            zc::Vector<Local>&& locals, zc::Vector<BasicBlock>&& blocks, FunctionLinkage linkage,
-           zc::Maybe<ir::InstanceId> instance, zc::Array<uint8_t>&& identityFrame,
-           zc::Vector<FrameSentinelStorage>&& frameSentinels,
+           FunctionVisibility visibility, zc::Maybe<ir::InstanceId> instance,
+           zc::Array<uint8_t>&& identityFrame, zc::Vector<FrameSentinelStorage>&& frameSentinels,
            AbiSlotProvenance&& returnProvenance) noexcept
       : ownerValue(owner),
         symbolNameValue(zc::mv(symbolName)),
@@ -1257,6 +1291,7 @@ private:
         localsValue(zc::mv(locals)),
         blocksValue(zc::mv(blocks)),
         linkageValue(linkage),
+        visibilityValue(visibility),
         instanceValue(zc::mv(instance)),
         instanceFrameValue(zc::mv(identityFrame)),
         frameSentinelsValue(zc::mv(frameSentinels)),
@@ -1270,6 +1305,7 @@ private:
   zc::Vector<Local> localsValue;
   zc::Vector<BasicBlock> blocksValue;
   FunctionLinkage linkageValue = FunctionLinkage::External;
+  FunctionVisibility visibilityValue = FunctionVisibility::Default;
   zc::Maybe<ir::InstanceId> instanceValue = zc::none;
   zc::Array<uint8_t> instanceFrameValue;
   zc::Vector<FrameSentinelStorage> frameSentinelsValue;
@@ -1439,7 +1475,7 @@ private:
   identity::DefId definitionValue{};
 };
 
-enum class ExternalSymbolKind : uint8_t { Runtime, C };
+enum class ExternalSymbolKind : uint8_t { Runtime, C, ModuleInitializer };
 
 /// \brief A C ABI declaration, indexed by its one-based module ordinal.
 ///
@@ -1484,6 +1520,21 @@ private:
   bool variadicValue = false;
 };
 
+/// \brief Ordered module-initialization metadata published with one LIR module.
+///
+/// A module that owns dynamic actions defines exactly one hidden external
+/// `zom.module.init.<sha256>` function. The root coordinator, when emitted,
+/// calls every symbol in `coordinatorOrder` exactly once in that order before
+/// transferring to the process entry or returning zero.
+struct ModuleInitializationInfo final {
+  bool definesModuleInit = false;
+  zc::String moduleInitSymbol;
+  bool emitsCoordinator = false;
+  zc::Vector<zc::String> coordinatorOrder;
+  bool blockedInvalidEntry = false;
+  zc::String invalidEntryName;
+};
+
 /// \brief Immutable functions, external declarations, vtables, constants, and aggregate types.
 class Module final {
 public:
@@ -1501,8 +1552,8 @@ public:
          zc::Vector<ExternalSymbol>&& externalSymbols = {},
          zc::Vector<InterfaceVtableLayout>&& interfaceLayouts = {},
          zc::Vector<DropRecipeBinding>&& dropRecipeBindings = {},
-         ModuleAbiMetadata&& abiMetadata = {},
-         zc::Vector<ExternalGlobal>&& externalGlobals = {}) noexcept
+         ModuleAbiMetadata&& abiMetadata = {}, zc::Vector<ExternalGlobal>&& externalGlobals = {},
+         ModuleInitializationInfo&& moduleInitialization = {}) noexcept
       : functionsValue(zc::mv(functions)),
         vtablesValue(zc::mv(vtables)),
         globalsValue(zc::mv(globals)),
@@ -1511,7 +1562,8 @@ public:
         externalGlobalsValue(zc::mv(externalGlobals)),
         interfaceLayoutsValue(zc::mv(interfaceLayouts)),
         dropRecipeBindingsValue(zc::mv(dropRecipeBindings)),
-        abiMetadataValue(zc::mv(abiMetadata)) {}
+        abiMetadataValue(zc::mv(abiMetadata)),
+        moduleInitializationValue(zc::mv(moduleInitialization)) {}
   ZC_DISALLOW_COPY(Module);
   Module(Module&&) = default;
   Module& operator=(Module&&) = default;
@@ -1541,6 +1593,9 @@ public:
   ZC_NODISCARD const AggregateTypeTable& aggregateTypes() const noexcept {
     return aggregateTypesValue;
   }
+  ZC_NODISCARD const ModuleInitializationInfo& moduleInitialization() const noexcept {
+    return moduleInitializationValue;
+  }
 
 private:
   zc::Vector<Function> functionsValue;
@@ -1552,6 +1607,7 @@ private:
   zc::Vector<InterfaceVtableLayout> interfaceLayoutsValue;
   zc::Vector<DropRecipeBinding> dropRecipeBindingsValue;
   ModuleAbiMetadata abiMetadataValue;
+  ModuleInitializationInfo moduleInitializationValue;
 };
 
 }  // namespace zomlang::compiler::lir
