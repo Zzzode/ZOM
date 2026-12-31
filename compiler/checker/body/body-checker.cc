@@ -396,10 +396,15 @@ BodyCheckingResult BodyCheckingContext::publish() {
           (definition.record.kind() == identity::DefinitionKind::Static &&
            valueSignature != zc::none &&
            ZC_ASSERT_NONNULL(valueSignature).mutability == signature::Mutability::Const);
+      const bool mutableStatic =
+          definition.record.kind() == identity::DefinitionKind::Static &&
+          valueSignature != zc::none &&
+          ZC_ASSERT_NONNULL(valueSignature).mutability == signature::Mutability::Mutable;
       const bool hasInitializerFact = initializerLiteral != zc::none ||
                                       initializerAggregate != zc::none ||
                                       initializerCast != zc::none;
-      if (initializerType == zc::none || (!immutableConstant && !hasInitializerFact) ||
+      if (initializerType == zc::none ||
+          (!immutableConstant && !mutableStatic && !hasInitializerFact) ||
           bindingProduction == zc::none || declaredType == zc::none || ownerPreorder == zc::none) {
         return rejectInvariant(signature::CheckerInvariantKind::MissingRequiredFact, module, 0,
                                definition.definition, initializer, definition.source.clone(),

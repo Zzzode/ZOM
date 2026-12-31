@@ -508,6 +508,7 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildFiel
     modifiers.add(SignatureModifier::Static);
   }
   zc::Maybe<CanonicalConstValue> noConstant;
+  zc::Maybe<CanonicalConstValue> noMirror;
   zc::Maybe<ExternAbi> noAbi;
   if (bound.memberVisibility == zc::none) {
     return buildReject(
@@ -537,7 +538,7 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildFiel
               syntax.payload.words[ast::kFieldDeclIsMutWord] != 0 ? Mutability::Mutable
                                                                   : Mutability::Const,
               tree.contains(ast::NodeId(syntax.payload.words[ast::kFieldDeclInitWord])),
-              zc::mv(noConstant), zc::mv(noAbi)}),
+              zc::mv(noConstant), zc::mv(noAbi), zc::mv(noMirror)}),
           bound.source.clone()},
       SignatureDefinitionRequirement{definition.definition, definitionKind, zc::Array<uint8_t>()},
       definition.key.encode()});

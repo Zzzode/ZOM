@@ -49,6 +49,12 @@ projectCrossCrateInitializationFailure(
     const ModuleInitializationAnalysis& analysis,
     const workspace::CrossCrateInitializationCapability& capability);
 
+/// \brief Project one mutable-global task-capability rejection.
+ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
+projectMutableGlobalAcrossTasksFailure(const CheckerBoundModuleView& boundModule,
+                                       const CheckerIdentityAuthority& identities,
+                                       const ModuleInitializationAnalysis& analysis);
+
 /// \brief Project one verifier-admitted global coherence source failure.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(
     const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes,

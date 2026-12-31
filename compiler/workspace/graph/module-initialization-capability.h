@@ -18,6 +18,14 @@ namespace zomlang::compiler::workspace {
 struct ModuleInitializationActionSummary final {
   identity::ModuleKey module;
   bool hasDynamicInitializationActions = false;
+  bool hasMutableBindings = false;
+  bool hasTaskConstructs = false;
+};
+
+/// \brief Verified mutable-global capability violation for task-capable crates.
+struct MutableGlobalCapability final {
+  bool unsupported = false;
+  zc::Maybe<identity::ModuleKey> offendingModule;
 };
 
 /// \brief Verified cross-crate dynamic initialization capability fact.
@@ -35,5 +43,9 @@ struct CrossCrateInitializationCapability final {
 ZC_NODISCARD CrossCrateInitializationCapability
 classifyCrossCrateInitialization(zc::ArrayPtr<const identity::CrateKey> requestedRootCrates,
                                  zc::ArrayPtr<const ModuleInitializationActionSummary> modules);
+
+/// \brief Classify mutable module bindings combined with task capabilities.
+ZC_NODISCARD MutableGlobalCapability
+classifyMutableGlobalCapabilities(zc::ArrayPtr<const ModuleInitializationActionSummary> modules);
 
 }  // namespace zomlang::compiler::workspace

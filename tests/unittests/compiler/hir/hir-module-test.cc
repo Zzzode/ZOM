@@ -855,8 +855,8 @@ ZC_TEST("HIR linkage preserves the declared ABI for both values and callables") 
   };
   HirTestTypes types;
   const auto integer = types.primitive(PrimitiveKind::I32);
-  checker::signature::ValueSignature value{integer, checker::signature::Mutability::Const, false,
-                                           zc::none, zc::none};
+  checker::signature::ValueSignature value{
+      integer, checker::signature::Mutability::Const, false, zc::none, zc::none, zc::none};
   checker::signature::CallableSignature callable{{},       zc::none, {},      integer,
                                                  zc::none, zc::none, zc::none};
   ZC_EXPECT(detail::linkage(value) == HirLinkage::Internal);

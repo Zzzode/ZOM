@@ -100,12 +100,64 @@ struct EvaluatedConstant final {
   signature::CanonicalConstValue value;
   identity::SemanticTypeId type;
   zc::Vector<identity::DefId> directDependencies;
+  // Internal symbolic marker used only by runtime initializer evaluation.
+  bool runtimeSymbolic = false;
+  uint32_t runtimeSlot = 0;
+  // True when a symbolic runtime value also carries a known constant mirror.
+  bool runtimeConstantKnown = false;
 };
 
 using EvaluationResult = zc::OneOf<EvaluatedConstant, EvaluationFailure, EvaluationInvariant>;
 
+/// \brief Operation kind of one canonical runtime initializer node.
+enum class RuntimeInitializerOpKind : uint8_t {
+  Literal = 0x01,
+  GlobalLoad = 0x02,
+  Unary = 0x03,
+  Binary = 0x04,
+  ArrayAggregate = 0x05,
+  StructAggregate = 0x06,
+  EnumVariant = 0x07,
+  GlobalStore = 0x08,
+};
+
+/// \brief One canonical operation of a module mutable binding runtime initializer.
+struct RuntimeInitializerNode final {
+  RuntimeInitializerOpKind kind = RuntimeInitializerOpKind::Literal;
+  identity::SemanticTypeId type{};
+  identity::DefId definition{};
+  PrimitiveOperation operation = PrimitiveOperation::Add;
+  uint32_t operandA = 0;
+  uint32_t operandB = 0;
+  zc::Vector<uint32_t> operands;
+  zc::Vector<identity::DefId> fields;
+  zc::Maybe<signature::CanonicalConstValue> constant;
+
+  RuntimeInitializerNode() = default;
+  RuntimeInitializerNode(RuntimeInitializerNode&&) noexcept = default;
+  RuntimeInitializerNode& operator=(RuntimeInitializerNode&&) noexcept = default;
+  ZC_DISALLOW_COPY(RuntimeInitializerNode);
+};
+
+/// \brief Result of a symbolic runtime initializer evaluation.
+struct EvaluatedRuntimeInitializer final {
+  identity::SemanticTypeId type{};
+  uint32_t root = 0;
+  zc::Vector<RuntimeInitializerNode> nodes;
+  zc::Vector<identity::DefId> dependencies;
+  // Known compile-time mirror of a symbolic result, kept separate from any
+  // stored constant image. Absent when the result has no folded constant.
+  zc::Maybe<signature::CanonicalConstValue> runtimeConstantMirror;
+};
+
+using RuntimeInitializerResult =
+    zc::OneOf<EvaluatedRuntimeInitializer, EvaluationFailure, EvaluationInvariant>;
+
 /// \brief Evaluates one closed constant initializer under deterministic budgets.
 ZC_NODISCARD EvaluationResult evaluate(const EvaluationInput& input);
+
+/// \brief Evaluates one restricted module runtime initializer into operation nodes.
+ZC_NODISCARD RuntimeInitializerResult evaluateRuntimeInitializer(const EvaluationInput& input);
 
 /// \brief Builds the canonical checked fact for one already emitted scalar literal.
 ZC_NODISCARD checked::ConstantFactMap::Entry evaluateScalar(
@@ -119,5 +171,9 @@ ZC_NODISCARD zc::Maybe<identity::Sha256Digest> valueDigest(
 /// \brief Detects zero divisors in a checked closed integer operation.
 bool hasInvalidIntegerDivisor(PrimitiveOperation operation,
                               const checked::CanonicalConstValue& divisor);
+
+/// \brief Detects negative or out-of-range constant shift counts.
+bool hasInvalidShiftCount(PrimitiveOperation operation, const checked::CanonicalConstValue& count,
+                          type::semantic::PrimitiveKind kind);
 
 }  // namespace zomlang::compiler::checker::constant_evaluation

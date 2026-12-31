@@ -447,8 +447,12 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4157, "ScopeChildNotJoined", "kError",
      "a task spawned inside this scope is not joined before the scope completes",
      0),
+    (4184, "ModuleStorageTypeUnsupported", "kError",
+     "module storage type is not Copy or requires drop cleanup", 0),
     (4185, "InitializationDependencyCycle", "kError",
      "initialization dependency forms a cycle", 0),
+    (4186, "MutableGlobalAcrossTasks", "kError",
+     "mutable module binding is not allowed with task capabilities or export", 0),
     (4187, "ConstantEvaluationLimitExceeded", "kError",
      "constant evaluation exceeded a deterministic limit", 0),
     (4188, "ConstantArrayLengthMismatch", "kError",
@@ -1107,7 +1111,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
             or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
             or 4131 <= code <= 4136 or code == 4157 or code == 4120
-            or code in (4185, 4187, 4188, 4189, 4190, 4191)
+            or code in (4184, 4185, 4186, 4187, 4188, 4189, 4190, 4191)
         ):
             expected_errors.append(("ERROR", name))
         elif code == 4023:

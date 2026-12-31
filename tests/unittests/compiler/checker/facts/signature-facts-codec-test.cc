@@ -18,6 +18,10 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/facts/signature-facts-internal.h"
 #include "compiler/checker/facts/signature-facts.h"
+#include "compiler/identity/canonical/canonical-encoder.h"
+#include "compiler/identity/key/definition-key.h"
+#include "compiler/type/semantic-type-data.h"
+#include "compiler/type/semantic-type-store.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/checker/facts/signature-facts-test-support.h"
 #include "tests/unittests/compiler/test-semantic-identities.h"
@@ -857,5 +861,253 @@ ZC_TEST("SignatureFactsCanonicalCodec.ObjectSafetyCausesOrderByCanonicalBytes") 
   ZC_EXPECT(forward[1].asPtr() == reversed[1].asPtr());
 }
 
+ZC_TEST("SignatureFactsCanonicalCodec.EnforcesRuntimeConstantMirrorInvariants") {
+  tests::checker_fixture::CheckerAuthoritySession session(
+      "class RecoveryOwner {}\nstruct Pair { value: i32 }\n"
+      "const fixed: i32 = 3;\nmut const_image: i32 = 1;\n"
+      "mut mirrored: i32 = const_image + 1;\n"_zc);
+  const auto& identities = session.identityAuthority();
+  auto canonical = session.semanticTypes().canonicalizeClosed(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+  ZC_REQUIRE(canonical.is<type::semantic::CanonicalTypeData>());
+  auto interned =
+      session.semanticTypes().intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
+  ZC_REQUIRE(interned.is<type::SemanticTypeInterned>());
+  const auto i32Type = interned.get<type::SemanticTypeInterned>().id;
+  identity::DefId fixedDefinition;
+  identity::DefId constImageDefinition;
+  identity::DefId mirroredDefinition;
+  for (const auto& entry : session.boundModule().definitions().definitions()) {
+    if (entry.record.name() == "fixed"_zc) { fixedDefinition = entry.definition; }
+    if (entry.record.name() == "const_image"_zc) { constImageDefinition = entry.definition; }
+    if (entry.record.name() == "mirrored"_zc) { mirroredDefinition = entry.definition; }
+  }
+  ZC_REQUIRE(fixedDefinition != identity::DefId{});
+  ZC_REQUIRE(constImageDefinition != identity::DefId{});
+  ZC_REQUIRE(mirroredDefinition != identity::DefId{});
+  const auto integerConstant = [](uint64_t magnitude) {
+    return CanonicalConstValue::integer(
+        CanonicalInteger::fromScalar(IntegerSign::NonNegative, magnitude));
+  };
+  const auto encode = [&](const SemanticSignature& signature) {
+    return SignatureFactsCanonicalCodec::encodeSignature(signature, session.module(), identities,
+                                                         session.semanticTypes());
+  };
+  const auto makeSignature = [&](identity::DefId definition, identity::DefinitionKind kind,
+                                 Mutability mutability, bool hasInitializer,
+                                 zc::Maybe<CanonicalConstValue> constantValue,
+                                 zc::Maybe<CanonicalConstValue> mirror) {
+    zc::Maybe<ExternAbi> noAbi;
+    return SemanticSignature{definition,
+                             kind,
+                             SignatureScope(ModuleDefinitionSignatureScope{}),
+                             zc::Vector<SignatureModifier>(),
+                             zc::Vector<NormalizedAttributeFact>(),
+                             SemanticSignaturePayload(ValueSignature{
+                                 i32Type, mutability, hasInitializer, zc::mv(constantValue),
+                                 zc::mv(noAbi), zc::mv(mirror)}),
+                             session.span(0, 1)};
+  };
+  // A dynamic mutable initializer mirror encodes only with no constant image.
+  ZC_EXPECT(encode(makeSignature(mirroredDefinition, identity::DefinitionKind::Static,
+                                 Mutability::Mutable, true, zc::none, integerConstant(2))) !=
+            zc::none);
+  ZC_EXPECT(encode(makeSignature(constImageDefinition, identity::DefinitionKind::Static,
+                                 Mutability::Mutable, true, integerConstant(1), zc::none)) !=
+            zc::none);
+  ZC_EXPECT(encode(makeSignature(fixedDefinition, identity::DefinitionKind::Constant,
+                                 Mutability::Const, true, integerConstant(3), zc::none)) !=
+            zc::none);
+  // Separate constant image and mirror cannot coexist on one binding.
+  ZC_EXPECT(encode(makeSignature(mirroredDefinition, identity::DefinitionKind::Static,
+                                 Mutability::Mutable, true, integerConstant(1),
+                                 integerConstant(2))) == zc::none);
+  // Immutable static and constant bindings never carry a runtime mirror.
+  ZC_EXPECT(encode(makeSignature(constImageDefinition, identity::DefinitionKind::Static,
+                                 Mutability::Const, true, integerConstant(1),
+                                 integerConstant(2))) == zc::none);
+  ZC_EXPECT(
+      encode(makeSignature(fixedDefinition, identity::DefinitionKind::Constant, Mutability::Const,
+                           true, integerConstant(3), integerConstant(2))) == zc::none);
+  // A mutable static mirror requires an initializer.
+  ZC_EXPECT(encode(makeSignature(mirroredDefinition, identity::DefinitionKind::Static,
+                                 Mutability::Mutable, false, zc::none, integerConstant(2))) ==
+            zc::none);
+}
+
 }  // namespace
+
+ZC_TEST("SignatureFactsCanonicalCodec.RejectsMalformedRuntimeConstantMirrorBinaryRecords") {
+  tests::checker_fixture::CheckerAuthoritySession session(
+      "class RecoveryOwner {}\nstruct Pair { value: i32 }\n"
+      "const fixed: i32 = 3;\nmut const_image: i32 = 1;\n"
+      "mut mirrored: i32 = const_image + 1;\n"_zc);
+  const auto& identities = session.identityAuthority();
+  auto canonical = session.semanticTypes().canonicalizeClosed(type::semantic::TypeData(
+      type::semantic::PrimitiveTypeData{type::semantic::PrimitiveKind::I32}));
+  ZC_REQUIRE(canonical.is<type::semantic::CanonicalTypeData>());
+  auto interned =
+      session.semanticTypes().intern(zc::mv(canonical).get<type::semantic::CanonicalTypeData>());
+  ZC_REQUIRE(interned.is<type::SemanticTypeInterned>());
+  const auto i32Type = interned.get<type::SemanticTypeInterned>().id;
+  identity::DefId fixedDefinition;
+  identity::DefId constImageDefinition;
+  identity::DefId mirroredDefinition;
+  for (const auto& entry : session.boundModule().definitions().definitions()) {
+    if (entry.record.name() == "fixed"_zc) fixedDefinition = entry.definition;
+    if (entry.record.name() == "const_image"_zc) constImageDefinition = entry.definition;
+    if (entry.record.name() == "mirrored"_zc) mirroredDefinition = entry.definition;
+  }
+  ZC_REQUIRE(fixedDefinition != identity::DefId{});
+  ZC_REQUIRE(constImageDefinition != identity::DefId{});
+  ZC_REQUIRE(mirroredDefinition != identity::DefId{});
+  auto typeLookup = session.semanticTypes().get(i32Type);
+  ZC_REQUIRE(typeLookup.is<type::SemanticTypeLookup>());
+  const auto typeKeyBytes = typeLookup.get<type::SemanticTypeLookup>().key().bytes();
+  constexpr zc::StringPtr typeDomain = "zom.semantic-type-key\0"_zcc;
+  ZC_REQUIRE(typeKeyBytes.size() > typeDomain.size());
+  const auto rawType = typeKeyBytes.slice(typeDomain.size(), typeKeyBytes.size());
+
+  const auto integerConstant = [](uint64_t magnitude) {
+    return CanonicalConstValue::integer(
+        CanonicalInteger::fromScalar(IntegerSign::NonNegative, magnitude));
+  };
+  const auto encodeConst = [&](uint64_t magnitude) {
+    auto bytes = SignatureFactsCanonicalCodec::encodeCanonicalConstValueFromAuthority(
+        integerConstant(magnitude), session.module(), identities, session.semanticTypes());
+    ZC_REQUIRE(bytes != zc::none);
+    return zc::mv(ZC_ASSERT_NONNULL(bytes));
+  };
+  struct RecordSpec final {
+    identity::DefId definition;
+    identity::DefinitionKind kind;
+    Mutability mutability;
+    bool hasInitializer;
+    bool hasConstant;
+    bool hasMirror;
+    bool corruptMirrorTag;
+  };
+  const auto encodeRecord = [&](const RecordSpec& spec) {
+    identity::CanonicalEncoder encoder;
+    auto definitionEntry = identities.definition(spec.definition);
+    ZC_REQUIRE(definitionEntry != zc::none);
+    ZC_IF_SOME(entry, definitionEntry) { entry.key().encode(encoder); }
+    encoder.encodeUint8(static_cast<uint8_t>(spec.kind));
+    encoder.encodeUint8(0x01);
+    encoder.encodeSequenceSize(0);
+    encoder.encodeSequenceSize(0);
+    encoder.encodeUint8(0x06);
+    detail::encodeRaw(encoder, rawType);
+    encoder.encodeUint8(static_cast<uint8_t>(spec.mutability));
+    encoder.encodeBool(spec.hasInitializer);
+    if (spec.hasConstant) {
+      encoder.encodeSome();
+      auto bytes = encodeConst(1);
+      detail::encodeRaw(encoder, bytes.asPtr());
+    } else {
+      encoder.encodeNone();
+    }
+    encoder.encodeNone();
+    if (spec.hasMirror) {
+      encoder.encodeSome();
+      if (spec.corruptMirrorTag) {
+        encoder.encodeUint8(0x7f);
+      } else {
+        auto bytes = encodeConst(2);
+        detail::encodeRaw(encoder, bytes.asPtr());
+      }
+    } else {
+      encoder.encodeNone();
+    }
+    session.span(0, 1).encode(encoder);
+    return encoder.finish();
+  };
+  const auto decode = [&](zc::ArrayPtr<const uint8_t> bytes) {
+    return SignatureFactsCanonicalCodec::decodeValueSignatureRecord(bytes, session.module(),
+                                                                    identities);
+  };
+  const RecordSpec mirroredSpec{mirroredDefinition,
+                                identity::DefinitionKind::Static,
+                                Mutability::Mutable,
+                                true,
+                                false,
+                                true,
+                                false};
+  auto validMirror = decode(encodeRecord(mirroredSpec).asPtr());
+  ZC_REQUIRE(validMirror != zc::none);
+  ZC_IF_SOME(decoded, validMirror) {
+    ZC_EXPECT(decoded.definition == mirroredDefinition);
+    ZC_EXPECT(decoded.definitionKind == identity::DefinitionKind::Static);
+    ZC_EXPECT(decoded.mutability == Mutability::Mutable);
+    ZC_EXPECT(decoded.hasInitializer);
+    ZC_EXPECT(!decoded.hasConstantValue);
+    ZC_EXPECT(decoded.hasRuntimeConstantMirror);
+  }
+  const RecordSpec constantImageSpec{constImageDefinition,
+                                     identity::DefinitionKind::Static,
+                                     Mutability::Mutable,
+                                     true,
+                                     true,
+                                     false,
+                                     false};
+  ZC_EXPECT(decode(encodeRecord(constantImageSpec).asPtr()) != zc::none);
+  // A mirror may never coexist with a stored constant image.
+  const RecordSpec coexistSpec{mirroredDefinition,
+                               identity::DefinitionKind::Static,
+                               Mutability::Mutable,
+                               true,
+                               true,
+                               true,
+                               false};
+  ZC_EXPECT(decode(encodeRecord(coexistSpec).asPtr()) == zc::none);
+  // Constant and immutable static bindings never carry a runtime mirror.
+  const RecordSpec constantMirrorSpec{fixedDefinition,
+                                      identity::DefinitionKind::Constant,
+                                      Mutability::Const,
+                                      true,
+                                      true,
+                                      true,
+                                      false};
+  ZC_EXPECT(decode(encodeRecord(constantMirrorSpec).asPtr()) == zc::none);
+  const RecordSpec immutableStaticMirrorSpec{constImageDefinition,
+                                             identity::DefinitionKind::Static,
+                                             Mutability::Const,
+                                             true,
+                                             true,
+                                             true,
+                                             false};
+  ZC_EXPECT(decode(encodeRecord(immutableStaticMirrorSpec).asPtr()) == zc::none);
+  const RecordSpec immutableStaticImagelessMirrorSpec{constImageDefinition,
+                                                      identity::DefinitionKind::Static,
+                                                      Mutability::Const,
+                                                      true,
+                                                      false,
+                                                      true,
+                                                      false};
+  ZC_EXPECT(decode(encodeRecord(immutableStaticImagelessMirrorSpec).asPtr()) == zc::none);
+  // A mutable static mirror requires an initializer.
+  const RecordSpec uninitializedMirrorSpec{mirroredDefinition,
+                                           identity::DefinitionKind::Static,
+                                           Mutability::Mutable,
+                                           false,
+                                           false,
+                                           true,
+                                           false};
+  ZC_EXPECT(decode(encodeRecord(uninitializedMirrorSpec).asPtr()) == zc::none);
+  // The mirror constant kind tag must be a known canonical value tag.
+  const RecordSpec invalidKindSpec{mirroredDefinition,
+                                   identity::DefinitionKind::Static,
+                                   Mutability::Mutable,
+                                   true,
+                                   false,
+                                   true,
+                                   true};
+  ZC_EXPECT(decode(encodeRecord(invalidKindSpec).asPtr()) == zc::none);
+  // The record definition-kind byte must be a known kind and match the identity.
+  auto invalidDefinitionKind = encodeRecord(mirroredSpec);
+  ZC_REQUIRE(invalidDefinitionKind.size() > 32);
+  invalidDefinitionKind[32] = 0xff;
+  ZC_EXPECT(decode(invalidDefinitionKind.asPtr()) == zc::none);
+}
+
 }  // namespace zomlang::compiler::checker::signature

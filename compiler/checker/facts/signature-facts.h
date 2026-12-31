@@ -468,6 +468,12 @@ struct ValueSignature final {
   bool hasInitializer;
   zc::Maybe<CanonicalConstValue> constantValue;
   zc::Maybe<ExternAbi> abi;
+  // Folded compile-time mirror of a dynamic mutable module initializer. Kept
+  // strictly separate from constantValue so the binding stays runtime
+  // symbolic while later initializers can reuse the known value for trap
+  // checks. Absent for non-mutable bindings and for bindings whose initializer
+  // already produces a constantValue image.
+  zc::Maybe<CanonicalConstValue> runtimeConstantMirror;
 };
 
 /// \brief One enum variant's discriminant value and where the value came from.
@@ -1275,6 +1281,8 @@ enum class SignatureSourceDiagnostic : uint16_t {
   IntrinsicRoleSignatureMismatch = 4138,
   IntrinsicRoleConflict = 4139,
   DynMarkerNotMarkerInterface = 4158,
+  ModuleStorageTypeUnsupported = 4184,
+  MutableGlobalAcrossTasks = 4186,
   ConstantEvaluationLimitExceeded = 4187,
   ConstantArrayLengthMismatch = 4188,
   ConstantIndexOutOfBounds = 4189
@@ -1385,6 +1393,16 @@ public:
       SignatureFactsCandidate&& candidate, const SignatureFactsVerificationInput& input);
 };
 
+/// \brief Decoded canonical ValueSignature record fields validated by the codec.
+struct DecodedValueSignatureRecord final {
+  identity::DefId definition{};
+  identity::DefinitionKind definitionKind = identity::DefinitionKind::ModuleAlias;
+  Mutability mutability = Mutability::Const;
+  bool hasInitializer = false;
+  bool hasConstantValue = false;
+  bool hasRuntimeConstantMirror = false;
+};
+
 /// \brief Public canonical RFC 0015 encoders for immutable verified fact projection.
 class SignatureFactsCanonicalCodec final {
 public:
@@ -1458,6 +1476,10 @@ public:
   ZC_NODISCARD static zc::Maybe<zc::Array<uint8_t>> encodeCanonicalConstValueFromAuthority(
       const CanonicalConstValue& value, identity::ModuleId owningModule,
       const CheckerIdentityAuthority& identities, const type::SemanticTypeStore& semanticTypes);
+  /// \brief Decode and fail-closed validate one canonical ValueSignature record.
+  ZC_NODISCARD static zc::Maybe<DecodedValueSignatureRecord> decodeValueSignatureRecord(
+      zc::ArrayPtr<const uint8_t> bytes, identity::ModuleId owningModule,
+      const CheckerIdentityAuthority& identities);
 
 private:
   static bool encodePattern(identity::CanonicalEncoder& encoder, const TypeKeyPattern& pattern,
@@ -1536,6 +1558,9 @@ struct SignatureFactsBuildInput final {
   const cross_module::ImportedSignatureView* importedSignatures = nullptr;
   /// \brief Standard Copy identity for code pointers, absent during core discovery.
   identity::DefId copyMarker = {};
+  /// \brief Standard Linear identity for the module storage gate, absent during core
+  /// discovery.
+  identity::DefId linearMarker = {};
 };
 
 using SignatureFactsBuildResult = zc::OneOf<VerifiedSignatureFacts, SignatureFactsSourceRejected,

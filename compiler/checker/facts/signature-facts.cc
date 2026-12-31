@@ -517,8 +517,11 @@ SemanticSignaturePayload SemanticSignaturePayload::clone() const {
     const auto& source = value.get<ValueSignature>();
     zc::Maybe<CanonicalConstValue> constantValue;
     ZC_IF_SOME(constant, source.constantValue) { constantValue = constant.clone(); }
-    return SemanticSignaturePayload(ValueSignature{
-        source.type, source.mutability, source.hasInitializer, zc::mv(constantValue), source.abi});
+    zc::Maybe<CanonicalConstValue> runtimeConstantMirror;
+    ZC_IF_SOME(mirror, source.runtimeConstantMirror) { runtimeConstantMirror = mirror.clone(); }
+    return SemanticSignaturePayload(ValueSignature{source.type, source.mutability,
+                                                   source.hasInitializer, zc::mv(constantValue),
+                                                   source.abi, zc::mv(runtimeConstantMirror)});
   }
   if (value.is<EnumVariantSignature>()) {
     const auto& source = value.get<EnumVariantSignature>();

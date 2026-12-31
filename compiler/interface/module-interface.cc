@@ -338,6 +338,11 @@ public:
         constant.appendReferencedDefinitions(referenced);
         for (const auto definition : referenced) { addDefinition(definitions, definition); }
       }
+      ZC_IF_SOME(mirror, value.runtimeConstantMirror) {
+        zc::Vector<identity::DefId> referenced;
+        mirror.appendReferencedDefinitions(referenced);
+        for (const auto definition : referenced) { addDefinition(definitions, definition); }
+      }
       return true;
     }
     if (payload.is<checker::signature::EnumVariantSignature>()) {

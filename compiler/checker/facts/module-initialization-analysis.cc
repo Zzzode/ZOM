@@ -135,6 +135,7 @@ struct BindingState final {
   ast::NodeId declarator;
   ast::NodeId initializer;
   identity::SourceSpan span;
+  bool mutableBinding = false;
   bool dynamicInitialization = false;
   zc::Vector<identity::DefId> dependencies;
 };
@@ -149,7 +150,8 @@ zc::Maybe<size_t> localIndex(const zc::Vector<BindingState>& bindings, identity:
 }  // namespace
 
 zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
-    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities) {
+    const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
+    bool rootCrate) {
   if (boundModule.semanticContext() != identities.semanticContext()) return zc::none;
   auto module = identities.module(boundModule.module());
   if (module == zc::none) return zc::none;
@@ -180,14 +182,19 @@ zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
     const ast::NodeId initializer(declarator.payload.words[ast::kVariableDeclaratorInitWord]);
     auto bindingKind = declarationKindForDeclarator(tree, patternSite->introducer);
     if (bindingKind == zc::none) return zc::none;
-    const bool dynamicInitialization =
-        entry.record.kind() == identity::DefinitionKind::Static &&
-        ZC_ASSERT_NONNULL(bindingKind) == ast::BindingDeclarationKind::Mut;
+    const bool mutableBinding = entry.record.kind() == identity::DefinitionKind::Static &&
+                                ZC_ASSERT_NONNULL(bindingKind) == ast::BindingDeclarationKind::Mut;
+    // Non-root crates keep every mutable binding classified as dynamic so the
+    // cross-crate capability gate rejects them fail closed. Root crates only
+    // classify a mutable binding as dynamic when its initializer reads a local
+    // mutable binding (itself, a forward reference, or an earlier mutable).
+    const bool dynamicInitialization = mutableBinding && !rootCrate;
     candidates.add(BindingState{entry.definition,
                                 entry.key.clone(),
                                 patternSite->introducer,
                                 initializer,
                                 entry.source.clone(),
+                                mutableBinding,
                                 dynamicInitialization,
                                 {}});
   }
@@ -231,14 +238,30 @@ zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
                       });
   }
 
-  ModuleInitializationAnalysis analysis{moduleKey.clone(), {}, {}};
+  if (rootCrate) {
+    for (size_t index = 0; index < candidates.size(); ++index) {
+      if (!candidates[index].mutableBinding) continue;
+      bool readsMutable = false;
+      for (const auto dependency : candidates[index].dependencies) {
+        auto targetIndex = localIndex(candidates, dependency);
+        if (targetIndex != zc::none && candidates[ZC_ASSERT_NONNULL(targetIndex)].mutableBinding) {
+          readsMutable = true;
+          break;
+        }
+      }
+      candidates[index].dynamicInitialization = readsMutable;
+    }
+  }
+  ModuleInitializationAnalysis analysis{moduleKey.clone(), {}, {}, false};
   analysis.bindings.reserve(candidates.size());
   for (size_t index = 0; index < candidates.size(); ++index) {
+    if (candidates[index].mutableBinding) analysis.hasMutableBindings = true;
     zc::Vector<identity::DefId> dependencies(candidates[index].dependencies.size());
     for (const auto dependency : candidates[index].dependencies) { dependencies.add(dependency); }
     analysis.bindings.add(
         ModuleInitializationBinding{candidates[index].definition, static_cast<uint32_t>(index),
-                                    candidates[index].dynamicInitialization, zc::mv(dependencies)});
+                                    candidates[index].dynamicInitialization,
+                                    candidates[index].mutableBinding, zc::mv(dependencies)});
   }
 
   // A runtime initializer that reads a later mutable binding or itself is an
@@ -248,7 +271,7 @@ zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
       auto targetIndex = localIndex(candidates, dependency);
       if (targetIndex == zc::none) continue;
       const size_t target = ZC_ASSERT_NONNULL(targetIndex);
-      if (candidates[target].dynamicInitialization && target >= index) {
+      if (candidates[target].mutableBinding && target >= index) {
         analysis.cycles.add(ModuleInitializationCycleFailure{
             candidates[index].definition, candidates[target].definition,
             candidates[index].span.clone(), candidates[target].span.clone()});

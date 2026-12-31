@@ -699,5 +699,27 @@ ZC_TEST("CompilerSessionTest.FloatingPointClosureParameter") {
   ZC_EXPECT(session->getIncidents().empty());
 }
 
+ZC_TEST("CompilerSessionTest.RejectsMutableInitializationCyclesAndExportGate") {
+  const zc::StringPtr cycleSources[] = {
+      "mut a: i32 = a + 1;\nfn main() -> i32 { return 0; }\n"_zc,
+      "mut a: i32 = b + 1;\nmut b: i32 = 1;\nfn main() -> i32 { return 0; }\n"_zc,
+  };
+  for (const auto source : cycleSources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::InitializationDependencyCycle) >= 1);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  }
+  auto exported = packageSession(
+      "mut counter: i32 = 1;\nexport { counter };\nfn main() -> i32 { return 0; }\n"_zc);
+  ZC_REQUIRE(exported->parseSources());
+  ZC_REQUIRE(exported->bindSources());
+  ZC_EXPECT(!exported->checkSources());
+  ZC_EXPECT(diagnosticCount(*exported, diagnostics::DiagID::MutableGlobalAcrossTasks) == 1);
+  ZC_EXPECT(exported->getCheckerInvariantFailures().size() == 0);
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::driver::session_test

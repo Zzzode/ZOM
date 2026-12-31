@@ -8,6 +8,7 @@
 #include "compiler/ast/generated/node-payload.h"
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/definition-site.h"
+#include "compiler/checker/facts/constant-evaluation-internal.h"
 #include "tests/unittests/compiler/checker/body/primitive-binary-test-fixture.h"
 #include "tests/unittests/compiler/checker/checker-authority-test-fixture.h"
 #include "tests/unittests/compiler/checker/facts/signature-facts-test-support.h"
@@ -793,7 +794,7 @@ ZC_TEST("ConstantEvaluation.RejectsUnsupportedInitializerForms") {
   };
   for (const auto& test : cases) {
     const SignatureSourceDiagnostic expected[] = {test.diagnostic};
-    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected), true);
   }
 }
 
@@ -885,7 +886,8 @@ let immutable: i32 = 3 + 4;
 mut mutableValue: i32 = 5;
 mut inferred = true;
 let text: str = "hi";
-)zom"_zc);
+)zom"_zc,
+                                              true);
   const auto& folded = valueSignatureNamed(fixture, "folded"_zc);
   ZC_EXPECT(folded.mutability == signature::Mutability::Const);
   ZC_REQUIRE(folded.constantValue != zc::none);
@@ -895,10 +897,10 @@ let text: str = "hi";
   const auto& mutableValue = valueSignatureNamed(fixture, "mutableValue"_zc);
   ZC_EXPECT(mutableValue.mutability == signature::Mutability::Mutable);
   ZC_EXPECT(mutableValue.hasInitializer);
-  ZC_EXPECT(mutableValue.constantValue == zc::none);
+  ZC_EXPECT(mutableValue.constantValue != zc::none);
   const auto& inferred = valueSignatureNamed(fixture, "inferred"_zc);
   ZC_EXPECT(inferred.mutability == signature::Mutability::Mutable);
-  ZC_EXPECT(inferred.constantValue == zc::none);
+  ZC_EXPECT(inferred.constantValue != zc::none);
   expectIntegerConstant(fixture, "folded"_zc, 3, false);
   expectIntegerConstant(fixture, "immutable"_zc, 7, false);
   expectStringConstant(fixture, "text"_zc, "hi"_zc);
@@ -924,7 +926,7 @@ ZC_TEST("ConstantEvaluation.RejectsMutableAndExternModuleBindings") {
   const Case cases[] = {
       {"class RecoveryOwner {}\nmut late: i32;\n"_zc,
        SignatureSourceDiagnostic::ModuleBindingInitializerRequired},
-      {"class RecoveryOwner {}\nmut call = 1 + 2;\n"_zc,
+      {"class RecoveryOwner {}\nfn make() -> i32 { return 1; }\nmut call = make();\n"_zc,
        SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
       {"class RecoveryOwner {}\nmut empty = null;\n"_zc,
        SignatureSourceDiagnostic::ModuleInitializerSemanticsUnavailable},
@@ -935,7 +937,7 @@ ZC_TEST("ConstantEvaluation.RejectsMutableAndExternModuleBindings") {
   };
   for (const auto& test : cases) {
     const SignatureSourceDiagnostic expected[] = {test.diagnostic};
-    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected), true);
   }
 }
 
@@ -1000,4 +1002,72 @@ ZC_TEST("ConstantEvaluation.RejectsInvalidReceiptsAndUnresolvedStructTypes") {
 }
 
 }  // namespace
+
+ZC_TEST("ConstantEvaluation.TriStateUnaryMirrorRejectsIntegerWidthOverflows") {
+  struct OverflowCase final {
+    type::semantic::PrimitiveKind kind;
+    uint64_t magnitude;
+  };
+  const OverflowCase cases[] = {
+      {type::semantic::PrimitiveKind::I8, 128},
+      {type::semantic::PrimitiveKind::I16, 32768},
+      {type::semantic::PrimitiveKind::I32, 2147483648ULL},
+      {type::semantic::PrimitiveKind::I64, 0x8000000000000000ULL},
+      {type::semantic::PrimitiveKind::Isize, 0x8000000000000000ULL},
+  };
+  for (const auto& test : cases) {
+    auto integer =
+        signature::CanonicalInteger::fromScalar(signature::IntegerSign::Negative, test.magnitude);
+    EvaluatedConstant value{
+        CanonicalConstValue::integer(zc::mv(integer)), identity::SemanticTypeId(), {}};
+    value.runtimeSymbolic = true;
+    value.runtimeSlot = 0;
+    value.runtimeConstantKnown = true;
+    auto folded = constantUnaryMirror(PrimitiveOperation::Neg, value, test.kind);
+    ZC_EXPECT(folded.status == ConstantMirrorStatus::ArithmeticFailure);
+  }
+  auto positive = signature::CanonicalInteger::fromScalar(signature::IntegerSign::NonNegative, 1);
+  EvaluatedConstant one{
+      CanonicalConstValue::integer(zc::mv(positive)), identity::SemanticTypeId(), {}};
+  one.runtimeSymbolic = true;
+  one.runtimeSlot = 0;
+  one.runtimeConstantKnown = true;
+  auto valid =
+      constantUnaryMirror(PrimitiveOperation::Neg, one, type::semantic::PrimitiveKind::Isize);
+  ZC_EXPECT(valid.status == ConstantMirrorStatus::KnownValue);
+}
+
+ZC_TEST("ConstantEvaluation.TriStateFloatMirrorPropagatesNonFiniteResults") {
+  const auto makeFloat64 = [](uint64_t bits) {
+    EvaluatedConstant value{CanonicalConstValue::float64(bits), identity::SemanticTypeId(), {}};
+    value.runtimeSymbolic = true;
+    value.runtimeSlot = 0;
+    value.runtimeConstantKnown = true;
+    return value;
+  };
+  const auto finiteOne = makeFloat64(0x3ff0000000000000ULL);
+  const auto infinite = makeFloat64(0x7ff0000000000000ULL);
+  const auto nanValue = makeFloat64(0x7ff8000000000000ULL);
+  auto negInf =
+      constantUnaryMirror(PrimitiveOperation::Neg, infinite, type::semantic::PrimitiveKind::F64);
+  ZC_EXPECT(negInf.status == ConstantMirrorStatus::ArithmeticFailure);
+  auto plusNan = constantUnaryMirror(PrimitiveOperation::UnaryPlus, nanValue,
+                                     type::semantic::PrimitiveKind::F64);
+  ZC_EXPECT(plusNan.status == ConstantMirrorStatus::ArithmeticFailure);
+  auto negFinite =
+      constantUnaryMirror(PrimitiveOperation::Neg, finiteOne, type::semantic::PrimitiveKind::F64);
+  ZC_EXPECT(negFinite.status == ConstantMirrorStatus::KnownValue);
+  auto infAdd = binaryConstantMirror(PrimitiveOperation::Add, infinite, finiteOne,
+                                     type::semantic::PrimitiveKind::F64, ast::NodeId{});
+  ZC_EXPECT(infAdd.status == ConstantMirrorStatus::ArithmeticFailure);
+  auto finiteAdd = binaryConstantMirror(PrimitiveOperation::Add, finiteOne, finiteOne,
+                                        type::semantic::PrimitiveKind::F64, ast::NodeId{});
+  ZC_EXPECT(finiteAdd.status == ConstantMirrorStatus::KnownValue);
+  auto unknownNeg = makeFloat64(0x3ff0000000000000ULL);
+  unknownNeg.runtimeConstantKnown = false;
+  auto unknownResult =
+      constantUnaryMirror(PrimitiveOperation::Neg, unknownNeg, type::semantic::PrimitiveKind::F64);
+  ZC_EXPECT(unknownResult.status == ConstantMirrorStatus::Unknown);
+}
+
 }  // namespace zomlang::compiler::checker::constant_evaluation

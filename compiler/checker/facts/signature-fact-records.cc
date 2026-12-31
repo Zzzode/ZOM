@@ -1135,18 +1135,29 @@ bool SignatureFactsCanonicalEncoder::encodePayload(identity::CanonicalEncoder& e
     if (!isKnownEnum(binding.mutability, Mutability::Const, Mutability::Mutable)) return false;
     if (definitionKind == identity::DefinitionKind::Constant) {
       if (!binding.hasInitializer || binding.mutability != Mutability::Const ||
-          binding.constantValue == zc::none) {
+          binding.constantValue == zc::none || binding.runtimeConstantMirror != zc::none) {
         invalidFact = true;
         return false;
       }
     } else if (definitionKind == identity::DefinitionKind::Static) {
-      const bool requiresConstant =
-          binding.hasInitializer && binding.mutability == Mutability::Const;
-      if (requiresConstant != (binding.constantValue != zc::none)) {
+      // Immutable module bindings require a constant value; mutable bindings
+      // may carry a constant writable image or leave it absent for a dynamic
+      // runtime initializer.
+      if (binding.mutability == Mutability::Const &&
+          (binding.hasInitializer != (binding.constantValue != zc::none) ||
+           binding.runtimeConstantMirror != zc::none)) {
         invalidFact = true;
         return false;
       }
-    } else if (binding.constantValue != zc::none) {
+      // A runtime constant mirror belongs only to a dynamic mutable static
+      // initializer and never coexists with a stored constant image.
+      if (binding.runtimeConstantMirror != zc::none &&
+          (binding.mutability != Mutability::Mutable || !binding.hasInitializer ||
+           binding.constantValue != zc::none)) {
+        invalidFact = true;
+        return false;
+      }
+    } else if (binding.constantValue != zc::none || binding.runtimeConstantMirror != zc::none) {
       invalidFact = true;
       return false;
     }
@@ -1162,7 +1173,18 @@ bool SignatureFactsCanonicalEncoder::encodePayload(identity::CanonicalEncoder& e
         if (!encodeConst(encoder, constant, ordinal)) return false;
       }
     }
-    return encodeOptionalEnum(encoder, binding.abi, ExternAbi::Cdecl, ExternAbi::ZomNative);
+    if (!encodeOptionalEnum(encoder, binding.abi, ExternAbi::Cdecl, ExternAbi::ZomNative)) {
+      return false;
+    }
+    if (binding.runtimeConstantMirror == zc::none) {
+      encoder.encodeNone();
+      return true;
+    }
+    encoder.encodeSome();
+    ZC_IF_SOME(mirror, binding.runtimeConstantMirror) {
+      return encodeConst(encoder, mirror, ordinal);
+    }
+    ZC_UNREACHABLE
   }
   if (value.is<EnumVariantSignature>()) {
     const auto& variant = value.get<EnumVariantSignature>();
