@@ -46,22 +46,34 @@ The data model can represent:
 | Unreachable reason | `Unreachable` (verified-impossible edge) or `ForcedUnwrapPanic` (the RFC 0006 `!!` error edge) |
 | Local kind | `Temporary`, `FunctionResult`, `UserLocal`, or `Parameter` |
 | Function kind | `Function` |
-| Module global | `DefId`, definition kind, mutability, semantic type, constant value, constant dependencies, source ordinal, linkage, and visibility |
+| Module global | `DefId`, definition kind, mutability, semantic type, optional constant image, constant dependencies, source ordinal, linkage, visibility, runtime-initializer marker, root operand, runtime initializer operations (`Literal`, `GlobalLoad`, `Unary`, `Binary`, `ArrayAggregate`, `StructAggregate`, `EnumVariant`, `GlobalStore`), and runtime dependencies |
 
 A `MirPlace` owns its local, root and result types, and projection sequence
 directly. A place without projections requires no allocation. Each projection
 records the input and result type for its link in the chain. Module scope has a
-canonical read-only global declaration table: `const` declarations are
-addressless values carried for revision and fallback materialization, while
-immutable `let` declarations also lower to read-only storage in LIR.
+canonical module global declaration table: `const` declarations are addressless
+values carried for revision and fallback materialization, immutable `let`
+declarations lower to read-only storage in LIR, and admitted root `mut`
+declarations lower to writable static storage. A mutable static global record
+must use internal linkage and module visibility and carries a runtime
+initializer record; when constant evaluation produces a static image, the
+record keeps that optional image and a literal initializer, and otherwise the
+image is absent and the runtime actions initialize the writable slot.
 `GlobalLoad` reads a global declaration's value with value semantics;
 `GlobalAddr` derives a shared reference and carries any field or fixed-array
 index projections to the shared-reference result. `MirPlace` remains rooted at
-a body local and never names a global. Each global record also carries its
-canonical constant dependency list as pairs of a 32-byte `DefinitionKey` and a
-32-byte value digest; duplicate or self dependencies are rejected. Mutable
-module globals and dynamic initialization actions remain OPEN for Milestone
-3b and fail closed in MIR construction.
+a body local and never names a global. Runtime initializer operations are
+self-contained post-order actions over literals, earlier same-module mutable
+loads, unary and binary primitive operations, fixed-array, struct, and enum
+construction, and a final `GlobalStore` to the declaring binding; runtime
+dependency keys are distinct and self-free, and validation rejects non-preceding
+operands, mismatched types, and any non-final store. Each global record also
+carries its canonical constant dependency list as pairs of a 32-byte
+`DefinitionKey` and a 32-byte value digest; duplicate or self dependencies are
+rejected. Body reads of mutable module bindings observe the initialized slot;
+body assignments, mutable borrows of mutable bindings, exported mutable
+bindings, and cross-crate dynamic initialization remain fail-closed Milestone
+4 or capability boundaries.
 
 Every module's canonical MIR record includes an initialization plan manifest
 with domain `zom.mir-initialization-plan` followed by one zero byte. It encodes
@@ -165,13 +177,15 @@ channel; there is still no human-readable `dump()` API or pass-dump framework.
 Native tests cover the canonical empty and non-empty codec oracles, the
 emitted scalar/call/conditional/loop/aggregate shapes, read-only module global
 declarations with non-empty constant dependencies and global load/address
-rvalues, initialization plan manifests and corruption rejection, removed
+rvalues, mutable runtime initializer records with literals, global loads,
+binary operations, array and struct construction, and terminal global stores,
+initialization plan manifests and corruption rejection, removed
 module-initializer metadata, evidence lineage, and atomic session publication.
 The independent Python decoders (`tests/tools/decode-built-mir.py` and the Layer
-3b reference decoder) validate global dependency pairs and the initialization
-plan manifest, and the IR architecture gate checks direct HIR-to-Built-MIR
-wiring, the single canonical domain, target independence, and selected
-forbidden alternate rails.
+3b reference decoder) validate global dependency pairs, runtime initializer
+operation shapes, and the initialization plan manifest, and the IR architecture
+gate checks direct HIR-to-Built-MIR wiring, the single canonical domain, target
+independence, and selected forbidden alternate rails.
 
 ## Known Gaps
 
@@ -185,7 +199,10 @@ forbidden alternate rails.
   backend slice is documented separately.
 - MIR-specific unit coverage remains concentrated on codec oracles and the
   admitted shapes; most corruption coverage is in session integration tests.
-- Milestone 3b mutable module globals, dynamic initialization, and the
-  initialization panic boundary remain OPEN and fail closed; the Milestone 3a
-  plan carries module and binding dependencies and read-only global records
-  only.
+- Milestone 4 body assignments to mutable module bindings, mutable borrows of
+  mutable bindings, exported mutable bindings, and failing user initializer
+  control flow remain OPEN and fail closed. The Milestone 3b plan carries
+  module and binding dependencies, read-only global records, and validated
+  mutable runtime initializer actions; the initialization panic path is
+  represented only through the env-gated test-only fault seam used by the
+  Stage B live trace gate.

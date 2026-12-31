@@ -37,6 +37,11 @@ GLOBAL_COVERAGE_REQUIRED_KEYS = (
 )
 
 GLOBAL_RVALUE_KINDS = ("global_load", "global_addr")
+DYNAMIC_GLOBAL_COVERAGE_KEYS = (
+    "min_initialization_actions",
+    "min_global_stores",
+    "required_runtime_operations",
+)
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,10 @@ class GlobalUsage:
     global_address_count: int
     rvalue_kinds: tuple[str, ...]
     global_dependency_count: int = 0
+    writable_global_count: int = 0
+    dynamic_action_count: int = 0
+    runtime_operation_count: int = 0
+    runtime_operation_kinds: tuple[str, ...] = ()
 
     @property
     def has_globals(self) -> bool:
@@ -82,12 +91,35 @@ def derive_global_usage(module: Any) -> GlobalUsage:
         len(getattr(declaration, "dependencies", None) or ())
         for declaration in declarations
     )
+    writable_count = sum(
+        1
+        for declaration in declarations
+        if getattr(declaration, "mutability", None) == "mutable"
+    )
+    dynamic_action_count = 0
+    runtime_operation_count = 0
+    runtime_kinds: set[str] = set()
+    for declaration in declarations:
+        if (
+            getattr(declaration, "mutability", None) == "mutable"
+            and getattr(declaration, "runtime_initialized", False)
+            and getattr(declaration, "constant", None) is None
+        ):
+            dynamic_action_count += 1
+            operations = getattr(declaration, "runtime_operations", None) or ()
+            runtime_operation_count += len(operations)
+            for operation in operations:
+                runtime_kinds.add(getattr(operation, "kind", ""))
     return GlobalUsage(
         global_count=len(declarations),
         global_load_count=load_count,
         global_address_count=address_count,
         rvalue_kinds=tuple(sorted(kinds)),
         global_dependency_count=dependency_count,
+        writable_global_count=writable_count,
+        dynamic_action_count=dynamic_action_count,
+        runtime_operation_count=runtime_operation_count,
+        runtime_operation_kinds=tuple(sorted(runtime_kinds)),
     )
 
 
@@ -140,7 +172,17 @@ def validate_contract_shape(
                     f"coverage contract {key} is required for module global harnesses"
                 )
         if required_global_rvalues is None:
-            required_global_rvalues = set(GLOBAL_RVALUE_KINDS)
+            declared_global_rvalues = {
+                kind
+                for kind in GLOBAL_RVALUE_KINDS
+                if isinstance(required_rvalues, list) and kind in required_rvalues
+            }
+            if not declared_global_rvalues:
+                errors.append(
+                    "coverage contract required_rvalues must include at least one "
+                    "module global rvalue for module global harnesses"
+                )
+            required_global_rvalues = declared_global_rvalues
         if isinstance(required_rvalues, list) and required_rvalues:
             for required in sorted(required_global_rvalues):
                 if required not in required_rvalues:
@@ -190,6 +232,73 @@ def validate_contract_shape(
                 errors.append(
                     f"coverage contract {key} must be a positive integer (>= 1) "
                     f"because {observed} matching global access(es) were observed"
+                )
+    dynamic_trigger = (
+        global_usage is not None and global_usage.dynamic_action_count > 0
+    ) or (events is not None and events.initialization_action_count > 0)
+    if dynamic_trigger:
+        for key in DYNAMIC_GLOBAL_COVERAGE_KEYS:
+            if key not in contract:
+                errors.append(
+                    f"coverage contract {key} is required for dynamic module global harnesses"
+                )
+        if global_usage is not None:
+            required_ops = contract.get("required_runtime_operations")
+            if isinstance(required_ops, list):
+                for kind in sorted(set(global_usage.runtime_operation_kinds)):
+                    if kind and kind not in required_ops:
+                        errors.append(
+                            "coverage contract required_runtime_operations must include "
+                            f"{kind} for dynamic module global harnesses"
+                        )
+    for key in ("min_initialization_actions", "min_global_stores"):
+        if key in contract:
+            value = contract.get(key)
+            if value is None and dynamic_trigger:
+                errors.append(f"coverage contract {key} must not be null")
+            elif value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 0
+            ):
+                errors.append(f"coverage contract {key} must be a non-negative integer")
+    if "required_runtime_operations" in contract:
+        runtime_ops = contract.get("required_runtime_operations")
+        if runtime_ops is None and dynamic_trigger:
+            errors.append("coverage contract required_runtime_operations must not be null")
+        elif runtime_ops is not None:
+            if not isinstance(runtime_ops, list) or not runtime_ops:
+                errors.append(
+                    "coverage contract required_runtime_operations must be a non-empty list"
+                )
+            elif any(not isinstance(item, str) or not item for item in runtime_ops):
+                errors.append(
+                    "coverage contract required_runtime_operations entries must be non-empty strings"
+                )
+            elif len(set(runtime_ops)) != len(runtime_ops):
+                errors.append(
+                    "coverage contract required_runtime_operations contains duplicate entries"
+                )
+    if dynamic_trigger:
+        positive_dynamic: list[tuple[str, int]] = []
+        if global_usage is not None and global_usage.dynamic_action_count > 0:
+            positive_dynamic.append(
+                ("min_initialization_actions", global_usage.dynamic_action_count)
+            )
+        if events is not None and events.initialization_action_count > 0:
+            positive_dynamic.append(
+                ("min_initialization_actions", events.initialization_action_count)
+            )
+        if events is not None and events.global_store_count > 0:
+            positive_dynamic.append(("min_global_stores", events.global_store_count))
+        seen_keys: set[str] = set()
+        for key, observed in positive_dynamic:
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            value = contract.get(key) if isinstance(contract, dict) else None
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                errors.append(
+                    f"coverage contract {key} must be a positive integer (>= 1) "
+                    f"because {observed} dynamic initialization event(s) were observed"
                 )
     if "required_global_kinds" in contract:
         global_kinds = contract.get("required_global_kinds")
@@ -278,6 +387,16 @@ def check_coverage(
             events.global_dependency_count,
             "global dependency count",
         ),
+        (
+            "min_initialization_actions",
+            events.initialization_action_count,
+            "initialization action count",
+        ),
+        (
+            "min_global_stores",
+            events.global_store_count,
+            "global store count",
+        ),
     ):
         required = contract.get(key, 0)
         if observed < required:
@@ -285,6 +404,14 @@ def check_coverage(
     if "required_global_kinds" in contract:
         failures.extend(
             _set_errors("global kinds", events.global_kinds, contract.get("required_global_kinds"))
+        )
+    if "required_runtime_operations" in contract:
+        failures.extend(
+            _set_errors(
+                "runtime operations",
+                events.runtime_operations,
+                contract.get("required_runtime_operations"),
+            )
         )
     checks = (
         ("blocks", events.blocks, "required_blocks"),

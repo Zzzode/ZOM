@@ -53,6 +53,10 @@ EXPECTED_TARGET = "x86_64-unknown-linux-gnu"
 EXPECTED_OPT_LEVELS = ["-O0", "-O2"]
 MIN_MUTATIONS = 6
 MIN_FAULT_CLASSES = 6
+ALIVE2_ENTRY_FUNCTION_PATTERN = re.compile(
+    r"(?:zom\.function\.[0-9]+|zom\.module_init|zom\.module_init\.body|zom\.entry|"
+    r"zom\.module\.init\.[0-9a-f]{64})"
+)
 
 FORBIDDEN_KEYS = {
     "version", "schema_version", "schemaVersion", "release_version", "releaseVersion",
@@ -131,11 +135,12 @@ def verify_manifest():
         if not isinstance(declared_globals, dict):
             fail(f"{owner_label}: globals must be an object keyed by opt level")
             return
-        if set(declared_globals.keys()) != set(EXPECTED_OPT_LEVELS):
-            fail(f"{owner_label}: globals must declare exactly -O0 and -O2")
+        declared_keys = set(declared_globals.keys())
+        if declared_keys not in (set(EXPECTED_OPT_LEVELS), {"-O0"}):
+            fail(f"{owner_label}: globals must declare -O0 and optionally -O2")
             return
         stage_symbols = {}
-        for opt in EXPECTED_OPT_LEVELS:
+        for opt in sorted(declared_keys):
             entries = declared_globals.get(opt)
             if not isinstance(entries, list) or not entries:
                 fail(f"{owner_label}: globals {opt} must be a non-empty list")
@@ -172,8 +177,8 @@ def verify_manifest():
                     fail(f"{owner_label}: globals {opt} linkage must be internal or external")
                 if entry.get("visibility") != "default":
                     fail(f"{owner_label}: globals {opt} visibility must be default")
-                if entry.get("storage_class") != "constant":
-                    fail(f"{owner_label}: globals {opt} storage_class must be constant")
+                if entry.get("storage_class") not in ("constant", "global"):
+                    fail(f"{owner_label}: globals {opt} storage_class must be constant or global")
             if not seen_symbols:
                 fail(f"{owner_label}: globals {opt} must declare at least one global")
             stage_symbols[opt] = seen_symbols
@@ -381,8 +386,8 @@ def verify_manifest():
                         fail(f"{hid}: extra module {extra_module} entry must be an object")
                         continue
                     function = entry.get("function")
-                    if not isinstance(function, str) or not re.fullmatch(
-                        r"zom\.function\.[0-9]+", function
+                    if not isinstance(function, str) or not ALIVE2_ENTRY_FUNCTION_PATTERN.fullmatch(
+                        function
                     ):
                         fail(f"{hid}: extra module {extra_module} invalid function: {function}")
                         continue
@@ -406,7 +411,9 @@ def verify_manifest():
                 fail(f"{hid}: entry must be an object")
                 continue
             function = entry.get("function")
-            if not isinstance(function, str) or not re.fullmatch(r"zom\.function\.[0-9]+", function):
+            if not isinstance(function, str) or not ALIVE2_ENTRY_FUNCTION_PATTERN.fullmatch(
+                function
+            ):
                 fail(f"{hid}: invalid entry function: {function}")
                 continue
             if function in functions:
@@ -486,8 +493,17 @@ def verify_manifest():
             if isinstance(expected_functions, int) and not isinstance(expected_functions, bool):
                 if expected_functions != total_functions:
                     fail(f"{hid}: {tier_name} expected_functions must equal entries length")
-            if bounds.get("opt_levels") != EXPECTED_OPT_LEVELS:
-                fail(f"{hid}: {tier_name} bounds opt_levels must be -O0 and -O2")
+            opt_levels = bounds.get("opt_levels")
+            if opt_levels != EXPECTED_OPT_LEVELS:
+                writable_declared = any(
+                    isinstance(entry, dict) and entry.get("storage_class") == "global"
+                    for entry in harness.get("globals", {}).get("-O0", [])
+                )
+                if opt_levels != ["-O0"] or not writable_declared:
+                    fail(
+                        f"{hid}: {tier_name} bounds opt_levels must be -O0 and -O2 "
+                        "(single -O0 requires declared writable module globals)"
+                    )
             if bounds.get("target_triple") != EXPECTED_TARGET:
                 fail(f"{hid}: {tier_name} bounds target_triple must be {EXPECTED_TARGET}")
             tier_bounds[tier_name] = bounds
@@ -517,8 +533,14 @@ def verify_manifest():
             referenced_patches.add(patch)
             if mutation.get("side") != "target":
                 fail(f"{hid}: mutation {patch} side must be target")
-            if mutation.get("opt_level") != "-O2":
-                fail(f"{hid}: mutation {patch} opt_level must be -O2")
+            declared_opt_levels = {
+                opt
+                for tier_bounds_value in tier_bounds.values()
+                for opt in tier_bounds_value.get("opt_levels", [])
+            }
+            mutation_opt = mutation.get("opt_level")
+            if mutation_opt not in ("-O0", "-O2") or mutation_opt not in declared_opt_levels:
+                fail(f"{hid}: mutation {patch} opt_level must be a declared opt level")
             if not isinstance(mutation.get("summary"), str) or not mutation.get("summary"):
                 fail(f"{hid}: mutation {patch} missing summary")
             fault_class = mutation.get("fault_class")
@@ -1619,8 +1641,8 @@ def parse_source_global_line(line):
         return name, None, f"source global @{name} has an unsupported attribute {token}"
     if storage_class is None:
         return name, None, f"source global @{name} has no storage class"
-    if storage_class != "constant":
-        return name, None, f"source global @{name} is not constant"
+    if storage_class not in ("constant", "global"):
+        return name, None, f"source global @{name} has an unsupported storage class {storage_class}"
     remainder = " ".join(tokens[index:])
     if LLVM_FORBIDDEN_GLOBAL_ATTRIBUTE_PATTERN.search(remainder):
         return name, None, f"source global @{name} has a forbidden attribute"
@@ -1779,6 +1801,80 @@ def self_test_ir_guards():
             )
             return 1
         print(f"positive self-test: {label} expected global accepted")
+    writable_symbol = f"zom.global.{'d' * 64}"
+    writable_expected = [
+        {
+            "symbol": writable_symbol,
+            "alignment": 4,
+            "linkage": "internal",
+            "visibility": "default",
+            "storage_class": "global",
+        }
+    ]
+    writable_harness = {
+        "id": "self-test",
+        "target": "x86_64-unknown-linux-gnu",
+        "tcb_allowlist": {"intrinsic_prefixes": ["llvm."], "runtime_symbols": []},
+        "globals": {"-O0": writable_expected},
+    }
+    writable_line = (
+        f"@{writable_symbol} = internal unnamed_addr global i32 0, align 4\n"
+    )
+    writable_valid = function_text + writable_line
+    if source_ir_guard_errors("self-test", "-O0", writable_valid, writable_harness):
+        print(
+            "formal-alive2: positive self-test writable module global rejected",
+            file=sys.stderr,
+        )
+        return 1
+    if (
+        validate_mutated_target(
+            writable_harness, writable_valid, writable_valid, "-O0"
+        )
+        is not None
+    ):
+        print(
+            "formal-alive2: positive self-test mutated writable module global rejected",
+            file=sys.stderr,
+        )
+        return 1
+    print("positive self-test: writable-module-global accepted")
+    for label, snippet in (
+        ("wrong-storage-class", f"@{writable_symbol} = internal constant i32 0, align 4\n"),
+        (
+            "writable-section",
+            f'@{writable_symbol} = internal global i32 0, align 4, section ".init_array"\n',
+        ),
+        (
+            "writable-section-hex",
+            f'@{writable_symbol} = internal global i32 0, align 4, section "\\2einit_array"\n',
+        ),
+        (
+            "writable-comdat",
+            "@w = comdat any\n"
+            f"@{writable_symbol} = internal global i32 0, align 4, comdat($w)\n",
+        ),
+    ):
+        if not source_ir_guard_errors(
+            "self-test", "-O0", function_text + snippet, writable_harness
+        ):
+            print(
+                f"formal-alive2: negative self-test failed to reject writable {label}",
+                file=sys.stderr,
+            )
+            return 1
+        if (
+            validate_mutated_target(
+                writable_harness, writable_valid, function_text + snippet, "-O0"
+            )
+            is None
+        ):
+            print(
+                f"formal-alive2: negative self-test failed to reject mutated writable {label}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"negative self-test: writable-{label}: rejected")
     cases = (
         ("undef", "  %x = add i32 undef, 1\n"),
         ("poison", "  %x = add i32 poison, 1\n"),
@@ -2287,7 +2383,7 @@ def self_test_mutation_gate():
     return 0
 
 
-def validate_mutated_target(harness, source_text, target_text):
+def validate_mutated_target(harness, source_text, target_text, target_opt="-O2"):
     try:
         source_functions = parse_module_functions(source_text)
         target_functions = parse_module_functions(target_text)
@@ -2324,7 +2420,7 @@ def validate_mutated_target(harness, source_text, target_text):
     runtime_symbols = set(allow.get("runtime_symbols", []))
     expected_globals = {
         entry["symbol"]
-        for entry in harness.get("globals", {}).get("-O2", [])
+        for entry in harness.get("globals", {}).get(target_opt, [])
         if isinstance(entry, dict) and isinstance(entry.get("symbol"), str)
     }
     compiler_strings = set(compiler_string_globals(target_text))
@@ -2341,7 +2437,7 @@ def validate_mutated_target(harness, source_text, target_text):
             continue
         return f"mutated target external symbol @{symbol} is outside the manifest TCB allowlist"
     guard_errors = source_ir_guard_errors(
-        harness.get("id", "<missing>"), "-O2", target_text, harness
+        harness.get("id", "<missing>"), target_opt, target_text, harness
     )
     if guard_errors:
         return "; ".join(guard_errors)
@@ -2443,6 +2539,7 @@ def run_command(args):
         tier_spec = harness["tiers"][tier_name]
         bounds = tier_spec["bounds"]
         expected_functions = bounds["expected_functions"]
+        target_opt = bounds["opt_levels"][-1]
         smt_timeout_ms = bounds["smt_timeout_ms"]
         alive2_timeout = bounds["alive2_process_timeout_seconds"]
         entries_map = {entry["function"]: entry["source"] for entry in harness["entries"]}
@@ -2540,7 +2637,7 @@ def run_command(args):
                     "--always-verify",
                     f"--smt-to={smt_timeout_ms}",
                     str(ll_paths["-O0"][module_name]),
-                    str(ll_paths["-O2"][module_name]),
+                    str(ll_paths[target_opt][module_name]),
                 ]
                 try:
                     proc = subprocess.run(
@@ -2665,7 +2762,8 @@ def run_command(args):
                 mutated_target = mutation_work / "target.ll"
                 primary_module = module_specs[0]
                 primary_key = primary_module["name"]
-                shutil.copyfile(ll_paths["-O2"][primary_key], mutated_target)
+                mutation_opt = mutation["opt_level"]
+                shutil.copyfile(ll_paths[mutation_opt][primary_key], mutated_target)
                 try:
                     patch_proc = subprocess.run(
                         [patch_tool, "--batch", "--forward", "--fuzz=0", "-p1"],
@@ -2715,7 +2813,7 @@ def run_command(args):
                 mutation_harness = dict(harness)
                 mutation_harness["globals"] = primary_module["globals"]
                 mutated_error = validate_mutated_target(
-                    mutation_harness, source_text, target_text
+                    mutation_harness, source_text, target_text, mutation_opt
                 )
                 if mutated_error is not None:
                     mutation_record["error"] = mutated_error

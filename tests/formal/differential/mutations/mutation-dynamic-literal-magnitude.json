@@ -1,0 +1,16 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-runtime-initializer-literal",
+  "harness": "differential-dynamic-globals",
+  "id": "mutation-dynamic-literal-magnitude",
+  "kind": "mir",
+  "replacement": {
+    "integer": 5
+  },
+  "selector": {
+    "field": "global.runtime.literal.magnitude",
+    "global": 4,
+    "operation": 1
+  },
+  "summary": "Patch the derived dynamic initializer literal from 4 to 5."
+}

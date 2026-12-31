@@ -18,6 +18,31 @@ gate-status revision is written on baseline
 which lands the targeted RFC 0070 Layer 4 TLA+/TLC specification, harness,
 assurance manifest, and CI Tier 0 and Tier 1 jobs on develop.
 
+### Implementation closure update (2026-12-31)
+
+Local frozen development on branch
+`feat/rfc0070-milestone3b-dynamic-init-stageb` from baseline
+`8fee9b92ae47247b992df9230ca0ce01c4636198` closes Milestones 3a and 3b and
+the Layer 4 Stage B live trace gate. Milestone 3a supplies the pre-SCC import
+and re-export cycle gates, initialization diagnostics, canonical plan
+manifests, external immutable `let` declarations, and hosted multi-module
+linking. Milestone 3b admits restricted root non-task non-export mutable module
+bindings and dynamic initializers, encodes runtime initialization action lists
+and global stores in HIR and Built MIR, lowers writable `GlobalData` and hidden
+`zom.module.init.<digest>` functions through the verified coordinator order,
+and gates the panic exit `101` path through env-gated test-only fault and trace
+seams that emit nothing in default builds. Layer 4 Stage B passes real
+compile, link, run, and TLC replay for all ten live scenarios and kills five
+live trace mutations with zero survivors. Layer 3a now covers the single-`-O0`
+writable-global module initialization harness (with the mutable-global
+Alive2 TCB limitation documented) and Layer 3b models single-module writable
+and dynamically initialized globals, runtime initializer operations, global
+stores, and updated corpus mutations. Milestone 4 body assignments to mutable
+module bindings, mutable borrows of mutable bindings, exported mutable
+bindings, and remaining cross-module/cross-crate boundaries remain OPEN and
+fail closed. This is a local frozen slice with no push, merge, or pull
+request.
+
 ### Round 1 review (2026-12-26)
 
 Round 1 was a ten-owner read-only review of the RFC 0070 draft on develop. It
@@ -364,23 +389,28 @@ Milestone 3 requirement are unchanged.
 
 ## Implementation Tracker
 
-- Current implementation status (2026-12-30): Milestones 1, 2a, and 2b have
+- Current implementation status (2026-12-31): Milestones 1, 2a, and 2b have
   landed on develop through baseline
-  `ca499cf31cae93fe560eeca633cf777897fbf5d4`. Milestone 3a lands in this local
-  frozen slice: the pre-SCC import and re-export cycle gate (`ZOM3011` and
-  `ZOM3014`), checker initialization diagnostics (`ZOM4185` and `ZOM4190`),
-  the layered canonical `InitializationPlan` carried through HIR and MIR with
-  its initialization plan manifest, `ExternalGlobal` declarations for imported
-  immutable `let` bindings, and multi-module native object emission and hosted
-  linking with a canonical root `zom.module_init`. Layer 3a Alive2 external
-  global translation validation and Layer 3b differential global dependency
-  coverage are extended in the same slice. Milestone 3b (mutable module
-  globals, dynamic initialization, and the initialization panic boundary)
-  remains OPEN and fail-closed; Stage B live-implementation trace replay
-  remains OPEN as a mandatory Milestone 3 blocker through
-  `live_implementation_trace: "not-emitted-before-acceptance"`. This status
-  update is local to the unfrozen branch and does not push, merge, or open a
-  pull request.
+  `ca499cf31cae93fe560eeca633cf777897fbf5d4`. Milestones 3a and 3b and the
+  Layer 4 Stage B live trace gate are implemented in this local frozen slice
+  from baseline `8fee9b92ae47247b992df9230ca0ce01c4636198`: the pre-SCC import
+  and re-export cycle gates (`ZOM3011` and `ZOM3014`), registered and projected
+  initialization diagnostics (`ZOM4184`, `ZOM4185`, `ZOM4186`, `ZOM4190`), the
+  layered canonical `InitializationPlan` carried through HIR and MIR with its
+  initialization plan manifest, `ExternalGlobal` declarations for imported
+  immutable `let` bindings, restricted root mutable initializers and runtime
+  initializer actions encoded through HIR, Built MIR, LIR, and LLVM, writable
+  `GlobalData`, hidden `zom.module.init.<digest>` functions and root
+  coordinator ordering with compatibility specialization for zero dynamic
+  actions, the env-gated test-only initialization panic and trace seams, and
+  live compile/link/run/TLC replay for ten Stage B scenarios and five killed
+  mutations. Layer 3a Alive2 external and single-`-O0` writable-global
+  translation validation and Layer 3b differential writable/dynamic global
+  coverage and mutations are extended in the same slice. Milestone 4 body
+  assignments to mutable module bindings, mutable borrows of mutable bindings,
+  exported mutable bindings, and remaining cross-module/cross-crate
+  boundaries remain OPEN and fail closed. This status update is local to the
+  frozen branch and does not push, merge, or open a pull request.
 - Milestone 3a review closure evidence: user-requested primary crate roots are
   separated from provider library roots through
   `VerifiedCrateGraph::requestedRoots` and
@@ -468,14 +498,15 @@ Milestone 3 requirement are unchanged.
   diagnostic-boundary regression test is planned in the RFC Test Plan and has
   not been added because this revision is docs-only.
 - RFC 0070 implementation history: Milestones 1, 2a, and 2b have landed on
-  develop through `ca499cf31cae93fe560eeca633cf777897fbf5d4`; Milestone 3a is
-  implemented in this local frozen slice, while Milestone 3b (mutable module
-  globals, dynamic initialization, and panic boundary) and Milestone 4 remain
-  OPEN. Stage A of the Layer 4 gate is satisfied by the landed PR #117
-  evidence (`59bcf422`) and strengthened in `f9d72a52`, with ten-owner
-  approval and RFC 0070 accepted on 2026-12-27. Stage B live-implementation
-  trace replay remains OPEN and a mandatory Milestone 3 implementation blocker
-  through the preserved assurance manifest gate.
+  develop through `ca499cf31cae93fe560eeca633cf777897fbf5d4`; Milestones 3a
+  and 3b are implemented in this local frozen slice, and Milestone 4 remains
+  OPEN for body assignments to mutable module bindings, mutable borrows of
+  mutable bindings, exported mutable bindings, and remaining cross-module or
+  cross-crate boundaries. Stage A of the Layer 4 gate is satisfied by the
+  landed PR #117 evidence (`59bcf422`) and strengthened in `f9d72a52`, with
+  ten-owner approval and RFC 0070 accepted on 2026-12-27. Stage B live
+  trace replay is implemented and verified through the env-gated live trace
+  manifest evidence with ten live scenarios and five killed mutations.
 - The review-readiness revision (PR #115) was docs-only: it changed only
   `docs/rfc/0070-module-initialization-mutable-globals-and-const-eval.md`,
   `docs/rfc/tracking/0070-module-initialization-mutable-globals-and-const-eval-review.md`,

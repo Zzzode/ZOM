@@ -1,0 +1,16 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-runtime-initializer-global-load",
+  "harness": "differential-dynamic-globals",
+  "id": "mutation-dynamic-global-load-target",
+  "kind": "mir",
+  "replacement": {
+    "integer": 2
+  },
+  "selector": {
+    "field": "global.runtime.global_load.target",
+    "global": 4,
+    "operation": 0
+  },
+  "summary": "Redirect the derived dynamic initializer global-load from seed_a to seed_b."
+}

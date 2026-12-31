@@ -1,0 +1,5 @@
+--- a/target.ll
++++ b/target.ll
+@@ -38 +38 @@
+-  store i32 %arith, ptr @zom.global.18d824577e0566d9545b43a9659a26f9716a6b6eaa81fb2f299abfa5fe371143, align 4
++  store i32 %arith, ptr @zom.global.62ccd8cac76246d7cd66b351e8ec6c8f4bb26af7cf9dbba4cb57e2b71c938aa9, align 4

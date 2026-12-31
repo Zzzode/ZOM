@@ -95,10 +95,16 @@ with canonical encoded `ModuleKey` bytes as the tie-break, independent of
 discovery or hash-table order. Workspace plans contain every crate module node
 and import or re-export edge; checker plans add declaration dependencies and
 dense source ordinals. Imported immutable `let` bindings resolve their
-declarations through imported signature views. Milestone 3a admits only
-read-only module globals with zero dynamic initialization actions; mutable
-module globals, dynamic initializers, and their panic boundary remain
-fail-closed OPEN Milestone 3b work.
+declarations through imported signature views. Module-scope `mut` bindings
+whose initializer fits the restricted constant or runtime initializer subset
+are admitted for root non-task, non-export bindings; their dynamic
+initialization actions execute in deterministic plan order before the selected
+entry, and body reads observe only the initialized storage slot. Body
+assignments to module `mut` bindings, mutable borrows of mutable bindings,
+exported mutable bindings, failing control flow in initializers, and
+cross-crate dynamic initialization remain fail closed. Module-scope executable
+statements remain rejected with `ZOM4105 ModuleStatementSemanticsUnavailable`,
+and storage-type and task-capability gates report `ZOM4184` and `ZOM4186`.
 
 ## 13.9 Diagnostic Ownership
 
@@ -125,7 +131,9 @@ module-system and checker facts are:
 
 | Code | Name | Meaning |
 |---|---|---|
+| `ZOM4184` | `ModuleStorageTypeUnsupported` | A module binding storage type is not admitted for static storage |
 | `ZOM4185` | `InitializationDependencyCycle` | Module-scope binding initialization dependencies form a cycle |
+| `ZOM4186` | `MutableGlobalAcrossTasks` | A mutable module binding is used across a task-capability boundary |
 | `ZOM4190` | `CrossCrateInitializationUnsupported` | A dependency crate requires dynamic initialization |
 
 The parser emits `ZOM2096`

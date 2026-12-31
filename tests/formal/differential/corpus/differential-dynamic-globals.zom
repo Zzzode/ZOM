@@ -1,0 +1,19 @@
+// Stage 3b Tier 0: writable and dynamically initialized module globals.
+struct Pair { a: i32, b: i32 }
+
+let base: i32 = 5;
+mut seed_a: i32 = 7;
+mut seed_b: i32 = 2;
+mut offset: i32 = base + 1;
+mut derived: i32 = seed_a % 4;
+mut values: [i32; 2] = [derived, seed_b];
+mut pair_value: Pair = Pair { a: derived, b: offset };
+
+fn compute() -> i32 {
+  return values[0] + values[1] + pair_value.a + pair_value.b;
+}
+
+fn entry() -> i32 {
+  let total = compute();
+  return total + derived + offset + seed_a + seed_b;
+}

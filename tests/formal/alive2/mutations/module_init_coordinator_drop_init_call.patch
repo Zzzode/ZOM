@@ -1,0 +1,4 @@
+--- a/target.ll
++++ b/target.ll
+@@ -44 +43,0 @@
+-  %call = call i32 @zom.module.init.004c5a688e949cb048ce91f427d2d340b31a919e565b9fd1bccec1d9e26c89cd()

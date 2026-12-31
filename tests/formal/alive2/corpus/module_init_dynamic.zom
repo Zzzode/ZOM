@@ -1,0 +1,6 @@
+mut seed: i32 = 1;
+mut derived: i32 = seed + 1;
+
+fn compute(value: i32) -> i32 { return value + 1; }
+fn read_derived() -> i32 { return derived; }
+fn main() -> i32 { return compute(read_derived()); }

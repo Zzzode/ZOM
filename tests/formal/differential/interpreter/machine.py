@@ -1,8 +1,9 @@
 """Operational reference machine over decoded Built MIR for Layer 3b.
 
 The machine executes one single-module ``entry() -> i32`` function with
-read-only module globals using the abstract memory in memory.py.  It records
-trace events for coverage and raises typed errors for definite UB/traps
+read-only and writable module globals, runs admitted runtime initialization
+actions before the entry, and uses the abstract memory in memory.py.  It
+records trace events for coverage and raises typed errors for definite UB/traps
 (failed) versus unsupported or bound-exhausted behavior (unknown).
 """
 
@@ -108,6 +109,38 @@ META_MUTATIONS = {
     "comparison-invert-result",
     "constant-integer-increment",
     "entry-return-plus-one",
+    "global-store-integer-increment",
+}
+_RUNTIME_UNARY_NAMES = {
+    0x01: "plus",
+    0x02: "neg",
+    0x03: "not",
+    0x04: "bitnot",
+}
+_RUNTIME_BINARY_NAMES = {
+    0x0C: "add",
+    0x0D: "sub",
+    0x0E: "mul",
+    0x0F: "div",
+    0x10: "rem",
+    0x12: "shl",
+    0x13: "shr",
+    0x14: "ushr",
+    0x15: "and",
+    0x16: "or",
+    0x17: "xor",
+    0x18: "logical-and",
+    0x19: "logical-or",
+}
+_RUNTIME_COMPARISON_NAMES = {
+    0x1A: "eq",
+    0x1B: "ne",
+    0x1C: "eq",
+    0x1D: "ne",
+    0x1E: "lt",
+    0x1F: "le",
+    0x20: "gt",
+    0x21: "ge",
 }
 
 
@@ -251,11 +284,98 @@ def _is_trivial_destructor(function: Function) -> bool:
     return True
 
 
+def _validate_runtime_operations(module: Module) -> None:
+    globals_by_key = {declaration.definition_key: declaration for declaration in module.globals}
+    for declaration in module.globals:
+        if not declaration.runtime_initialized:
+            continue
+        operations = declaration.runtime_operations
+        if len(operations) < 2 or operations[-1].kind != "global-store":
+            raise DecodeError("runtime initializer lacks a terminal global store")
+        if declaration.runtime_root is None or declaration.runtime_root >= len(operations) - 1:
+            raise DecodeError("runtime initializer root must precede the global store")
+        for index, operation in enumerate(operations):
+            if operation.kind == "literal":
+                if operation.constant is None:
+                    raise DecodeError("runtime literal lacks a constant value")
+                if not _type_supported(operation.type, module, set()):
+                    raise UnsupportedModel("runtime literal type shape is not modeled")
+                _validate_const(operation.constant, operation.type, module)
+            elif operation.kind == "global-load":
+                target = globals_by_key.get(operation.definition)
+                if target is None:
+                    raise UnsupportedModel(
+                        "cross-module runtime initializer global-load is not modeled"
+                    )
+                if (
+                    target.definition_kind != "static"
+                    or target.mutability != "mutable"
+                ):
+                    raise DecodeError(
+                        "runtime global-load target is not a mutable static binding"
+                    )
+            elif operation.kind == "unary":
+                if operation.operation not in _RUNTIME_UNARY_NAMES:
+                    raise DecodeError("invalid runtime unary operation tag")
+                if operation.operand_a is None or operation.operand_a >= index:
+                    raise DecodeError("runtime unary operand does not precede its node")
+                if operation.type.kind != "primitive":
+                    raise UnsupportedModel("runtime unary operand type is not modeled")
+            elif operation.kind == "binary":
+                comparison = operation.operation in _RUNTIME_COMPARISON_NAMES
+                if not comparison and operation.operation not in _RUNTIME_BINARY_NAMES:
+                    raise DecodeError("invalid runtime binary operation tag")
+                if (
+                    operation.operand_a is None
+                    or operation.operand_b is None
+                    or operation.operand_a >= index
+                    or operation.operand_b >= index
+                ):
+                    raise DecodeError("runtime binary operand does not precede its node")
+                if operation.type.kind != "primitive":
+                    raise UnsupportedModel("runtime binary operand type is not modeled")
+            elif operation.kind == "array-aggregate":
+                if operation.type.kind != "fixed-array":
+                    raise UnsupportedModel("runtime array aggregate type is not fixed-array")
+                if (
+                    operation.type.length is not None
+                    and len(operation.operands) != operation.type.length
+                ):
+                    raise DecodeError("runtime array aggregate length disagrees with its type")
+                if any(operand >= index for operand in operation.operands):
+                    raise DecodeError("runtime aggregate operand does not precede its node")
+            elif operation.kind == "struct-aggregate":
+                if operation.type.kind != "nominal":
+                    raise UnsupportedModel("runtime struct aggregate type is not nominal")
+                if (
+                    operation.definition is None
+                    or operation.type.definition != operation.definition
+                    or len(operation.fields) != len(operation.operands)
+                ):
+                    raise DecodeError("runtime struct aggregate fields disagree with its type")
+                if any(operand >= index for operand in operation.operands):
+                    raise DecodeError("runtime aggregate operand does not precede its node")
+            elif operation.kind == "enum-variant":
+                raise UnsupportedModel("runtime enum-variant initializer is not modeled")
+            elif operation.kind == "global-store":
+                if index != len(operations) - 1:
+                    raise DecodeError("runtime global-store must be the final operation")
+                if (
+                    operation.definition != declaration.definition_key
+                    or operation.type.digest != declaration.type.digest
+                    or operation.operand_a != declaration.runtime_root
+                ):
+                    raise DecodeError("runtime global-store disagrees with its declaration")
+            else:
+                raise UnsupportedModel(f"runtime initializer operation is not modeled: {operation.kind}")
+
+
 def validate_module(module: Module) -> None:
     hooks = GlobalInitHooks()
     if module.module_count != 1:
         hooks.check_multi_module()
     validate_module_global_references(module)
+    _validate_runtime_operations(module)
     if module.instances:
         raise UnsupportedModel("generic monomorphized instance section is not modeled")
     for type_info in module.types.values():
@@ -494,7 +614,8 @@ class Machine:
         self.names = resolve_function_names(module, source)
         validate_module(module)
         for declaration in module.globals:
-            _validate_const(declaration.constant, declaration.type, module)
+            if declaration.constant is not None:
+                _validate_const(declaration.constant, declaration.type, module)
         self.globals_model = GlobalModel(module, self._global_constant_to_value)
         self.functions_by_owner = {function.owner_key: function for function in module.functions}
         self.functions_by_name = {function.name: function for function in module.functions}
@@ -517,6 +638,7 @@ class Machine:
     def run(self) -> tuple[Outcome, TraceEvents]:
         entry = self.functions_by_name["entry"]
         try:
+            self._run_module_initialization()
             value = self._call_function(entry, [])
             if not isinstance(value, IntValue):
                 raise TrapUB("entry() did not return an integer")
@@ -548,6 +670,209 @@ class Machine:
             )
         finally:
             self.memory.release_all()
+
+    def _run_module_initialization(self) -> None:
+        for entry in self.globals_model.dynamic_actions:
+            self._tick()
+            self.events.add_initialization_action(entry.kind_label)
+            self._execute_runtime_initializer(entry)
+
+    def _execute_runtime_initializer(self, entry: Any) -> None:
+        declaration = entry.declaration
+        operations = declaration.runtime_operations
+        values: list[Any] = []
+        for index, operation in enumerate(operations):
+            self._tick()
+            self.events.add_runtime_operation(operation.kind)
+            if operation.kind == "global-store":
+                if index != len(operations) - 1:
+                    raise DecodeError("runtime global-store must be the final operation")
+                if (
+                    operation.definition != entry.definition_key
+                    or operation.type.digest != entry.type_info.digest
+                    or operation.operand_a is None
+                    or operation.operand_a >= len(values)
+                ):
+                    raise DecodeError("runtime global-store disagrees with its declaration")
+                stored = values[operation.operand_a]
+                if (
+                    self.meta_mutation == "global-store-integer-increment"
+                    and isinstance(stored, IntValue)
+                ):
+                    type_info = stored.type_info or operation.type
+                    stored = IntValue(_wrap_int(stored.value + 1, type_info), type_info)
+                self.memory.store_global(entry, stored, initialization="initialize")
+                self.events.add_global_store(entry.kind_label)
+                values.append(None)
+                continue
+            values.append(self._eval_runtime_operation(operation, values))
+        if not operations or operations[-1].kind != "global-store":
+            raise DecodeError("runtime initializer lacks a terminal global store")
+
+    def _eval_runtime_operation(self, operation: Any, values: list[Any]) -> Any:
+        kind = operation.kind
+        if kind == "literal":
+            if operation.constant is None:
+                raise DecodeError("runtime literal lacks a constant value")
+            return self._constant_to_value(operation.constant, operation.type)
+        if kind == "global-load":
+            if operation.definition is None:
+                raise DecodeError("runtime global-load lacks a definition")
+            target = self.globals_model.entry(operation.definition)
+            if not target.writable or target.kind != "static":
+                raise DecodeError("runtime global-load requires a writable static global")
+            if operation.type.digest != target.type_info.digest:
+                raise DecodeError("runtime global-load type disagrees with its target")
+            self.events.add_global_access(target.kind_label, address_take=False)
+            return self.memory.read_global(target)
+        if kind == "unary":
+            if operation.operand_a is None or operation.operand_a >= len(values):
+                raise DecodeError("runtime unary operand index is out of range")
+            return self._eval_runtime_unary(operation, values[operation.operand_a])
+        if kind == "binary":
+            if (
+                operation.operand_a is None
+                or operation.operand_b is None
+                or operation.operand_a >= len(values)
+                or operation.operand_b >= len(values)
+            ):
+                raise DecodeError("runtime binary operand index is out of range")
+            return self._eval_runtime_binary(
+                operation,
+                values[operation.operand_a],
+                values[operation.operand_b],
+            )
+        if kind == "array-aggregate":
+            if operation.type.kind != "fixed-array":
+                raise UnsupportedModel("runtime array aggregate type is not fixed-array")
+            if any(operand >= len(values) for operand in operation.operands):
+                raise DecodeError("runtime aggregate operand index is out of range")
+            elements = tuple(values[operand] for operand in operation.operands)
+            if operation.type.length is not None and len(elements) != operation.type.length:
+                raise TrapUB("runtime array aggregate length does not match its type")
+            return ArrayValue(operation.type.digest, elements)
+        if kind == "struct-aggregate":
+            if operation.type.kind != "nominal" or operation.definition is None:
+                raise UnsupportedModel("runtime struct aggregate type is not nominal")
+            if any(operand >= len(values) for operand in operation.operands):
+                raise DecodeError("runtime aggregate operand index is out of range")
+            if len(operation.fields) != len(operation.operands):
+                raise DecodeError("runtime struct aggregate field count disagrees")
+            elements = tuple(
+                FieldValue(field_key, values[operand])
+                for field_key, operand in zip(operation.fields, operation.operands)
+            )
+            return NominalValue(operation.definition, operation.type.digest, elements)
+        if kind == "enum-variant":
+            raise UnsupportedModel("runtime enum-variant initializer is not modeled")
+        raise UnsupportedModel(f"runtime initializer operation is not modeled: {kind}")
+
+    def _eval_runtime_unary(self, operation: Any, value: Any) -> Any:
+        code = operation.operation
+        if code == 0x01:
+            if not isinstance(value, IntValue):
+                raise TrapUB("runtime unary plus operand must be an integer")
+            if not sem_types.is_integer_type(operation.type):
+                raise UnsupportedModel("runtime unary plus type is not modeled")
+            return IntValue(value.value, operation.type)
+        if code == 0x02:
+            if not isinstance(value, IntValue):
+                raise TrapUB("runtime unary negation operand must be an integer")
+            if not sem_types.is_integer_type(operation.type):
+                raise UnsupportedModel("runtime unary negation type is not modeled")
+            low, high = _int_bounds(operation.type)
+            result = self._check_arithmetic_result(-value.value, operation.type, low, high)
+            return IntValue(result, operation.type)
+        if code == 0x03:
+            if not isinstance(value, BoolValue):
+                raise TrapUB("runtime logical not operand must be boolean")
+            return BoolValue(not value.value)
+        if code == 0x04:
+            if not isinstance(value, IntValue):
+                raise TrapUB("runtime bitwise not operand must be an integer")
+            if not sem_types.is_integer_type(operation.type):
+                raise UnsupportedModel("runtime bitwise not type is not modeled")
+            bits = operation.type.bits or 0
+            mask = (1 << bits) - 1
+            raw = (~value.value) & mask
+            if operation.type.signed and raw >= (1 << (bits - 1)):
+                raw -= 1 << bits
+            return IntValue(raw, operation.type)
+        raise DecodeError(f"invalid runtime unary operation tag: {code}")
+
+    def _eval_runtime_binary(self, operation: Any, left: Any, right: Any) -> Any:
+        code = operation.operation
+        if code in _RUNTIME_COMPARISON_NAMES:
+            if not isinstance(left, (IntValue, BoolValue)) or not isinstance(
+                right, (IntValue, BoolValue)
+            ):
+                raise TrapUB("runtime comparison operands must be scalar values")
+            if isinstance(left, BoolValue) and isinstance(right, BoolValue):
+                if code not in (0x1A, 0x1B, 0x1C, 0x1D):
+                    raise TrapUB("runtime boolean ordering comparison is not modeled")
+                result = (left.value == right.value) == (
+                    _RUNTIME_COMPARISON_NAMES[code] == "eq"
+                )
+            elif isinstance(left, IntValue) and isinstance(right, IntValue):
+                op_name = _RUNTIME_COMPARISON_NAMES[code]
+                type_info = left.type_info or right.type_info
+                if type_info is None or not sem_types.is_integer_type(type_info):
+                    raise UnsupportedModel("runtime comparison operand type is not modeled")
+                left_value = left.value
+                right_value = right.value
+                if not type_info.signed:
+                    mask = (1 << (type_info.bits or 0)) - 1
+                    left_value &= mask
+                    right_value &= mask
+                if op_name == "eq":
+                    result = left_value == right_value
+                elif op_name == "ne":
+                    result = left_value != right_value
+                elif op_name == "lt":
+                    result = left_value < right_value
+                elif op_name == "le":
+                    result = left_value <= right_value
+                elif op_name == "gt":
+                    result = left_value > right_value
+                elif op_name == "ge":
+                    result = left_value >= right_value
+                else:
+                    raise DecodeError(f"unknown runtime comparison {op_name}")
+            else:
+                raise TrapUB("runtime comparison operand types disagree")
+            if self.meta_mutation == "comparison-invert-result":
+                result = not result
+            return BoolValue(result)
+        name = _RUNTIME_BINARY_NAMES.get(code)
+        if name is None:
+            raise DecodeError(f"invalid runtime binary operation tag: {code}")
+        if name in ("logical-and", "logical-or"):
+            if not isinstance(left, BoolValue) or not isinstance(right, BoolValue):
+                raise TrapUB("runtime logical binary operands must be boolean")
+            result = (
+                left.value and right.value
+                if name == "logical-and"
+                else left.value or right.value
+            )
+            return BoolValue(result)
+        if isinstance(left, BoolValue) and isinstance(right, BoolValue):
+            if name not in ("and", "or", "xor"):
+                raise TrapUB("runtime binary arithmetic operand must be an integer")
+            if name == "and":
+                result = left.value and right.value
+            elif name == "or":
+                result = left.value or right.value
+            else:
+                result = left.value != right.value
+            return BoolValue(result)
+        if not isinstance(left, IntValue) or not isinstance(right, IntValue):
+            raise TrapUB("runtime binary arithmetic operands must be integers")
+        if not sem_types.is_integer_type(operation.type):
+            raise UnsupportedModel("runtime binary arithmetic type is not modeled")
+        if self.meta_mutation == "arithmetic-add-as-sub" and name == "add":
+            name = "sub"
+        result = self._eval_arithmetic(name, left.value, right.value, operation.type)
+        return IntValue(result, operation.type)
 
     def _call_function(self, function: Function, arguments: list[Any]) -> Any:
         if self.depth >= self.bounds.max_stack_depth:
