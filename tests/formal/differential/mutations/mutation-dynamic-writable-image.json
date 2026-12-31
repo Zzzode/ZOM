@@ -1,0 +1,15 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-writable-global-image",
+  "harness": "differential-dynamic-globals",
+  "id": "mutation-dynamic-writable-image",
+  "kind": "mir",
+  "replacement": {
+    "integer": 7
+  },
+  "selector": {
+    "field": "global.constant.magnitude",
+    "global": 3
+  },
+  "summary": "Patch the writable offset global static image from 6 to 7."
+}

@@ -96,10 +96,13 @@ still fail the run.
 
 Generated programs actively avoid OPEN boundaries and unsupported shapes:
 signed integer overflow policy, non-trivial user `deinit` and dynamic drop
-thunks, RFC 0070 dynamic initialization, writable globals, multi-module
-storage, generic instances, closures, FFI, float, char, str, and slice types.
-The Stage 2c generator remains isolated from module globals. These boundaries
-remain OPEN and are not claimed as modeled.
+thunks, RFC 0070 cross-module dynamic initialization and body mutable writes,
+dynamic or writable module globals in generated units, multi-module storage,
+generic instances, closures, FFI, float, char, str, and slice types. The
+Stage 2c generator remains isolated from module globals and keeps dynamic
+mutable globals fail-closed: generated units contain no module globals or
+module initializers, and unexpected unsupported-model or bound-exhaustion
+results still report `unknown` and fail the run.
 
 ## Alive2 Fourth Path Admission
 

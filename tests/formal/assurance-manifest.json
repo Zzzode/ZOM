@@ -813,6 +813,142 @@
           }
         }
       }
+    },
+    {
+      "component": "backend-module-initialization",
+      "entries": [
+        {
+          "function": "zom.function.0",
+          "source": "compute"
+        },
+        {
+          "function": "zom.function.2",
+          "source": "read_derived"
+        },
+        {
+          "function": "zom.entry",
+          "source": "main"
+        },
+        {
+          "function": "zom.module.init.004c5a688e949cb048ce91f427d2d340b31a919e565b9fd1bccec1d9e26c89cd",
+          "source": "derived_initializer"
+        },
+        {
+          "function": "zom.module_init.body",
+          "source": "coordinator_body"
+        },
+        {
+          "function": "zom.module_init",
+          "source": "coordinator"
+        }
+      ],
+      "globals": {
+        "-O0": [
+          {
+            "alignment": 4,
+            "linkage": "internal",
+            "storage_class": "global",
+            "symbol": "zom.global.62ccd8cac76246d7cd66b351e8ec6c8f4bb26af7cf9dbba4cb57e2b71c938aa9",
+            "visibility": "default"
+          },
+          {
+            "alignment": 4,
+            "linkage": "internal",
+            "storage_class": "global",
+            "symbol": "zom.global.18d824577e0566d9545b43a9659a26f9716a6b6eaa81fb2f299abfa5fe371143",
+            "visibility": "default"
+          }
+        ]
+      },
+      "harness": "module_init_dynamic.zom",
+      "id": "alive2-module-init-dynamic",
+      "layer": "Layer 3a",
+      "mutations": [
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-mutable-global-store-value",
+          "opt_level": "-O0",
+          "patch": "module_init_wrong_store_value.patch",
+          "side": "target",
+          "summary": "The fault mutates the runtime initializer arithmetic stored into the writable derived module global from plus one to plus two."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-mutable-global-store-target",
+          "opt_level": "-O0",
+          "patch": "module_init_wrong_store_target.patch",
+          "side": "target",
+          "summary": "The fault redirects the runtime initializer store from the writable derived module global to the writable seed module global."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-mutable-global-load",
+          "opt_level": "-O0",
+          "patch": "module_init_read_constant.patch",
+          "side": "target",
+          "summary": "The fault replaces the writable module-global load in the reader function with a constant return value."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "wrong-coordinator-entry-call",
+          "opt_level": "-O0",
+          "patch": "module_init_coordinator_wrong_entry.patch",
+          "side": "target",
+          "summary": "The fault replaces the coordinator entry call to the derived-global reader with a call to the compute function."
+        },
+        {
+          "expect_incorrect_min": 1,
+          "fault_class": "dropped-coordinator-initializer-call",
+          "opt_level": "-O0",
+          "patch": "module_init_coordinator_drop_init_call.patch",
+          "side": "target",
+          "summary": "The fault drops the coordinator call to the hidden module initializer before invoking the entry."
+        }
+      ],
+      "properties": [
+        "hidden zom.module.init.<digest> initializer and zom.module_init coordinator lowering emit well-typed LLVM IR",
+        "writable module-global initialization store, read, and coordinator call sequence are parsed and guarded structurally",
+        "Alive2 --always-verify confirms identity refinement of the emitted -O0 textual IR with --always-verify, and every seeded writable-global or coordinator mutation is rejected",
+        "manifest-declared function set and writable global metadata match independently parsed defines and globals at -O0"
+      ],
+      "stage": "Stage 2a",
+      "target": "x86_64-unknown-linux-gnu",
+      "tcb": [
+        "Alive2 v22.0 with the Z3 4.8 series is trusted for LLVM IR refinement checking and SMT solving.",
+        "Alive2 function-local refinement treats mutable (non-constant) module globals as nondeterministic initial memory, so zomc -O2 constant folding of deterministic runtime initializers is outside the admitted Alive2 slice; this harness validates emitted -O0 textual IR identity and mutation sensitivity, while native integration and differential interpreter layers cover runtime and optimization behavior.",
+        "Mutable module-global initialization, descriptor-less global storage, and coordinator call ordering are validated structurally on the x86-64 textual IR; object layout, linking, and process execution are outside the model.",
+        "The harness bounds SMT queries by the declared timeout and fails closed on Alive2 errors, timeouts, failed-to-prove verdicts, or incorrect transformations."
+      ],
+      "tcb_allowlist": {
+        "intrinsic_prefixes": [
+          "llvm."
+        ],
+        "runtime_symbols": []
+      },
+      "tiers": {
+        "tier0": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 120,
+            "expected_functions": 6,
+            "opt_levels": [
+              "-O0"
+            ],
+            "smt_timeout_ms": 5000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        },
+        "tier1": {
+          "bounds": {
+            "alive2_process_timeout_seconds": 240,
+            "expected_functions": 6,
+            "opt_levels": [
+              "-O0"
+            ],
+            "smt_timeout_ms": 15000,
+            "target_triple": "x86_64-unknown-linux-gnu"
+          }
+        }
+      }
     }
   ],
   "contract": "zom-assurance-manifest",
@@ -834,7 +970,7 @@
     {
       "component": "Stage 3 Alive2 AArch64 and RFC 0067 Level 4 binding",
       "files": [],
-      "reason": "x86-64 Stage 2a and Stage 2b Layer 3a Alive2 translation validation is active in the Alive2 formal bundle, including read-only module global lowering and per-module external read-only global declarations; cross-object linking remains outside the model. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
+      "reason": "x86-64 Stage 2a and Stage 2b Layer 3a Alive2 translation validation is active in the Alive2 formal bundle, including read-only module global lowering, per-module external read-only global declarations, and the single-O0 writable and dynamically initialized module global harness; cross-object linking remains outside the model. AArch64 translation validation and the RFC 0067 Level 4 digest binding remain deferred and OPEN; no erased-MIR digest identity, coverage digest, pre-erasure evidence, or artifact binding is claimed.",
       "stage": "Stage 3",
       "status": "deferred"
     },
@@ -846,22 +982,16 @@
       "status": "deferred"
     },
     {
-      "component": "Milestone 3 live implementation trace gate",
-      "files": [],
-      "reason": "Live compiler and runtime NDJSON traces from the implemented RFC 0070 initialization path are not emitted before acceptance; the design-time golden protocol traces do not replace this gate.",
-      "status": "not-emitted-before-acceptance"
-    },
-    {
       "component": "Stage 2c type and ownership directed differential fuzzing",
       "files": [],
-      "reason": "Stage 2c type and ownership directed differential fuzzing, deterministic integer seeding, coverage contracts, mutation self-tests, minimization, checked-in minimized regressions, and manifest-admitted Alive2 checks are active in the differential fuzz bundle; OPEN boundaries remain fail-closed.",
+      "reason": "Stage 2c type and ownership directed differential fuzzing, deterministic integer seeding, coverage contracts, mutation self-tests, minimization, checked-in minimized regressions, and manifest-admitted Alive2 checks are active in the differential fuzz bundle; generated programs remain isolated from module globals and OPEN boundaries remain fail-closed.",
       "stage": "Stage 2c",
       "status": "active"
     },
     {
       "component": "Layer 3b Tier 0 unsupported boundaries and OPEN policies",
       "files": [],
-      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 dynamic module initialization, writable module globals, multi-module symbols, cross-module constant dependencies, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; single-module read-only module globals with local constant dependencies are modeled, and Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
+      "reason": "Non-trivial user deinit and dynamic drop thunks, RFC 0070 cross-module dynamic initialization, module body writes to mutable globals, mutable borrows of mutable globals, exported mutable globals, multi-module symbols, cross-module constant dependencies, and language-level signed integer overflow semantics remain OPEN and fail closed as unknown in the Stage 2b differential oracle; single-module read-only, writable, and dynamically initialized module globals with local initialization actions are modeled, and Stage 2c fuzzing is active and keeps these OPEN boundaries fail-closed.",
       "stage": "Stage 2b",
       "status": "OPEN"
     }
@@ -1574,6 +1704,46 @@
         "tier0",
         "tier1"
       ]
+    },
+    {
+      "bounds": {
+        "compile_timeout_seconds": 60,
+        "max_allocations": 1024,
+        "max_output_bytes": 4096,
+        "max_stack_depth": 64,
+        "max_steps": 10000,
+        "run_timeout_seconds": 10
+      },
+      "component": "mir-reference-dynamic-globals",
+      "entry": "entry",
+      "expected": "differential-dynamic-globals.json",
+      "harness": "differential-dynamic-globals.zom",
+      "id": "differential-dynamic-globals",
+      "layer": "Layer 3b",
+      "module_globals": true,
+      "mutations": [
+        "mutation-dynamic-literal-magnitude",
+        "mutation-dynamic-binary-op",
+        "mutation-dynamic-global-load-target",
+        "mutation-dynamic-writable-image",
+        "mutation-dynamic-meta-store"
+      ],
+      "properties": [
+        "entry exits with code 32 and empty standard streams",
+        "writable static module globals with constant images initialize from their image while dynamic module globals execute runtime initialization actions in source order",
+        "literal, global-load, binary arithmetic, array aggregate, struct aggregate, and global-store runtime initializer operations produce the same outcome as native -O0 and -O2",
+        "initialization actions, global stores, and runtime operation kinds satisfy the anti-vacuity coverage contract"
+      ],
+      "stage": "Stage 2b",
+      "tcb": [
+        "Independent Built MIR decoder, GlobalModel writable and dynamic module global table, and reference machine are trusted to execute the single-module entry() shape and admitted runtime initialization actions before entry.",
+        "zomc with locked LLVM 22.1.8, cc linker, and runtime assets entry.o and libruntime.a are trusted toolchain components.",
+        "Execution is bounded by max_steps 10000, max_stack_depth 64, max_allocations 1024, max_output_bytes 4096, and declared compile and run timeouts."
+      ],
+      "tiers": [
+        "tier0",
+        "tier1"
+      ]
     }
   ],
   "differential_mutations": [
@@ -1801,6 +1971,51 @@
       "kind": "mir",
       "spec": "mutation-struct-operator.json",
       "summary": "Patch the struct field sum arithmetic operator from add to sub."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-runtime-initializer-literal",
+      "harness": "differential-dynamic-globals",
+      "id": "mutation-dynamic-literal-magnitude",
+      "kind": "mir",
+      "spec": "mutation-dynamic-literal-magnitude.json",
+      "summary": "Patch the derived dynamic initializer literal from 4 to 5."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-runtime-initializer-binary-operator",
+      "harness": "differential-dynamic-globals",
+      "id": "mutation-dynamic-binary-op",
+      "kind": "mir",
+      "spec": "mutation-dynamic-binary-op.json",
+      "summary": "Patch the derived dynamic initializer binary operator from rem to mul."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-runtime-initializer-global-load",
+      "harness": "differential-dynamic-globals",
+      "id": "mutation-dynamic-global-load-target",
+      "kind": "mir",
+      "spec": "mutation-dynamic-global-load-target.json",
+      "summary": "Redirect the derived dynamic initializer global-load from seed_a to seed_b."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "mir-writable-global-image",
+      "harness": "differential-dynamic-globals",
+      "id": "mutation-dynamic-writable-image",
+      "kind": "mir",
+      "spec": "mutation-dynamic-writable-image.json",
+      "summary": "Patch the writable offset global static image from 6 to 7."
+    },
+    {
+      "expect_kill": true,
+      "fault_class": "interpreter-global-store",
+      "harness": "differential-dynamic-globals",
+      "id": "mutation-dynamic-meta-store",
+      "kind": "interpreter",
+      "spec": "mutation-dynamic-meta-store.json",
+      "summary": "Increment each integer runtime global-store value in the reference machine."
     }
   ],
   "fuzz_bundles": [
@@ -3931,7 +4146,7 @@
     },
     {
       "class": "alive2-lowering-model",
-      "identity": "Stage 2a validates x86-64 textual LLVM IR emitted by zomc at -O0 and -O2 using Alive2 refinement checking with --always-verify; AArch64, object code, linking, and runtime execution are outside the model."
+      "identity": "Stage 2a validates x86-64 textual LLVM IR emitted by zomc at -O0 and -O2 using Alive2 refinement checking with --always-verify; the writable-global module initialization harness validates emitted -O0 textual IR identity because Alive2 function-local refinement treats mutable globals as nondeterministic initial memory and does not model program initializers, so -O2 constant folding of deterministic mutable initializers is outside the admitted slice; AArch64, object code, linking, and runtime execution are outside the model."
     },
     {
       "class": "alive2-tcb-allowlist",
@@ -3951,7 +4166,7 @@
     },
     {
       "class": "differential-unsupported-boundary",
-      "identity": "Non-trivial user deinit, RFC 0070 dynamic initialization, writable module globals, multi-module storage, cross-module constant dependencies, and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown; single-module read-only module globals with local constant dependencies are modeled."
+      "identity": "Non-trivial user deinit, RFC 0070 cross-module dynamic initialization, module body writes to mutable globals, mutable borrows of mutable globals, exported mutable globals, multi-module storage, cross-module constant dependencies, and generic instances, indirect and code-pointer calls, task primitives, closures, pointer casts, extern Cdecl, SetDiscriminant, float, char, str, and slice fail closed as unknown; single-module read-only, writable, and dynamically initialized module globals with local constant dependencies and initialization actions are modeled."
     },
     {
       "class": "differential-rfc0067-binding",
@@ -3975,7 +4190,7 @@
     },
     {
       "class": "differential-fuzz-unsupported-boundary",
-      "identity": "Generated programs avoid OPEN boundaries: signed integer overflow policy, nontrivial user deinit and dynamic drop thunks, RFC 0070 globals and module initializers, multi-module symbols, generic instances, closures, FFI, float, char, str, and slice types; unexpected unsupported-model or bound exhaustion reports unknown and fails the run."
+      "identity": "Generated programs avoid OPEN boundaries: signed integer overflow policy, nontrivial user deinit and dynamic drop thunks, RFC 0070 dynamic or writable module globals and module initializers, multi-module symbols, generic instances, closures, FFI, float, char, str, and slice types; unexpected unsupported-model or bound exhaustion reports unknown and fails the run."
     },
     {
       "class": "alive2-external-globals",
@@ -4024,7 +4239,7 @@
       "open_items": [
         "Stage 2c type and ownership directed differential fuzzing and automatic minimization are active in the differential fuzz bundle",
         "Non-trivial user deinit and dynamic drop thunks remain OPEN and fail closed as unknown in Tier 0",
-        "RFC 0070 dynamic module initialization, writable module globals, and multi-module immutable storage remain OPEN and fail closed as unknown; read-only single-module module globals are modeled",
+        "RFC 0070 cross-module dynamic initialization, body writes to mutable module globals, mutable borrows of mutable globals, exported mutable globals, and multi-module input remain OPEN and fail closed as unknown; single-module read-only, writable, and dynamically initialized module globals with local initialization actions are modeled",
         "Language-level signed integer overflow semantics remain OPEN and are not frozen to backend wrap behavior"
       ],
       "oracle": "three-way oracle comparing independent MIR reference machine, native -O0, and native -O2 edge runs",

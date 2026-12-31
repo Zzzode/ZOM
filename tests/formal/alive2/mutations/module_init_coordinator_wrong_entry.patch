@@ -1,0 +1,5 @@
+--- a/target.ll
++++ b/target.ll
+@@ -17 +17 @@
+-  %call = call i32 @zom.function.2()
++  %call = call i32 @zom.function.0(i32 0)

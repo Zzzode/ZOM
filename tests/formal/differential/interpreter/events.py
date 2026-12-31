@@ -45,11 +45,14 @@ class TraceEvents:
     terminators: set[str] = field(default_factory=set)
     panics: set[str] = field(default_factory=set)
     global_kinds: set[str] = field(default_factory=set)
+    runtime_operations: set[str] = field(default_factory=set)
     deinitialize_count: int = 0
     global_dependency_count: int = 0
     global_load_count: int = 0
     global_address_count: int = 0
     zero_sized_global_address_count: int = 0
+    initialization_action_count: int = 0
+    global_store_count: int = 0
     steps: int = 0
 
     def add_block(self, function_name: str, block_id: int) -> None:
@@ -95,6 +98,17 @@ class TraceEvents:
         else:
             self.global_load_count += 1
 
+    def add_initialization_action(self, kind_label: str) -> None:
+        self.initialization_action_count += 1
+        self.global_kinds.add(kind_label)
+
+    def add_runtime_operation(self, kind: str) -> None:
+        self.runtime_operations.add(kind)
+
+    def add_global_store(self, kind_label: str) -> None:
+        self.global_store_count += 1
+        self.global_kinds.add(kind_label)
+
     def snapshot(self) -> dict:
         return {
             "steps": self.steps,
@@ -102,6 +116,9 @@ class TraceEvents:
             "global_load_count": self.global_load_count,
             "global_address_count": self.global_address_count,
             "zero_sized_global_address_count": self.zero_sized_global_address_count,
+            "initialization_action_count": self.initialization_action_count,
+            "global_store_count": self.global_store_count,
+            "runtime_operations": sorted(self.runtime_operations),
             "global_kinds": sorted(self.global_kinds),
             "global_dependency_count": self.global_dependency_count,
             "blocks": sorted(self.blocks),

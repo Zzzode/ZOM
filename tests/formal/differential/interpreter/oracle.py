@@ -31,9 +31,9 @@ from interpreter.memory import (  # noqa: E402
 
 EXPECTED_TARGET = "x86_64-unknown-linux-gnu"
 MIN_HARNESSES = 16
-MAX_HARNESSES = 21
+MAX_HARNESSES = 24
 MIN_TIER0_HARNESSES = 12
-MAX_TIER0_HARNESSES = 15
+MAX_TIER0_HARNESSES = 18
 MIN_MUTATIONS = 10
 MIN_MIR_MUTATIONS = 5
 MIN_INTERPRETER_MUTATIONS = 2
@@ -55,6 +55,11 @@ FORBIDDEN_KEYS = {
     "head",
     "revision",
 }
+RUNTIME_MUTATION_FIELDS = {
+    "global.runtime.literal.magnitude",
+    "global.runtime.binary.op",
+    "global.runtime.global_load.target",
+}
 MIR_MUTATION_FIELDS = {
     "arithmetic.op",
     "comparison.op",
@@ -70,7 +75,7 @@ MIR_MUTATION_FIELDS = {
     "terminator.switch.default_target",
     "terminator.goto.target",
     "global.constant.magnitude",
-}
+} | RUNTIME_MUTATION_FIELDS
 PANIC_STDERR_PATTERN = re.compile(
     r"^zom: panic: forced-unwrap: main\.zom:[0-9]+:[0-9]+: "
     r"residual = <panic payload unavailable>\n$"
@@ -609,6 +614,21 @@ class Runner:
                     or global_index < 0
                 ):
                     fail(f"mutation {mid}: selector global must be a non-negative integer")
+            elif field in RUNTIME_MUTATION_FIELDS:
+                global_index = selector.get("global")
+                if (
+                    not isinstance(global_index, int)
+                    or isinstance(global_index, bool)
+                    or global_index < 0
+                ):
+                    fail(f"mutation {mid}: selector global must be a non-negative integer")
+                operation_index = selector.get("operation")
+                if (
+                    not isinstance(operation_index, int)
+                    or isinstance(operation_index, bool)
+                    or operation_index < 0
+                ):
+                    fail(f"mutation {mid}: selector operation must be a non-negative integer")
             else:
                 if not isinstance(selector.get("function"), str) or not selector.get("function"):
                     fail(f"mutation {mid}: selector function must be a non-empty string")
@@ -636,6 +656,14 @@ class Runner:
                         fail(f"mutation {mid}: integer replacement must be non-negative")
                 else:
                     fail(f"mutation {mid}: unknown replacement operation: {key}")
+                if field in (
+                    "global.constant.magnitude",
+                    "global.runtime.literal.magnitude",
+                    "global.runtime.global_load.target",
+                ) and key != "integer":
+                    fail(f"mutation {mid}: {field} requires an integer replacement")
+                elif field == "global.runtime.binary.op" and key != "byte":
+                    fail(f"mutation {mid}: {field} requires a byte replacement")
         elif kind == "interpreter":
             hook = spec.get("hook")
             if hook not in machine.META_MUTATIONS:
@@ -1368,6 +1396,7 @@ class Runner:
         for filename in (
             "differential-readonly-globals.json",
             "differential-global-projections.json",
+            "differential-dynamic-globals.json",
         ):
             path = self.expected_dir / filename
             try:
@@ -1460,6 +1489,7 @@ class Runner:
             ("differential-readonly-globals.zom", "differential-readonly-globals.json"),
             ("differential-global-projections.zom", "differential-global-projections.json"),
             ("differential-global-dependencies.zom", "differential-global-dependencies.json"),
+            ("differential-dynamic-globals.zom", "differential-dynamic-globals.json"),
         )
         curated_modules: dict[str, tuple[Module, bytes, TraceEvents, dict]] = {}
         for corpus_name, expected_name in curated_cases:
@@ -1501,6 +1531,153 @@ class Runner:
                 curated_contract,
             )
             print(f"positive self-test: {corpus_name}: global coverage contract passes")
+
+        dynamic_module, dynamic_source, dynamic_events, dynamic_contract = (
+            curated_modules["differential-dynamic-globals.zom"]
+        )
+        dynamic_usage = coverage.derive_global_usage(dynamic_module)
+        if dynamic_usage.dynamic_action_count <= 0:
+            print(
+                "formal-differential self-test: dynamic globals usage has no actions",
+                file=sys.stderr,
+            )
+            return 1
+        if dynamic_events.initialization_action_count != dynamic_usage.dynamic_action_count:
+            print(
+                "formal-differential self-test: initialization action count disagrees with MIR",
+                file=sys.stderr,
+            )
+            return 1
+        if dynamic_events.global_store_count != dynamic_usage.dynamic_action_count:
+            print(
+                "formal-differential self-test: global store count disagrees with MIR",
+                file=sys.stderr,
+            )
+            return 1
+        if "global-store" not in dynamic_events.runtime_operations:
+            print(
+                "formal-differential self-test: dynamic globals did not observe global-store",
+                file=sys.stderr,
+            )
+            return 1
+        vacuous_dynamic = dict(dynamic_contract)
+        vacuous_dynamic["min_global_stores"] = 0
+        vacuous_errors = coverage.validate_contract_shape(
+            vacuous_dynamic,
+            requires_module_globals=True,
+            global_usage=dynamic_usage,
+            events=dynamic_events,
+        )
+        if not vacuous_errors:
+            print(
+                "formal-differential self-test: vacuous zero global store minimum was accepted",
+                file=sys.stderr,
+            )
+            return 1
+        missing_dynamic = dict(dynamic_contract)
+        del missing_dynamic["min_initialization_actions"]
+        missing_errors = coverage.validate_contract_shape(
+            missing_dynamic,
+            requires_module_globals=True,
+            global_usage=dynamic_usage,
+            events=dynamic_events,
+        )
+        if not missing_errors:
+            print(
+                "formal-differential self-test: missing initialization action minimum was accepted",
+                file=sys.stderr,
+            )
+            return 1
+        print("negative self-test: dynamic global coverage minima: rejected")
+        cross_dependency = copy.deepcopy(dynamic_module)
+        dynamic_declarations = [
+            declaration
+            for declaration in cross_dependency.globals
+            if declaration.runtime_initialized and declaration.constant is None
+        ]
+        if len(dynamic_declarations) < 2:
+            print(
+                "formal-differential self-test: dynamic fixture lacks two dynamic globals",
+                file=sys.stderr,
+            )
+            return 1
+        dynamic_declarations[0].runtime_dependencies.append(b"\xab" * 32)
+        try:
+            machine.Machine(cross_dependency, dynamic_source, bounds)
+        except (DecodeError, UnsupportedModel) as error:
+            if (
+                "cross-module runtime initializer dependency" not in str(error)
+                and "runtime initializer dependency is not a declared module global"
+                not in str(error)
+            ):
+                print(
+                    f"formal-differential self-test: cross-module dependency wrong error: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"negative self-test: runtime-cross-module-dependency: {error}")
+        else:
+            print(
+                "formal-differential self-test: cross-module runtime dependency did not fail closed",
+                file=sys.stderr,
+            )
+            return 1
+        forward_dependency = copy.deepcopy(dynamic_module)
+        forward_declarations = [
+            declaration
+            for declaration in forward_dependency.globals
+            if declaration.runtime_initialized and declaration.constant is None
+        ]
+        forward_declarations[0].runtime_dependencies.append(
+            forward_declarations[1].definition_key
+        )
+        try:
+            machine.Machine(forward_dependency, dynamic_source, bounds)
+        except DecodeError as error:
+            if "does not precede" not in str(error):
+                print(
+                    f"formal-differential self-test: forward dependency wrong error: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"negative self-test: runtime-forward-dependency: {error}")
+        else:
+            print(
+                "formal-differential self-test: forward runtime dependency did not fail closed",
+                file=sys.stderr,
+            )
+            return 1
+        cross_load = copy.deepcopy(dynamic_module)
+        for declaration in cross_load.globals:
+            if not declaration.runtime_initialized:
+                continue
+            for operation in declaration.runtime_operations:
+                if operation.kind == "global-load":
+                    operation.definition = b"\xcd" * 32
+                    break
+            else:
+                continue
+            break
+        try:
+            machine.Machine(cross_load, dynamic_source, bounds)
+        except (DecodeError, UnsupportedModel) as error:
+            if (
+                "cross-module runtime initializer global-load" not in str(error)
+                and "runtime global-load target is not a declared module global"
+                not in str(error)
+            ):
+                print(
+                    f"formal-differential self-test: cross-module load wrong error: {error}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"negative self-test: runtime-cross-module-load: {error}")
+        else:
+            print(
+                "formal-differential self-test: cross-module runtime global-load did not fail closed",
+                file=sys.stderr,
+            )
+            return 1
 
         readonly_module, readonly_source, readonly_events, readonly_contract = (
             curated_modules["differential-readonly-globals.zom"]
@@ -1931,9 +2108,10 @@ class Runner:
             return 1
 
         print(
-            "negative self-test OK: writable, dynamic-initializer, multi-module, "
-            "global coverage anchors, dense ordinals, malformed dependencies, malformed "
-            "initialization plans, and missing global coverage contracts fail closed"
+            "negative self-test OK: writable, dynamic-initializer, cross-module and forward "
+            "runtime dependencies, multi-module, dynamic global coverage anchors, global "
+            "coverage anchors, dense ordinals, malformed dependencies, malformed initialization "
+            "plans, and missing or non-dynamic global coverage contracts fail closed"
         )
         return 0
 
@@ -3148,6 +3326,85 @@ def apply_mir_mutation(
         current_bytes = target_record[offset : offset + size]
         description = f"constant magnitude of global {global_index}"
         constant_patch = True
+    elif field in RUNTIME_MUTATION_FIELDS:
+        global_index = selector.get("global")
+        if (
+            not isinstance(global_index, int)
+            or isinstance(global_index, bool)
+            or global_index < 0
+            or global_index >= len(module.globals)
+        ):
+            raise MutationError("mutation selector global index is invalid")
+        operation_index = selector.get("operation")
+        if (
+            not isinstance(operation_index, int)
+            or isinstance(operation_index, bool)
+            or operation_index < 0
+        ):
+            raise MutationError("mutation selector operation index is invalid")
+        declaration = module.globals[global_index]
+        if operation_index >= len(declaration.runtime_operations):
+            raise MutationError("mutation selector operation index is out of range")
+        node = declaration.runtime_operations[operation_index]
+        target_record = declaration.record_bytes
+        target_hex_line_index = declaration.hex_line_index
+        if field == "global.runtime.literal.magnitude":
+            if node.kind != "literal" or node.constant is None:
+                raise MutationError("runtime literal selector requires a literal operation")
+            constant = node.constant
+            if constant.tag != "integer" or constant.magnitude_offset is None:
+                raise MutationError("runtime literal constant is not an integer literal")
+            offset = constant.magnitude_offset
+            size = constant.magnitude_len or 0
+            current_bytes = target_record[offset : offset + size]
+            description = (
+                f"literal magnitude of global {global_index} runtime operation {operation_index}"
+            )
+            constant_patch = True
+        elif field == "global.runtime.binary.op":
+            if node.kind != "binary" or node.operation_offset is None:
+                raise MutationError("runtime binary selector requires a binary operation")
+            offset = node.operation_offset
+            size = 1
+            description = (
+                f"binary operator tag of global {global_index} runtime operation {operation_index}"
+            )
+        else:
+            if node.kind != "global-load" or node.definition_offset is None:
+                raise MutationError(
+                    "runtime global-load selector requires a global-load operation"
+                )
+            if set(replacement.keys()) != {"integer"}:
+                raise MutationError(
+                    "runtime global-load target mutation requires an integer global index"
+                )
+            target_index = replacement["integer"]
+            if (
+                not isinstance(target_index, int)
+                or isinstance(target_index, bool)
+                or target_index < 0
+                or target_index >= len(module.globals)
+            ):
+                raise MutationError("runtime global-load replacement target index is invalid")
+            offset = node.definition_offset
+            size = 32
+            description = (
+                f"global-load target of global {global_index} runtime operation "
+                f"{operation_index}"
+            )
+            new_bytes = module.globals[target_index].definition_key
+            old_bytes = target_record[offset : offset + size]
+            if len(old_bytes) != size:
+                raise MutationError("mutation target lies outside the record")
+            if new_bytes == old_bytes:
+                return module.raw_dump, False, description
+            patched_record = bytearray(target_record)
+            patched_record[offset : offset + size] = new_bytes
+            if target_hex_line_index is None:
+                raise MutationError("mutation target record lacks a dump line index")
+            lines = list(module.dump_lines)
+            lines[target_hex_line_index] = bytes(patched_record).hex()
+            return built_mir.render_dump_from_lines(lines), True, description
     else:
         function_name = selector.get("function")
         if not isinstance(function_name, str):

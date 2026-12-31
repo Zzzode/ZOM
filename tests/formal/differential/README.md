@@ -1,7 +1,8 @@
 # Layer 3b Stage 2b MIR Differential Oracle
 
 `tests/formal/differential/` implements the deterministic Layer 3b Stage 2b
-bundle for RFC 0071 Track A. It consumes only the public compiler and runtime
+bundle for RFC 0071 Track A, extended with single-module writable and
+dynamically initialized module globals. It consumes only the public compiler and runtime
 artifacts (`zomc compile --emit=mir`, `zomc compile --emit=binary -O0`, `zomc
 compile --emit=binary -O2`, `zomc compile --emit=llvm-ir -O0`, `zomc compile
 --emit=llvm-ir -O2`, and the built runtime assets `entry.o` and
@@ -14,7 +15,8 @@ The oracle is three-way:
 1. An independent Built MIR binary decoder and operational reference machine
    read the emitted `--emit=mir` dump, decode the record framing directly from
    `compiler/mir/mir-encoding.cc`, and execute the single-module `entry() ->
-   i32` program with controlled read-only module globals.
+   i32` program with controlled read-only, writable, and dynamically
+   initialized module globals.
 2. Native `-O0` execution compiles the same package with
    `zomc compile --emit=binary -O0`, links `entry.o`, the package object, and
    `libruntime.a` with `cc`, and observes the process exit code, stdout,
@@ -55,26 +57,29 @@ The reference model in `interpreter/` contains:
 - `events.py` and `coverage.py`: trace collection and anti-vacuity validation
   against per-harness required block, edge, opcode, projection, call, statement,
   rvalue, terminator, panic, step, global-load, global-address-take,
-  zero-sized-global-address, global-dependency, global-kind, and
+  zero-sized-global-address, global-dependency, global-kind,
+  initialization-action, global-store, runtime-operation, and
   deinitialization contracts. Manifest entries or contracts that declare module
-  globals must declare all five global coverage fields, and the manifest gate
-  and runtime share the same strict schema check.
+  globals must declare all five global coverage fields, and dynamic harnesses
+  additionally require positive initialization-action and global-store minima
+  plus required runtime operation kinds; the manifest gate and runtime share
+  the same strict schema check.
 - `oracle.py`: manifest contract gate, tool identity probing, three-way
   comparison, mutation engine, and receipt writer.
 
 ## Scope
 
-Tier 0 contains 15 deterministic curated harnesses covering the core executable
+Tier 0 contains 16 deterministic curated harnesses covering the core executable
 subset: integer and bitwise arithmetic, shifts, comparisons, branches, while
 loops with break and continue, structs, fixed arrays, nested aggregates,
 enums and match, direct calls, bounded recursion, error union success
 propagation, trivial user `deinit` acceptance, lexical `Deinitialize`
-lifecycle, read-only module globals, and non-empty local constant
-dependencies. Tier 1 includes all Tier 0 harnesses plus six deeper harnesses
-for shared and mutable borrows, nested tuples, multi-level error union
-propagation, nested control flow, global address binary projections, and the
-exact RFC 0046 forced-unwrap panic with exit code 101, empty stdout, and a
-single-line panic stderr record.
+lifecycle, read-only module globals, non-empty local constant dependencies,
+and writable and dynamically initialized module globals. Tier 1 includes all
+Tier 0 harnesses plus six deeper harnesses for shared and mutable borrows,
+nested tuples, multi-level error union propagation, nested control flow,
+global address binary projections, and the exact RFC 0046 forced-unwrap panic
+with exit code 101, empty stdout, and a single-line panic stderr record.
 
 Normal harnesses return exit codes in `0..125` excluding `101`. Signed
 arithmetic in the corpus stays in well-defined ranges. Language-level signed
@@ -89,25 +94,37 @@ Read-only single-module module bindings are modeled through `GlobalLoad` and
 `GlobalAddr`, including scalar, fixed-array aggregate, zero-sized empty
 aggregate, field/index projections, read-only borrow storage, and non-empty
 local constant dependency metadata validated for declared targets and
-acyclicity. Non-trivial user `deinit` and dynamic drop thunks, RFC 0070
-dynamic initialization, writable module globals, multi-module storage,
-cross-module constant dependencies, generic instances, indirect and
+acyclicity. Single-module writable module bindings and admitted dynamic
+initializer actions are modeled through writable allocations, `GlobalStore`,
+and ordered initialization actions; runtime enum variants, runtime
+enum-variant initializers, mutable-constant or missing-runtime declaration
+shapes, forward and cross-module runtime dependencies, and multi-module input
+fail closed. Non-trivial user `deinit` and dynamic drop thunks, RFC 0070
+cross-module dynamic initialization, body writes to mutable module bindings,
+mutable borrows of mutable bindings, exported mutable bindings, multi-module
+storage, cross-module constant dependencies, generic instances, indirect and
 code-pointer calls, task spawn and join, closures, raw pointer casts, extern
 Cdecl calls, `SetDiscriminant`, float, char, str, and slice types fail closed
 and report `status: "unknown"` with a nonzero exit code. They are registered as
-OPEN boundaries rather than silently skipped. The `self-test` command verifies that writable globals, module initializers,
+OPEN boundaries rather than silently skipped. The `self-test` command verifies
+that writable-static-without-runtime corruption, module initializers,
 multi-module input, corrupted global declaration kinds, positional global
-address projections, and removed global coverage fields still fail closed as
-`UnsupportedModel` or decoded structure errors.
+address projections, cross-module and forward runtime dependencies, vacuous
+dynamic minima, and removed global coverage fields still fail closed as
+`UnsupportedModel` or decoded structure errors, while the dynamic corpus
+executes initialization actions and global stores before entry.
 
 ## Mutation Suite
 
 The mutation suite contains structured JSON specifications executed at run
 time against the real emitted Built MIR, not source-text replacements. MIR
 semantic mutations patch operator tags, global declaration constant
-magnitudes (including base, derived, and chained dependency globals), constant
-magnitudes, comparison operators, switch and goto targets, positional
-projection indexes, and global-address index-projection locals. Every
+magnitudes (including base, derived, chained dependency globals, and writable
+static images), runtime initializer literal magnitudes, runtime binary
+operator tags, runtime global-load targets, constant magnitudes, comparison
+operators, switch and goto targets, positional projection indexes, and
+global-address index-projection locals. The interpreter meta mutation set also
+exercises the global-store hook. Every
 mutated dump must pass both the independent decoder and the official
 `tests/tools/decode-built-mir.py` renderer before it is classified as killed.
 Corrupted or truncated MIR is recorded as `status: "error"` and is never counted
@@ -136,10 +153,12 @@ fail-closed Alive2 Summary checks; it runs in Tier 0 and in the independent
 `differential-fuzz-tier1` job. The RFC 0067 Level 4 digest binding remains OPEN;
 the receipt does not claim an erased-MIR digest identity, coverage digest,
 pre-erasure evidence, or artifact binding. OPEN boundaries for signed integer
-overflow, non-trivial user `deinit`, dynamic drop thunks, RFC 0070 dynamic
-initialization, writable globals, multi-module storage, generics, closures,
-FFI, and float/char/str/slice types remain fail-closed and are avoided by the
-generator; the generator remains isolated from module globals.
+overflow, non-trivial user `deinit`, dynamic drop thunks, RFC 0070
+cross-module dynamic initialization and body mutable writes, multi-module
+storage, generics, closures, FFI, and float/char/str/slice types remain
+fail-closed and are avoided by the generator; the generator remains isolated
+from module globals and Stage 2c admissions keep dynamic or writable module
+globals fail-closed.
 
 ## Running Locally
 

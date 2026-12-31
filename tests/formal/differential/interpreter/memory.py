@@ -167,23 +167,62 @@ class GlobalEntry:
     kind_label: str
     alloc_id: Optional[int] = None
     tag_id: Optional[int] = None
+    writable: bool = False
+    runtime_initialized: bool = False
+    dynamic: bool = False
+    declaration: Any = None
+
+
+def _dynamic_type_shape(type_info: TypeInfo) -> tuple[str, bool]:
+    if type_info.kind == "primitive":
+        if type_info.primitive == "unit":
+            return "empty-aggregate", True
+        if type_info.primitive == "bool" or type_info.bits is not None:
+            return "scalar", False
+        raise UnsupportedModel(
+            "dynamic module global primitive type is not modeled: "
+            f"{type_info.primitive}"
+        )
+    if type_info.kind == "fixed-array":
+        if type_info.length == 0:
+            return "empty-aggregate", True
+        return "aggregate", False
+    if type_info.kind == "tuple":
+        if type_info.elements is not None and not type_info.elements:
+            return "empty-aggregate", True
+        return "aggregate", False
+    if type_info.kind in ("nominal", "union"):
+        return "aggregate", False
+    raise UnsupportedModel(
+        f"dynamic module global type shape is not modeled: {type_info.kind}"
+    )
 
 
 class GlobalModel:
-    """Controlled read-only module global table for RFC 0070 Milestone 2b."""
+    """Controlled single-module module global table for RFC 0070."""
 
     def __init__(self, module: Any, convert_const: Callable[[Any, TypeInfo], Any]):
         self.entries: dict[bytes, GlobalEntry] = {}
         self.order: list[GlobalEntry] = []
+        self.dynamic_actions: list[GlobalEntry] = []
         self.dependency_count = 0
         for index, declaration in enumerate(module.globals):
             if declaration.source_ordinal != index:
                 raise DecodeError("module global source ordinals are not dense")
             if declaration.definition_key in self.entries:
                 raise DecodeError("duplicate module global definition key")
-            if declaration.mutability != "const":
-                raise UnsupportedModel("writable module globals are OPEN and not modeled")
+            if declaration.mutability not in ("const", "mutable"):
+                raise DecodeError(
+                    f"module global mutability is invalid: {declaration.mutability}"
+                )
+            if declaration.mutability == "mutable":
+                if declaration.definition_kind != "static":
+                    raise DecodeError("mutable module global must be a static binding")
+                if not declaration.runtime_initialized:
+                    raise DecodeError("mutable static global lacks a runtime initializer")
             if declaration.definition_kind == "constant":
+                if declaration.mutability != "const":
+                    raise DecodeError("only immutable module globals may be constant bindings")
                 addressable = False
             elif declaration.definition_kind == "static":
                 addressable = True
@@ -199,20 +238,33 @@ class GlobalModel:
             type_info = module.types.get(declaration.type.digest)
             if type_info is None:
                 raise DecodeError("module global type is missing from the type table")
-            value = convert_const(declaration.constant, type_info)
-            if _contains_reference(value):
-                raise UnsupportedModel("module global constant contains a reference")
-            zero_sized = _is_zero_sized_value(value)
-            if zero_sized:
-                kind_label = "empty-aggregate"
-            elif isinstance(value, NominalValue) or isinstance(
-                value, (TupleValue, ArrayValue, ErrorUnionValue)
-            ):
-                kind_label = "aggregate"
-            elif isinstance(value, (IntValue, BoolValue)):
-                kind_label = "scalar"
+            dynamic = (
+                declaration.mutability == "mutable"
+                and declaration.runtime_initialized
+                and declaration.constant is None
+            )
+            if declaration.constant is not None:
+                value = convert_const(declaration.constant, type_info)
+                if _contains_reference(value):
+                    raise UnsupportedModel("module global constant contains a reference")
+                zero_sized = _is_zero_sized_value(value)
+                if zero_sized:
+                    kind_label = "empty-aggregate"
+                elif isinstance(value, NominalValue) or isinstance(
+                    value, (TupleValue, ArrayValue, ErrorUnionValue)
+                ):
+                    kind_label = "aggregate"
+                elif isinstance(value, (IntValue, BoolValue)):
+                    kind_label = "scalar"
+                else:
+                    raise UnsupportedModel(
+                        "module global constant value shape is not modeled"
+                    )
+            elif dynamic:
+                kind_label, zero_sized = _dynamic_type_shape(type_info)
+                value = UNINIT
             else:
-                raise UnsupportedModel("module global constant value shape is not modeled")
+                raise DecodeError("immutable module global lacks a static constant image")
             entry = GlobalEntry(
                 definition_key=declaration.definition_key,
                 kind=declaration.definition_kind,
@@ -224,6 +276,10 @@ class GlobalModel:
                 addressable=addressable,
                 zero_sized=zero_sized,
                 kind_label=kind_label,
+                writable=declaration.mutability == "mutable",
+                runtime_initialized=declaration.runtime_initialized,
+                dynamic=dynamic,
+                declaration=declaration,
             )
             self.entries[declaration.definition_key] = entry
             self.order.append(entry)
@@ -257,6 +313,52 @@ class GlobalModel:
 
         for definition_key in sorted(dependencies):
             validate_acyclic(definition_key)
+        self._validate_runtime_initializers()
+
+    def _validate_runtime_initializers(self) -> None:
+        for entry in self.order:
+            declaration = entry.declaration
+            if not declaration.runtime_initialized:
+                continue
+            operations = declaration.runtime_operations
+            if len(operations) < 2 or operations[-1].kind != "global-store":
+                raise DecodeError("runtime initializer lacks a terminal global store")
+            for operation in operations[:-1]:
+                if operation.kind == "global-load":
+                    target = self.entries.get(operation.definition)
+                    if target is None:
+                        raise UnsupportedModel(
+                            "cross-module runtime initializer global-load is not modeled"
+                        )
+                    if not target.writable or target.kind != "static":
+                        raise DecodeError(
+                            "runtime global-load target is not a mutable static binding"
+                        )
+                    if operation.type.digest != target.type_info.digest:
+                        raise DecodeError(
+                            "runtime global-load type disagrees with target declaration"
+                        )
+                    if target.source_ordinal >= declaration.source_ordinal:
+                        raise DecodeError(
+                            "runtime global-load target does not precede its binding"
+                        )
+            for dependency_key in declaration.runtime_dependencies:
+                dependency = self.entries.get(dependency_key)
+                if dependency is None:
+                    raise UnsupportedModel(
+                        "cross-module runtime initializer dependency is not modeled"
+                    )
+                if (
+                    dependency.runtime_initialized
+                    and dependency.source_ordinal >= declaration.source_ordinal
+                ):
+                    raise DecodeError(
+                        "runtime initializer dependency does not precede its binding"
+                    )
+            if not entry.dynamic:
+                continue
+            self.dynamic_actions.append(entry)
+        self.dynamic_actions.sort(key=lambda item: item.source_ordinal)
 
     def entry(self, definition_key: bytes) -> GlobalEntry:
         entry = self.entries.get(definition_key)
@@ -358,7 +460,7 @@ class Memory:
                 allocation = self._new_allocation(
                     owner_local=0,
                     value=entry.value,
-                    root_kind="readonly",
+                    root_kind="mutable" if entry.writable else "readonly",
                     is_global=True,
                 )
                 entry.alloc_id = allocation.alloc_id
@@ -770,12 +872,37 @@ class Memory:
 
     def read_global(self, entry: GlobalEntry) -> Any:
         if not entry.addressable:
+            if entry.value is UNINIT:
+                raise TrapUB("read of uninitialized module global")
             return self.copy_value(entry.value)
         allocation = self.allocations.get(entry.alloc_id)
         if allocation is None or not allocation.live:
             raise TrapUB("module global storage is unavailable")
+        if allocation.value is UNINIT:
+            raise TrapUB("read of uninitialized module global")
         self._check_access(allocation, entry.tag_id or 0, (), "read")
         return self.copy_value(allocation.value)
+
+    def store_global(
+        self,
+        entry: GlobalEntry,
+        value: Any,
+        initialization: str = "initialize",
+    ) -> None:
+        if not entry.writable:
+            raise TrapUB("write to read-only module global")
+        if value is UNINIT or not _is_initialized(value):
+            raise TrapUB("module global store value is uninitialized")
+        allocation = self.allocations.get(entry.alloc_id)
+        if allocation is None or not allocation.live:
+            raise TrapUB("module global storage is unavailable")
+        self._check_access(allocation, entry.tag_id or 0, (), "write")
+        if initialization == "initialize" and allocation.value is not UNINIT:
+            raise TrapUB("initialize store to an initialized module global")
+        if initialization == "overwrite" and allocation.value is not UNINIT:
+            self.release_value(allocation.value)
+        allocation.value = value
+        entry.value = value
 
     def global_reference(
         self,
@@ -785,6 +912,8 @@ class Memory:
         allocation = self.allocations.get(entry.alloc_id)
         if allocation is None or not allocation.live:
             raise TrapUB("module global storage is unavailable")
+        if allocation.value is UNINIT:
+            raise TrapUB("reference to uninitialized module global")
         self._check_access(allocation, entry.tag_id or 0, path, "read")
         return ReferenceValue(entry.alloc_id or 0, entry.tag_id or 0, path)
 

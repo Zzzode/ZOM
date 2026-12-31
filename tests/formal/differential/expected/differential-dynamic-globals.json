@@ -1,0 +1,61 @@
+{
+  "coverage": {
+    "min_deinitializations": 0,
+    "min_global_address_takes": 0,
+    "min_global_dependencies": 0,
+    "min_global_loads": 13,
+    "min_global_stores": 3,
+    "min_initialization_actions": 3,
+    "min_steps": 53,
+    "min_zero_sized_global_address_takes": 0,
+    "required_blocks": [
+      "compute:bb1",
+      "entry:bb1",
+      "entry:bb2"
+    ],
+    "required_calls": [
+      "compute"
+    ],
+    "required_edges": [
+      "entry:bb1->bb2"
+    ],
+    "required_global_kinds": [
+      "aggregate",
+      "scalar"
+    ],
+    "required_opcodes": [
+      "add"
+    ],
+    "required_panics": [],
+    "required_projections": [
+      "field",
+      "index"
+    ],
+    "required_runtime_operations": [
+      "array-aggregate",
+      "binary",
+      "global-load",
+      "global-store",
+      "literal",
+      "struct-aggregate"
+    ],
+    "required_rvalues": [
+      "arithmetic",
+      "global_load",
+      "use"
+    ],
+    "required_statements": [
+      "assign",
+      "storage_live"
+    ],
+    "required_terminators": [
+      "call",
+      "return"
+    ]
+  },
+  "exit_code": 32,
+  "harness": "differential-dynamic-globals",
+  "mode": "normal",
+  "stderr": "",
+  "stdout": ""
+}

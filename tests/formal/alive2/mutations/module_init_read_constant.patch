@@ -1,0 +1,6 @@
+--- a/target.ll
++++ b/target.ll
+@@ -30,2 +30 @@
+-  %global = load i32, ptr @zom.global.18d824577e0566d9545b43a9659a26f9716a6b6eaa81fb2f299abfa5fe371143, align 4
+-  ret i32 %global
++  ret i32 1

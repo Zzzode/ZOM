@@ -1,0 +1,16 @@
+{
+  "expect_kill": true,
+  "fault_class": "mir-runtime-initializer-binary-operator",
+  "harness": "differential-dynamic-globals",
+  "id": "mutation-dynamic-binary-op",
+  "kind": "mir",
+  "replacement": {
+    "byte": 14
+  },
+  "selector": {
+    "field": "global.runtime.binary.op",
+    "global": 4,
+    "operation": 2
+  },
+  "summary": "Patch the derived dynamic initializer binary operator from rem to mul."
+}

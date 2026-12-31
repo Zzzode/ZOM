@@ -1,0 +1,9 @@
+{
+  "expect_kill": true,
+  "fault_class": "interpreter-global-store",
+  "harness": "differential-dynamic-globals",
+  "id": "mutation-dynamic-meta-store",
+  "hook": "global-store-integer-increment",
+  "kind": "interpreter",
+  "summary": "Increment each integer runtime global-store value in the reference machine."
+}
