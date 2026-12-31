@@ -28,6 +28,7 @@ REQUIRED_FIRST_KEYS = (
 )
 POSITIVE_SUFFIX = re.compile(r"[1-9][0-9]*")
 INTEGER_SUFFIX = re.compile(r"-?[0-9]+")
+LIVE_INIT_SYMBOL = re.compile(r"zom\.module\.init\.[0-9a-f]{64}")
 
 
 def tla_string(value: str) -> str:
@@ -130,14 +131,17 @@ def validate_event(path: Path, line_number: int, record: dict[str, Any]) -> None
         module_id = int(suffix)
         require_int_field(path, line_number, event, record, "module", expected=module_id)
         if "symbol" in record:
-            require_string_match(
-                path,
-                line_number,
-                event,
-                record,
-                "symbol",
-                f"zom.module.init.digest-{module_id}",
-            )
+            symbol = record["symbol"]
+            legacy = f"zom.module.init.digest-{module_id}"
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError(
+                    f"{location} requires field 'symbol' to be a non-empty string"
+                )
+            if symbol != legacy and not LIVE_INIT_SYMBOL.fullmatch(symbol):
+                raise ValueError(
+                    f"{location} field 'symbol' must equal {legacy!r} or match "
+                    "zom.module.init.<64 lowercase hex digits>"
+                )
         return
 
     if event.startswith("module:complete:"):
@@ -275,6 +279,7 @@ def load_trace(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             f"{path}:{first_line_number}: expectedDiagnostic must be a string"
         )
 
+    module_symbols: dict[int, str] = {}
     for line_number, record in parsed[1:]:
         if record[EVENT_KEY] == "begin":
             raise ValueError(
@@ -286,6 +291,21 @@ def load_trace(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
                     f"{path}:{line_number}: field {key!r} must be a scalar"
                 )
         validate_event(path, line_number, record)
+        if record[EVENT_KEY].startswith("module:call:") and "symbol" in record:
+            module_id = record["module"]
+            symbol = record["symbol"]
+            if module_id in module_symbols and module_symbols[module_id] != symbol:
+                raise ValueError(
+                    f"{path}:{line_number}: module {module_id} changed its "
+                    "initializer symbol"
+                )
+            for other_module, other_symbol in module_symbols.items():
+                if other_module != module_id and other_symbol == symbol:
+                    raise ValueError(
+                        f"{path}:{line_number}: initializer symbol is reused "
+                        f"by modules {other_module} and {module_id}"
+                    )
+            module_symbols[module_id] = symbol
 
     records = [record for _, record in parsed]
     return first, records
@@ -364,6 +384,18 @@ def self_test() -> int:
                     "dynamicActions": 0,
                     "coordinatorEmitted": False,
                 },
+            ],
+        ),
+        (
+            "valid-live-symbol",
+            [
+                begin_record("diamond", "complete", 0),
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "a" * 64,
+                },
+                {"event": "module:complete:1", "module": 1},
             ],
         ),
         (
@@ -470,6 +502,60 @@ def self_test() -> int:
             [
                 begin_record("diamond", "complete", 0),
                 {"event": "entry:call:main", "entry": "other"},
+            ],
+        ),
+        (
+            "live-symbol-uppercase",
+            [
+                begin_record("diamond", "complete", 0),
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "A" * 64,
+                },
+            ],
+        ),
+        (
+            "live-symbol-short",
+            [
+                begin_record("diamond", "complete", 0),
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "a" * 63,
+                },
+            ],
+        ),
+        (
+            "live-symbol-reused",
+            [
+                begin_record("diamond", "complete", 0),
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "a" * 64,
+                },
+                {
+                    "event": "module:call:2",
+                    "module": 2,
+                    "symbol": "zom.module.init." + "a" * 64,
+                },
+            ],
+        ),
+        (
+            "module-symbol-changed",
+            [
+                begin_record("diamond", "complete", 0),
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "a" * 64,
+                },
+                {
+                    "event": "module:call:1",
+                    "module": 1,
+                    "symbol": "zom.module.init." + "b" * 64,
+                },
             ],
         ),
         (

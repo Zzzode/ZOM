@@ -1,0 +1,9 @@
+module live_invalid_named;
+
+import live_invalid_named::dep::{dep_anchor};
+
+mut seed: i32 = 2;
+mut a: i32 = seed + 1;
+mut b: i32 = seed + 2;
+
+fn main(value: i32) -> i32 { return value; }

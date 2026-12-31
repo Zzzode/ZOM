@@ -1,0 +1,8 @@
+module base;
+
+const base_anchor: i32 = 0;
+export { base_anchor };
+
+mut seed: i32 = 1;
+mut a: i32 = seed + 1;
+mut b: i32 = seed + 2;

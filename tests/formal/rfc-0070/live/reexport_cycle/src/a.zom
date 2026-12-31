@@ -1,0 +1,3 @@
+module a;
+import live_reexport_cycle::b::{b_val};
+export live_reexport_cycle::b::{b_val as a_val};

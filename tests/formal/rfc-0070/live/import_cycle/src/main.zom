@@ -1,0 +1,3 @@
+module live_import_cycle;
+import live_import_cycle::a::{a_val};
+fn main() -> i32 { return a_val; }

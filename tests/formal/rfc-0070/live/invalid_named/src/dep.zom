@@ -1,0 +1,7 @@
+module dep;
+
+const dep_anchor: i32 = 0;
+export { dep_anchor };
+
+mut seed: i32 = 1;
+mut a: i32 = seed + 1;

@@ -144,6 +144,126 @@ jobs:
           path: ${{ runner.temp }}/zom-formal-layer4
           if-no-files-found: error
 
+  layer4-rfc0070-live-trace:
+    name: RFC 0070 Layer 4 Stage B Live Trace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin Java 23
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read pinned TLC identity
+        id: tlc
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          tlc = entry["tla-plus-tlc"]
+          print(f"cache_key=zom-formal-tla-{tlc['release']}-{tlc['sha256']}")
+          PY
+
+      - name: Restore pinned TLC artifact
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zom-formal/tla
+          key: ${{ steps.tlc.outputs.cache_key }}
+
+      - name: Download pinned TLC if absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/zom-formal/tla"
+          if [ ! -f "$HOME/.cache/zom-formal/tla/tla2tools.jar" ]; then
+            url="$(python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/formal/assurance-manifest.json").read_text())
+          entry = next(item for item in manifest["specifications"] if item["id"] == "rfc-0070-module-initialization")
+          print(entry["tla-plus-tlc"]["source_url"])
+          PY
+            )"
+            curl -fsSL "$url" -o "$HOME/.cache/zom-formal/tla/tla2tools.jar"
+          fi
+
+      - name: Install live trace build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang g++ gcc git jq curl ca-certificates
+
+      - name: Read locked LLVM identity
+        id: llvm-lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-llvm-lock.py
+          llvm_commit=$(jq -er .commit thirdparty/llvm/llvm-lock.json)
+          printf 'commit=%s\n' "$llvm_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Restore locked LLVM prefix
+        id: cache-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/toolchains/llvm22
+          key: llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}
+
+      - name: Require cached locked LLVM prefix
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::locked LLVM 22.1.8 cache miss for key llvm-${{ runner.os }}-${{ steps.llvm-lock.outputs.commit }}; refusing to build LLVM from source in the Stage B live-trace job" >&2
+          exit 1
+
+      - name: Verify locked LLVM installation
+        shell: bash
+        run: python3 scripts/provision-llvm.py --prefix "$HOME/toolchains/llvm22" --check-only
+
+      - name: Configure and build zomc and runtime assets with locked LLVM
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          cmake --preset llvm \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DLLVM_DIR="$HOME/toolchains/llvm22/lib/cmake/llvm"
+          cmake --build --preset llvm --target zomc zom-runtime-assets --parallel 4
+          test -x build-llvm/bin/zomc
+          test -f build-llvm/lib/zom/runtime/entry.o
+          test -f build-llvm/lib/zom/runtime/libruntime.a
+
+      - name: Run Layer 4 Stage B live implementation trace gate
+        shell: bash
+        env:
+          ZOM_FORMAL_OUTPUT_DIR: ${{ runner.temp }}/zom-formal-layer4-live
+        run: bash tests/formal/rfc-0070/run-layer4.sh --live-trace build-llvm/bin/zomc
+
+      - name: Upload Stage B failure artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: layer4-rfc0070-live-trace-logs
+          path: ${{ runner.temp }}/zom-formal-layer4-live
+          if-no-files-found: error
+
   manifest-contract:
     runs-on: ubuntu-24.04
 

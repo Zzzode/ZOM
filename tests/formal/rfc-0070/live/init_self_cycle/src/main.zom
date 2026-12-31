@@ -1,0 +1,5 @@
+module live_init_self_cycle;
+let a: i32 = b;
+let b: i32 = a;
+export { a };
+fn main() -> i32 { return a; }

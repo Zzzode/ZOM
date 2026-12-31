@@ -1,0 +1,4 @@
+module b;
+import live_import_cycle::a::{a_val};
+let b_val: i32 = a_val;
+export { b_val };

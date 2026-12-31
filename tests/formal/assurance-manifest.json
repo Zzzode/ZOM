@@ -3736,16 +3736,25 @@
         "method": "TLC counterexample to each zero-argument NotCover invariant",
         "required": 10
       },
-      "evidence_class": "golden-protocol",
+      "evidence_class": "live-implementation-trace",
       "honesty": {
-        "claim_boundary": "This evidence validates the RFC 0070 protocol state machine and design-time golden traces. It does not claim that production compiler or runtime traces have been emitted or replayed.",
-        "evidence_class": "golden-protocol",
-        "live_implementation_trace": "not-emitted-before-acceptance",
-        "milestone3_live_trace_gate": "deferred"
+        "claim_boundary": "This evidence validates the RFC 0070 protocol state machine, design-time golden traces, and Stage B live compiler and runtime traces emitted through env-gated test-only seams. It does not claim that default production builds emit traces or prove full LLVM, linker, runtime, or operating-system behavior.",
+        "evidence_class": "live-implementation-trace",
+        "live_implementation_trace": "env-gated-test-seam-live-compiler-runtime-traces",
+        "milestone3_live_trace_gate": "closed"
       },
       "id": "rfc-0070-module-initialization",
       "model": "TLA+",
       "mutation_evidence": {
+        "live_trace_mutation_names": [
+          "drop-event",
+          "wrong-module-order",
+          "continue-after-panic",
+          "duplicate-coordinator-call",
+          "fallback-reinit"
+        ],
+        "live_trace_mutations": 5,
+        "live_trace_surviving_mutations": 0,
         "protocol_mutation_names": [
           "dependency-direction",
           "removed-cycle-gate",
@@ -3795,7 +3804,10 @@
         "Entry and fallback selection is modeled at the declaration-order and value-source level; status conversion arithmetic and ABI lowering are not executed.",
         "Golden NDJSON records are design-time protocol traces converted structurally into TLA+ constants; they are not live traces emitted by the compiler or runtime.",
         "NDJSON parsing and TLA+ constant generation are trusted harness code; the TLC transition checker independently validates the generated event sequence.",
-        "Residual TCB includes LLVM code generation, linking, ELF/Mach-O loader behavior, the OS, heap and TLS implementation, and the runtime panic implementation."
+        "Residual TCB includes LLVM code generation, linking, ELF/Mach-O loader behavior, the OS, heap and TLS implementation, and the runtime panic implementation.",
+        "Stage B live traces use test-only env-gated compiler and runtime seams and tests/formal/rfc-0070/init-trace.c, linked only into gate programs; default builds emit no trace symbols, trace calls, or injected panic branches.",
+        "Raw live trace events are validated structurally and mapped to the fixed scenario module and action identifiers of ten pinned fixtures while preserving real SHA-256 initializer symbols; TLC independently checks the resulting event sequence. The parent observes exit status 101 and single-line RFC 0046 panic stderr before appending the panic model event.",
+        "Live compilation and execution depend on the host C compiler, linker, libc, static runtime archive, process exit status, and dynamic loader; these remain residual platform and implementation TCB."
       ],
       "tla-plus-tlc": {
         "java_runtime": "temurin-23",
@@ -3806,7 +3818,23 @@
       },
       "trace_evidence": {
         "golden_traces": 10,
-        "live_compiler_runtime_trace": "not-emitted-before-acceptance",
+        "live_compiler_runtime_trace": "emitted-by-env-gated-test-seam",
+        "live_trace_mutation_survivors": 0,
+        "live_trace_mutations": 5,
+        "live_trace_scenarios": [
+          "diamond",
+          "independent",
+          "import_cycle",
+          "reexport_cycle",
+          "init_self_cycle",
+          "panic_mid_dag",
+          "const_only",
+          "init_only",
+          "fallback_let",
+          "invalid_named"
+        ],
+        "live_traces": 10,
+        "method": "Real zomc compile with env-gated test-only trace and fault seams, host link with test-only C sink and static runtime assets, real process execution, structural NDJSON mapping preserving SHA-256 initializer symbols, and TLC TraceReplay validation with zero surviving generated mutations.",
         "replay": "Structural NDJSON-to-TLA+ constant conversion followed by TraceReplay.tla transition checking",
         "trace_mutations": 3
       }

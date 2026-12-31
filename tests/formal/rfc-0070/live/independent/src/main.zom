@@ -1,0 +1,8 @@
+module live_independent;
+
+import live_independent::mid::{mid_anchor};
+
+mut seed: i32 = 3;
+mut a: i32 = seed + 1;
+
+fn main() -> i32 { return mid_anchor; }
