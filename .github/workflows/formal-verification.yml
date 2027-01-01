@@ -206,6 +206,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build clang g++ gcc git jq curl ca-certificates
+          python3 -m pip install lit psutil PyYAML
 
       - name: Read locked LLVM identity
         id: llvm-lock
