@@ -8,6 +8,7 @@
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/body-checker.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/checker/diagnostics/checker-diagnostic-id.h"
 #include "compiler/checker/facts/checked-facts-repository.h"
 #include "compiler/checker/facts/dispatch-facts.h"
@@ -26,6 +27,7 @@
 #include "compiler/mir/built-mir.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
+#include "compiler/type/core-distribution.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/filesystem.h"
 #include "zc/core/time.h"
@@ -361,14 +363,31 @@ public:
     ZC_REQUIRE(shapeResult.is<signature::VerifiedMarkerShapeInventory>());
     markerShapes = zc::mv(shapeResult).get<signature::VerifiedMarkerShapeInventory>();
 
-    const auto configuration = signature::MarkerPolicyConfiguration::explicitOnly();
+    const auto& standardMarkers = ZC_REQUIRE_NONNULL(markerAuthority);
+    auto configuration = signature::MarkerPolicyConfiguration::explicitOnly();
     zc::Vector<identity::ModuleId> authorizedPreludeModules;
+    auto builtin = checker::core::buildMarkerPolicyConfiguration(
+        ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()), standardMarkers);
+    ZC_REQUIRE(builtin != zc::none);
+    configuration = zc::mv(ZC_ASSERT_NONNULL(builtin));
+    for (const auto role :
+         {source::core::CoreSemanticRole::Copy, source::core::CoreSemanticRole::Linear,
+          source::core::CoreSemanticRole::Send, source::core::CoreSemanticRole::Sync}) {
+      const auto definition = identities.definition(standardMarkers.definition(role));
+      const auto owner = identities.module(ZC_REQUIRE_NONNULL(definition).record().module());
+      const auto module = ZC_REQUIRE_NONNULL(owner).handle();
+      bool known = false;
+      for (const auto authorized : authorizedPreludeModules) { known |= authorized == module; }
+      if (!known) authorizedPreludeModules.add(module);
+    }
     auto policyResult = signature::MarkerPolicyRegistryBuilder::build(
         userModule, configuration, markerShapeInventory(), authorizedPreludeModules.asPtr(),
         identities);
     ZC_REQUIRE(policyResult.is<signature::VerifiedMarkerPolicyRegistry>());
     markerPolicies = zc::mv(policyResult).get<signature::VerifiedMarkerPolicyRegistry>();
 
+    const auto copyMarker = standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+    const auto linearMarker = standardMarkers.definition(source::core::CoreSemanticRole::Linear);
     zc::Vector<signature::VerifiedSignatureFacts> moduleSignatures;
     zc::Vector<cross_module::ImportedSignatureView> moduleImportedViews;
     zc::Maybe<size_t> userModuleIndex;
@@ -378,7 +397,7 @@ public:
       auto signatureResult =
           signature::SignatureFactsBuilder::build(signature::SignatureFactsBuildInput{
               admittedModules[candidateIndex], semanticTypes(), markerShapeInventory(),
-              markerPolicyRegistry(), identities});
+              markerPolicyRegistry(), identities, nullptr, nullptr, copyMarker, linearMarker});
       ZC_REQUIRE(signatureResult.is<signature::VerifiedSignatureFacts>());
       moduleSignatures.add(zc::mv(signatureResult).get<signature::VerifiedSignatureFacts>());
 

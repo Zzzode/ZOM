@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 13-modules/immutable_module_storage_neg_29.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0070 immutable module storage requires a positive Copy proof: an
+// immutable module let whose type is explicitly !Copy is rejected as ZOM4184
+// without reaching lowering or an internal incident.
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4184]: module storage type is not Copy or requires drop cleanup
+// CHECK-LITERAL:   --> conformance/13-modules/immutable_module_storage_neg_29.zom:4:5
+// CHECK-LITERAL: 4 | let cell: Cell = Cell { value: 1 };
+// CHECK-LITERAL:   |     ^~~~
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

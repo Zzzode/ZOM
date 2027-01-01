@@ -1,0 +1,14 @@
+// RUN: cd %corpus && %zomc compile --dump-hir 13-modules/immutable_module_storage_pos_33.zom > "%t" 2>&1
+// RUN: %FileCheck "%s" --input-file "%t"
+
+// Positive storage-gate control for HIR: Copy const and immutable let module
+// storage keeps its declarations and the function body reads the global.
+
+// CHECK-LITERAL: zom.hir
+// CHECK: interface user:{{[0-9a-f]+}}
+// CHECK: decl h{{[0-9]+}} def=[[PAIR:[0-9a-f]+]] type={{[0-9a-f]+}} pattern=h{{[0-9]+}} initializer=h{{[0-9]+}}
+// CHECK: decl h{{[0-9]+}} def=[[VALUE:[0-9a-f]+]] type={{[0-9a-f]+}} pattern=h{{[0-9]+}} initializer=h{{[0-9]+}}
+// CHECK: function h{{[0-9]+}} def={{[0-9a-f]+}} result={{[0-9a-f]+}} body=h{{[0-9]+}}
+// CHECK: return h{{[0-9]+}} value=h{{[0-9]+}}
+// CHECK: equality h{{[0-9]+}} left=h{{[0-9]+}} right=h{{[0-9]+}} type={{[0-9a-f]+}}
+// CHECK: global-ref h{{[0-9]+}} def=[[VALUE]] type={{[0-9a-f]+}}

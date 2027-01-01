@@ -1,0 +1,2 @@
+struct Managed { value: i32, deinit() {} }
+const managed: Managed = Managed { value: 1 };

@@ -682,6 +682,22 @@ zc::Maybe<SignatureFactsInvariantRejected> DefinitionSignatureBuilder::buildBind
       }
       auto value = zc::mv(evaluated).get<constant_evaluation::EvaluatedConstant>();
       if (valueType == zc::none) valueType = value.type;
+      // Immutable module storage (const and immutable let) shares the
+      // Copy/no-drop gate: a static-lifetime value is never dropped, so a
+      // Linear type, explicit !Copy, deinit, or structural drop component is
+      // rejected instead of silently creating storage with no drop owner.
+      ModuleStorageGate gate(input, *this);
+      if (valueType == zc::none || !gate.supported(ZC_ASSERT_NONNULL(valueType))) {
+        auto failure =
+            signatureSourceFailure(SignatureSourceDiagnostic::ModuleStorageTypeUnsupported,
+                                   input.boundModule, definition.node, definition.node);
+        if (failure == zc::none) {
+          return buildReject(checkerInvariant(CheckerInvariantKind::InputReceiptMismatch, module,
+                                              definition.node.value));
+        }
+        ZC_IF_SOME(entry, failure) { sourceFailures.add(zc::mv(entry)); }
+        return zc::none;
+      }
       constantValue = value.value.clone();
     } else {
       // Mutable module storage: Copy/no-drop gate, export gate, then either a

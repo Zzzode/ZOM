@@ -403,7 +403,7 @@ fn constrained<T: fn(i32, i32) -> i32>(value: T) -> T {
 // A `typeof` type annotation has no producer at the signature stage. It must
 // drain as ZOM4136 rather than reaching a MissingRequiredFact invariant.
 ZC_TEST("SignatureFactsBuilder source-rejects an unsupported type expression") {
-  auto result = buildSignatures(kTypeExpressionUnsupportedSource);
+  auto result = buildSignatures(kTypeExpressionUnsupportedSource, true);
   ZC_REQUIRE(result.is<SignatureFactsSourceRejected>());
   const auto& failures = result.get<SignatureFactsSourceRejected>().failures;
   ZC_REQUIRE(failures.size() == 1);
@@ -915,7 +915,7 @@ let outOfRange: u8 = 256;
       SignatureSourceDiagnostic::ModuleBindingInitializerRequired,
       SignatureSourceDiagnostic::BodyLiteralOutOfRange,
   };
-  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected), true);
 }
 
 ZC_TEST("SignatureFactsBuilder compares array element types rather than syntax kinds") {
@@ -1426,6 +1426,55 @@ mut annotated_pair: Pair = Pair { value: 1 };
 )zom"_zc,
                                 true);
   ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+ZC_TEST("SignatureFactsBuilder admits proven Copy immutable module storage values") {
+  auto result = buildSignatures(R"zom(class RecoveryOwner {}
+import core::marker::{Copy};
+struct Pair { a: i32, b: bool }
+enum Choice { Small, Large }
+const scalar: i32 = 1;
+const pair_value: Pair = Pair { a: 2, b: true };
+const choice_value: Choice = Choice::Large;
+const array_value: [Pair; 2] = [Pair { a: 1, b: false }, Pair { a: 2, b: true }];
+let immutable_scalar: i32 = 3;
+let immutable_pair: Pair = Pair { a: 4, b: true };
+let immutable_choice: Choice = Choice::Small;
+let immutable_array: [i32; 2] = [1, 2];
+)zom"_zc,
+                                true);
+  ZC_EXPECT(result.is<VerifiedSignatureFacts>());
+}
+
+// Immutable module storage (`const` and immutable `let`) shares the Copy/no-drop
+// gate with mutable module storage: a static-lifetime value is never dropped.
+ZC_TEST("SignatureFactsBuilder rejects non-Copy, Linear, deinit and drop immutable storage") {
+  const auto storageExpected = SignatureSourceDiagnostic::ModuleStorageTypeUnsupported;
+  expectSignatureDiagnosticsRepeated(R"zom(class RecoveryOwner {}
+import core::marker::{Copy, Linear};
+struct CellNegCopy { value: i32 }
+impl !Copy for CellNegCopy;
+struct CellLinear { value: i32 }
+unsafe impl Linear for CellLinear;
+struct Holder { cell: CellNegCopy }
+struct Managed { value: i32, deinit() {} }
+let explicit_neg_copy: CellNegCopy = CellNegCopy { value: 3 };
+let explicit_linear: CellLinear = CellLinear { value: 3 };
+let holder: Holder = Holder { cell: CellNegCopy { value: 3 } };
+let managed: Managed = Managed { value: 3 };
+let array_neg_copy: [CellNegCopy; 2] = [CellNegCopy { value: 1 }, CellNegCopy { value: 2 }];
+let inferred_neg_copy = CellNegCopy { value: 3 };
+let inferred_linear = CellLinear { value: 7 };
+let inferred_managed = Managed { value: 3 };
+let inferred_neg_copy_array = [CellNegCopy { value: 1 }, CellNegCopy { value: 2 }];
+const const_neg_copy: CellNegCopy = CellNegCopy { value: 3 };
+const const_linear: CellLinear = CellLinear { value: 3 };
+const const_holder: Holder = Holder { cell: CellNegCopy { value: 3 } };
+const const_managed: Managed = Managed { value: 3 };
+const const_array_linear: [CellLinear; 1] = [CellLinear { value: 1 }];
+const const_inferred_neg_copy = CellNegCopy { value: 3 };
+)zom"_zc,
+                                     storageExpected, 15, true);
 }
 
 ZC_TEST("SignatureFactsBuilder rejects exported mutable module storage") {

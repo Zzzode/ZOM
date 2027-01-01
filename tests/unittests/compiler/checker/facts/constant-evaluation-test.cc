@@ -158,7 +158,8 @@ const zeroStruct: Empty = Empty {};
 const pair: Pair = Pair { value: 4, flag: true };
 const red: Color = Color::Red;
 const blue: Color = Color::Blue(9);
-)zom"_zc);
+)zom"_zc,
+                                true);
   ZC_REQUIRE(result.is<signature::VerifiedSignatureFacts>());
   const auto& facts = result.get<signature::VerifiedSignatureFacts>();
 
@@ -343,7 +344,7 @@ ZC_TEST("ConstantEvaluation.RejectsDeferredAndIllTypedAggregateConstants") {
   };
   for (const auto& test : cases) {
     const SignatureSourceDiagnostic expected[] = {test.diagnostic};
-    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected), true);
   }
 }
 
@@ -558,7 +559,8 @@ const band: u8 = 15 & 10;
 const bor: u8 = 15 | 10;
 const bxor: u8 = 15 ^ 10;
 const negAnd: i8 = -1 & 7;
-)zom"_zc);
+)zom"_zc,
+                                              true);
   expectIntegerConstant(fixture, "add"_zc, 7, false);
   expectIntegerConstant(fixture, "sub"_zc, 1, true);
   expectIntegerConstant(fixture, "mul"_zc, 12, false);
@@ -611,7 +613,8 @@ const ltFloat = 1.5 < 2.5;
 const leFloat = 2.5 <= 2.5;
 const gtFloat = 2.5 > 1.5;
 const geFloat = 1.5 >= 1.5;
-)zom"_zc);
+)zom"_zc,
+                                              true);
   expectBoolConstant(fixture, "eqInt"_zc, true);
   expectBoolConstant(fixture, "neInt"_zc, true);
   expectBoolConstant(fixture, "ltInt"_zc, true);
@@ -658,7 +661,8 @@ const notTrue: bool = !true;
 const notFalse: bool = !false;
 const bitNotU8: u8 = ~0;
 const bitNotI32: i32 = ~0;
-)zom"_zc);
+)zom"_zc,
+                                              true);
   expectFloatConstant(fixture, "add"_zc, 0x4010000000000000ULL,
                       signature::CanonicalFloatWidth::Bits64);
   expectFloatConstant(fixture, "sub"_zc, 0x40000000ULL, signature::CanonicalFloatWidth::Bits32);
@@ -745,7 +749,7 @@ ZC_TEST("ConstantEvaluation.RejectsInvalidOperandsAndArithmeticOverflow") {
   };
   for (const auto& test : cases) {
     const SignatureSourceDiagnostic expected[] = {test.diagnostic};
-    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected), true);
   }
 }
 
@@ -813,7 +817,8 @@ const first: i32 = values[0];
 const matrix = [[1, 2], [3, 4]];
 const red: Color = Color::Red;
 const blue: Color = Color::Blue(9);
-)zom"_zc);
+)zom"_zc,
+                                              true);
   expectIntegerConstant(fixture, "extracted"_zc, 7, false);
   expectBoolConstant(fixture, "pairFlag"_zc, true);
   expectIntegerConstant(fixture, "first"_zc, 1, false);
@@ -875,7 +880,7 @@ ZC_TEST("ConstantEvaluation.RejectsAggregateAndMemberErrors") {
   };
   for (const auto& test : cases) {
     const SignatureSourceDiagnostic expected[] = {test.diagnostic};
-    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected));
+    expectSignatureDiagnostics(test.source, zc::arrayPtr(expected), true);
   }
 }
 
