@@ -1,0 +1,5 @@
+mut counter: i32 = 1;
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  return value;
+}

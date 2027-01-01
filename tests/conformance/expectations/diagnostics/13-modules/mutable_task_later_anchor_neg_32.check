@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 13-modules/mutable_task_later_anchor_neg_32.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0070 ZOM4186 anchors at the later introducer between a mutable module
+// binding and a task construct. Here the scope expression follows the mutable
+// binding, so the diagnostic points at the scope expression.
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4186]: mutable module binding is not allowed with task capabilities or export
+// CHECK-LITERAL:   --> conformance/13-modules/mutable_task_later_anchor_neg_32.zom:3:15
+// CHECK-LITERAL: 3 |   let value = scope { let x: i32 = 1; x };
+// CHECK-LITERAL:   |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

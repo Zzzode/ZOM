@@ -156,6 +156,8 @@ struct CompilerSession::Impl final {
     zc::Maybe<checker::coherence::FrozenCoherenceView> coherenceView;
     zc::Vector<checker::checked::CheckedEvidenceLease> checkedEvidence;
     zc::Vector<checker::dispatch::VerifiedDispatchFacts> dispatchFacts;
+    /// Supported task constructs collected per module for initialization capability.
+    zc::Vector<zc::Vector<checker::ModuleInitializationTaskConstruct>> moduleTaskConstructs;
     /// Immutable crate-wide initialization plans published for HIR/MIR/LIR.
     zc::Vector<identity::InitializationPlan> initializationPlans;
     bool verifiedCheckedSources = false;

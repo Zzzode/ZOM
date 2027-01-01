@@ -307,6 +307,30 @@ package::DigestVerifiedSourceSnapshot crossModuleFieldSnapshot() {
   return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
 }
 
+package::DigestVerifiedSourceSnapshot moduleTaskAnchorSnapshot(bool mutableInMain) {
+  auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
+  const zc::StringPtr mainSource =
+      mutableInMain
+          ? "import app::child;\nmut counter: i32 = 1;\nfn main() -> i32 { return 0; }\n"_zc
+          : "import app::child;\nfn main() -> i32 { let value = scope { let x: i32 = 1; x }; "
+            "return value; }\n"_zc;
+  const zc::StringPtr childSource =
+      mutableInMain ? "module child;\nfn run() -> i32 { let value = scope { let x: i32 = 1; x }; "
+                      "return value; }\n"_zc
+                    : "module child;\nmut counter: i32 = 1;\n"_zc;
+  sourceDirectory
+      ->openFile(zc::Path({"src"_zc, "main.zom"_zc}),
+                 zc::WriteMode::CREATE | zc::WriteMode::CREATE_PARENT)
+      ->writeAll(mainSource);
+  sourceDirectory->openFile(zc::Path({"src"_zc, "child.zom"_zc}), zc::WriteMode::CREATE)
+      ->writeAll(childSource);
+  MemoryFreshDirectoryFactory factory;
+  package::SourceDirectoryMaterializer materializer;
+  auto result = materializer.materialize(*sourceDirectory, factory);
+  ZC_REQUIRE(result.is<package::DigestVerifiedSourceSnapshot>());
+  return zc::mv(result.get<package::DigestVerifiedSourceSnapshot>());
+}
+
 package::DigestVerifiedSourceSnapshot moduleSnapshot() {
   auto sourceDirectory = zc::newInMemoryDirectory(zc::nullClock());
   sourceDirectory
@@ -808,6 +832,13 @@ zc::Vector<package::ResolvedPackageSourceSnapshot> moduleSnapshots() {
   zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
   snapshots.add(
       package::ResolvedPackageSourceSnapshot::from(packageBase("app"_zc), moduleSnapshot()));
+  return snapshots;
+}
+
+zc::Vector<package::ResolvedPackageSourceSnapshot> moduleTaskAnchorSnapshots(bool mutableInMain) {
+  zc::Vector<package::ResolvedPackageSourceSnapshot> snapshots;
+  snapshots.add(package::ResolvedPackageSourceSnapshot::from(
+      packageBase("app"_zc), moduleTaskAnchorSnapshot(mutableInMain)));
   return snapshots;
 }
 
@@ -2291,10 +2322,7 @@ ZC_TEST("CompilerSession rejects mutable module bindings in task-capable crates"
   identity::SemanticContextFactory contextFactory;
   CompilerSession session(contextFactory, languageOptions, compilerOptions);
   auto registry = targetRegistry();
-  auto input = VerifiedPackageSessionInput::from(
-      request(registry), verifiedSelection(registry), verifiedSelection(registry),
-      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
-      resolvedSourceSnapshots("app"_zc, R"zom(import core::task::{Task};
+  const zc::StringPtr sourceText = R"zom(import core::task::{Task};
 
 mut counter: i32 = 1;
 
@@ -2305,29 +2333,14 @@ fn main() -> i32 {
   let result = work.join();
   return 0;
 }
-)zom"_zc));
+)zom"_zc;
+  auto input = VerifiedPackageSessionInput::from(
+      request(registry), verifiedSelection(registry), verifiedSelection(registry),
+      resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+      resolvedSourceSnapshots("app"_zc, sourceText));
   ZC_REQUIRE(input != zc::none);
   ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
-
-  auto coreInputs = core_library_test::coreSourceInputs();
-  coreInputs.add(CoreSourceInput{zc::heapString("core.task"_zc), zc::heapString("core/task.zom"_zc),
-                                 zc::heapArray<zc::byte>(zc::StringPtr(R"zom(module task;
-import marker::{Copy};
-
-export class Task<T> {
-  private handle: i64,
-  public fn join(#[zom::param::move] this) -> i64 { return __zom_task_join(this.handle); }
-}
-
-impl !Copy for Task<i64>;
-
-#[zom::intrinsic(role = task_spawn)]
-fn __zom_task_spawn(entry: fn(i64) -> i64, argument: i64) -> Task<i64>;
-#[zom::intrinsic(role = task_join)]
-fn __zom_task_join(handle: i64) -> i64;
-)zom"_zc)
-                                                             .asBytes())});
-  ZC_REQUIRE(session.installCoreSources(zc::mv(coreInputs)));
+  installCoreTaskModule(session);
 
   const auto roots = session.getFinalizedCompilationRoots();
   ZC_REQUIRE(roots.size() == 1);
@@ -2340,6 +2353,14 @@ fn __zom_task_join(handle: i64) -> i64;
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 1);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleSignatureMismatch) == 0);
   ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::IntrinsicRoleConflict) == 0);
+  const auto spawnOffset = ZC_REQUIRE_NONNULL(sourceText.find("spawn"_zc));
+  for (const auto& diagnostic : finalizedDiagnostics(session).authoritative().diagnostics()) {
+    if (diagnostic.code() != diagnostics::DiagID::MutableGlobalAcrossTasks) continue;
+    auto location = session.resolve(diagnostic.primary());
+    const auto& resolved = ZC_REQUIRE_NONNULL(location);
+    ZC_EXPECT(resolved.source == sourceText.asBytes());
+    ZC_EXPECT(resolved.range.byteStart == spawnOffset);
+  }
 }
 
 ZC_TEST("CompilerSession rejects non-Sync immutable module access in spawn task-capable crates") {
@@ -2397,6 +2418,46 @@ fn main() -> i32 {
     ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
     ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
     ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+  }
+}
+
+ZC_TEST("CompilerSession anchors cross-module mutable-task conflicts by module order") {
+  for (const bool mutableInMain : {false, true}) {
+    basic::LangOptions languageOptions;
+    basic::CompilerOptions compilerOptions;
+    identity::SemanticContextFactory contextFactory;
+    CompilerSession session(contextFactory, languageOptions, compilerOptions);
+    auto registry = targetRegistry();
+    auto input = VerifiedPackageSessionInput::from(
+        request(registry), verifiedSelection(registry), verifiedSelection(registry),
+        resolution(session.getPackageResolutionMemoryResource(), "app"_zc),
+        moduleTaskAnchorSnapshots(mutableInMain));
+    ZC_REQUIRE(input != zc::none);
+    ZC_IF_SOME(value, input) { ZC_REQUIRE(session.installVerifiedPackageInput(zc::mv(value))); }
+    installCore(session);
+
+    const auto roots = session.getFinalizedCompilationRoots();
+    ZC_REQUIRE(roots.size() == 1);
+    ZC_REQUIRE(session.addVerifiedPackageRoot(roots[0]) != zc::none);
+    ZC_REQUIRE(session.parseSources());
+    ZC_REQUIRE(session.bindSources());
+    ZC_EXPECT(!session.checkSources());
+    ZC_EXPECT(session.getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(diagnosticCount(session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 1);
+    const zc::StringPtr mainSource =
+        mutableInMain
+            ? "import app::child;\nmut counter: i32 = 1;\nfn main() -> i32 { return 0; }\n"_zc
+            : "import app::child;\nfn main() -> i32 { let value = scope { let x: i32 = 1; x }; "
+              "return value; }\n"_zc;
+    const auto expectedOffset =
+        ZC_REQUIRE_NONNULL(mainSource.find(mutableInMain ? "counter"_zc : "scope"_zc));
+    for (const auto& diagnostic : finalizedDiagnostics(session).authoritative().diagnostics()) {
+      if (diagnostic.code() != diagnostics::DiagID::MutableGlobalAcrossTasks) continue;
+      auto location = session.resolve(diagnostic.primary());
+      const auto& resolved = ZC_REQUIRE_NONNULL(location);
+      ZC_EXPECT(resolved.source == mainSource.asBytes());
+      ZC_EXPECT(resolved.range.byteStart == expectedOffset);
+    }
   }
 }
 

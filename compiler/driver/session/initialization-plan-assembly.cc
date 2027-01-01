@@ -77,17 +77,82 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     return rejectOne(module, checker::signature::CheckerInvariantKind::InvalidFact,
                      checker::signature::CheckerInvariantStage::Verification, 0);
   };
-  if (moduleHasTaskConstructs.size() != analyses.size()) {
+  if (moduleHasTaskConstructs.size() != analyses.size() ||
+      frontend.moduleTaskConstructs.size() != analyses.size()) {
     return rejectVerificationInvariant(ordinaryDiagnosticModule);
   }
+  zc::Vector<identity::CrateKey> orderedCrates;
+  zc::Vector<zc::Vector<identity::ModuleKey>> crateModuleOrders;
+  for (size_t analysisIndex = 0; analysisIndex < analyses.size(); ++analysisIndex) {
+    const auto& analysis = analyses[analysisIndex];
+    if (analysis == zc::none) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
+    const auto crateBytes = ZC_ASSERT_NONNULL(analysis).module.crate().encode();
+    bool found = false;
+    for (const auto& crate : orderedCrates) {
+      if (crate.encode().asPtr() == crateBytes.asPtr()) {
+        found = true;
+        break;
+      }
+    }
+    if (found) continue;
+    orderedCrates.add(ZC_ASSERT_NONNULL(analysis).module.crate().clone());
+    auto skeleton =
+        workspace::buildCrateInitializationSkeleton(orderedCrates.back(), materializedGraph);
+    if (skeleton == zc::none) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
+    zc::Vector<identity::ModuleKey> order;
+    for (const auto& moduleKey : ZC_ASSERT_NONNULL(skeleton).moduleOrder()) {
+      order.add(moduleKey.clone());
+    }
+    crateModuleOrders.add(zc::mv(order));
+  }
+  const auto moduleRank = [&](const identity::ModuleKey& module) -> zc::Maybe<uint32_t> {
+    const auto crateBytes = module.crate().encode();
+    for (size_t crateIndex = 0; crateIndex < orderedCrates.size(); ++crateIndex) {
+      if (orderedCrates[crateIndex].encode().asPtr() != crateBytes.asPtr()) continue;
+      const auto& order = crateModuleOrders[crateIndex];
+      for (size_t rank = 0; rank < order.size(); ++rank) {
+        if (order[rank].encode().asPtr() == module.encode().asPtr()) {
+          return static_cast<uint32_t>(rank);
+        }
+      }
+    }
+    return zc::none;
+  };
   zc::Vector<workspace::ModuleInitializationActionSummary> moduleActionSummaries;
   for (size_t analysisIndex = 0; analysisIndex < analyses.size(); ++analysisIndex) {
     const auto& analysis = analyses[analysisIndex];
     if (analysis == zc::none) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
     const auto& value = ZC_ASSERT_NONNULL(analysis);
-    moduleActionSummaries.add(workspace::ModuleInitializationActionSummary{
-        value.module.clone(), value.hasDynamicInitializationActions(), value.hasMutableBindings,
-        moduleHasTaskConstructs[analysisIndex]});
+    auto rank = moduleRank(value.module);
+    if (rank == zc::none) { return rejectVerificationInvariant(ordinaryDiagnosticModule); }
+    workspace::ModuleInitializationActionSummary summary{
+        value.module.clone(),
+        value.hasDynamicInitializationActions(),
+        value.hasMutableBindings,
+        moduleHasTaskConstructs[analysisIndex] ||
+            frontend.moduleTaskConstructs[analysisIndex].size() != 0,
+        ZC_ASSERT_NONNULL(rank),
+        zc::none,
+        zc::none};
+    for (const auto& binding : value.bindings) {
+      if (!binding.mutableBinding) continue;
+      summary.mutableBindingAnchor =
+          workspace::ModuleCapabilityAnchor{binding.sourceSpan.clone(), binding.definition, false,
+                                            zc::heapArray<uint8_t>(binding.orderingKey.asPtr())};
+      break;
+    }
+    if (frontend.moduleTaskConstructs[analysisIndex].size() != 0) {
+      const auto& construct = frontend.moduleTaskConstructs[analysisIndex][0];
+      zc::Array<uint8_t> orderingKey = zc::heapArray<uint8_t>(5);
+      orderingKey[0] = static_cast<uint8_t>((construct.preorder >> 24) & 0xff);
+      orderingKey[1] = static_cast<uint8_t>((construct.preorder >> 16) & 0xff);
+      orderingKey[2] = static_cast<uint8_t>((construct.preorder >> 8) & 0xff);
+      orderingKey[3] = static_cast<uint8_t>(construct.preorder & 0xff);
+      orderingKey[4] = static_cast<uint8_t>(construct.kind);
+      summary.taskConstructAnchor = workspace::ModuleCapabilityAnchor{
+          construct.sourceSpan.clone(), identity::DefId(), true, zc::mv(orderingKey)};
+    }
+    moduleActionSummaries.add(zc::mv(summary));
   }
   auto requestedRoots = zc::ArrayPtr<const package::FinalizedCompilationRoot>();
   ZC_IF_SOME(graph, workspace.crateGraph) { requestedRoots = graph.requestedRoots(); }
@@ -133,10 +198,11 @@ bool CompilerSession::Impl::prepareInitializationPlans(
     if (offendingIndex == checkerModules.size() || analyses[offendingIndex] == zc::none) {
       return rejectVerificationInvariant(ordinaryDiagnosticModule);
     }
-    if (!collectSemanticDiagnostics(checker::projectMutableGlobalAcrossTasksFailure(
-                                        checkerModules[offendingIndex], identities,
-                                        ZC_ASSERT_NONNULL(analyses[offendingIndex])),
-                                    diagnostics::DiagnosticIncidentProducer::Checker)) {
+    if (!collectSemanticDiagnostics(
+            checker::projectMutableGlobalAcrossTasksFailure(
+                checkerModules[offendingIndex], identities,
+                ZC_ASSERT_NONNULL(analyses[offendingIndex]), mutableCapability),
+            diagnostics::DiagnosticIncidentProducer::Checker)) {
       return false;
     }
     return false;
@@ -231,6 +297,7 @@ bool CompilerSession::Impl::collectModuleTaskConstructs(
     zc::ArrayPtr<const checker::checked::CheckedEvidenceLease> stagedCheckedEvidence,
     zc::Vector<bool>& moduleHasTaskConstructs) {
   moduleHasTaskConstructs.resize(checkerModules.size());
+  frontend.moduleTaskConstructs.resize(checkerModules.size());
   const auto rejectVerificationInvariant = [&](identity::ModuleId module) -> bool {
     return rejectOne(module, checker::signature::CheckerInvariantKind::InvalidFact,
                      checker::signature::CheckerInvariantStage::Verification, 0);
@@ -245,8 +312,13 @@ bool CompilerSession::Impl::collectModuleTaskConstructs(
       return rejectVerificationInvariant(checkerModules[moduleIndex].module());
     }
     const auto& verifiedFacts = ZC_ASSERT_NONNULL(facts);
-    moduleHasTaskConstructs[moduleIndex] =
-        verifiedFacts.taskSpawns().size() != 0 || verifiedFacts.taskJoins().size() != 0;
+    auto constructs = checker::collectModuleTaskConstructs(
+        checkerModules[moduleIndex].boundModule(), verifiedFacts);
+    if (constructs == zc::none) {
+      return rejectVerificationInvariant(checkerModules[moduleIndex].module());
+    }
+    frontend.moduleTaskConstructs[moduleIndex] = zc::mv(ZC_ASSERT_NONNULL(constructs));
+    moduleHasTaskConstructs[moduleIndex] = frontend.moduleTaskConstructs[moduleIndex].size() != 0;
   }
   return true;
 }

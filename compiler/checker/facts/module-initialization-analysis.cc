@@ -13,6 +13,7 @@
 #include "compiler/binder/metadata/definition-inventory.h"
 #include "compiler/binder/metadata/definition-site.h"
 #include "compiler/binder/metadata/immutable-definition-inventory.h"
+#include "compiler/checker/inference/checked-facts.h"
 #include "compiler/identity/key/definition-key.h"
 #include "zc/core/debug.h"
 #include "zc/core/memory.h"
@@ -258,10 +259,10 @@ zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
     if (candidates[index].mutableBinding) analysis.hasMutableBindings = true;
     zc::Vector<identity::DefId> dependencies(candidates[index].dependencies.size());
     for (const auto dependency : candidates[index].dependencies) { dependencies.add(dependency); }
-    analysis.bindings.add(
-        ModuleInitializationBinding{candidates[index].definition, static_cast<uint32_t>(index),
-                                    candidates[index].dynamicInitialization,
-                                    candidates[index].mutableBinding, zc::mv(dependencies)});
+    analysis.bindings.add(ModuleInitializationBinding{
+        candidates[index].definition, static_cast<uint32_t>(index),
+        candidates[index].dynamicInitialization, candidates[index].mutableBinding,
+        zc::mv(dependencies), candidates[index].span.clone(), candidates[index].key.encode()});
   }
 
   // A runtime initializer that reads a later mutable binding or itself is an
@@ -318,6 +319,85 @@ zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
     if (color[index] == 0) visit(visit, index);
   }
   return analysis;
+}
+
+ModuleInitializationTaskConstruct::ModuleInitializationTaskConstruct(
+    identity::SourceSpan&& sourceSpan, ModuleTaskConstructKind kind, uint32_t preorder) noexcept
+    : sourceSpan(zc::mv(sourceSpan)), kind(kind), preorder(preorder) {}
+
+ModuleInitializationTaskConstruct ModuleInitializationTaskConstruct::clone() const {
+  return ModuleInitializationTaskConstruct{sourceSpan.clone(), kind, preorder};
+}
+
+zc::Maybe<zc::Vector<ModuleInitializationTaskConstruct>> collectModuleTaskConstructs(
+    const CheckerBoundModuleView& boundModule, const checked::VerifiedCheckedFacts& facts) {
+  const auto& tree = boundModule.tree();
+  const auto& parsedModule = boundModule.parsedModule();
+  zc::Vector<uint32_t> preorders;
+  preorders.resize(tree.nodeCount() + 1);
+  for (auto& ordinal : preorders) { ordinal = UINT32_MAX; }
+  uint32_t nextPreorder = 0;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node&) {
+    if (node.value < preorders.size()) { preorders[node.value] = nextPreorder; }
+    ++nextPreorder;
+  });
+  struct Entry final {
+    ast::NodeId node;
+    ModuleTaskConstructKind kind;
+    identity::SourceSpan span;
+    uint32_t preorder;
+  };
+  zc::Vector<Entry> entries;
+  const auto addNode = [&](ast::NodeId node, ModuleTaskConstructKind kind,
+                           const identity::SourceSpan* knownSpan) -> bool {
+    if (!tree.contains(node) || node.value >= preorders.size() ||
+        preorders[node.value] == UINT32_MAX) {
+      return false;
+    }
+    for (const auto& existing : entries) {
+      if (existing.node == node) return true;
+    }
+    zc::Maybe<identity::SourceSpan> span;
+    if (knownSpan != nullptr) {
+      span = knownSpan->clone();
+    } else {
+      span = parsedModule.spanFor(tree.node(node).range);
+    }
+    if (span == zc::none) return false;
+    entries.add(Entry{node, kind, zc::mv(ZC_ASSERT_NONNULL(span)), preorders[node.value]});
+    return true;
+  };
+  for (const auto& entry : facts.taskSpawns().entries()) {
+    if (!addNode(entry.key, ModuleTaskConstructKind::Spawn, &entry.value.sourceSpan)) {
+      return zc::none;
+    }
+  }
+  for (const auto& entry : facts.taskJoins().entries()) {
+    if (!addNode(entry.key, ModuleTaskConstructKind::Join, &entry.value.sourceSpan)) {
+      return zc::none;
+    }
+  }
+  bool scopesOk = true;
+  ast::visitTreePreOrder(tree, tree.root(), [&](ast::NodeId node, const ast::Node& syntax) {
+    if (!scopesOk) return;
+    if (syntax.kind != ast::SyntaxKind::ScopeExpression) return;
+    if (!addNode(node, ModuleTaskConstructKind::Scope, nullptr)) scopesOk = false;
+  });
+  if (!scopesOk) return zc::none;
+  basic::stableSort(entries.asPtr(), [](const Entry& left, const Entry& right) {
+    if (left.span.byteStart() != right.span.byteStart()) {
+      return left.span.byteStart() < right.span.byteStart();
+    }
+    if (left.span.byteEnd() != right.span.byteEnd()) {
+      return left.span.byteEnd() < right.span.byteEnd();
+    }
+    return left.preorder < right.preorder;
+  });
+  zc::Vector<ModuleInitializationTaskConstruct> result(entries.size());
+  for (auto& entry : entries) {
+    result.add(ModuleInitializationTaskConstruct{zc::mv(entry.span), entry.kind, entry.preorder});
+  }
+  return zc::mv(result);
 }
 
 }  // namespace zomlang::compiler::checker
