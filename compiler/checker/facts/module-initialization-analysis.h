@@ -10,6 +10,7 @@
 #include "compiler/ast/node-id.h"
 #include "compiler/checker/checker-bound-module-view.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/inference/checked-facts-fwd.h"
 #include "compiler/identity/handle.h"
 #include "compiler/identity/key/source-key.h"
 #include "zc/core/array.h"
@@ -24,6 +25,25 @@ struct ModuleInitializationBinding final {
   bool dynamicInitialization = false;
   bool mutableBinding = false;
   zc::Vector<identity::DefId> dependencies;
+  identity::SourceSpan sourceSpan;
+  zc::Array<uint8_t> orderingKey;
+};
+
+/// \brief One supported task construct (spawn, join, or scope) in a module body.
+enum class ModuleTaskConstructKind : uint8_t { Spawn = 1, Join = 2, Scope = 3 };
+
+struct ModuleInitializationTaskConstruct final {
+  identity::SourceSpan sourceSpan;
+  ModuleTaskConstructKind kind = ModuleTaskConstructKind::Spawn;
+  uint32_t preorder = 0;
+
+  ModuleInitializationTaskConstruct(identity::SourceSpan&& sourceSpan, ModuleTaskConstructKind kind,
+                                    uint32_t preorder) noexcept;
+  ModuleInitializationTaskConstruct(ModuleInitializationTaskConstruct&&) noexcept = default;
+  ModuleInitializationTaskConstruct& operator=(ModuleInitializationTaskConstruct&&) noexcept =
+      default;
+  ZC_DISALLOW_COPY(ModuleInitializationTaskConstruct);
+  ZC_NODISCARD ModuleInitializationTaskConstruct clone() const;
 };
 
 /// \brief One non-import initialization dependency cycle in one module.
@@ -56,5 +76,10 @@ struct ModuleInitializationAnalysis final {
 ZC_NODISCARD zc::Maybe<ModuleInitializationAnalysis> analyzeModuleInitialization(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
     bool rootCrate = true);
+
+/// \brief Collect one module's supported task constructs (spawn, join, scope)
+/// in deterministic source order.
+ZC_NODISCARD zc::Maybe<zc::Vector<ModuleInitializationTaskConstruct>> collectModuleTaskConstructs(
+    const CheckerBoundModuleView& boundModule, const checked::VerifiedCheckedFacts& facts);
 
 }  // namespace zomlang::compiler::checker

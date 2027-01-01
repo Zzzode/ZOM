@@ -236,6 +236,42 @@ def main() -> int:
                 forbidden_codes=("ZOM4184", "ZOM4186"),
             ),
             lambda: check_package(
+                "mutable_then_task",
+                "import core::task::{Task};\n"
+                "mut counter: i32 = 1;\n"
+                "fn compute(value: i64) -> i64 { return value + 1; }\n"
+                "fn main() -> i32 {\n"
+                "  let work = spawn compute(21);\n"
+                "  let result = work.join();\n"
+                "  return 0;\n"
+                "}\n",
+                "ZOM4186",
+                exact_count=1,
+            ),
+            lambda: check_package(
+                "task_then_mutable",
+                "import core::task::{Task};\n"
+                "fn compute(value: i64) -> i64 { return value + 1; }\n"
+                "fn main() -> i32 {\n"
+                "  let work = spawn compute(21);\n"
+                "  let result = work.join();\n"
+                "  return 0;\n"
+                "}\n"
+                "mut counter: i32 = 1;\n",
+                "ZOM4186",
+                exact_count=1,
+            ),
+            lambda: check_package(
+                "mutable_then_scope",
+                "mut counter: i32 = 1;\n"
+                "fn main() -> i32 {\n"
+                "  let scoped = scope { let x: i32 = 1; x };\n"
+                "  return scoped;\n"
+                "}\n",
+                "ZOM4186",
+                exact_count=1,
+            ),
+            lambda: check_package(
                 "exported_mut",
                 "mut counter: i32 = 1;\nexport { counter };\n",
                 "ZOM4186",

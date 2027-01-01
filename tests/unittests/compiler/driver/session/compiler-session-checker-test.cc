@@ -817,6 +817,48 @@ fn main() -> i32 {
   ZC_EXPECT(session->getIncidents().empty());
 }
 
+ZC_TEST("CompilerSessionTest.AnchorsMutableTaskConflictsAtLaterIntroducer") {
+  struct Case final {
+    zc::StringPtr source;
+    zc::StringPtr anchor;
+  };
+  const Case cases[] = {
+      {R"zom(mut counter: i32 = 1;
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  return value;
+}
+)zom"_zc,
+       "scope"_zc},
+      {R"zom(fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  return value;
+}
+mut counter: i32 = 1;
+)zom"_zc,
+       "counter"_zc},
+  };
+  for (const auto& testCase : cases) {
+    auto session = packageSession(testCase.source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 1);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    const auto expectedOffset = ZC_REQUIRE_NONNULL(testCase.source.find(testCase.anchor));
+    bool found = false;
+    for (const auto& diagnostic : finalizedDiagnostics(*session).authoritative().diagnostics()) {
+      if (diagnostic.code() != diagnostics::DiagID::MutableGlobalAcrossTasks) continue;
+      found = true;
+      auto location = session->resolve(diagnostic.primary());
+      const auto& resolved = ZC_REQUIRE_NONNULL(location);
+      ZC_EXPECT(resolved.source == testCase.source.asBytes());
+      ZC_EXPECT(resolved.range.byteStart == expectedOffset);
+    }
+    ZC_EXPECT(found);
+  }
+}
+
 ZC_TEST("CompilerSessionTest.PreservesImmutableWriteAndMutBorrowRedLinesInTaskCrates") {
   const zc::StringPtr sources[] = {
       R"zom(import core::marker::{Copy, Sync};

@@ -901,13 +901,41 @@ mut seed: i32 = 1;
       analyzeModuleInitialization(mutableFixture.boundModule(), mutableFixture.identityAuthority());
   ZC_REQUIRE(mutableAnalysis != zc::none);
   const auto& mutableValue = ZC_REQUIRE_NONNULL(mutableAnalysis);
+  ZC_REQUIRE(mutableValue.bindings.size() == 1);
+  workspace::MutableGlobalCapability capability;
+  capability.unsupported = true;
+  capability.offendingModule = mutableValue.module.clone();
+  capability.offendingDefinition = mutableValue.bindings[0].definition;
   auto projected = projectMutableGlobalAcrossTasksFailure(
-      mutableFixture.boundModule(), mutableFixture.identityAuthority(), mutableValue);
+      mutableFixture.boundModule(), mutableFixture.identityAuthority(), mutableValue, capability);
   ZC_REQUIRE(projected.is<diagnostics::SemanticDiagnosticFactBatch>());
   const auto& batch = projected.get<diagnostics::SemanticDiagnosticFactBatch>();
   ZC_REQUIRE(batch.facts.size() == 1);
   ZC_EXPECT(batch.facts[0].code() == diagnostics::DiagID::MutableGlobalAcrossTasks);
   ZC_EXPECT(batch.provenance.size() >= 1);
+
+  capability.offendingTaskConstruct = true;
+  capability.offendingDefinition = zc::none;
+  capability.offendingSpan = mutableFixture.span(0, 1);
+  auto projectedTask = projectMutableGlobalAcrossTasksFailure(
+      mutableFixture.boundModule(), mutableFixture.identityAuthority(), mutableValue, capability);
+  ZC_REQUIRE(projectedTask.is<diagnostics::SemanticDiagnosticFactBatch>());
+  const auto& taskBatch = projectedTask.get<diagnostics::SemanticDiagnosticFactBatch>();
+  ZC_REQUIRE(taskBatch.facts.size() == 1);
+  ZC_EXPECT(taskBatch.facts[0].code() == diagnostics::DiagID::MutableGlobalAcrossTasks);
+  ZC_EXPECT(taskBatch.provenance.size() >= 1);
+
+  capability.offendingTaskConstruct = false;
+  capability.offendingSpan = zc::none;
+  capability.offendingDefinition = zc::none;
+  auto missingAnchor = projectMutableGlobalAcrossTasksFailure(
+      mutableFixture.boundModule(), mutableFixture.identityAuthority(), mutableValue, capability);
+  ZC_EXPECT(missingAnchor.is<diagnostics::SemanticDiagnosticBatchProjectionFailure>());
+
+  capability.unsupported = false;
+  auto invalidCapability = projectMutableGlobalAcrossTasksFailure(
+      mutableFixture.boundModule(), mutableFixture.identityAuthority(), mutableValue, capability);
+  ZC_EXPECT(invalidCapability.is<diagnostics::SemanticDiagnosticBatchProjectionFailure>());
 
   tests::checker_fixture::CheckerAuthoritySession immutableFixture(R"zom(class RecoveryOwner {}
 let value: i32 = 1;
@@ -915,9 +943,14 @@ let value: i32 = 1;
   auto immutableAnalysis = analyzeModuleInitialization(immutableFixture.boundModule(),
                                                        immutableFixture.identityAuthority());
   ZC_REQUIRE(immutableAnalysis != zc::none);
+  const auto& immutableValue = ZC_REQUIRE_NONNULL(immutableAnalysis);
+  workspace::MutableGlobalCapability immutableCapability;
+  immutableCapability.unsupported = true;
+  immutableCapability.offendingModule = immutableValue.module.clone();
+  immutableCapability.offendingDefinition = immutableValue.bindings[0].definition;
   auto invalid = projectMutableGlobalAcrossTasksFailure(immutableFixture.boundModule(),
                                                         immutableFixture.identityAuthority(),
-                                                        ZC_REQUIRE_NONNULL(immutableAnalysis));
+                                                        immutableValue, immutableCapability);
   ZC_EXPECT(invalid.is<diagnostics::SemanticDiagnosticBatchProjectionFailure>());
   ZC_EXPECT(invalid.get<diagnostics::SemanticDiagnosticBatchProjectionFailure>() ==
             diagnostics::SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection);

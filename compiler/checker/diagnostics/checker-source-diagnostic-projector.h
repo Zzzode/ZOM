@@ -53,7 +53,8 @@ projectCrossCrateInitializationFailure(
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult
 projectMutableGlobalAcrossTasksFailure(const CheckerBoundModuleView& boundModule,
                                        const CheckerIdentityAuthority& identities,
-                                       const ModuleInitializationAnalysis& analysis);
+                                       const ModuleInitializationAnalysis& analysis,
+                                       const workspace::MutableGlobalCapability& capability);
 
 /// \brief Project one verifier-admitted global coherence source failure.
 ZC_NODISCARD diagnostics::SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(

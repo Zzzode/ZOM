@@ -1035,46 +1035,87 @@ SemanticDiagnosticBatchProjectionResult projectCrossCrateInitializationFailure(
 
 SemanticDiagnosticBatchProjectionResult projectMutableGlobalAcrossTasksFailure(
     const CheckerBoundModuleView& boundModule, const CheckerIdentityAuthority& identities,
-    const ModuleInitializationAnalysis& analysis) {
+    const ModuleInitializationAnalysis& analysis,
+    const workspace::MutableGlobalCapability& capability) {
   auto module = identities.module(boundModule.module());
   if (module == zc::none) return SemanticDiagnosticBatchProjectionFailure::InvalidModuleIdentity;
   const auto& moduleEntry = ZC_ASSERT_NONNULL(module);
-  if (moduleEntry.key().encode().asPtr() != analysis.module.encode().asPtr()) {
+  if (!capability.unsupported || capability.offendingModule == zc::none ||
+      ZC_ASSERT_NONNULL(capability.offendingModule).encode().asPtr() !=
+          analysis.module.encode().asPtr() ||
+      moduleEntry.key().encode().asPtr() != analysis.module.encode().asPtr()) {
     return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
   }
-  for (const auto& binding : analysis.bindings) {
-    if (!binding.mutableBinding) continue;
-    auto identity = identities.definition(binding.definition);
-    if (identity == zc::none) {
-      return SemanticDiagnosticBatchProjectionFailure::InvalidOwnerIdentity;
-    }
-    const binder::MaterializedDefinitionInventoryEntry* declaration = nullptr;
-    for (const auto& entry : boundModule.definitions().definitions()) {
-      if (entry.definition != binding.definition) continue;
-      declaration = &entry;
-      break;
-    }
-    if (declaration == nullptr ||
-        !declaration->source.source().belongsTo(moduleEntry.key().crate())) {
+  if (capability.offendingTaskConstruct) {
+    if (capability.offendingSpan == zc::none) {
       return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
     }
-    auto owner = ZC_ASSERT_NONNULL(identity).key().encode();
+    const auto& span = ZC_ASSERT_NONNULL(capability.offendingSpan);
+    if (!span.source().belongsTo(moduleEntry.key().crate())) {
+      return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+    }
+    auto owner = moduleEntry.key().encode();
     zc::Vector<uint32_t> path;
-    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticStage::ConstantEvaluation));
-    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticProducer::Constant));
-    appendDigestPath(path, owner.asPtr());
+    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticStage::Body));
+    path.add(static_cast<uint32_t>(checked::CheckerDiagnosticProducer::Call));
+    path.add(static_cast<uint32_t>(span.byteStart() >> 32));
+    path.add(static_cast<uint32_t>(span.byteStart() & 0xffffffffU));
+    path.add(static_cast<uint32_t>(span.byteEnd() >> 32));
+    path.add(static_cast<uint32_t>(span.byteEnd() & 0xffffffffU));
     SemanticDiagnosticFactBatch batch;
     if (!appendProjection(
             batch, diagnostics::projectSemanticDiagnosticFact(
                        moduleEntry.key(), diagnostics::SemanticDiagnosticDomain::Checker,
                        owner.asPtr(), path.asPtr(), diagnostics::DiagID::MutableGlobalAcrossTasks,
-                       zc::Vector<zc::String>(), declaration->source,
+                       zc::Vector<zc::String>(), span.clone(),
                        zc::Vector<diagnostics::SemanticDiagnosticRelatedSite>()))) {
       return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
     }
     return batch;
   }
-  return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  if (capability.offendingDefinition == zc::none) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  const auto definition = ZC_ASSERT_NONNULL(capability.offendingDefinition);
+  bool foundMutableBinding = false;
+  for (const auto& binding : analysis.bindings) {
+    if (binding.definition == definition && binding.mutableBinding) {
+      foundMutableBinding = true;
+      break;
+    }
+  }
+  if (!foundMutableBinding) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  auto identity = identities.definition(definition);
+  if (identity == zc::none) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidOwnerIdentity;
+  }
+  const binder::MaterializedDefinitionInventoryEntry* declaration = nullptr;
+  for (const auto& entry : boundModule.definitions().definitions()) {
+    if (entry.definition != definition) continue;
+    declaration = &entry;
+    break;
+  }
+  if (declaration == nullptr ||
+      !declaration->source.source().belongsTo(moduleEntry.key().crate())) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  auto owner = ZC_ASSERT_NONNULL(identity).key().encode();
+  zc::Vector<uint32_t> path;
+  path.add(static_cast<uint32_t>(checked::CheckerDiagnosticStage::ConstantEvaluation));
+  path.add(static_cast<uint32_t>(checked::CheckerDiagnosticProducer::Constant));
+  appendDigestPath(path, owner.asPtr());
+  SemanticDiagnosticFactBatch batch;
+  if (!appendProjection(
+          batch,
+          diagnostics::projectSemanticDiagnosticFact(
+              moduleEntry.key(), diagnostics::SemanticDiagnosticDomain::Checker, owner.asPtr(),
+              path.asPtr(), diagnostics::DiagID::MutableGlobalAcrossTasks, zc::Vector<zc::String>(),
+              declaration->source, zc::Vector<diagnostics::SemanticDiagnosticRelatedSite>()))) {
+    return SemanticDiagnosticBatchProjectionFailure::InvalidFactProjection;
+  }
+  return batch;
 }
 
 SemanticDiagnosticBatchProjectionResult projectCoherenceSourceFailure(
