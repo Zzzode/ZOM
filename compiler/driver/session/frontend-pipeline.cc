@@ -1166,6 +1166,10 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
       ZC_IF_SOME(factStoreBrands, impl->factStoreBrands) {
         checker::body::BodyChecker bodyChecker;
         const auto& checkerAuthority = retainedCheckerAuthority;
+        auto crateTaskCapableByIndex = checker::body::computeCrateTaskCapabilityByModule(
+            checkerAuthority, checkerModules.asPtr(), checkerFactModuleIndices.asPtr(),
+            stagedSignatureFacts.asPtr(), stagedImportedSignatureViews.asPtr(),
+            *impl->semanticTypeStore, &impl->frontend.intrinsicRoleRegistry);
         for (const auto moduleIndex : checkerFactModuleIndices) {
           const auto& boundView = checkerModules[moduleIndex];
           const auto factIndex = checkerFactIndexByModule[moduleIndex];
@@ -1203,7 +1207,9 @@ bool CompilerSession::Impl::FrontendPipeline::check(CompilerSession& session) {
                     ZC_ASSERT_NONNULL(stagedStandardMarkerAuthority),
                     stagedSignatureFacts[factIndex], stagedImportedSignatureViews[factIndex],
                     coherence, *impl->semanticTypeStore, inventory,
-                    crateEntry.key().semanticOptions(), &impl->frontend.intrinsicRoleRegistry},
+                    crateEntry.key().semanticOptions(), &impl->frontend.intrinsicRoleRegistry,
+                    checker::constant_evaluation::EvaluationLimits::defaults(),
+                    crateTaskCapableByIndex[moduleIndex]},
                 factStoreBrands);
             if (bodyResult.is<checker::body::BodyTypeAnnotationsRejected>()) {
               auto rejected = zc::mv(bodyResult).get<checker::body::BodyTypeAnnotationsRejected>();

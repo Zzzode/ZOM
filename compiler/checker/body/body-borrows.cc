@@ -329,6 +329,15 @@ CheckOutcome BodyCheckingContext::checkBorrow(const BodyProductionSite& site,
   if (shape == zc::none) return rejectUnsupported(site);
   const auto& place = ZC_ASSERT_NONNULL(shape);
   if (mutableBorrow && !place.writable) return rejectImmutablePlace(site, source);
+  if (!mutableBorrow && input.crateTaskCapable && syntaxTree.contains(root) &&
+      syntaxTree.node(root).kind == ast::SyntaxKind::IdentExpr) {
+    ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), root)) {
+      if (auto rejection = checkImmutableModuleSyncAccess(input, site, definition, factStoreBrands);
+          rejection != zc::none) {
+        return zc::mv(ZC_ASSERT_NONNULL(rejection));
+      }
+    }
+  }
   producedType = internTypeData(
       input, type::semantic::TypeData(ReferenceTypeData{
                  mutableBorrow ? Mutability::Mutable : Mutability::Const, place.type}));

@@ -740,5 +740,544 @@ const managed: Managed = Managed { value: 3 };
   ZC_EXPECT(session->getIncidents().empty());
 }
 
+ZC_TEST("CompilerSessionTest.AllowsNonSyncImmutableModuleReadsInNonTaskCrates") {
+  auto session = packageSession(R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let copy = cell;
+  let reference = &cell;
+  return 0;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+  ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RequiresSyncProofForImmutableModuleAccessInTaskCapableCrates") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let copy = cell;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &cell;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.AllowsSyncImmutableModuleAccessInTaskCapableCrates") {
+  auto session = packageSession(R"zom(let shared: i32 = 7;
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let copy = shared;
+  let reference = &shared;
+  return value;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_REQUIRE(session->checkSources());
+  ZC_EXPECT(!session->hasDiagnosticErrors());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+  ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.PreservesImmutableWriteAndMutBorrowRedLinesInTaskCrates") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell = Cell { value: 2 };
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &mut cell;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.RejectsProjectedMutableBorrowsOfImmutableModuleStorage") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &mut cell.value;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &mut arr[0];
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &mut arr[0].value;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.RejectsProjectedImmutableModuleWritesWithoutSyncDiagnostic") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell.value = 2;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell.value += 1;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.RequiresSyncProofForProjectedSharedBorrowOfImmutableModuleLet") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &cell.value;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &arr[0];
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &arr[0].value;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.KeepsSyncProofForIndexReadsOfImmutableModuleLet") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  mut local_arr: [i32; 2] = [0, 0];
+  let reference = &mut local_arr[cell.value];
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  mut local_arr: [i32; 2] = [0, 0];
+  local_arr[cell.value] = 1;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  mut local_arr: [i32; 2] = [0, 0];
+  local_arr[0] = cell.value;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.KeepsConstantProjectionBorrowRedLine") {
+  auto session = packageSession(R"zom(import core::marker::{Copy, Sync};
+struct Pair { value: i32 }
+unsafe impl Copy for Pair;
+impl !Sync for Pair;
+const pair: Pair = Pair { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let reference = &pair.value;
+  return value;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ConstantAddressUnavailable) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+  ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
+ZC_TEST("CompilerSessionTest.RejectsImmutableModuleUpdateOperandsWithoutSyncDiagnostic") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell.value++;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell.value--;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  ++cell.value;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  --cell.value;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  arr[0].value++;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  --arr[0].value;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.RejectsImmutableModuleDirectUpdatesWithoutSyncDiagnostic") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  cell++;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  ++cell;
+  return value;
+}
+)zom"_zc,
+      R"zom(let counter: i32 = 1;
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  counter++;
+  return value;
+}
+)zom"_zc,
+      R"zom(let counter: i32 = 1;
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  ++counter;
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.KeepsSyncProofForIndexOperandsOfUpdates") {
+  const zc::StringPtr sources[] = {
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  mut local_arr: [i32; 2] = [0, 0];
+  local_arr[cell.value]++;
+  return value;
+}
+)zom"_zc,
+      R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  mut local_arr: [i32; 2] = [0, 0];
+  ++local_arr[cell.value];
+  return value;
+}
+)zom"_zc,
+  };
+  for (const auto source : sources) {
+    auto session = packageSession(source);
+    ZC_REQUIRE(session->parseSources());
+    ZC_REQUIRE(session->bindSources());
+    ZC_EXPECT(!session->checkSources());
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) ==
+              0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+    ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+    ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+    ZC_EXPECT(session->getIncidents().empty());
+  }
+}
+
+ZC_TEST("CompilerSessionTest.ExemptsUpdateBaseButKeepsSyncProofForIndexedFieldUpdate") {
+  auto session = packageSession(R"zom(import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let arr: [Cell; 2] = [Cell { value: 1 }, Cell { value: 2 }];
+let other: Cell = Cell { value: 3 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  arr[other.value].value++;
+  return value;
+}
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CrossTaskShareNotSync) == 1);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::FunctionBodySemanticsUnavailable) == 0);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::CannotMutateImmutableVariable) == 0);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 0);
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::MutableGlobalAcrossTasks) == 0);
+  ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::driver::session_test

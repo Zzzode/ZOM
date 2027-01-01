@@ -1,0 +1,19 @@
+// RUN: cd %corpus && ! %zomc compile --check 13-modules/immutable_module_storage_pos_34.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// Positive storage-gate control: Copy, drop-free const and immutable let
+// bindings pass ZOM4184, and a Sync value passes the task-capable Sync proof.
+// Lowering the scope body is a later slice, so only its capability rejection
+// remains.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: ZOM4184
+// CHECK-NOT: ZOM4151
+// CHECK-NOT: ZOM4186
+// CHECK-LITERAL: Error [ZOM4099]: this function body uses a construct the compiler cannot generate code for yet
+// CHECK-LITERAL:   --> conformance/13-modules/immutable_module_storage_pos_34.zom:7:1
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: ZOM4184
+// CHECK-NOT: ZOM4151
+// CHECK-NOT: ZOM4186
+// CHECK-NOT: internal compiler error

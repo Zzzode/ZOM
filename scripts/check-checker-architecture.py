@@ -442,6 +442,10 @@ ACCEPTED_CHECKER_DIAGNOSTICS = (
     (4149, "TaskSpawnAnonymousNote", "kNote",
      "this spawned task has no handle binding, so its result can never be joined; bind it to a local and join that handle",
      0),
+    # RFC 0062 shared-reference task boundary. The shared access requires the
+    # pointee type to prove Sync.
+    (4151, "CrossTaskShareNotSync", "kError",
+     "shared access to a value that is not `Sync` cannot cross a task boundary", 0),
     # RFC 0062 scope child-join obligation. The scope forms its own lexical unit,
     # so it reports its own code instead of the join-once head diagnostic.
     (4157, "ScopeChildNotJoined", "kError",
@@ -1110,7 +1114,7 @@ def check_diagnostic_registry(files: dict[Path, str], errors: list[str]) -> None
         if severity == "kError" and (
             4001 <= code <= 4055 or 4077 <= code <= 4081 or code == 4103 or code == 4124
             or code == 4125 or code == 4126 or code == 4099 or code == 4095 or code == 4093
-            or 4131 <= code <= 4136 or code == 4157 or code == 4120
+            or 4131 <= code <= 4136 or code in (4151, 4157) or code == 4120
             or code in (4184, 4185, 4186, 4187, 4188, 4189, 4190, 4191)
         ):
             expected_errors.append(("ERROR", name))

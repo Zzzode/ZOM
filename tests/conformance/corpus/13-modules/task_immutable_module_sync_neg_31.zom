@@ -1,0 +1,10 @@
+import core::marker::{Copy, Sync};
+struct Cell { value: i32 }
+unsafe impl Copy for Cell;
+impl !Sync for Cell;
+let cell: Cell = Cell { value: 1 };
+fn main() -> i32 {
+  let value = scope { let x: i32 = 1; x };
+  let copy = cell;
+  return value;
+}

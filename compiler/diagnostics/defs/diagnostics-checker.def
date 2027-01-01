@@ -266,6 +266,10 @@ DIAG(4147, TaskSpawnWhitelistNote, kNote,
      "the spawned entry does not satisfy the task spawn whitelist: a same-module, non-capturing i64-to-i64 function with no unsafe block is required",
      0)
 
+// RFC 0062 shared-reference task boundary: a shared access whose pointee is
+// not `Sync` cannot cross a task boundary.
+DIAG(4151, CrossTaskShareNotSync, kError,
+     "shared access to a value that is not `Sync` cannot cross a task boundary", 0)
 // RFC 0062 structured scope join obligation.
 DIAG(4157, ScopeChildNotJoined, kError,
      "a task spawned inside this scope is not joined before the scope completes", 0)

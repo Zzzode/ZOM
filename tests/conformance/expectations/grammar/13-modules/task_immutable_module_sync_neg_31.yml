@@ -1,0 +1,5 @@
+section: "§4.2 ModuleItem"
+covers_rule: "moduleItem"
+expected: "ACCEPT"
+notes:
+  - "Task constructs and immutable module reads are grammatically valid; diagnostics runner checks ZOM4151."

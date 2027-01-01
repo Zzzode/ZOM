@@ -1586,6 +1586,19 @@ if(ZOM_ENABLE_COVERAGE)
 endif()
 
 add_test(
+  NAME milestone4a-diagnostics-cli
+  COMMAND
+    ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-milestone4a-diagnostics.py"
+    --zomc
+    "$<TARGET_FILE:zomc>")
+set_tests_properties(milestone4a-diagnostics-cli
+                     PROPERTIES LABELS "unittest;cli" TIMEOUT 300)
+if(ZOM_ENABLE_COVERAGE)
+  add_coverage_to_test(milestone4a-diagnostics-cli)
+endif()
+
+add_test(
   NAME package-workspace-build
   COMMAND
     ${Python3_EXECUTABLE}

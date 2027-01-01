@@ -1,0 +1,14 @@
+import core::marker::{Copy};
+import core::task::{Task};
+struct Pair { a: i32, b: bool }
+const pair: Pair = Pair { a: 1, b: true };
+let value: i32 = 2;
+fn compute(x: i64) -> i64 { return x; }
+fn main() -> i32 {
+  scope {
+    let task = spawn compute(21);
+    let answer = task.join();
+  };
+  let copy = pair;
+  return value;
+}

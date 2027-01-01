@@ -374,6 +374,48 @@ CheckOutcome BodyCheckingContext::checkIdentifierReference(const BodyProductionS
     producedType = genericDirectCalleeType(input, site.node);
   }
   if (producedType == zc::none) return rejectUnsupported(site);
+  if (input.crateTaskCapable) {
+    // A place root is exempt from the shared-access Sync proof when the
+    // whole place is a borrow operand, an update operand (`++`/`--`), or an
+    // assignment target. Those positions are governed by the existing
+    // immutable-borrow and write-position diagnostics (ZOM4024, ZOM4099),
+    // not by the shared-access Sync proof. Walk projections on the
+    // object/base side only: an index operand is a value read and keeps the
+    // Sync proof, and dereferences, calls, and assignment right-hand sides
+    // read the root binding instead of forming a place.
+    const bool placeExemptFromSyncProof = [&]() {
+      ast::NodeId current = site.node;
+      while (true) {
+        const auto parent = syntaxTree.parentOf(current);
+        if (!syntaxTree.contains(parent)) return false;
+        const auto& parentSyntax = syntaxTree.node(parent);
+        if (parentSyntax.kind == ast::SyntaxKind::MemberExpression &&
+            ast::NodeId(parentSyntax.payload.words[ast::kMemberExpressionObjectWord]) == current) {
+          current = parent;
+          continue;
+        }
+        if (parentSyntax.kind == ast::SyntaxKind::IndexExpression &&
+            ast::NodeId(parentSyntax.payload.words[ast::kIndexExpressionObjectWord]) == current) {
+          current = parent;
+          continue;
+        }
+        break;
+      }
+      // Reuse the canonical place-position classifiers shared with place and
+      // capture analysis so the write and borrow operand set has one source.
+      return isBorrowOperand(syntaxTree, current) || isUpdateOperand(syntaxTree, current) ||
+             isIndexAssignmentTarget(syntaxTree, current);
+    }();
+    if (!placeExemptFromSyncProof) {
+      ZC_IF_SOME(definition, resolvedDefinition(input.boundModule.bindings(), site.node)) {
+        if (auto rejection =
+                checkImmutableModuleSyncAccess(input, site, definition, factStoreBrands);
+            rejection != zc::none) {
+          return zc::mv(ZC_ASSERT_NONNULL(rejection));
+        }
+      }
+    }
+  }
   return {};
 }
 

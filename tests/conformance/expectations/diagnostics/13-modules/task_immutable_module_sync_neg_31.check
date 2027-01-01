@@ -1,0 +1,18 @@
+// RUN: cd %corpus && ! %zomc compile --check 13-modules/task_immutable_module_sync_neg_31.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0070 requires a Sync proof for reads and shared borrows of immutable
+// module lets in task-capable crates. A scope expression makes this crate task
+// capable; reading the Copy but !Sync module let fails with ZOM4151.
+
+// CHECK-NOT: internal compiler error
+// CHECK-NOT: ZOM4184
+// CHECK-NOT: ZOM4186
+// CHECK-LITERAL: Error [ZOM4151]: shared access to a value that is not `Sync` cannot cross a task boundary
+// CHECK-LITERAL:   --> conformance/13-modules/task_immutable_module_sync_neg_31.zom:8:14
+// CHECK-LITERAL: 8 |   let copy = cell;
+// CHECK-LITERAL:   |              ^~~~
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: ZOM4184
+// CHECK-NOT: ZOM4186
+// CHECK-NOT: internal compiler error
