@@ -30,7 +30,7 @@ namespace packageFixture = tests::checker_fixture;
 /// \brief Runs body checking and checked-fact verification for one user module.
 class PrimitiveBinaryFixture final {
 public:
-  explicit PrimitiveBinaryFixture(zc::StringPtr sourceText, bool standardMarkerPolicies = false)
+  explicit PrimitiveBinaryFixture(zc::StringPtr sourceText, bool standardMarkerPolicies = true)
       : session(contextFactory, languageOptions, compilerOptions) {
     auto registry = packageFixture::targetRegistry();
     auto input = driver::VerifiedPackageSessionInput::from(
@@ -96,6 +96,9 @@ public:
     ZC_REQUIRE(policyResult.is<signature::VerifiedMarkerPolicyRegistry>());
     markerPolicies = zc::mv(policyResult).get<signature::VerifiedMarkerPolicyRegistry>();
 
+    const auto& standardMarkers = ZC_REQUIRE_NONNULL(markerAuthority);
+    const auto copyMarker = standardMarkers.definition(source::core::CoreSemanticRole::Copy);
+    const auto linearMarker = standardMarkers.definition(source::core::CoreSemanticRole::Linear);
     zc::Vector<signature::VerifiedSignatureFacts> moduleSignatures;
     zc::Vector<cross_module::ImportedSignatureView> moduleImportedViews;
     zc::Vector<interface::VerifiedModuleInterface> interfaces;
@@ -106,7 +109,7 @@ public:
       auto signatureResult =
           signature::SignatureFactsBuilder::build(signature::SignatureFactsBuildInput{
               admittedModules[candidateIndex], semanticTypes(), markerShapeInventory(),
-              markerPolicyRegistry(), identities});
+              markerPolicyRegistry(), identities, nullptr, nullptr, copyMarker, linearMarker});
       ZC_REQUIRE(signatureResult.is<signature::VerifiedSignatureFacts>());
       moduleSignatures.add(zc::mv(signatureResult).get<signature::VerifiedSignatureFacts>());
 

@@ -126,7 +126,7 @@ class BadBase : typeof length {}
       SignatureSourceDiagnostic::GenericMarkerInterfaceNotAllowed,
       SignatureSourceDiagnostic::TypeExpressionSemanticsUnavailable,
   };
-  expectSignatureDiagnostics(source, zc::arrayPtr(expected));
+  expectSignatureDiagnostics(source, zc::arrayPtr(expected), true);
 }
 
 ZC_TEST("SignatureFactsBuilder preserves the declaration diagnostic for aliased generic markers") {

@@ -1,0 +1,14 @@
+// RUN: cd %corpus && ! %zomc compile --check 13-modules/immutable_const_drop_neg_30.zom > %t 2>&1
+// RUN: %FileCheck %s --input-file %t
+
+// RFC 0070 audits module constants through the same storage gate as immutable
+// lets: a constant value whose type declares deinit requires drop cleanup and
+// is rejected as ZOM4184.
+
+// CHECK-NOT: internal compiler error
+// CHECK-LITERAL: Error [ZOM4184]: module storage type is not Copy or requires drop cleanup
+// CHECK-LITERAL:   --> conformance/13-modules/immutable_const_drop_neg_30.zom:2:7
+// CHECK-LITERAL: 2 | const managed: Managed = Managed { value: 1 };
+// CHECK-LITERAL:   |       ^~~~~~~
+// CHECK-LITERAL: 1 error generated.
+// CHECK-NOT: internal compiler error

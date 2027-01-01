@@ -7,10 +7,12 @@
 
 #include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/checker-identity-authority.h"
+#include "compiler/checker/core/marker-authority.h"
 #include "compiler/driver/session/compiler-session.h"
 #include "compiler/interface/imported-signature-view-projector.h"
 #include "compiler/package/manifest-parser.h"
 #include "compiler/package/source-record.h"
+#include "compiler/type/core-distribution.h"
 #include "tests/unittests/compiler/driver/core/core-library-test-fixture.h"
 #include "zc/core/encoding.h"
 #include "zc/core/time.h"
@@ -340,8 +342,28 @@ public:
           markerShapes =
               zc::mv(shapeResult).get<checker::signature::VerifiedMarkerShapeInventory>();
 
+          auto standardMarkers = driver::core_library_test::standardMarkerAuthority(
+              authority, session.getSemanticContextBrand(), fingerprint.clone());
+          ZC_REQUIRE(standardMarkers != zc::none);
+          const auto& markers = ZC_ASSERT_NONNULL(standardMarkers);
           auto policyConfiguration = checker::signature::MarkerPolicyConfiguration::explicitOnly();
           zc::Vector<identity::ModuleId> authorizedPreludeModules;
+          auto builtin = checker::core::buildMarkerPolicyConfiguration(
+              ZC_REQUIRE_NONNULL(source::core::initialCoreMarkerPolicyTemplate()), markers);
+          ZC_REQUIRE(builtin != zc::none);
+          policyConfiguration = zc::mv(ZC_ASSERT_NONNULL(builtin));
+          for (const auto role :
+               {source::core::CoreSemanticRole::Copy, source::core::CoreSemanticRole::Linear,
+                source::core::CoreSemanticRole::Send, source::core::CoreSemanticRole::Sync}) {
+            const auto definition = authority.definition(markers.definition(role));
+            const auto owner = authority.module(ZC_REQUIRE_NONNULL(definition).record().module());
+            const auto module = ZC_REQUIRE_NONNULL(owner).handle();
+            bool known = false;
+            for (const auto authorized : authorizedPreludeModules) {
+              known |= authorized == module;
+            }
+            if (!known) authorizedPreludeModules.add(module);
+          }
           for (const auto& bound : boundModules) {
             ZC_IF_SOME(prelude, bound.preludeSurface()) {
               bool duplicate = false;
@@ -369,7 +391,9 @@ public:
                 const auto& bound = boundModules[boundIndex];
                 auto signatureResult = checker::signature::SignatureFactsBuilder::build(
                     checker::signature::SignatureFactsBuildInput{
-                        admittedModules[boundIndex], semanticTypes, shapes, policies, authority});
+                        admittedModules[boundIndex], semanticTypes, shapes, policies, authority,
+                        nullptr, nullptr, markers.definition(source::core::CoreSemanticRole::Copy),
+                        markers.definition(source::core::CoreSemanticRole::Linear)});
                 ZC_REQUIRE(signatureResult.is<checker::signature::VerifiedSignatureFacts>());
                 signatureFacts.add(
                     zc::mv(signatureResult).get<checker::signature::VerifiedSignatureFacts>());

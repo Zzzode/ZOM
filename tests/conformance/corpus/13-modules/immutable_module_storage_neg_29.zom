@@ -1,0 +1,4 @@
+import core::marker::{Copy};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+let cell: Cell = Cell { value: 1 };

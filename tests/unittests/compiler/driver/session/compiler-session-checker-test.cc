@@ -721,5 +721,24 @@ ZC_TEST("CompilerSessionTest.RejectsMutableInitializationCyclesAndExportGate") {
   ZC_EXPECT(exported->getCheckerInvariantFailures().size() == 0);
 }
 
+ZC_TEST("CompilerSessionTest.RejectsImmutableModuleStorageWithDropAndNonCopy") {
+  auto session = packageSession(R"zom(import core::marker::{Copy, Linear};
+struct Cell { value: i32 }
+impl !Copy for Cell;
+struct Token { value: i32 }
+unsafe impl Linear for Token;
+struct Managed { value: i32, deinit() {} }
+let cell: Cell = Cell { value: 1 };
+const token: Token = Token { value: 2 };
+const managed: Managed = Managed { value: 3 };
+)zom"_zc);
+  ZC_REQUIRE(session->parseSources());
+  ZC_REQUIRE(session->bindSources());
+  ZC_EXPECT(!session->checkSources());
+  ZC_EXPECT(diagnosticCount(*session, diagnostics::DiagID::ModuleStorageTypeUnsupported) == 3);
+  ZC_EXPECT(session->getCheckerInvariantFailures().size() == 0);
+  ZC_EXPECT(session->getIncidents().empty());
+}
+
 }  // namespace
 }  // namespace zomlang::compiler::driver::session_test

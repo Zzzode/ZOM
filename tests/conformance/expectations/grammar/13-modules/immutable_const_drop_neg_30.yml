@@ -1,0 +1,5 @@
+section: "§4.2 ModuleItem"
+covers_rule: "moduleItem"
+expected: "ACCEPT"
+notes:
+  - "Module-scope const storage with deinit is grammatically valid; diagnostics runner checks ZOM4184."
