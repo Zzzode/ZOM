@@ -965,6 +965,7 @@ bool validArgumentSchema(const CheckerFailureRef& failure) {
       return argumentKinds(arguments, Kind::DeclaredDefinitionName);
     case DiagID::FunctionBodySemanticsUnavailable:
     case DiagID::ConcurrencySemanticsUnavailable:
+    case DiagID::CrossTaskShareNotSync:
     case DiagID::ScopeChildNotJoined:
       return argumentKinds(arguments);
     case DiagID::BodyLiteralOutOfRange:
@@ -1122,6 +1123,10 @@ bool validDiagnosticProduction(const CheckerFailureRef& failure) {
     case DiagID::ConcurrencySemanticsUnavailable:
       // RFC 0066 G2b join-once failures originate at a Move-self method call
       // rejected by the AST-structural pre-pass.
+      return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
+    case DiagID::CrossTaskShareNotSync:
+      // RFC 0070 immutable module binding reads and borrows in a task-capable
+      // crate require a Sync proof at the access site.
       return matches(Stage::Body, Producer::Call, Class::InvalidOperation, true);
     case DiagID::ScopeChildNotJoined:
       // RFC 0062 scope obligation failures originate at the spawn that owns the

@@ -27,6 +27,12 @@ class VerifiedCoreStandardMarkerAuthority;
 
 }  // namespace zomlang::compiler::checker::core
 
+namespace zomlang::compiler::ownership {
+
+class AdmittedBoundModule;
+
+}  // namespace zomlang::compiler::ownership
+
 namespace zomlang::compiler::checker::body {
 
 /// \brief How one checked-fact family enters the generated body requirement inventory.
@@ -120,6 +126,10 @@ struct BodyCheckingInput final {
   /// \brief Deterministic constant-evaluation and dependency-graph budgets.
   constant_evaluation::EvaluationLimits constantEvaluationLimits =
       constant_evaluation::EvaluationLimits::defaults();
+  /// \brief True when any module in the owning crate contains a supported task
+  /// construct (spawn, join, or scope). Immutable module `let` reads and shared
+  /// borrows then require a positive `T: Sync` marker proof.
+  bool crateTaskCapable = false;
 };
 
 struct BodyTypeAnnotationsRejected final {
@@ -129,6 +139,17 @@ struct BodyTypeAnnotationsRejected final {
 using BodyCheckingResult =
     zc::OneOf<checked::CheckedFactsCandidate, BodyTypeAnnotationsRejected,
               checked::CheckedFactsSourceRejected, checked::CheckedFactsInvariantRejected>;
+
+/// \brief Computes crate-level task capability from supported task constructs
+/// (spawn/join requirements and scope expressions) for every module.
+ZC_NODISCARD zc::Vector<bool> computeCrateTaskCapabilityByModule(
+    const CheckerIdentityAuthority& identities,
+    zc::ArrayPtr<const ownership::AdmittedBoundModule> modules,
+    zc::ArrayPtr<const size_t> factModuleIndices,
+    zc::ArrayPtr<const signature::VerifiedSignatureFacts> signatureFacts,
+    zc::ArrayPtr<const cross_module::ImportedSignatureView> importedSignatures,
+    type::SemanticTypeStore& semanticTypes,
+    const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry);
 
 /// \brief Fail-closed RFC 0005 body fact producer; never constructs verified checked facts.
 class BodyChecker final {

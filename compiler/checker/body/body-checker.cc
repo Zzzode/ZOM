@@ -9,6 +9,7 @@
 #include "compiler/ast/generated/node-traverse.h"
 #include "compiler/basic/sort.h"
 #include "compiler/binder/metadata/definition-inventory.h"
+#include "compiler/checker/admission/surface-admission.h"
 #include "compiler/checker/body/body-checker-context.h"
 #include "compiler/checker/body/body-requirements-impl.h"
 #include "compiler/checker/body/marker-proof.h"
@@ -1258,6 +1259,84 @@ BodyCheckingResult BodyChecker::check(const BodyCheckingInput& input,
   return detail::BodyCheckingContext(input, factStoreBrands,
                                      input.requirements.impl->productionSiteValues)
       .check();
+}
+
+namespace {
+
+bool hasTaskConstructRequirement(const VerifiedBodyFactRequirementInventory& inventory) {
+  for (const auto& requirement : inventory.nodeRequirements()) {
+    if (requirement.group == checked::CheckedFactGroup::Spawn ||
+        requirement.group == checked::CheckedFactGroup::Join) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool containsScopeExpression(const ownership::AdmittedBoundModule& boundModule) {
+  bool found = false;
+  ast::visitTreePreOrder(boundModule.tree(), boundModule.tree().root(),
+                         [&](ast::NodeId, const ast::Node& syntax) {
+                           if (syntax.kind == ast::SyntaxKind::ScopeExpression) found = true;
+                         });
+  return found;
+}
+
+}  // namespace
+
+zc::Vector<bool> computeCrateTaskCapabilityByModule(
+    const CheckerIdentityAuthority& identities,
+    zc::ArrayPtr<const ownership::AdmittedBoundModule> modules,
+    zc::ArrayPtr<const size_t> factModuleIndices,
+    zc::ArrayPtr<const signature::VerifiedSignatureFacts> signatureFacts,
+    zc::ArrayPtr<const cross_module::ImportedSignatureView> importedSignatures,
+    type::SemanticTypeStore& semanticTypes,
+    const signature::IntrinsicRoleRegistry* intrinsicRoleRegistry) {
+  zc::Vector<bool> crateTaskCapable;
+  crateTaskCapable.resize(modules.size());
+  for (auto& value : crateTaskCapable) value = false;
+  if (factModuleIndices.size() > modules.size() ||
+      signatureFacts.size() < factModuleIndices.size() ||
+      importedSignatures.size() < factModuleIndices.size()) {
+    for (auto& value : crateTaskCapable) value = true;
+    return zc::mv(crateTaskCapable);
+  }
+  zc::Vector<bool> moduleHasTaskConstructs;
+  moduleHasTaskConstructs.resize(modules.size());
+  for (auto& value : moduleHasTaskConstructs) value = false;
+  for (size_t factIndex = 0; factIndex < factModuleIndices.size(); ++factIndex) {
+    const size_t moduleIndex = factModuleIndices[factIndex];
+    if (moduleIndex >= modules.size()) continue;
+    const auto& boundView = modules[moduleIndex];
+    auto inventoryResult = BodyFactRequirementInventoryBuilder::build(
+        {boundView.boundModule(), identities, semanticTypes, &signatureFacts[factIndex],
+         &importedSignatures[factIndex], intrinsicRoleRegistry});
+    if (!inventoryResult.is<VerifiedBodyFactRequirementInventory>()) {
+      moduleHasTaskConstructs[moduleIndex] = true;
+      continue;
+    }
+    const auto& inventory = inventoryResult.get<VerifiedBodyFactRequirementInventory>();
+    moduleHasTaskConstructs[moduleIndex] =
+        hasTaskConstructRequirement(inventory) || containsScopeExpression(boundView);
+  }
+  for (size_t moduleIndex = 0; moduleIndex < modules.size(); ++moduleIndex) {
+    auto crateEntry = identities.crate(modules[moduleIndex].crate());
+    if (crateEntry == zc::none) {
+      crateTaskCapable[moduleIndex] = true;
+      continue;
+    }
+    const auto crateBytes = ZC_ASSERT_NONNULL(crateEntry).key().encode();
+    for (size_t other = 0; other < modules.size(); ++other) {
+      if (!moduleHasTaskConstructs[other]) continue;
+      auto otherCrate = identities.crate(modules[other].crate());
+      if (otherCrate == zc::none ||
+          ZC_ASSERT_NONNULL(otherCrate).key().encode().asPtr() == crateBytes.asPtr()) {
+        crateTaskCapable[moduleIndex] = true;
+        break;
+      }
+    }
+  }
+  return zc::mv(crateTaskCapable);
 }
 
 }  // namespace zomlang::compiler::checker::body

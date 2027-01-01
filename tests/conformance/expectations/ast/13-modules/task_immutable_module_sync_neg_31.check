@@ -1,0 +1,148 @@
+// RUN: %zomc compile --dump-ast %corpus/13-modules/task_immutable_module_sync_neg_31.zom | %FileCheck %s
+
+
+// CHECK: SourceFile #64 @1:1..11:1 file_name="task_immutable_module_sync_neg_31.zom"
+// CHECK-NEXT:   module: null
+// CHECK-NEXT:   statements:
+// CHECK-NEXT:     StatementListItem #5 @1:1..1:35
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         ImportDeclaration #4 @1:1..1:35 alias=null
+// CHECK-NEXT:           path:
+// CHECK-NEXT:             ModulePath #3 @1:8..1:20 segments=["core", "marker"] root=Relative
+// CHECK-NEXT:           specifiers:
+// CHECK-NEXT:             ImportSpecifier #1 @1:23..1:27 name="Copy" alias=null
+// CHECK-NEXT:             ImportSpecifier #2 @1:29..1:33 name="Sync" alias=null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #10 @2:1..2:27
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         StructDecl #9 @2:1..2:27 name="Cell"
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           members_id:
+// CHECK-NEXT:             ClassMemberList #8 @2:13..2:27 nmembers=1
+// CHECK-NEXT:               members:
+// CHECK-NEXT:                 FieldDecl #7 @2:15..2:25 name="value" is_mut=false is_static=false visibility=Default
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     PredefinedTypeExpr #6 @2:22..2:25 kind=I32
+// CHECK-NEXT:                   init: null
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #15 @3:1..3:27
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         MarkerImpl #14 @3:1..3:27 is_unsafe=true is_negated=false
+// CHECK-NEXT:           marker_path:
+// CHECK-NEXT:             AttributePath #13 @3:13..3:17 segments=["Copy"] leading=None
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #12 @3:22..3:26
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #11 @3:22..3:26 segments=["Cell"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #20 @4:1..4:21
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         MarkerImpl #19 @4:1..4:21 is_unsafe=false is_negated=true
+// CHECK-NEXT:           marker_path:
+// CHECK-NEXT:             AttributePath #18 @4:7..4:11 segments=["Sync"] leading=None
+// CHECK-NEXT:           for_ty:
+// CHECK-NEXT:             NamedTypeExpr #17 @4:16..4:20
+// CHECK-NEXT:               path:
+// CHECK-NEXT:                 ModulePath #16 @4:16..4:20 segments=["Cell"] root=Relative
+// CHECK-NEXT:               args: []
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #32 @5:1..5:36
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         LetStmt #31 @5:1..5:36 kind=Let
+// CHECK-NEXT:           declarations:
+// CHECK-NEXT:             VariableDeclaratorList #30 @5:5..5:35 n_decls=1
+// CHECK-NEXT:               decls:
+// CHECK-NEXT:                 VariableDeclarator #29 @5:5..5:35
+// CHECK-NEXT:                   pattern:
+// CHECK-NEXT:                     IdentifierPattern #21 @5:5..5:9 name="cell"
+// CHECK-NEXT:                       ty: null
+// CHECK-NEXT:                   ty:
+// CHECK-NEXT:                     NamedTypeExpr #23 @5:11..5:15
+// CHECK-NEXT:                       path:
+// CHECK-NEXT:                         ModulePath #22 @5:11..5:15 segments=["Cell"] root=Relative
+// CHECK-NEXT:                       args: []
+// CHECK-NEXT:                   init:
+// CHECK-NEXT:                     StructLiteralExpr #28 @5:18..5:35
+// CHECK-NEXT:                       ty:
+// CHECK-NEXT:                         NamedTypeExpr #25 @5:18..5:22
+// CHECK-NEXT:                           path:
+// CHECK-NEXT:                             ModulePath #24 @5:18..5:22 segments=["Cell"] root=Relative
+// CHECK-NEXT:                           args: []
+// CHECK-NEXT:                       properties:
+// CHECK-NEXT:                         ObjectProperty #27 @5:25..5:33 name="value" short_form=false
+// CHECK-NEXT:                           value:
+// CHECK-NEXT:                             IntLiteral #26 @5:32..5:33 base=10 value="1"
+// CHECK-NEXT:       attrs: null
+// CHECK-NEXT:     StatementListItem #63 @6:1..10:2
+// CHECK-NEXT:       item:
+// CHECK-NEXT:         FunctionDecl #62 @6:1..10:2 name="main" body_form=Block intrinsic_role=None
+// CHECK-NEXT:           params_id:
+// CHECK-NEXT:             FunctionParameterList #33 @6:8..6:10 nparams=0
+// CHECK-NEXT:               params: []
+// CHECK-NEXT:           type_params_id: null
+// CHECK-NEXT:           ret_ty:
+// CHECK-NEXT:             PredefinedTypeExpr #34 @6:14..6:17 kind=I32
+// CHECK-NEXT:           raises_ty: null
+// CHECK-NEXT:           body:
+// CHECK-NEXT:             BlockStmt #61 @6:18..10:2
+// CHECK-NEXT:               stmts:
+// CHECK-NEXT:                 StatementListItem #51 @7:3..7:43
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #50 @7:3..7:43 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #49 @7:7..7:42 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #48 @7:7..7:42
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #35 @7:7..7:12 name="value"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty: null
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 ScopeExpression #47 @7:15..7:42
+// CHECK-NEXT:                                   body:
+// CHECK-NEXT:                                     BlockStmt #46 @7:21..7:42
+// CHECK-NEXT:                                       stmts:
+// CHECK-NEXT:                                         StatementListItem #42 @7:23..7:38
+// CHECK-NEXT:                                           item:
+// CHECK-NEXT:                                             LetStmt #41 @7:23..7:38 kind=Let
+// CHECK-NEXT:                                               declarations:
+// CHECK-NEXT:                                                 VariableDeclaratorList #40 @7:27..7:37 n_decls=1
+// CHECK-NEXT:                                                   decls:
+// CHECK-NEXT:                                                     VariableDeclarator #39 @7:27..7:37
+// CHECK-NEXT:                                                       pattern:
+// CHECK-NEXT:                                                         IdentifierPattern #36 @7:27..7:28 name="x"
+// CHECK-NEXT:                                                           ty: null
+// CHECK-NEXT:                                                       ty:
+// CHECK-NEXT:                                                         PredefinedTypeExpr #37 @7:30..7:33 kind=I32
+// CHECK-NEXT:                                                       init:
+// CHECK-NEXT:                                                         IntLiteral #38 @7:36..7:37 base=10 value="1"
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                                         StatementListItem #45 @7:39..7:40
+// CHECK-NEXT:                                           item:
+// CHECK-NEXT:                                             ExpressionStatement #44 @7:39..7:40
+// CHECK-NEXT:                                               expression:
+// CHECK-NEXT:                                                 IdentExpr #43 @7:39..7:40 name="x"
+// CHECK-NEXT:                                           attrs: null
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #57 @8:3..8:19
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     LetStmt #56 @8:3..8:19 kind=Let
+// CHECK-NEXT:                       declarations:
+// CHECK-NEXT:                         VariableDeclaratorList #55 @8:7..8:18 n_decls=1
+// CHECK-NEXT:                           decls:
+// CHECK-NEXT:                             VariableDeclarator #54 @8:7..8:18
+// CHECK-NEXT:                               pattern:
+// CHECK-NEXT:                                 IdentifierPattern #52 @8:7..8:11 name="copy"
+// CHECK-NEXT:                                   ty: null
+// CHECK-NEXT:                               ty: null
+// CHECK-NEXT:                               init:
+// CHECK-NEXT:                                 IdentExpr #53 @8:14..8:18 name="cell"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:                 StatementListItem #60 @9:3..9:16
+// CHECK-NEXT:                   item:
+// CHECK-NEXT:                     ReturnStmt #59 @9:3..9:16
+// CHECK-NEXT:                       value:
+// CHECK-NEXT:                         IdentExpr #58 @9:10..9:15 name="value"
+// CHECK-NEXT:                   attrs: null
+// CHECK-NEXT:       attrs: null

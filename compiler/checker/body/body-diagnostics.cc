@@ -1119,6 +1119,80 @@ checked::CheckedFactsSourceRejected rejectConstantAddressUnavailable(
                                              zc::Vector<checked::FrozenRecoveryLedger>()};
 }
 
+// ZOM4151: a shared access to an immutable module binding whose type does not
+// prove `Sync` crosses a task-capable crate boundary.
+checked::CheckedFactsSourceRejected rejectCrossTaskShareNotSync(const BodyProductionSite& site,
+                                                                uint32_t ownerPreorder) {
+  zc::Vector<checked::CheckerFailureRef> failures;
+  failures.add(checked::CheckerFailureRef{
+      checked::CheckerErrorId::CrossTaskShareNotSync(),
+      checked::CheckerDiagnosticStage::Body,
+      site.node,
+      site.key.sourceSpan.clone(),
+      {},
+      {},
+      checked::CheckerDiagnosticProducer::Call,
+      checked::CheckerRecoveryPolicy(
+          checked::CreateRootRecoveryPolicy{checked::CheckerRecoveryClass::InvalidOperation, true}),
+      checked::CheckerEmitterOrdinal{static_cast<uint8_t>(checked::CheckerDiagnosticStage::Body),
+                                     ownerPreorder, site.key.schemaPreorder, 0},
+      zc::none});
+  return checked::CheckedFactsSourceRejected{zc::mv(failures),
+                                             zc::Vector<checked::CheckerAdvisoryRef>(),
+                                             zc::Vector<checked::FrozenRecoveryLedger>()};
+}
+
+zc::Maybe<BodyCheckingResult> checkImmutableModuleSyncAccess(
+    const BodyCheckingInput& input, const BodyProductionSite& site, identity::DefId definition,
+    const identity::RegistryBrandIssuer& factStoreBrands) {
+  if (!input.crateTaskCapable) return zc::none;
+  auto record = input.identities.definition(definition);
+  if (record == zc::none) return zc::none;
+  bool immutableModuleLet = false;
+  ZC_IF_SOME(entry, record) {
+    immutableModuleLet = entry.record().kind() == identity::DefinitionKind::Static;
+  }
+  if (!immutableModuleLet) return zc::none;
+  auto valueSignature =
+      valueSignatureOf(input.signatureFacts, &input.importedSignatures, definition);
+  if (valueSignature == zc::none) return zc::none;
+  if (ZC_ASSERT_NONNULL(valueSignature).mutability != signature::Mutability::Const) {
+    return zc::none;
+  }
+  const auto subject = ZC_ASSERT_NONNULL(valueSignature).type;
+  auto proofInput = marker::MarkerProofInput::from(input);
+  if (proofInput == zc::none) {
+    return BodyCheckingResult(rejectInvariant(signature::CheckerInvariantKind::InvalidFact,
+                                              input.boundModule.module(), site.key.schemaPreorder,
+                                              zc::none, site.node, site.key.sourceSpan.clone(),
+                                              factPath(site.primaryGroup)));
+  }
+  ZC_IF_SOME(value, proofInput) {
+    marker::MarkerProofEngine engine(zc::mv(value));
+    const auto syncMarker = input.standardMarkers.definition(source::core::CoreSemanticRole::Sync);
+    auto proof = engine.prove(syncMarker, subject);
+    if (proof.is<marker::MarkerProofPositive>()) return zc::none;
+    if (proof.is<marker::MarkerProofInvariantRejected>()) {
+      auto rejected = zc::mv(proof).get<marker::MarkerProofInvariantRejected>();
+      return BodyCheckingResult(checked::CheckedFactsInvariantRejected{zc::mv(rejected.failures)});
+    }
+  }
+  ZC_IF_SOME(owner, enclosingBodyOwner(input.boundModule, site.node)) {
+    ZC_IF_SOME(ownerOrdinal, definitionPreorder(input.boundModule, owner)) {
+      auto rejection = rejectCrossTaskShareNotSync(site, ownerOrdinal);
+      auto ledgered = attachRecoveryLedger(zc::mv(rejection), input, factStoreBrands);
+      if (ledgered.is<checked::CheckedFactsInvariantRejected>()) {
+        return BodyCheckingResult(zc::mv(ledgered).get<checked::CheckedFactsInvariantRejected>());
+      }
+      return BodyCheckingResult(zc::mv(ledgered).get<checked::CheckedFactsSourceRejected>());
+    }
+  }
+  return BodyCheckingResult(rejectInvariant(signature::CheckerInvariantKind::InvalidFact,
+                                            input.boundModule.module(), site.key.schemaPreorder,
+                                            zc::none, site.node, site.key.sourceSpan.clone(),
+                                            factPath(site.primaryGroup)));
+}
+
 // ZOM4120 / ZOM4037: an enum pattern names nothing that exists. An unknown
 // qualifier is an unresolved type name; an unknown member is a member lookup
 // against the enum the qualifier resolved to, so it names both the member and

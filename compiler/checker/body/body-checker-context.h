@@ -1401,6 +1401,17 @@ checked::CheckedFactsSourceRejected rejectConstantAddressUnavailable(
     const BodyProductionSite& site, uint32_t ownerPreorder,
     zc::Maybe<identity::SemanticIdentifier> constantName);
 
+// ZOM4151: a shared read or shared borrow of an immutable module `let` in a
+// task-capable crate requires the binding type to prove `Sync`.
+checked::CheckedFactsSourceRejected rejectCrossTaskShareNotSync(const BodyProductionSite& site,
+                                                                uint32_t ownerPreorder);
+
+/// \brief Enforces the RFC 0070 immutable module binding `T: Sync` gate for one
+/// body reference. Returns none when the access is admitted or outside scope.
+zc::Maybe<BodyCheckingResult> checkImmutableModuleSyncAccess(
+    const BodyCheckingInput& input, const BodyProductionSite& site, identity::DefId definition,
+    const identity::RegistryBrandIssuer& factStoreBrands);
+
 // ZOM4120 / ZOM4037: an enum pattern names nothing that exists. An unknown
 // qualifier is an unresolved type name; an unknown member is a member lookup
 // against the enum the qualifier resolved to, so it names both the member and
