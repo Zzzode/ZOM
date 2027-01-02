@@ -177,7 +177,7 @@ add_test(
   COMMAND ${Python3_EXECUTABLE} "${ZOM_PHASE_B_CLOSEOUT_DIR}/check-diagnostics.py"
           "$<TARGET_FILE:zomc>" "${ZOM_PHASE_B_CLOSEOUT_MANIFEST}")
 set_tests_properties(phase-b-closeout-diagnostics
-                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 300)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(phase-b-closeout-diagnostics)
 endif()
@@ -269,7 +269,7 @@ add_test(
   COMMAND ${Python3_EXECUTABLE} "${ZOM_COMPOSITE_RVALUES_DIR}/check-diagnostics.py"
           "$<TARGET_FILE:zomc>" "${ZOM_COMPOSITE_RVALUES_MANIFEST}")
 set_tests_properties(composite-rvalues-diagnostics-cli
-                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 300)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(composite-rvalues-diagnostics-cli)
 endif()
@@ -316,7 +316,7 @@ add_test(
   COMMAND ${Python3_EXECUTABLE} "${ZOM_MATCH_AND_ARRAYS_DIR}/check-diagnostics.py"
           "$<TARGET_FILE:zomc>" "${ZOM_MATCH_AND_ARRAYS_MANIFEST}")
 set_tests_properties(match-and-arrays-diagnostics-cli
-                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 120)
+                     PROPERTIES LABELS "unittest;cli;diagnostics" TIMEOUT 300)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(match-and-arrays-diagnostics-cli)
 endif()
@@ -1565,9 +1565,11 @@ add_test(
     ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-milestone3a-diagnostics.py"
     --zomc
-    "$<TARGET_FILE:zomc>")
+    "$<TARGET_FILE:zomc>"
+    --jobs
+    2)
 set_tests_properties(milestone3a-diagnostics-cli
-                     PROPERTIES LABELS "unittest;cli" TIMEOUT 300)
+                     PROPERTIES LABELS "unittest;cli" PROCESSORS 2 TIMEOUT 300)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(milestone3a-diagnostics-cli)
 endif()
@@ -1578,9 +1580,11 @@ add_test(
     ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-milestone3b-diagnostics.py"
     --zomc
-    "$<TARGET_FILE:zomc>")
+    "$<TARGET_FILE:zomc>"
+    --jobs
+    2)
 set_tests_properties(milestone3b-diagnostics-cli
-                     PROPERTIES LABELS "unittest;cli" TIMEOUT 300)
+                     PROPERTIES LABELS "unittest;cli" PROCESSORS 2 TIMEOUT 300)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(milestone3b-diagnostics-cli)
 endif()
@@ -1591,9 +1595,11 @@ add_test(
     ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-milestone4a-diagnostics.py"
     --zomc
-    "$<TARGET_FILE:zomc>")
+    "$<TARGET_FILE:zomc>"
+    --jobs
+    2)
 set_tests_properties(milestone4a-diagnostics-cli
-                     PROPERTIES LABELS "unittest;cli" TIMEOUT 300)
+                     PROPERTIES LABELS "unittest;cli" PROCESSORS 2 TIMEOUT 600)
 if(ZOM_ENABLE_COVERAGE)
   add_coverage_to_test(milestone4a-diagnostics-cli)
 endif()

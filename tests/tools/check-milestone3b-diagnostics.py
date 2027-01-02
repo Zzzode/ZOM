@@ -92,7 +92,10 @@ def require_diagnostic(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--zomc", required=True)
+    parser.add_argument("--jobs", type=int, default=None)
     arguments = parser.parse_args()
+    if arguments.jobs is not None and arguments.jobs < 1:
+        parser.error("--jobs must be at least 1")
     zomc = str(Path(arguments.zomc).resolve(strict=True))
 
     with tempfile.TemporaryDirectory(prefix="zom-m3b-diagnostics-") as temporary:
@@ -232,7 +235,9 @@ def main() -> int:
             check_initialization_trace,
             check_valid_multihop_chains,
         ]
-        workers = min(4, max(1, os.cpu_count() or 1))
+        available = max(1, os.cpu_count() or 1)
+        requested = 4 if arguments.jobs is None else arguments.jobs
+        workers = min(requested, available)
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = [executor.submit(task) for task in tasks]
             for future in futures:
